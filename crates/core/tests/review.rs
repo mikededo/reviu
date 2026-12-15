@@ -262,3 +262,12 @@ fn review_types_round_trip_through_json() {
     let unknown_anchor = r#"{"path":"a","side":"old","start":1,"end":1,"excerpt":"x","extra":1}"#;
     assert!(serde_json::from_str::<Anchor>(unknown_anchor).is_err());
 }
+
+#[test]
+fn review_rejects_unknown_fields_and_defaults_missing_ones() {
+    let partial: WorkspaceReview = serde_json::from_str(r#"{"hidden":true}"#).unwrap();
+    assert!(partial.hidden);
+    assert_eq!(partial.reviewed_at, None);
+    assert!(partial.drafts.is_empty());
+    assert!(serde_json::from_str::<WorkspaceReview>(r#"{"hidden":true,"draftz":[]}"#).is_err());
+}

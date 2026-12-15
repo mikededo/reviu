@@ -1,7 +1,7 @@
 use std::path::PathBuf;
 
 use reviu_core::app::state::{
-    AppState, DiffLayout, DiffStats, Load, Msg, Route, Tab, WorkspaceEntry, update,
+    AppState, DiffLayout, DiffStats, Load, Msg, Route, Settings, Tab, WorkspaceEntry, update,
 };
 use reviu_core::app::view::{RowView, SideLine, header, home, row_count, row_view, sidebar, tree};
 use reviu_core::domain::diff::{Diff, LineKind, parse_git_patch};
@@ -139,6 +139,7 @@ fn entry(name: &str) -> WorkspaceEntry {
     WorkspaceEntry {
         workspace: ws(name, &format!("{name}-head")),
         review: WorkspaceReview::default(),
+        review_error: None,
         threads: Vec::new(),
         stats: Load::Idle,
     }
@@ -146,6 +147,7 @@ fn entry(name: &str) -> WorkspaceEntry {
 
 fn state_with_entries(entries: Vec<WorkspaceEntry>) -> AppState {
     let mut state = AppState::new();
+    update(&mut state, Msg::SettingsLoaded(Ok(Settings::default())));
     update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
     state
 }
@@ -176,12 +178,14 @@ fn sidebar_respects_hidden_flag_and_route_and_reports_status_and_working() {
         WorkspaceEntry {
             workspace: ws("a", "a-head"),
             review: WorkspaceReview::default(),
+            review_error: None,
             threads: vec![thread("t1", false), thread("t2", true)],
             stats: Load::Idle,
         },
         WorkspaceEntry {
             workspace: ws("hidden", "hidden-head"),
             review: hidden_review,
+            review_error: None,
             threads: Vec::new(),
             stats: Load::Idle,
         },
@@ -228,6 +232,7 @@ fn home_aggregates_visible_workspaces_and_cards() {
         WorkspaceEntry {
             workspace: ws_with_description("a", "a-head", "first line\nsecond"),
             review: a_review,
+            review_error: None,
             threads: vec![thread("t1", true)],
             stats: Load::Ready(DiffStats {
                 files: 2,
@@ -238,6 +243,7 @@ fn home_aggregates_visible_workspaces_and_cards() {
         WorkspaceEntry {
             workspace: ws_with_description("b", "b-head", ""),
             review: b_review.clone(),
+            review_error: None,
             threads: Vec::new(),
             stats: Load::Ready(DiffStats {
                 files: 1,
@@ -248,12 +254,14 @@ fn home_aggregates_visible_workspaces_and_cards() {
         WorkspaceEntry {
             workspace: ws("c", "c-head"),
             review: c_review,
+            review_error: None,
             threads: Vec::new(),
             stats: Load::Idle,
         },
         WorkspaceEntry {
             workspace: ws("h", "h-head"),
             review: h_review,
+            review_error: None,
             threads: Vec::new(),
             stats: Load::Ready(DiffStats {
                 files: 9,
@@ -295,6 +303,7 @@ fn home_aggregates_visible_workspaces_and_cards() {
     let all_reviewed = state_with_entries(vec![WorkspaceEntry {
         workspace: ws("b", "b-head"),
         review: b_review,
+        review_error: None,
         threads: Vec::new(),
         stats: Load::Idle,
     }]);
@@ -309,6 +318,7 @@ fn header_is_none_at_home_and_reads_open_diff_when_ready() {
             drafts: vec![draft("c1", "a.rs", "a-head"), draft("c2", "b.rs", "a-head")],
             ..WorkspaceReview::default()
         },
+        review_error: None,
         threads: vec![thread("t1", true)],
         stats: Load::Idle,
     }]);
@@ -638,6 +648,7 @@ fn line_row_and_sidebar_item_json_pin_the_ui_field_names() {
     let mut state = state_with_entries(vec![WorkspaceEntry {
         workspace: ws("a", "a-head"),
         review: WorkspaceReview::default(),
+        review_error: None,
         threads: Vec::new(),
         stats: Load::Idle,
     }]);

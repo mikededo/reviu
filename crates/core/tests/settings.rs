@@ -28,3 +28,8 @@ fn settings_serialize_in_snake_case_and_default_missing_fields() {
     assert_eq!(round_trip.theme, ThemeChoice::Light);
     assert_eq!(round_trip.layout, DiffLayout::Split);
 }
+
+#[test]
+fn settings_reject_unknown_fields() {
+    assert!(serde_json::from_str::<Settings>(r#"{"theme":"dark","draftz":true}"#).is_err());
+}

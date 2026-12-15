@@ -18,7 +18,7 @@ pub enum ThemeChoice {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct Settings {
     pub theme: ThemeChoice,
     pub layout: DiffLayout,

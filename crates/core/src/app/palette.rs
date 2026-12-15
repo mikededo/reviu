@@ -167,6 +167,7 @@ fn candidates(state: &AppState) -> Vec<PaletteItem> {
         .open
         .as_ref()
         .is_some_and(|open| !open.selected.is_empty())
+        && open_review_available(state)
     {
         items.push(action(
             Command::MarkSelectedSeen,
@@ -201,8 +202,22 @@ fn open_workspace_reviewed(state: &AppState) -> Option<(&str, bool)> {
         .workspaces
         .iter()
         .find(|entry| entry.workspace.name == *name)?;
+    if entry.review_error.is_some() {
+        return None;
+    }
     let reviewed = entry.review.status(&entry.workspace.head.commit) == ReviewStatus::Reviewed;
     Some((name.as_str(), reviewed))
+}
+
+fn open_review_available(state: &AppState) -> bool {
+    let Some(open) = state.open.as_ref() else {
+        return false;
+    };
+    state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == open.name)
+        .is_some_and(|entry| entry.review_error.is_none())
 }
 
 fn status_label(status: ReviewStatus) -> &'static str {

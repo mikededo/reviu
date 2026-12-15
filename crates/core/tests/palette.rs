@@ -54,6 +54,7 @@ fn entry(name: &str) -> WorkspaceEntry {
     WorkspaceEntry {
         workspace: ws(name, &format!("{name}-head")),
         review: WorkspaceReview::default(),
+        review_error: None,
         threads: Vec::new(),
         stats: Load::Idle,
     }
@@ -61,6 +62,7 @@ fn entry(name: &str) -> WorkspaceEntry {
 
 fn state_with_entries(entries: Vec<WorkspaceEntry>) -> AppState {
     let mut state = AppState::new();
+    update(&mut state, Msg::SettingsLoaded(Ok(Settings::default())));
     update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
     state
 }
@@ -105,18 +107,21 @@ fn home_candidates_list_visible_workspaces_then_actions_without_files() {
         WorkspaceEntry {
             workspace: ws("a", "a-head"),
             review: WorkspaceReview::default(),
+            review_error: None,
             threads: Vec::new(),
             stats: Load::Idle,
         },
         WorkspaceEntry {
             workspace: ws("b", "b-head"),
             review: WorkspaceReview::default(),
+            review_error: None,
             threads: Vec::new(),
             stats: Load::Idle,
         },
         WorkspaceEntry {
             workspace: ws("h", "h-head"),
             review: hidden,
+            review_error: None,
             threads: Vec::new(),
             stats: Load::Idle,
         },
@@ -201,24 +206,28 @@ fn workspace_details_use_spanish_status_names() {
         WorkspaceEntry {
             workspace: ws("a", "a-head"),
             review: reviewed,
+            review_error: None,
             threads: Vec::new(),
             stats: Load::Idle,
         },
         WorkspaceEntry {
             workspace: ws("b", "b-head"),
             review: sent,
+            review_error: None,
             threads: Vec::new(),
             stats: Load::Idle,
         },
         WorkspaceEntry {
             workspace: ws("c", "c-head"),
             review: changed,
+            review_error: None,
             threads: Vec::new(),
             stats: Load::Idle,
         },
         WorkspaceEntry {
             workspace: ws("d", "d-head"),
             review: WorkspaceReview::default(),
+            review_error: None,
             threads: Vec::new(),
             stats: Load::Idle,
         },
@@ -599,6 +608,7 @@ fn confirm_maps_every_command_to_the_same_state_and_effects_as_the_message() {
         WorkspaceEntry {
             workspace: ws("h", "h-head"),
             review: hidden_review,
+            review_error: None,
             threads: Vec::new(),
             stats: Load::Idle,
         },
@@ -617,6 +627,183 @@ fn confirm_maps_every_command_to_the_same_state_and_effects_as_the_message() {
         &Command::ShowHidden(false),
         Msg::ShowHidden(false),
     );
+}
+
+#[test]
+fn palette_omits_review_commands_when_review_load_failed_and_keeps_mutation_guards() {
+    let mut state = state_with_entries(vec![WorkspaceEntry {
+        review_error: Some("review broken".to_string()),
+        ..entry("a")
+    }]);
+    open_diff(&mut state, "a", diff_of(&["a.rs"], "a-head"));
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 0,
+            shift: false,
+            toggle: false,
+        },
+    );
+    for query in ["", ">"] {
+        let list = items(&state, query);
+        assert!(!list.iter().any(|item| {
+            matches!(
+                item.command,
+                Command::ToggleReviewed | Command::MarkSelectedSeen
+            )
+        }));
+    }
+
+    let review = state.workspaces[0].review.clone();
+    let collapsed = state.open.as_ref().expect("open").collapsed.clone();
+    let effects = update(
+        &mut state,
+        Msg::SetReviewed {
+            workspace: "a".to_string(),
+            reviewed: true,
+        },
+    );
+    assert!(effects.is_empty());
+    let effects = update(&mut state, Msg::MarkSelectedSeen);
+    assert!(effects.is_empty());
+    assert_eq!(state.workspaces[0].review, review);
+    assert_eq!(state.open.as_ref().expect("open").collapsed, collapsed);
+}
+
+#[test]
+fn repo_loaded_refreshes_open_palette_and_drops_stale_review_actions() {
+    let mut state = workspace_state();
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 0,
+            shift: false,
+            toggle: false,
+        },
+    );
+    update(&mut state, Msg::Palette(PaletteMsg::Open));
+    update(&mut state, Msg::Palette(PaletteMsg::Query(">".to_string())));
+    let before = &state.palette.as_ref().expect("palette").items;
+    assert!(
+        before
+            .iter()
+            .any(|item| item.command == Command::ToggleReviewed)
+    );
+    assert!(
+        before
+            .iter()
+            .any(|item| item.command == Command::MarkSelectedSeen)
+    );
+
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((
+            repo(),
+            vec![WorkspaceEntry {
+                review_error: Some("review broken".to_string()),
+                ..entry("a")
+            }],
+        ))),
+    );
+
+    let palette = state.palette.as_ref().expect("palette");
+    assert_eq!(palette.query, ">");
+    assert_eq!(palette.items, items(&state, ">"));
+    assert!(!palette.items.iter().any(|item| matches!(
+        item.command,
+        Command::ToggleReviewed | Command::MarkSelectedSeen
+    )));
+}
+
+#[test]
+fn repo_loaded_preserves_nonfirst_highlighted_command_across_reloads() {
+    let mut state = state_with_workspaces(&["a", "b"]);
+    update(&mut state, Msg::Palette(PaletteMsg::Open));
+    update(&mut state, Msg::Palette(PaletteMsg::Move(1)));
+    let palette = state.palette.as_ref().expect("palette");
+    assert_eq!(palette.selected, 1);
+    assert_eq!(
+        palette.items[palette.selected].command,
+        Command::OpenWorkspace("b".to_string())
+    );
+
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((repo(), vec![entry("a"), entry("b")]))),
+    );
+    let palette = state.palette.as_ref().expect("palette");
+    assert_eq!(palette.query, "");
+    assert_eq!(palette.selected, 1);
+    assert_eq!(palette.items, items(&state, ""));
+    assert_eq!(
+        palette.items[palette.selected].command,
+        Command::OpenWorkspace("b".to_string())
+    );
+
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((repo(), vec![entry("c"), entry("a"), entry("b")]))),
+    );
+    let palette = state.palette.as_ref().expect("palette");
+    assert_eq!(palette.selected, 2);
+    assert_eq!(
+        palette.items[palette.selected].command,
+        Command::OpenWorkspace("b".to_string())
+    );
+}
+
+#[test]
+fn repo_loaded_closes_palette_when_highlighted_command_disappears() {
+    let mut state = workspace_state();
+    update(&mut state, Msg::Palette(PaletteMsg::Open));
+    update(&mut state, Msg::Palette(PaletteMsg::Query(">".to_string())));
+    let index = state
+        .palette
+        .as_ref()
+        .expect("palette")
+        .items
+        .iter()
+        .position(|item| item.command == Command::ToggleReviewed)
+        .expect("review action");
+    update(&mut state, Msg::Palette(PaletteMsg::Move(index as i32)));
+    assert_eq!(state.palette.as_ref().expect("palette").selected, index);
+
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((
+            repo(),
+            vec![
+                WorkspaceEntry {
+                    review_error: Some("review broken".to_string()),
+                    ..entry("a")
+                },
+                entry("b"),
+            ],
+        ))),
+    );
+    assert!(state.palette.is_none());
+    let before = state.clone();
+    let effects = update(&mut state, Msg::Palette(PaletteMsg::Confirm));
+    assert!(effects.is_empty());
+    assert_eq!(state, before);
+}
+
+#[test]
+fn repo_loaded_fills_empty_palette_and_keeps_query_open() {
+    let mut state = state_with_workspaces(&["a"]);
+    update(&mut state, Msg::Palette(PaletteMsg::Open));
+    update(
+        &mut state,
+        Msg::Palette(PaletteMsg::Query("zz".to_string())),
+    );
+    assert!(state.palette.as_ref().expect("palette").items.is_empty());
+
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![entry("zz")]))));
+    let palette = state.palette.as_ref().expect("palette");
+    assert_eq!(palette.query, "zz");
+    assert_eq!(palette.selected, 0);
+    assert_eq!(palette.items, items(&state, "zz"));
+    assert_eq!(palette.items.len(), 1);
 }
 
 #[test]

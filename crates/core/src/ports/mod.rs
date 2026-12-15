@@ -40,7 +40,8 @@ pub trait ReviewStore: Send + Sync {
 
 pub trait GuideStore: Send + Sync {
     fn latest(&self, repo: &Repo, workspace: &str) -> Result<Option<Guide>, PortError>;
-    fn path_for(&self, repo: &Repo, workspace: &str, head: &CommitId) -> PathBuf;
+    fn path_for(&self, repo: &Repo, workspace: &str, head: &CommitId)
+    -> Result<PathBuf, PortError>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

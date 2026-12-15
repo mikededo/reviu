@@ -31,6 +31,7 @@ pub enum Target {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct Comment {
     pub id: String,
     pub target: Target,
@@ -48,7 +49,7 @@ pub enum ReviewStatus {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default)]
+#[serde(default, deny_unknown_fields)]
 pub struct WorkspaceReview {
     pub reviewed_at: Option<CommitId>,
     pub feedback_sent_at: Option<CommitId>,

@@ -61,6 +61,7 @@ fn entry(name: &str) -> WorkspaceEntry {
     WorkspaceEntry {
         workspace: ws(name, &format!("{name}-head")),
         review: WorkspaceReview::default(),
+        review_error: None,
         threads: Vec::new(),
         stats: Load::Idle,
     }
@@ -68,6 +69,7 @@ fn entry(name: &str) -> WorkspaceEntry {
 
 fn state_with_entries(entries: Vec<WorkspaceEntry>) -> AppState {
     let mut state = AppState::new();
+    update(&mut state, Msg::SettingsLoaded(Ok(Settings::default())));
     update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
     state
 }
@@ -99,6 +101,7 @@ fn new_state_has_documented_defaults_and_load_helpers() {
     assert!(state.workspaces.is_empty());
     assert_eq!(state.route, Route::Home);
     assert_eq!(state.settings, Settings::default());
+    assert_eq!(state.settings_load, Load::Idle);
     assert!(!state.show_hidden);
     assert!(state.open.is_none());
     assert!(state.notice.is_none());
@@ -121,6 +124,7 @@ fn started_sets_repo_loading_and_requests_settings_and_repo() {
     let cwd = PathBuf::from("/work/repo");
     let effects = update(&mut state, Msg::Started { cwd: cwd.clone() });
     assert_eq!(state.repo, Load::Loading);
+    assert_eq!(state.settings_load, Load::Loading);
     assert_eq!(
         effects,
         vec![Effect::LoadSettings, Effect::LoadRepo { cwd }]
@@ -229,8 +233,9 @@ fn settings_loaded_replaces_settings_and_rebuilds_rows() {
         theme: ThemeChoice::Dark,
         layout: DiffLayout::Split,
     };
-    let effects = update(&mut state, Msg::SettingsLoaded(settings.clone()));
+    let effects = update(&mut state, Msg::SettingsLoaded(Ok(settings.clone())));
     assert!(effects.is_empty());
+    assert_eq!(state.settings_load, Load::Ready(()));
     assert_eq!(state.settings, settings);
     assert!(matches!(open(&state).rows.rows[2], Row::SplitLine { .. }));
 }
@@ -519,6 +524,7 @@ fn diff_loaded_ready_updates_head_stats_collapsed_rows_tree_and_selection() {
     let mut state = state_with_entries(vec![WorkspaceEntry {
         workspace: ws("a", "old-head"),
         review,
+        review_error: None,
         threads: Vec::new(),
         stats: Load::Failed("old".to_string()),
     }]);
@@ -574,6 +580,7 @@ fn diff_loaded_after_reload_does_not_reset_collapsed_and_filters_stale_selection
     let mut state = state_with_entries(vec![WorkspaceEntry {
         workspace: ws("a", "a-head"),
         review,
+        review_error: None,
         threads: Vec::new(),
         stats: Load::Idle,
     }]);
@@ -652,6 +659,7 @@ fn diff_arrival_moves_head_so_status_is_computed_against_on_screen_commit() {
     let mut state = state_with_entries(vec![WorkspaceEntry {
         workspace: ws("a", "old-head"),
         review,
+        review_error: None,
         threads: Vec::new(),
         stats: Load::Idle,
     }]);
@@ -705,6 +713,7 @@ fn set_layout_updates_settings_rebuilds_rows_and_saves() {
     assert_eq!(effects, vec![Effect::SaveSettings(expected)]);
 
     let mut home = AppState::new();
+    update(&mut home, Msg::SettingsLoaded(Ok(Settings::default())));
     let effects = update(&mut home, Msg::SetLayout(DiffLayout::Split));
     assert_eq!(
         effects,
@@ -712,6 +721,185 @@ fn set_layout_updates_settings_rebuilds_rows_and_saves() {
             layout: DiffLayout::Split,
             ..Settings::default()
         })]
+    );
+}
+
+#[test]
+fn settings_changes_are_session_only_until_settings_are_loaded() {
+    let mut idle = AppState::new();
+    assert_eq!(idle.settings_load, Load::Idle);
+    assert!(update(&mut idle, Msg::SetTheme(ThemeChoice::Dark)).is_empty());
+    assert!(update(&mut idle, Msg::SetLayout(DiffLayout::Split)).is_empty());
+    assert_eq!(
+        idle.settings,
+        Settings {
+            theme: ThemeChoice::Dark,
+            layout: DiffLayout::Split,
+        }
+    );
+
+    let mut loading = AppState::new();
+    update(
+        &mut loading,
+        Msg::Started {
+            cwd: PathBuf::from("/work"),
+        },
+    );
+    assert_eq!(loading.settings_load, Load::Loading);
+    assert!(update(&mut loading, Msg::SetTheme(ThemeChoice::Light)).is_empty());
+    assert_eq!(loading.settings.theme, ThemeChoice::Light);
+
+    let mut failed = AppState::new();
+    update(&mut failed, Msg::SettingsLoaded(Err("broken".to_string())));
+    assert_eq!(failed.settings_load, Load::Failed("broken".to_string()));
+    assert_eq!(
+        failed.notice,
+        Some(Notice {
+            text: "No se pudo cargar la configuración".to_string(),
+            error: true,
+        })
+    );
+    assert!(update(&mut failed, Msg::SetTheme(ThemeChoice::Dark)).is_empty());
+    assert!(update(&mut failed, Msg::SetLayout(DiffLayout::Split)).is_empty());
+    assert_eq!(
+        failed.settings,
+        Settings {
+            theme: ThemeChoice::Dark,
+            layout: DiffLayout::Split,
+        }
+    );
+
+    let mut ready = AppState::new();
+    update(&mut ready, Msg::SettingsLoaded(Ok(Settings::default())));
+    let expected = Settings {
+        theme: ThemeChoice::Dark,
+        ..Settings::default()
+    };
+    assert_eq!(
+        update(&mut ready, Msg::SetTheme(ThemeChoice::Dark)),
+        vec![Effect::SaveSettings(expected)]
+    );
+}
+
+#[test]
+fn review_load_failure_notifies_keeps_workspace_readable_and_blocks_its_writes() {
+    let entries = vec![
+        WorkspaceEntry {
+            review_error: Some("review broken".to_string()),
+            ..entry("a")
+        },
+        entry("b"),
+    ];
+    let mut state = state_with_entries(entries);
+    assert_eq!(
+        state.notice,
+        Some(Notice {
+            text: "No se pudo cargar la revisión".to_string(),
+            error: true,
+        })
+    );
+
+    let diff = diff_of(&["a.rs"], "a-head");
+    open_diff(&mut state, "a", diff.clone());
+    assert_eq!(open(&state).diff, Load::Ready(Arc::new(diff.clone())));
+
+    let effects = update(&mut state, Msg::ToggleSeen(0));
+    assert!(effects.is_empty());
+    assert!(!state.workspaces[0].review.is_seen(&diff.files[0]));
+    assert!(open(&state).collapsed.is_empty());
+
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 0,
+            shift: false,
+            toggle: false,
+        },
+    );
+    let effects = update(&mut state, Msg::MarkSelectedSeen);
+    assert!(effects.is_empty());
+    assert!(!state.workspaces[0].review.is_seen(&diff.files[0]));
+    assert!(open(&state).collapsed.is_empty());
+
+    let effects = update(
+        &mut state,
+        Msg::SetReviewed {
+            workspace: "a".to_string(),
+            reviewed: true,
+        },
+    );
+    assert!(effects.is_empty());
+    assert_eq!(state.workspaces[0].review.reviewed_at, None);
+
+    let effects = update(
+        &mut state,
+        Msg::SetHidden {
+            workspace: "a".to_string(),
+            hidden: true,
+        },
+    );
+    assert!(effects.is_empty());
+    assert!(!state.workspaces[0].review.hidden);
+    assert_eq!(
+        state.route,
+        Route::Workspace {
+            name: "a".to_string(),
+            tab: Tab::Code,
+        }
+    );
+
+    let effects = update(
+        &mut state,
+        Msg::SetReviewed {
+            workspace: "b".to_string(),
+            reviewed: true,
+        },
+    );
+    assert_eq!(
+        state.workspaces[1].review.reviewed_at,
+        Some(CommitId::new("b-head"))
+    );
+    assert_eq!(
+        effects,
+        vec![Effect::SaveReview {
+            repo: repo(),
+            workspace: "b".to_string(),
+            review: state.workspaces[1].review.clone(),
+        }]
+    );
+}
+
+#[test]
+fn successful_review_reload_clears_error_and_restores_writes() {
+    let mut state = state_with_entries(vec![WorkspaceEntry {
+        review_error: Some("review broken".to_string()),
+        ..entry("a")
+    }]);
+    let diff = diff_of(&["a.rs"], "a-head");
+    open_diff(&mut state, "a", diff.clone());
+    assert!(
+        update(
+            &mut state,
+            Msg::SetReviewed {
+                workspace: "a".to_string(),
+                reviewed: true,
+            },
+        )
+        .is_empty()
+    );
+
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![entry("a")]))));
+    assert_eq!(state.workspaces[0].review_error, None);
+
+    let effects = update(&mut state, Msg::ToggleSeen(0));
+    assert!(state.workspaces[0].review.is_seen(&diff.files[0]));
+    assert_eq!(
+        effects,
+        vec![Effect::SaveReview {
+            repo: repo(),
+            workspace: "a".to_string(),
+            review: state.workspaces[0].review.clone(),
+        }]
     );
 }
 
@@ -1430,7 +1618,7 @@ fn full_flow_leaves_no_loading_after_results_arrive() {
         },
     );
     assert!(state.repo.is_loading());
-    update(&mut state, Msg::SettingsLoaded(Settings::default()));
+    update(&mut state, Msg::SettingsLoaded(Ok(Settings::default())));
     let effects = update(
         &mut state,
         Msg::RepoLoaded(Ok((repo(), vec![entry("a"), entry("b")]))),

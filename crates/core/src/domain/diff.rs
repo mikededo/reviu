@@ -397,7 +397,7 @@ fn split_lines(patch: &str) -> Vec<SourceLine<'_>> {
     lines
 }
 
-fn fnv1a_64(bytes: &[u8]) -> u64 {
+pub fn fnv1a_64(bytes: &[u8]) -> u64 {
     let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
     for &byte in bytes {
         hash ^= u64::from(byte);

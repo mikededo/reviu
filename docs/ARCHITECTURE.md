@@ -20,6 +20,8 @@ Dependency rule, checked by the crate graph:
 - Adapters depend on `reviu-core` only. They never depend on each other or on zgx.
 - `reviu-desktop` is the only crate that names zgx and the only one that names concrete adapters, in `main.rs`.
 
+The desktop adapter hosts [Luau views on zgx](adr/0005-luau-views-on-zgx.md). Rust publishes view models through `ScriptHost`, serves individual diff rows on demand, and dispatches user actions to `update`. Luau modules under `apps/desktop/ui` draw those models and own local interaction state such as focus and scroll. They never call a port or load code from the reviewed workspace.
+
 Inside `reviu-core`:
 
 ```
@@ -91,7 +93,7 @@ pub trait ReviewStore: Send + Sync {
 }
 pub trait GuideStore: Send + Sync {
     fn latest(&self, repo: &Repo, workspace: &str) -> Result<Option<Guide>, PortError>;
-    fn path_for(&self, repo: &Repo, workspace: &str, head: &CommitId) -> PathBuf;
+    fn path_for(&self, repo: &Repo, workspace: &str, head: &CommitId) -> Result<PathBuf, PortError>; // reject anything but a full hex commit id
 }
 pub struct ThreadInfo { pub id: String, pub title: String, pub working: bool, pub awaiting_user: bool, pub url: String }
 pub trait Threads: Send + Sync {
@@ -165,7 +167,7 @@ pub enum Tab { Code, Guide }
 pub enum ThemeChoice { System, Dark, Light }
 pub struct Settings { pub theme: ThemeChoice, pub layout: DiffLayout }
 pub struct DiffStats { pub files: u32, pub additions: u32, pub deletions: u32 }
-pub struct WorkspaceEntry { pub workspace: Workspace, pub review: WorkspaceReview, pub threads: Vec<ThreadInfo>, pub stats: Load<DiffStats> }
+pub struct WorkspaceEntry { pub workspace: Workspace, pub review: WorkspaceReview, pub review_error: Option<String>, pub threads: Vec<ThreadInfo>, pub stats: Load<DiffStats> }
 pub struct OpenWorkspace {
     pub name: String,
     pub request: u64,                      // id of the diff request in flight; a result with another id is dropped
@@ -183,10 +185,10 @@ pub struct ScrollRequest { pub id: u64, pub row: usize }
 pub struct AppState {
     pub repo: Load<Repo>, pub workspaces: Vec<WorkspaceEntry>, pub show_hidden: bool,
     pub route: Route, pub open: Option<OpenWorkspace>,
-    pub settings: Settings, pub palette: Option<PaletteState>, pub notice: Option<Notice>,
+    pub settings: Settings, pub settings_load: Load<()>, pub palette: Option<PaletteState>, pub notice: Option<Notice>,
 }
 pub enum Msg {
-    Started { cwd: PathBuf }, SettingsLoaded(Settings), RepoLoaded(Result<(Repo, Vec<WorkspaceEntry>), String>),
+    Started { cwd: PathBuf }, SettingsLoaded(Result<Settings, String>), RepoLoaded(Result<(Repo, Vec<WorkspaceEntry>), String>),
     StatsLoaded { workspace: String, stats: Result<DiffStats, String> },
     GoHome, OpenWorkspace(String), Reload, DiffLoaded { request: u64, result: Result<Diff, String> },
     SetTab(Tab), SetLayout(DiffLayout), SetTheme(ThemeChoice), SetFilter(String),
@@ -215,6 +217,7 @@ Behaviour `update` must hold, each with a test:
 - `SetReviewed`, `SetHidden` change the review and return `SaveReview`. Hiding the open workspace goes home. Hidden workspaces are left out of every list unless `show_hidden`.
 - `SetLayout`, `SetTheme` change the settings and return `SaveSettings`.
 - A failed effect sets `notice` with a short Spanish message; it never panics and never leaves a `Loading` behind.
+- Only missing files default silently. On review read failure, keep the workspace readable, expose `review_error`, show a notice and block review mutations and writes for that workspace until a successful load. Other workspaces remain writable. On settings read failure, show a notice and allow session-only theme and layout changes. Never save settings before `settings_load` is `Ready(())`.
 - The state is saved optimistically: the UI shows the change before `Saved` arrives.
 
 ### What the views read (`app/view.rs`)
@@ -255,6 +258,6 @@ The scroll offset of each list is view state: the desktop app owns one offset si
 
 - **What the diff shows.** From the fork point of the workspace with trunk to the workspace's working-copy commit: everything the task changed, as a pull request would show it. Other ranges (comparing revisions) come later through `DiffRange`.
 - **Freshness.** Opening or reloading a workspace takes a jj snapshot of that workspace first (`Snapshot::Refresh`), so the diff includes edits the agent has not recorded yet. Listing workspaces never snapshots. The header always shows the commit being read. Reload is manual.
-- **Where state lives.** Outside the reviewed repos: `<data dir>/reviu/repos/<repo name>-<hash of repo root>/<workspace>/review.json` and `.../guides/<head commit>.json`. `<data dir>` is `~/Library/Application Support` on macOS.
+- **Where state lives.** Outside the reviewed repos: `<data dir>/reviu/repos/<repo key>/<workspace key>/review.json` and `.../guides/<head commit>.json`. Each key uses a sanitized name (up to 64 characters), a hyphen and a 16-digit hex FNV-1a hash of the repo root or original workspace name, respectively. `<data dir>` is `~/Library/Application Support` on macOS.
 - **One workspace at a time.** The app opens on the repo of the directory it was launched from.
 - **zgx is pinned** to the revision cloned in `.refs/zgx`, so the reference source and the dependency are the same code.

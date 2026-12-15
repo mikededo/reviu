@@ -87,9 +87,14 @@ impl GuideStore for FakeGuideStore {
         Ok(None)
     }
 
-    fn path_for(&self, _repo: &Repo, _workspace: &str, _head: &CommitId) -> PathBuf {
+    fn path_for(
+        &self,
+        _repo: &Repo,
+        _workspace: &str,
+        _head: &CommitId,
+    ) -> Result<PathBuf, PortError> {
         self.log.push("guide.path_for");
-        PathBuf::new()
+        Ok(PathBuf::new())
     }
 }
 
@@ -244,19 +249,20 @@ fn load_settings_returns_loaded_settings() {
         .load = Ok(expected.clone());
     let ports = harness.ports();
     let msg = run_effect(&ports, Effect::LoadSettings);
-    assert_eq!(msg, Msg::SettingsLoaded(expected));
+    assert_eq!(msg, Msg::SettingsLoaded(Ok(expected)));
     assert_eq!(harness.calls(), vec!["settings.load"]);
 }
 
 #[test]
-fn load_settings_falls_back_to_default_on_failure() {
+fn load_settings_reports_failure_instead_of_defaulting() {
     let mut harness = new_harness();
     Arc::get_mut(&mut harness.settings)
         .expect("unique settings fake")
         .load = Err("broken".to_string());
     let ports = harness.ports();
     let msg = run_effect(&ports, Effect::LoadSettings);
-    assert_eq!(msg, Msg::SettingsLoaded(Settings::default()));
+    assert_eq!(msg, Msg::SettingsLoaded(Err("broken".to_string())));
+    assert_eq!(harness.calls(), vec!["settings.load"]);
 }
 
 #[test]
@@ -329,12 +335,14 @@ fn load_repo_loads_workspaces_reviews_and_threads() {
             WorkspaceEntry {
                 workspace: workspace("a"),
                 review: review.clone(),
+                review_error: None,
                 threads: vec![thread("t1")],
                 stats: Load::Idle,
             },
             WorkspaceEntry {
                 workspace: workspace("b"),
                 review,
+                review_error: None,
                 threads: vec![thread("t1")],
                 stats: Load::Idle,
             },
@@ -355,7 +363,7 @@ fn load_repo_loads_workspaces_reviews_and_threads() {
 }
 
 #[test]
-fn load_repo_uses_default_review_and_empty_threads_when_stores_fail() {
+fn load_repo_exposes_review_error_and_empty_threads_when_stores_fail() {
     let mut harness = new_harness();
     {
         let reviews = Arc::get_mut(&mut harness.reviews).expect("unique review fake");
@@ -377,12 +385,14 @@ fn load_repo_uses_default_review_and_empty_threads_when_stores_fail() {
             WorkspaceEntry {
                 workspace: workspace("a"),
                 review: WorkspaceReview::default(),
+                review_error: Some("review broken".to_string()),
                 threads: Vec::new(),
                 stats: Load::Idle,
             },
             WorkspaceEntry {
                 workspace: workspace("b"),
                 review: WorkspaceReview::default(),
+                review_error: Some("review broken".to_string()),
                 threads: Vec::new(),
                 stats: Load::Idle,
             },
@@ -400,6 +410,61 @@ fn load_repo_uses_default_review_and_empty_threads_when_stores_fail() {
             "threads:/repo/b",
         ]
     );
+}
+
+#[test]
+fn load_repo_loads_threads_when_review_fails() {
+    let mut harness = new_harness();
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique review fake")
+        .load = Err("review broken".to_string());
+    let ports = harness.ports();
+    let msg = run_effect(
+        &ports,
+        Effect::LoadRepo {
+            cwd: PathBuf::from("/work"),
+        },
+    );
+    let Msg::RepoLoaded(Ok((_, entries))) = msg else {
+        panic!("expected repo to load");
+    };
+    assert_eq!(entries.len(), 2);
+    for entry in entries {
+        assert_eq!(entry.review, WorkspaceReview::default());
+        assert_eq!(entry.review_error, Some("review broken".to_string()));
+        assert_eq!(entry.threads, vec![thread("t1")]);
+    }
+}
+
+#[test]
+fn load_repo_keeps_review_when_threads_fail() {
+    let mut harness = new_harness();
+    let review = WorkspaceReview {
+        reviewed_at: Some(CommitId::new("head")),
+        ..WorkspaceReview::default()
+    };
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique review fake")
+        .load = Ok(review.clone());
+    Arc::get_mut(&mut harness.threads)
+        .expect("unique threads fake")
+        .threads = Err("threads broken".to_string());
+    let ports = harness.ports();
+    let msg = run_effect(
+        &ports,
+        Effect::LoadRepo {
+            cwd: PathBuf::from("/work"),
+        },
+    );
+    let Msg::RepoLoaded(Ok((_, entries))) = msg else {
+        panic!("expected repo to load");
+    };
+    assert_eq!(entries.len(), 2);
+    for entry in entries {
+        assert_eq!(entry.review, review);
+        assert_eq!(entry.review_error, None);
+        assert!(entry.threads.is_empty());
+    }
 }
 
 #[test]

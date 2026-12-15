@@ -76,6 +76,7 @@ impl DiffStats {
 pub struct WorkspaceEntry {
     pub workspace: Workspace,
     pub review: WorkspaceReview,
+    pub review_error: Option<String>,
     pub threads: Vec<ThreadInfo>,
     pub stats: Load<DiffStats>,
 }
@@ -142,6 +143,7 @@ pub struct AppState {
     pub route: Route,
     pub open: Option<OpenWorkspace>,
     pub settings: Settings,
+    pub settings_load: Load<()>,
     pub palette: Option<PaletteState>,
     pub notice: Option<Notice>,
     pub next_request: u64,
@@ -157,6 +159,7 @@ impl AppState {
             route: Route::Home,
             open: None,
             settings: Settings::default(),
+            settings_load: Load::Idle,
             palette: None,
             notice: None,
             next_request: 0,
@@ -176,7 +179,7 @@ pub enum Msg {
     Started {
         cwd: PathBuf,
     },
-    SettingsLoaded(Settings),
+    SettingsLoaded(Result<Settings, String>),
     RepoLoaded(Result<(Repo, Vec<WorkspaceEntry>), String>),
     StatsLoaded {
         workspace: String,
@@ -263,7 +266,9 @@ pub struct Ports {
 
 pub fn run_effect(ports: &Ports, effect: Effect) -> Msg {
     match effect {
-        Effect::LoadSettings => Msg::SettingsLoaded(ports.settings.load().unwrap_or_default()),
+        Effect::LoadSettings => {
+            Msg::SettingsLoaded(ports.settings.load().map_err(|error| error.to_string()))
+        }
         Effect::SaveSettings(settings) => Msg::Saved(
             ports
                 .settings
@@ -319,10 +324,10 @@ fn load_repo(ports: &Ports, cwd: &Path) -> Msg {
     let entries = workspaces
         .into_iter()
         .map(|workspace| {
-            let review = ports
-                .reviews
-                .load(&repo, &workspace.name)
-                .unwrap_or_default();
+            let (review, review_error) = match ports.reviews.load(&repo, &workspace.name) {
+                Ok(review) => (review, None),
+                Err(error) => (WorkspaceReview::default(), Some(error.to_string())),
+            };
             let threads = ports
                 .threads
                 .for_workspace(&workspace.path)
@@ -330,6 +335,7 @@ fn load_repo(ports: &Ports, cwd: &Path) -> Msg {
             WorkspaceEntry {
                 workspace,
                 review,
+                review_error,
                 threads,
                 stats: Load::Idle,
             }
@@ -342,11 +348,21 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     match msg {
         Msg::Started { cwd } => {
             state.repo = Load::Loading;
+            state.settings_load = Load::Loading;
             vec![Effect::LoadSettings, Effect::LoadRepo { cwd }]
         }
-        Msg::SettingsLoaded(settings) => {
-            state.settings = settings;
-            rebuild_rows(state);
+        Msg::SettingsLoaded(result) => {
+            match result {
+                Ok(settings) => {
+                    state.settings = settings;
+                    state.settings_load = Load::Ready(());
+                    rebuild_rows(state);
+                }
+                Err(text) => {
+                    state.settings_load = Load::Failed(text);
+                    state.notice = Some(Notice::error("No se pudo cargar la configuración"));
+                }
+            }
             Vec::new()
         }
         Msg::RepoLoaded(Ok((repo, mut workspaces))) => {
@@ -357,8 +373,13 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 let default = workspaces.remove(index);
                 workspaces.push(default);
             }
+            let review_failed = workspaces.iter().any(|entry| entry.review_error.is_some());
             state.repo = Load::Ready(repo.clone());
             state.workspaces = workspaces;
+            if review_failed {
+                state.notice = Some(Notice::error("No se pudo cargar la revisión"));
+            }
+            refresh_palette(state);
             state
                 .workspaces
                 .iter()
@@ -405,11 +426,11 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         Msg::SetLayout(layout) => {
             state.settings.layout = layout;
             rebuild_rows(state);
-            vec![Effect::SaveSettings(state.settings.clone())]
+            save_settings_if_loaded(state)
         }
         Msg::SetTheme(theme) => {
             state.settings.theme = theme;
-            vec![Effect::SaveSettings(state.settings.clone())]
+            save_settings_if_loaded(state)
         }
         Msg::SetFilter(filter) => {
             if let Some(open) = state.open.as_mut() {
@@ -735,6 +756,9 @@ fn toggle_seen(state: &mut AppState, file_index: usize) -> Vec<Effect> {
         else {
             return Vec::new();
         };
+        if entry.review_error.is_some() {
+            return Vec::new();
+        }
         if entry.review.is_seen(file) {
             entry.review.unmark_seen(&path);
             open.collapsed.remove(&path);
@@ -776,6 +800,9 @@ fn mark_selected_seen(state: &mut AppState) -> Vec<Effect> {
         else {
             return Vec::new();
         };
+        if entry.review_error.is_some() {
+            return Vec::new();
+        }
         let mut marked = false;
         for &index in &open.selected {
             if let Some(file) = diff.files.get(index) {
@@ -834,6 +861,9 @@ fn set_reviewed(state: &mut AppState, workspace: String, reviewed: bool) -> Vec<
     else {
         return Vec::new();
     };
+    if entry.review_error.is_some() {
+        return Vec::new();
+    }
     if reviewed {
         let head = entry.workspace.head.commit.clone();
         entry.review.mark_reviewed(&head);
@@ -863,6 +893,9 @@ fn set_hidden(state: &mut AppState, workspace: String, hidden: bool) -> Vec<Effe
     else {
         return Vec::new();
     };
+    if entry.review_error.is_some() {
+        return Vec::new();
+    }
     entry.review.hidden = hidden;
     if hidden
         && let Route::Workspace { name, .. } = &*route
@@ -961,6 +994,35 @@ fn palette_update(state: &mut AppState, msg: PaletteMsg) -> Vec<Effect> {
     }
 }
 
+fn refresh_palette(state: &mut AppState) {
+    let Some((query, previous)) = state.palette.as_ref().map(|palette| {
+        (
+            palette.query.clone(),
+            palette
+                .items
+                .get(palette.selected)
+                .map(|item| item.command.clone()),
+        )
+    }) else {
+        return;
+    };
+    let items = palette::items(state, &query);
+    let selected = match previous {
+        Some(command) => {
+            let Some(index) = items.iter().position(|item| item.command == command) else {
+                state.palette = None;
+                return;
+            };
+            index
+        }
+        None => 0,
+    };
+    if let Some(palette) = state.palette.as_mut() {
+        palette.items = items;
+        palette.selected = selected;
+    }
+}
+
 fn open_reviewed(state: &AppState) -> Option<(String, bool)> {
     let name = state.open.as_ref()?.name.clone();
     let entry = state
@@ -1002,6 +1064,14 @@ fn rebuild_tree(state: &mut AppState) {
         &open.filter,
         &open.collapsed_dirs,
     ));
+}
+
+fn save_settings_if_loaded(state: &AppState) -> Vec<Effect> {
+    if state.settings_load.ready().is_some() {
+        vec![Effect::SaveSettings(state.settings.clone())]
+    } else {
+        Vec::new()
+    }
 }
 
 fn toggle_set(set: &mut BTreeSet<RepoPath>, path: RepoPath) {
