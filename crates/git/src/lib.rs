@@ -72,6 +72,7 @@ impl GitCli {
     fn command(&self, cwd: &Path, args: &[&str], options: &RunOptions<'_>) -> Command {
         let mut command = Command::new(&self.binary);
         command
+            .env_remove("GIT_CONFIG_PARAMETERS")
             .arg("--no-optional-locks")
             .arg("--no-pager")
             .arg("--no-lazy-fetch")
@@ -283,12 +284,20 @@ impl GitCli {
         fs::create_dir(isolated.join("refs"))?;
         copy_if_exists(&git_dir.join("index"), &isolated.join("index"))?;
         copy_if_exists(&git_dir.join("HEAD"), &isolated.join("HEAD"))?;
-        copy_if_exists(&common_dir.join("config"), &isolated.join("config"))?;
-        copy_if_exists(&git_dir.join("config"), &isolated.join("config"))?;
-        copy_if_exists(
-            &git_dir.join("config.worktree"),
-            &isolated.join("config.worktree"),
-        )?;
+        let mut config_sources = Vec::new();
+        for dir in [&common_dir, &git_dir] {
+            let source = dir.join("config");
+            if source.try_exists()? && !config_sources.contains(&source) {
+                config_sources.push(source);
+            }
+        }
+        if !config_sources.is_empty() {
+            self.include_config(cwd, &isolated.join("config"), &config_sources)?;
+        }
+        let worktree_config = git_dir.join("config.worktree");
+        if worktree_config.try_exists()? {
+            self.include_config(cwd, &isolated.join("config.worktree"), &[worktree_config])?;
+        }
         fs::create_dir_all(isolated.join("info"))?;
         for name in ["exclude", "attributes"] {
             copy_if_exists(
@@ -316,6 +325,30 @@ impl GitCli {
             _root: root,
             git_dir: isolated,
         }))
+    }
+
+    fn include_config(
+        &self,
+        cwd: &Path,
+        target: &Path,
+        sources: &[PathBuf],
+    ) -> Result<(), PortError> {
+        let target = target.to_str().ok_or_else(|| {
+            PortError::InvalidData(format!(
+                "temporary git config path {} is not UTF-8",
+                target.display()
+            ))
+        })?;
+        for source in sources {
+            let source = source.to_str().ok_or_else(|| {
+                PortError::InvalidData(format!("git config path {} is not UTF-8", source.display()))
+            })?;
+            self.run(
+                cwd,
+                &["config", "--file", target, "--add", "include.path", source],
+            )?;
+        }
+        Ok(())
     }
 
     fn worktree_entries(&self, cwd: &Path) -> Result<Vec<WorktreeEntry>, PortError> {

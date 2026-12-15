@@ -27,6 +27,8 @@ fn run_git(cwd: &Path, args: &[&str]) -> String {
         .env("GIT_COMMITTER_EMAIL", "reviu@example.test")
         .env("GIT_CONFIG_GLOBAL", "/dev/null")
         .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+        .env_remove("GIT_CONFIG_COUNT")
         .stdin(Stdio::null())
         .args(args)
         .output()
@@ -47,6 +49,8 @@ fn run_git_like_cli(cwd: &Path, args: &[&str]) -> String {
         .args(args)
         .env("GIT_OPTIONAL_LOCKS", "0")
         .env_remove("GIT_EXTERNAL_DIFF")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+        .env_remove("GIT_CONFIG_COUNT")
         .stdin(Stdio::null())
         .output()
         .expect("run git");
@@ -624,6 +628,103 @@ fn configured_filters_and_fsmonitor_are_disabled_and_do_not_write() {
     );
 }
 
+fn config_parameters(entries: &[(&str, &str)]) -> String {
+    fn quote(value: &str) -> String {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
+    entries
+        .iter()
+        .map(|(key, value)| format!("{}={}", quote(key), quote(value)))
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+fn assert_inherited_config_parameters_do_not_run_filters() {
+    let marker =
+        PathBuf::from(std::env::var_os("REVIU_GIT_FILTER_MARKER").expect("filter marker env"));
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, ".gitattributes", "*.eq filter=a=b\n");
+    write_file(&root, "base.eq", "base\n");
+    commit_all(&root, "base");
+
+    let command = format!("touch '{}'; cat", marker.display());
+    run_git(&root, &["config", "filter.a=b.clean", command.as_str()]);
+    run_git(&root, &["config", "filter.a=b.process", command.as_str()]);
+    run_git(&root, &["config", "filter.a=b.required", "true"]);
+    write_file(&root, "base.eq", "modified\n");
+
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let ws = find_workspace(&workspaces, &root);
+    let diff = cli.diff(&repo, ws, Snapshot::Skip).expect("diff");
+
+    assert!(
+        !marker.exists(),
+        "inherited GIT_CONFIG_PARAMETERS ran configured filters"
+    );
+    assert_eq!(paths(&diff), vec!["base.eq"]);
+    let added: Vec<&str> = diff.files[0]
+        .hunks
+        .iter()
+        .flat_map(|hunk| &hunk.lines)
+        .filter(|line| line.kind == LineKind::Added)
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(added, vec!["modified"]);
+}
+
+#[test]
+fn inherited_config_parameters_do_not_run_filters() {
+    if !git_available() {
+        return;
+    }
+    if std::env::var_os("REVIU_GIT_CONFIG_PARAMETERS_CHILD").is_some() {
+        assert_inherited_config_parameters_do_not_run_filters();
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let marker = temp.path().join("filter-marker");
+    let command = format!("touch '{}'; cat", marker.display());
+    let parameters = config_parameters(&[
+        ("filter.a=b.clean", command.as_str()),
+        ("filter.a=b.process", command.as_str()),
+        ("filter.a=b.required", "true"),
+    ]);
+    let exe = std::env::current_exe().expect("current test binary");
+    let output = Command::new(exe)
+        .args([
+            "--exact",
+            "inherited_config_parameters_do_not_run_filters",
+            "--nocapture",
+        ])
+        .env("REVIU_GIT_CONFIG_PARAMETERS_CHILD", "1")
+        .env("REVIU_GIT_FILTER_MARKER", &marker)
+        .env("GIT_CONFIG_PARAMETERS", &parameters)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_CONFIG")
+        .env_remove("GIT_CONFIG_COUNT")
+        .env_remove("GIT_CONFIG_SYSTEM")
+        .env_remove("GIT_DIR")
+        .env_remove("GIT_WORK_TREE")
+        .env_remove("GIT_INDEX_FILE")
+        .env_remove("GIT_OBJECT_DIRECTORY")
+        .env_remove("GIT_COMMON_DIR")
+        .env_remove("GIT_EXTERNAL_DIFF")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run isolated regression");
+    assert!(
+        output.status.success(),
+        "isolated test failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+    assert!(!marker.exists());
+}
+
 #[test]
 fn hooks_split_index_and_sparse_checkout_settings_are_disabled() {
     if !git_available() {
@@ -869,6 +970,94 @@ fn tracked_ignored_file_removed_from_index_is_reported_as_deleted_once() {
     assert_eq!(refresh.range.base.as_str(), head_sha);
     assert!(is_worktree_key(refresh.range.head.as_str(), &head_sha));
     assert_eq!(paths(&refresh), vec!["base.log"]);
+    let file = &refresh.files[0];
+    assert_eq!(file.status, FileStatus::Deleted);
+    let lines: Vec<_> = file.hunks.iter().flat_map(|hunk| &hunk.lines).collect();
+    let removed: Vec<&str> = lines
+        .iter()
+        .filter(|line| line.kind == LineKind::Removed)
+        .map(|line| line.text.as_str())
+        .collect();
+    let added: Vec<&str> = lines
+        .iter()
+        .filter(|line| line.kind == LineKind::Added)
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(removed, vec!["base"]);
+    assert!(added.is_empty());
+}
+
+#[test]
+fn split_index_keeps_relative_include_excludes_file_after_ignored_removal() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    let ignored_name = "tracked.quarantine-ignore-fixture";
+    write_file(&root, ignored_name, "base\n");
+    write_file(&root, "keep.txt", "keep\n");
+    let base_sha = commit_all(&root, "base");
+
+    let excludes = temp.path().join("excludes");
+    fs::write(&excludes, "*.quarantine-ignore-fixture\n").expect("write excludes");
+    let include_file = root.join(".git").join("extra-config");
+    run_git(
+        &root,
+        &[
+            "config",
+            "--file",
+            include_file.to_str().expect("include path"),
+            "core.excludesFile",
+            excludes.to_str().expect("excludes path"),
+        ],
+    );
+    run_git(
+        &root,
+        &["config", "--local", "include.path", "extra-config"],
+    );
+    run_git(&root, &["rm", "--cached", "-q", ignored_name]);
+    write_file(&root, ignored_name, "ignored local\n");
+    run_git(&root, &["config", "core.splitIndex", "true"]);
+    run_git(&root, &["update-index", "--split-index"]);
+    assert!(
+        fs::read_dir(root.join(".git"))
+            .expect("read git dir")
+            .filter_map(Result::ok)
+            .any(|entry| entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("sharedindex.")),
+        "split index did not create a shared index"
+    );
+
+    let git_snapshot = snapshot_tree(&root.join(".git"));
+    let git_mtimes = snapshot_mtimes(&root.join(".git"));
+    let config_before = fs::read(root.join(".git/config")).expect("read config");
+    let file_before = fs::read(root.join(ignored_name)).expect("read ignored file");
+    std::thread::sleep(Duration::from_millis(20));
+
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let ws = find_workspace(&workspaces, &root);
+    let refresh = cli.diff(&repo, ws, Snapshot::Refresh).expect("refresh");
+    let skip = cli.diff(&repo, ws, Snapshot::Skip).expect("skip");
+    assert_eq!(refresh, skip);
+
+    assert_eq!(snapshot_tree(&root.join(".git")), git_snapshot);
+    assert_eq!(snapshot_mtimes(&root.join(".git")), git_mtimes);
+    assert_eq!(
+        fs::read(root.join(".git/config")).expect("read config after"),
+        config_before
+    );
+    assert_eq!(
+        fs::read(root.join(ignored_name)).expect("read ignored file after"),
+        file_before
+    );
+    assert_eq!(refresh.range.base.as_str(), base_sha);
+    assert!(is_worktree_key(refresh.range.head.as_str(), &base_sha));
+    assert_eq!(paths(&refresh), vec![ignored_name]);
     let file = &refresh.files[0];
     assert_eq!(file.status, FileStatus::Deleted);
     let lines: Vec<_> = file.hunks.iter().flat_map(|hunk| &hunk.lines).collect();
