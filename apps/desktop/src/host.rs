@@ -47,6 +47,7 @@ pub(crate) fn install(
         shutting_down: Cell::new(false),
         started: Cell::new(false),
         code_version: Cell::new(0),
+        rows_version: Cell::new(0),
         code_presentation: RefCell::new(None),
     });
     desktop.publish();
@@ -69,6 +70,7 @@ pub(crate) struct Desktop {
     shutting_down: Cell<bool>,
     started: Cell<bool>,
     code_version: Cell<u64>,
+    rows_version: Cell<u64>,
     code_presentation: RefCell<Option<CodePresentation>>,
 }
 
@@ -147,36 +149,33 @@ impl Desktop {
             return Value::Nil;
         };
         let state = self.state.borrow();
-        if row >= view::row_count(&state) {
-            return Value::Nil;
-        }
         view::row_view(&state, row).map_or(Value::Nil, |row| model::row_view_value(&row))
     }
 
-    fn sync_code_version(&self, state: &AppState) -> u64 {
-        let current = state.open.as_ref().map(|open| CodePresentation {
+    fn sync_code_version(&self, state: &AppState) {
+        let mut previous = self.code_presentation.borrow_mut();
+        let rows_changed = match (previous.as_ref(), state.open.as_ref()) {
+            (None, None) => return,
+            (Some(last), Some(open))
+                if last.workspace == open.name && Arc::ptr_eq(&last.rows, &open.rows) =>
+            {
+                if last.selected == open.selected {
+                    return;
+                }
+                false
+            }
+            _ => true,
+        };
+        let version = self.code_version.get().saturating_add(1);
+        self.code_version.set(version);
+        if rows_changed {
+            self.rows_version.set(version);
+        }
+        *previous = state.open.as_ref().map(|open| CodePresentation {
             workspace: open.name.clone(),
             rows: open.rows.clone(),
             selected: open.selected.clone(),
         });
-        let changed = {
-            let previous = self.code_presentation.borrow();
-            match (previous.as_ref(), current.as_ref()) {
-                (None, None) => false,
-                (Some(previous), Some(current)) => {
-                    previous.workspace != current.workspace
-                        || !Arc::ptr_eq(&previous.rows, &current.rows)
-                        || previous.selected != current.selected
-                }
-                _ => true,
-            }
-        };
-        if changed {
-            self.code_version
-                .set(self.code_version.get().saturating_add(1));
-            *self.code_presentation.borrow_mut() = current;
-        }
-        self.code_version.get()
     }
 
     fn apply(&self, msg: Msg) {
@@ -192,8 +191,13 @@ impl Desktop {
         let system_dark = (self.system_dark)();
         let value = {
             let state = self.state.borrow();
-            let version = self.sync_code_version(&state);
-            model::value(&state, system_dark, version)
+            self.sync_code_version(&state);
+            model::value(
+                &state,
+                system_dark,
+                self.code_version.get(),
+                self.rows_version.get(),
+            )
         };
         let _ = self.model.set(value);
     }
@@ -259,7 +263,9 @@ impl Desktop {
                 match job {
                     WorkerJob::Effect(effect) => {
                         let msg = run_effect(&ports, effect);
-                        results.push(Reply::Msg(msg));
+                        if !matches!(msg, Msg::Saved(Ok(()))) {
+                            results.push(Reply::Msg(msg));
+                        }
                     }
                     WorkerJob::Barrier(done) => {
                         let _ = done.send(());

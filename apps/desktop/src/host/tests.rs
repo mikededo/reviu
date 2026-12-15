@@ -1116,8 +1116,14 @@ fn the_real_shell_renders_the_code_tab_and_navigates_workspaces() {
     app.fill("filter", "");
     assert!(app.wait_until(|app| { app.find(r#"role:treeitem "a.rs""#).is_some() }));
 
+    let list = app.find("diff-list").expect("diff list");
     app.click(r#"role:treeitem "b.rs""#);
     app.frames(1);
+    assert_eq!(
+        app.find("diff-list"),
+        Some(list),
+        "selection remounted the diff"
+    );
     assert_eq!(app.error(), None);
     assert!(app.find("code-ready").is_some());
 

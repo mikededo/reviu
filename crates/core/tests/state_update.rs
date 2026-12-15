@@ -1977,6 +1977,11 @@ fn identical_refresh_preserves_rows_tree_and_view_state() {
             .any(|row| matches!(row, Row::SplitLine { .. }))
     );
 
+    update(&mut state, Msg::SetLayout(DiffLayout::Split));
+    update(&mut state, Msg::SetFilter("src".to_string()));
+    assert!(Arc::ptr_eq(&open(&state).rows, &before.rows));
+    assert!(Arc::ptr_eq(&open(&state).tree, &before.tree));
+
     update(&mut state, Msg::Reload);
     let request = open(&state).request;
     assert_eq!(request, before.request + 1);

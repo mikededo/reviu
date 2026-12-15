@@ -417,9 +417,12 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         Msg::SettingsLoaded(result) => {
             match result {
                 Ok(settings) => {
+                    let layout_changed = state.settings.layout != settings.layout;
                     state.settings = settings;
                     state.settings_load = Load::Ready(());
-                    rebuild_rows(state);
+                    if layout_changed {
+                        rebuild_rows(state);
+                    }
                 }
                 Err(text) => {
                     state.settings_load = Load::Failed(text);
@@ -464,8 +467,10 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             Vec::new()
         }
         Msg::SetLayout(layout) => {
-            state.settings.layout = layout;
-            rebuild_rows(state);
+            if state.settings.layout != layout {
+                state.settings.layout = layout;
+                rebuild_rows(state);
+            }
             save_settings_if_loaded(state)
         }
         Msg::SetTheme(theme) => {
@@ -473,10 +478,12 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             save_settings_if_loaded(state)
         }
         Msg::SetFilter(filter) => {
-            if let Some(open) = state.open.as_mut() {
+            if let Some(open) = state.open.as_mut()
+                && open.filter != filter
+            {
                 open.filter = filter;
+                rebuild_tree(state);
             }
-            rebuild_tree(state);
             Vec::new()
         }
         Msg::ToggleDir(path) => {
@@ -683,12 +690,8 @@ fn repo_loaded(
     }
     refresh_palette(state);
     let mut effects = Vec::new();
-    for workspace in state
-        .workspaces
-        .iter()
-        .map(|entry| entry.workspace.clone())
-        .collect::<Vec<_>>()
-    {
+    for entry in &state.workspaces {
+        let workspace = entry.workspace.clone();
         state.next_stats += 1;
         let request = state.next_stats;
         state.stats_requests.insert(workspace.name.clone(), request);
@@ -735,12 +738,8 @@ fn open_workspace(state: &mut AppState, name: String) -> Vec<Effect> {
     if same_ready {
         if let Some(cached) = take_cached(state, &name) {
             adopt_cached_open(state, cached, request);
-        } else {
-            if let Some(open) = state.open.as_mut() {
-                open.request = request;
-            }
-            rebuild_rows(state);
-            rebuild_tree(state);
+        } else if let Some(open) = state.open.as_mut() {
+            open.request = request;
         }
     } else if let Some(cached) = take_cached(state, &name) {
         restore_cached_open(state, cached, request);
@@ -944,7 +943,7 @@ fn accept_diff_for_open(state: &mut AppState, diff: Diff) {
     if let Some(old) = &old_diff
         && old.files.eq(&diff.files)
     {
-        if old.as_ref() != &diff
+        if old.range != diff.range
             && let Some(open) = state.open.as_mut()
         {
             open.diff = Load::Ready(Arc::new(diff));
@@ -1048,7 +1047,7 @@ fn remember_open(state: &mut AppState) {
         return;
     };
     let (diff, view) = match take_cached(state, &name) {
-        Some(cached) if cached.diff.as_ref() != diff.as_ref() => {
+        Some(cached) if cached.diff != diff => {
             let view = remap_view(diff.as_ref(), cached.diff.as_ref(), view);
             (cached.diff, view)
         }
@@ -1106,7 +1105,7 @@ fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64
     let name = cached.name;
     if let Some(open) = state.open.as_mut()
         && let Load::Ready(old) = &open.diff
-        && old.as_ref() != cached.diff.as_ref()
+        && old != &cached.diff
     {
         let view = remap_view(
             old.as_ref(),

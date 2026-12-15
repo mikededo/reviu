@@ -8,7 +8,12 @@ use zgx_script::Value;
 
 pub(crate) const MODEL_KEY: &str = "app.model";
 
-pub(crate) fn value(state: &AppState, system_dark: bool, code_version: u64) -> Value {
+pub(crate) fn value(
+    state: &AppState,
+    system_dark: bool,
+    code_version: u64,
+    rows_version: u64,
+) -> Value {
     let route = match &state.route {
         Route::Home => "home",
         Route::Workspace { .. } => "workspace",
@@ -38,7 +43,7 @@ pub(crate) fn value(state: &AppState, system_dark: bool, code_version: u64) -> V
         ("sidebar", Value::List(sidebar.into())),
         ("home", home_value(state)),
         ("header", header_value(state)),
-        ("code", code_value(state, code_version)),
+        ("code", code_value(state, code_version, rows_version)),
         ("palette", palette_value(state)),
     ])
 }
@@ -88,7 +93,7 @@ fn command_name(command: &Command) -> &'static str {
     }
 }
 
-fn code_value(state: &AppState, version: u64) -> Value {
+fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
     let open = state.open.as_ref();
     let workspace = open.map_or("", |open| open.name.as_str());
     let (load_state, error) = match open.map(|open| &open.diff) {
@@ -140,6 +145,7 @@ fn code_value(state: &AppState, version: u64) -> Value {
         ("count", count(view::row_count(state))),
         ("sticky", Value::List(sticky.into())),
         ("version", Value::Num(version as f64)),
+        ("rows_version", Value::Num(rows_version as f64)),
         ("scroll_to", scroll_to),
         ("filter", Value::from(filter)),
         ("tree", Value::List(tree.into())),

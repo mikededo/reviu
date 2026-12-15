@@ -250,31 +250,14 @@ impl GitCli {
         Ok(config)
     }
 
-    fn common_objects_dir(&self, cwd: &Path) -> Result<PathBuf, PortError> {
-        let args = ["rev-parse", "--git-common-dir"];
-        let stdout = self.run(cwd, &args)?;
-        let common_dir = fs::canonicalize(absolute_from(cwd, stdout.trim()))?;
-        Ok(common_dir.join("objects"))
-    }
-
-    fn isolated_index_dir(&self, cwd: &Path) -> Result<Option<IsolatedIndexDir>, PortError> {
-        let stdout = self.run(
-            cwd,
-            &["rev-parse", "--absolute-git-dir", "--git-common-dir"],
-        )?;
-        let mut lines = stdout.lines();
-        let git_dir = lines.next().ok_or_else(|| {
-            PortError::InvalidData(format!("no git directory reported for {}", cwd.display()))
-        })?;
-        let common_dir = lines.next().ok_or_else(|| {
-            PortError::InvalidData(format!(
-                "no common git directory reported for {}",
-                cwd.display()
-            ))
-        })?;
-        let git_dir = fs::canonicalize(absolute_from(cwd, git_dir))?;
-        let common_dir = fs::canonicalize(absolute_from(cwd, common_dir))?;
-        if !has_shared_index(&git_dir)? && !has_shared_index(&common_dir)? {
+    fn isolated_index_dir(
+        &self,
+        cwd: &Path,
+        git_dir: &Path,
+        common_dir: &Path,
+    ) -> Result<Option<IsolatedIndexDir>, PortError> {
+        if !has_shared_index(git_dir)? && (git_dir == common_dir || !has_shared_index(common_dir)?)
+        {
             return Ok(None);
         }
         let root = tempfile::tempdir()?;
@@ -357,7 +340,7 @@ impl GitCli {
         parse_worktrees(&stdout)
     }
 
-    fn worktree_name(&self, path: &Path) -> Result<String, PortError> {
+    fn git_dirs(&self, path: &Path) -> Result<(PathBuf, PathBuf), PortError> {
         let args = ["rev-parse", "--absolute-git-dir", "--git-common-dir"];
         let stdout = self.run(path, &args)?;
         let mut lines = stdout.lines();
@@ -372,6 +355,11 @@ impl GitCli {
         })?;
         let git_dir = fs::canonicalize(absolute_from(path, git_dir))?;
         let common_dir = fs::canonicalize(absolute_from(path, common_dir))?;
+        Ok((git_dir, common_dir))
+    }
+
+    fn worktree_name(&self, path: &Path) -> Result<String, PortError> {
+        let (git_dir, common_dir) = self.git_dirs(path)?;
         if git_dir == common_dir {
             return Ok(DEFAULT_WORKSPACE_NAME.to_string());
         }
@@ -388,26 +376,6 @@ impl GitCli {
         }
     }
 
-    fn head_commit(&self, path: &Path) -> Result<Option<String>, PortError> {
-        let args = ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"];
-        let output = self.output(path, &args)?;
-        if output.status.success() {
-            let stdout = self.decode(path, &args, output)?;
-            let sha = stdout.trim();
-            if sha.is_empty() {
-                return Err(PortError::InvalidData(
-                    "git rev-parse returned an empty HEAD".to_string(),
-                ));
-            }
-            return Ok(Some(sha.to_string()));
-        }
-        let symbolic = self.output(path, &["symbolic-ref", "-q", "HEAD"])?;
-        if symbolic.status.success() {
-            return Ok(None);
-        }
-        Err(self.failed(path, &args, &output))
-    }
-
     fn empty_tree(&self, path: &Path) -> Result<String, PortError> {
         let args = ["hash-object", "-t", "tree", "--stdin"];
         let stdout = self.run(path, &args)?;
@@ -420,32 +388,38 @@ impl GitCli {
         Ok(hash.to_string())
     }
 
-    fn resolve_trunk(&self, path: &Path) -> Result<Option<String>, PortError> {
-        for candidate in TRUNK_CANDIDATES {
-            let spec = format!("{candidate}^{{commit}}");
-            let args = ["rev-parse", "--verify", "--quiet", spec.as_str()];
-            let output = self.output(path, &args)?;
-            if output.status.success() {
-                let stdout = self.decode(path, &args, output)?;
-                let sha = stdout.trim();
-                if !sha.is_empty() {
-                    return Ok(Some(sha.to_string()));
-                }
-                continue;
-            }
-            if output.status.code() != Some(1) {
-                return Err(self.failed(path, &args, &output));
+    fn revisions(
+        &self,
+        path: &Path,
+        temp: &TempIndex,
+    ) -> Result<(Option<String>, String), PortError> {
+        const HEAD: &str = "HEAD^{commit}";
+        let trunks = TRUNK_CANDIDATES.map(|name| format!("{name}^{{commit}}"));
+        let input = temp.root.path().join("revisions");
+        fs::write(&input, format!("{HEAD}\n{}\n", trunks.join("\n")))?;
+        let stdout = self.run_opts_with_stdin_file(
+            path,
+            &["cat-file", "--batch-check=%(objectname)"],
+            &RunOptions::plain(),
+            &input,
+        )?;
+        let mut lines = stdout.lines();
+        let Some(head) = batch_commit(lines.next(), HEAD)? else {
+            self.run(path, &["symbolic-ref", "-q", "HEAD"])?;
+            return Ok((None, self.empty_tree(path)?));
+        };
+        for query in trunks {
+            if let Some(trunk) = batch_commit(lines.next(), &query)? {
+                let base = self.merge_base(path, head, trunk)?;
+                return Ok((Some(head.to_string()), base));
             }
         }
-        Ok(None)
+        Ok((Some(head.to_string()), head.to_string()))
     }
 
-    fn resolve_base(&self, path: &Path, head: Option<&str>) -> Result<String, PortError> {
-        let Some(head) = head else {
-            return self.empty_tree(path);
-        };
-        if let Some(trunk) = self.resolve_trunk(path)? {
-            let args = ["merge-base", trunk.as_str(), head];
+    fn merge_base(&self, path: &Path, head: &str, trunk: &str) -> Result<String, PortError> {
+        if trunk != head {
+            let args = ["merge-base", trunk, head];
             let output = self.output(path, &args)?;
             if output.status.success() {
                 let stdout = self.decode(path, &args, output)?;
@@ -464,47 +438,31 @@ impl GitCli {
         Ok(head.to_string())
     }
 
-    fn final_paths(
+    fn worktree_paths(
         &self,
         path: &Path,
         filters: &[(String, String)],
         git_dir: Option<&Path>,
-    ) -> Result<Vec<String>, PortError> {
+    ) -> Result<WorktreePaths, PortError> {
         let options = RunOptions {
             filters,
             temp: None,
             git_dir,
         };
-        let tracked = self.run_opts(path, &["ls-files", "-z"], &options)?;
-        let untracked = self.run_opts(
+        let stdout = self.run_opts(
             path,
-            &["ls-files", "--others", "--exclude-standard", "-z"],
+            &[
+                "ls-files",
+                "-t",
+                "--stage",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "-z",
+            ],
             &options,
         )?;
-        let mut paths: Vec<String> = tracked
-            .split('\0')
-            .chain(untracked.split('\0'))
-            .filter(|value| !value.is_empty())
-            .map(str::to_string)
-            .collect();
-        paths.sort();
-        paths.dedup();
-        Ok(paths)
-    }
-
-    fn skip_worktree_entries(
-        &self,
-        path: &Path,
-        filters: &[(String, String)],
-        git_dir: Option<&Path>,
-    ) -> Result<Vec<SkipWorktreeEntry>, PortError> {
-        let options = RunOptions {
-            filters,
-            temp: None,
-            git_dir,
-        };
-        let stdout = self.run_opts(path, &["ls-files", "-t", "--stage", "-z"], &options)?;
-        parse_skip_worktree_entries(&stdout)
+        parse_worktree_paths(&stdout)
     }
 
     fn restore_skip_worktree_entries(
@@ -562,8 +520,7 @@ impl GitCli {
         &self,
         path: &Path,
         tree: &str,
-        final_paths: &[String],
-        skip_entries: &[SkipWorktreeEntry],
+        paths: &WorktreePaths,
         filters: &[(String, String)],
         temp: &TempIndex,
     ) -> Result<(), PortError> {
@@ -579,13 +536,12 @@ impl GitCli {
             git_dir: None,
         };
         self.run_opts(path, &["read-tree", tree], &options)?;
-        self.restore_skip_worktree_entries(path, skip_entries, filters, temp)?;
+        self.restore_skip_worktree_entries(path, &paths.skipped, filters, temp)?;
         let index_paths = self.run_opts(path, &["ls-files", "-z"], &options)?;
-        let final_set: BTreeSet<&str> = final_paths.iter().map(String::as_str).collect();
         let mut tree_paths = BTreeSet::new();
         let mut removals = Vec::new();
         for relative in index_paths.split('\0').filter(|value| !value.is_empty()) {
-            if final_set.contains(relative) {
+            if paths.files.contains(relative) {
                 tree_paths.insert(relative);
             } else {
                 removals.extend_from_slice(relative.as_bytes());
@@ -602,22 +558,15 @@ impl GitCli {
                 &removals_path,
             )?;
         }
-        let mut additions = Vec::new();
-        for relative in final_paths {
-            if tree_paths.contains(relative.as_str()) {
-                continue;
-            }
-            if worktree_has_entry(path, relative)? {
-                additions.push(relative.as_str());
-            }
-        }
-        if additions.is_empty() {
-            return Ok(());
-        }
         let mut pathspec = Vec::new();
-        for relative in additions {
-            pathspec.extend_from_slice(relative.as_bytes());
-            pathspec.push(0);
+        for relative in &paths.files {
+            if !tree_paths.contains(relative.as_str()) && worktree_has_entry(path, relative)? {
+                pathspec.extend_from_slice(relative.as_bytes());
+                pathspec.push(0);
+            }
+        }
+        if pathspec.is_empty() {
+            return Ok(());
         }
         let pathspec_path = temp.pathspec_path();
         fs::write(&pathspec_path, pathspec)?;
@@ -638,12 +587,11 @@ impl GitCli {
         &self,
         path: &Path,
         base: &str,
-        final_paths: &[String],
-        skip_entries: &[SkipWorktreeEntry],
+        paths: &WorktreePaths,
         filters: &[(String, String)],
         temp: &TempIndex,
-    ) -> Result<String, PortError> {
-        self.prepare_index(path, base, final_paths, skip_entries, filters, temp)?;
+    ) -> Result<(String, bool), PortError> {
+        self.prepare_index(path, base, paths, filters, temp)?;
         let options = RunOptions {
             filters,
             temp: Some(temp),
@@ -653,21 +601,25 @@ impl GitCli {
         args.extend(DIFF_CONFIG);
         args.push("diff");
         args.extend(DIFF_FLAGS);
-        args.push(base);
-        args.push("--");
-        self.run_opts(path, &args, &options)
+        args.extend(["--exit-code", base, "--"]);
+        let output = self.output_opts(path, &args, &options)?;
+        let changed = match output.status.code() {
+            Some(0) => false,
+            Some(1) => true,
+            _ => return Err(self.failed_opts(path, &args, &output, &options)),
+        };
+        Ok((self.decode_opts(path, &args, output, &options)?, changed))
     }
 
     fn worktree_differs_from(
         &self,
         path: &Path,
         head: &str,
-        final_paths: &[String],
-        skip_entries: &[SkipWorktreeEntry],
+        paths: &WorktreePaths,
         filters: &[(String, String)],
         temp: &TempIndex,
     ) -> Result<bool, PortError> {
-        self.prepare_index(path, head, final_paths, skip_entries, filters, temp)?;
+        self.prepare_index(path, head, paths, filters, temp)?;
         let options = RunOptions {
             filters,
             temp: Some(temp),
@@ -693,12 +645,16 @@ impl GitCli {
 
 impl Vcs for GitCli {
     fn repo(&self, cwd: &Path) -> Result<Repo, PortError> {
-        let args = ["rev-parse", "--git-dir"];
-        let output = self.output(cwd, &args)?;
-        if !output.status.success() {
-            return Err(PortError::NotARepo(cwd.to_path_buf()));
-        }
-        let entries = self.worktree_entries(cwd)?;
+        let entries = match self.worktree_entries(cwd) {
+            Err(error @ PortError::CommandFailed { .. }) => {
+                let check = self.output(cwd, &["rev-parse", "--git-dir"])?;
+                if !check.status.success() {
+                    return Err(PortError::NotARepo(cwd.to_path_buf()));
+                }
+                return Err(error);
+            }
+            result => result?,
+        };
         let has_workspace = entries
             .iter()
             .any(|entry| !entry.bare && !entry.prunable && entry.path.is_some());
@@ -777,37 +733,37 @@ impl Vcs for GitCli {
 
     fn diff(&self, _repo: &Repo, ws: &Workspace, _snapshot: Snapshot) -> Result<Diff, PortError> {
         let config = self.filter_config(&ws.path)?;
-        let head = self.head_commit(&ws.path)?;
-        let base = self.resolve_base(&ws.path, head.as_deref())?;
-        let (final_paths, skip_entries) = {
-            let isolated = self.isolated_index_dir(&ws.path)?;
-            let git_dir = isolated.as_ref().map(IsolatedIndexDir::git_dir);
-            let final_paths = self.final_paths(&ws.path, &config, git_dir)?;
-            let skip_entries = self.skip_worktree_entries(&ws.path, &config, git_dir)?;
-            (final_paths, skip_entries)
+        let (git_dir, common_dir) = self.git_dirs(&ws.path)?;
+        let temp = TempIndex::new(common_dir.join("objects"))?;
+        let (head, base) = self.revisions(&ws.path, &temp)?;
+        let paths = {
+            let isolated = self.isolated_index_dir(&ws.path, &git_dir, &common_dir)?;
+            let dir = isolated.as_ref().map(IsolatedIndexDir::git_dir);
+            self.worktree_paths(&ws.path, &config, dir)?
         };
-        let repo_objects = self.common_objects_dir(&ws.path)?;
-        let temp = TempIndex::new(repo_objects)?;
-        let patch =
-            self.worktree_patch(&ws.path, &base, &final_paths, &skip_entries, &config, &temp)?;
+        let (patch, changed) = self.worktree_patch(&ws.path, &base, &paths, &config, &temp)?;
         let files = parse_git_patch(&patch)
             .map_err(|error| PortError::InvalidData(format!("invalid git patch: {error}")))?;
-        let fingerprint = fnv1a_64(patch.as_bytes());
-        let local_changed = match &head {
-            Some(sha) => self.worktree_differs_from(
-                &ws.path,
-                sha,
-                &final_paths,
-                &skip_entries,
-                &config,
-                &temp,
-            )?,
-            None => false,
-        };
-        let head = match &head {
-            Some(sha) if !local_changed => CommitId::new(sha.clone()),
-            Some(sha) => CommitId::new(format!("worktree:{sha}:{fingerprint:016x}")),
-            None => CommitId::new(format!("worktree:unborn:{fingerprint:016x}")),
+        let head = match head {
+            Some(sha) => {
+                let dirty = if sha == base {
+                    changed
+                } else {
+                    self.worktree_differs_from(&ws.path, &sha, &paths, &config, &temp)?
+                };
+                if dirty {
+                    CommitId::new(format!(
+                        "worktree:{sha}:{:016x}",
+                        fnv1a_64(patch.as_bytes())
+                    ))
+                } else {
+                    CommitId::new(sha)
+                }
+            }
+            None => CommitId::new(format!(
+                "worktree:unborn:{:016x}",
+                fnv1a_64(patch.as_bytes())
+            )),
         };
         Ok(Diff {
             range: DiffRange {
@@ -816,6 +772,16 @@ impl Vcs for GitCli {
             },
             files,
         })
+    }
+}
+
+fn batch_commit<'a>(line: Option<&'a str>, query: &str) -> Result<Option<&'a str>, PortError> {
+    match line {
+        Some(line) if line.strip_suffix(" missing") == Some(query) => Ok(None),
+        Some(sha) if !sha.is_empty() && sha.bytes().all(|b| b.is_ascii_hexdigit()) => Ok(Some(sha)),
+        _ => Err(PortError::InvalidData(format!(
+            "invalid git cat-file result for {query}"
+        ))),
     }
 }
 
@@ -931,15 +897,26 @@ struct SkipWorktreeEntry {
     path: String,
 }
 
-fn parse_skip_worktree_entries(output: &str) -> Result<Vec<SkipWorktreeEntry>, PortError> {
-    let mut entries = Vec::new();
+#[derive(Default)]
+struct WorktreePaths {
+    files: BTreeSet<String>,
+    skipped: Vec<SkipWorktreeEntry>,
+}
+
+fn parse_worktree_paths(output: &str) -> Result<WorktreePaths, PortError> {
+    let mut paths = WorktreePaths::default();
     for record in output.split('\0') {
         if record.is_empty() {
+            continue;
+        }
+        if let Some(path) = record.strip_prefix("? ") {
+            paths.files.insert(path.to_string());
             continue;
         }
         let (header, path) = record.split_once('\t').ok_or_else(|| {
             PortError::InvalidData(format!("malformed ls-files entry `{record}`"))
         })?;
+        paths.files.insert(path.to_string());
         let mut fields = header.split(' ');
         let tag = fields.next();
         if tag != Some("S") {
@@ -952,14 +929,14 @@ fn parse_skip_worktree_entries(output: &str) -> Result<Vec<SkipWorktreeEntry>, P
                 "malformed skip-worktree entry `{record}`"
             )));
         };
-        entries.push(SkipWorktreeEntry {
+        paths.skipped.push(SkipWorktreeEntry {
             mode: mode.to_string(),
             object: object.to_string(),
             stage: stage.to_string(),
             path: path.to_string(),
         });
     }
-    Ok(entries)
+    Ok(paths)
 }
 
 #[derive(Debug, Default)]

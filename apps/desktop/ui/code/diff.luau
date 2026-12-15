@@ -276,11 +276,6 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		return ui.div { w_full = true, min_h = "$reviu.font.line.code", on_visible = on_visible }
 	end
 
-	local function list_row(key: string): Node
-		local index = tonumber(string.match(key, ":(%d+)$") or "") or 0
-		return build_row(index)
-	end
-
 	local function row_text(index: number): string
 		local payload = fetch_row(index)
 		if not payload then
@@ -430,10 +425,7 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		scrollbar = true,
 		overscroll = "contain",
 		scroll_padding = { top = HEADER_H },
-		key = function(index: number): string
-			return `{version}:{index}`
-		end,
-		row = list_row,
+		row = build_row,
 		row_text = row_text,
 	}
 

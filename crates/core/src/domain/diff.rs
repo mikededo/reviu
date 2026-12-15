@@ -79,27 +79,25 @@ pub enum PatchError {
 }
 
 struct SourceLine<'a> {
+    number: usize,
     start: usize,
     text: &'a str,
 }
 
 pub fn parse_git_patch(patch: &str) -> Result<Vec<FileDiff>, PatchError> {
-    let lines = split_lines(patch);
+    let mut lines = source_lines(patch).peekable();
     let mut files = Vec::new();
-    let mut i = 0;
 
-    while i < lines.len() {
-        if lines[i].text.is_empty() {
-            i += 1;
+    while let Some(header) = lines.next() {
+        if header.text.is_empty() {
             continue;
         }
-        if !lines[i].text.starts_with("diff --git ") {
-            return Err(PatchError::ExpectedDiffHeader { line: i + 1 });
-        }
-        let section_start = lines[i].start;
-        let header_rest = lines[i].text.strip_prefix("diff --git ").unwrap_or("");
-        let (git_old, git_new) = parse_diff_git_paths(header_rest, i + 1)?;
-        i += 1;
+        let Some(header_rest) = header.text.strip_prefix("diff --git ") else {
+            return Err(PatchError::ExpectedDiffHeader {
+                line: header.number,
+            });
+        };
+        let (git_old, git_new) = parse_diff_git_paths(header_rest, header.number)?;
 
         let mut new_file = false;
         let mut deleted_file = false;
@@ -118,16 +116,11 @@ pub fn parse_git_patch(patch: &str) -> Result<Vec<FileDiff>, PatchError> {
         let mut additions = 0u32;
         let mut deletions = 0u32;
 
-        while i < lines.len() {
-            let text = lines[i].text;
-            let line_no = i + 1;
-
-            if text.starts_with("diff --git ") {
-                break;
-            }
+        while let Some(line) = lines.next_if(|line| !line.text.starts_with("diff --git ")) {
+            let text = line.text;
+            let line_no = line.number;
             if text.starts_with("@@") {
                 let header = parse_hunk_header(text, line_no)?;
-                i += 1;
                 let mut hunk_lines: Vec<Line> = Vec::new();
                 let mut old_seen = 0u32;
                 let mut new_seen = 0u32;
@@ -135,14 +128,13 @@ pub fn parse_git_patch(patch: &str) -> Result<Vec<FileDiff>, PatchError> {
                 let mut new_no = header.new_start;
 
                 while old_seen < header.old_len || new_seen < header.new_len {
-                    if i >= lines.len() {
+                    let Some(line) = lines.next() else {
                         return Err(PatchError::TruncatedHunk { line: line_no });
-                    }
-                    let raw = lines[i].text;
-                    let content_line_no = i + 1;
+                    };
+                    let raw = line.text;
+                    let content_line_no = line.number;
                     if raw.starts_with('\\') {
                         mark_no_newline(&mut hunks, &mut hunk_lines, content_line_no)?;
-                        i += 1;
                         continue;
                     }
                     let Some(prefix) = raw.chars().next() else {
@@ -210,7 +202,6 @@ pub fn parse_git_patch(patch: &str) -> Result<Vec<FileDiff>, PatchError> {
                             });
                         }
                     }
-                    i += 1;
                 }
 
                 hunks.push(Hunk {
@@ -225,56 +216,46 @@ pub fn parse_git_patch(patch: &str) -> Result<Vec<FileDiff>, PatchError> {
             }
             if text.starts_with('\\') {
                 mark_no_newline(&mut hunks, &mut [], line_no)?;
-                i += 1;
                 continue;
             }
             if text.is_empty() {
-                i += 1;
                 continue;
             }
             if text.starts_with("new file mode ") {
                 new_file = true;
-                i += 1;
                 continue;
             }
             if text.starts_with("deleted file mode ") {
                 deleted_file = true;
-                i += 1;
                 continue;
             }
             if text.starts_with("old mode ") || text.starts_with("new mode ") {
-                i += 1;
                 continue;
             }
             if text.starts_with("similarity index ")
                 || text.starts_with("dissimilarity index ")
                 || text.starts_with("index ")
             {
-                i += 1;
                 continue;
             }
             if let Some(rest) = text.strip_prefix("rename from ") {
                 renamed = true;
                 rename_from = Some(unquote_path(rest, line_no)?);
-                i += 1;
                 continue;
             }
             if let Some(rest) = text.strip_prefix("rename to ") {
                 renamed = true;
                 rename_to = Some(unquote_path(rest, line_no)?);
-                i += 1;
                 continue;
             }
             if let Some(rest) = text.strip_prefix("copy from ") {
                 copied = true;
                 copy_from = Some(unquote_path(rest, line_no)?);
-                i += 1;
                 continue;
             }
             if let Some(rest) = text.strip_prefix("copy to ") {
                 copied = true;
                 copy_to = Some(unquote_path(rest, line_no)?);
-                i += 1;
                 continue;
             }
             if let Some(rest) = text.strip_prefix("--- ") {
@@ -283,7 +264,6 @@ pub fn parse_git_patch(patch: &str) -> Result<Vec<FileDiff>, PatchError> {
                 } else {
                     header_old = Some(header_path(rest, "a/", line_no)?);
                 }
-                i += 1;
                 continue;
             }
             if let Some(rest) = text.strip_prefix("+++ ") {
@@ -292,20 +272,18 @@ pub fn parse_git_patch(patch: &str) -> Result<Vec<FileDiff>, PatchError> {
                 } else {
                     header_new = Some(header_path(rest, "b/", line_no)?);
                 }
-                i += 1;
                 continue;
             }
             if text.starts_with("Binary files ") {
                 binary = true;
-                i += 1;
                 continue;
             }
             if text == "GIT binary patch" {
                 binary = true;
-                i += 1;
-                while i < lines.len() && !lines[i].text.starts_with("diff --git ") {
-                    i += 1;
-                }
+                while lines
+                    .next_if(|line| !line.text.starts_with("diff --git "))
+                    .is_some()
+                {}
                 break;
             }
             return Err(PatchError::UnrecognizedLine {
@@ -346,12 +324,8 @@ pub fn parse_git_patch(patch: &str) -> Result<Vec<FileDiff>, PatchError> {
             FileStatus::Modified => (header_new.unwrap_or(git_new), None),
         };
 
-        let section_end = if i < lines.len() {
-            lines[i].start
-        } else {
-            patch.len()
-        };
-        let fingerprint = fnv1a_64(&patch.as_bytes()[section_start..section_end]);
+        let section_end = lines.peek().map_or(patch.len(), |line| line.start);
+        let fingerprint = fnv1a_64(&patch.as_bytes()[header.start..section_end]);
 
         files.push(FileDiff {
             path: RepoPath::new(path),
@@ -376,25 +350,20 @@ struct HunkHeader {
     heading: String,
 }
 
-fn split_lines(patch: &str) -> Vec<SourceLine<'_>> {
-    let mut lines = Vec::new();
-    let mut start = 0;
-    for (index, byte) in patch.bytes().enumerate() {
-        if byte == b'\n' {
-            lines.push(SourceLine {
+fn source_lines(patch: &str) -> impl Iterator<Item = SourceLine<'_>> {
+    let mut offset = 0;
+    patch
+        .split_terminator('\n')
+        .enumerate()
+        .map(move |(index, text)| {
+            let start = offset;
+            offset += text.len() + 1;
+            SourceLine {
+                number: index + 1,
                 start,
-                text: &patch[start..index],
-            });
-            start = index + 1;
-        }
-    }
-    if start < patch.len() {
-        lines.push(SourceLine {
-            start,
-            text: &patch[start..],
-        });
-    }
-    lines
+                text,
+            }
+        })
 }
 
 pub fn fnv1a_64(bytes: &[u8]) -> u64 {

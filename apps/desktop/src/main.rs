@@ -1,5 +1,6 @@
 use std::path::Path;
 use std::sync::Arc;
+#[cfg(debug_assertions)]
 use std::time::Duration;
 
 use reviu_core::app::state::Ports;

@@ -162,49 +162,47 @@ impl JjCli {
             })
     }
 
-    fn log_commits(
-        &self,
-        workspace_path: &Path,
-        revset: &str,
-        ignore_working_copy: bool,
-    ) -> Result<Vec<CommitId>, PortError> {
+    fn diff_range(&self, path: &Path, snapshot: Snapshot) -> Result<DiffRange, PortError> {
+        const BASE: &str = "fork_point(trunk() | @)";
+        let template = format!(
+            r#"if(self.current_working_copy(), "head " ++ self.commit_id() ++ "\n") ++ if(self.contained_in("{BASE}"), "base " ++ self.commit_id() ++ "\n")"#
+        );
         let mut args = Vec::new();
-        if ignore_working_copy {
+        if snapshot == Snapshot::Skip {
             args.push(OsString::from("--ignore-working-copy"));
         }
-        args.push(OsString::from("-R"));
-        args.push(workspace_path.as_os_str().to_os_string());
-        args.push(OsString::from("log"));
-        args.push(OsString::from("-r"));
-        args.push(OsString::from(revset));
-        args.push(OsString::from("--no-graph"));
-        args.push(OsString::from("-T"));
-        args.push(OsString::from("commit_id"));
+        args.extend([
+            OsString::from("-R"),
+            path.as_os_str().to_os_string(),
+            OsString::from("log"),
+            OsString::from("-r"),
+            OsString::from(format!("@ | {BASE}")),
+            OsString::from("--no-graph"),
+            OsString::from("-T"),
+            OsString::from(template),
+        ]);
         let stdout = self.run(&args)?;
-        Ok(stdout
-            .lines()
-            .map(str::trim)
-            .filter(|line| !line.is_empty())
-            .map(CommitId::new)
-            .collect())
-    }
-
-    fn single_commit(
-        &self,
-        workspace_path: &Path,
-        revset: &str,
-        ignore_working_copy: bool,
-        label: &str,
-    ) -> Result<CommitId, PortError> {
-        let commits = self.log_commits(workspace_path, revset, ignore_working_copy)?;
-        match commits.as_slice() {
-            [] => Err(PortError::InvalidData(format!("{label} is empty"))),
-            [commit] => Ok(commit.clone()),
-            commits => Err(PortError::InvalidData(format!(
-                "{label} resolved to {} commits",
-                commits.len()
-            ))),
+        let mut head = None;
+        let mut base = None;
+        for line in stdout.lines() {
+            match line.split_once(' ') {
+                Some(("head", id)) if head.is_none() && !id.is_empty() => {
+                    head = Some(CommitId::new(id));
+                }
+                Some(("base", id)) if base.is_none() && !id.is_empty() => {
+                    base = Some(CommitId::new(id));
+                }
+                _ => {
+                    return Err(PortError::InvalidData(
+                        "invalid or ambiguous jj diff range".into(),
+                    ));
+                }
+            }
         }
+        Ok(DiffRange {
+            head: head.ok_or_else(|| PortError::InvalidData("workspace head is empty".into()))?,
+            base: base.ok_or_else(|| PortError::InvalidData("fork point is empty".into()))?,
+        })
     }
 }
 
@@ -268,9 +266,7 @@ impl Vcs for JjCli {
     }
 
     fn diff(&self, _repo: &Repo, ws: &Workspace, snapshot: Snapshot) -> Result<Diff, PortError> {
-        let head =
-            self.single_commit(&ws.path, "@", snapshot == Snapshot::Skip, "workspace head")?;
-        let base = self.single_commit(&ws.path, "fork_point(trunk() | @)", true, "fork point")?;
+        let range = self.diff_range(&ws.path, snapshot)?;
         let args = vec![
             OsString::from("--ignore-working-copy"),
             OsString::from("-R"),
@@ -278,17 +274,14 @@ impl Vcs for JjCli {
             OsString::from("diff"),
             OsString::from("--git"),
             OsString::from("--from"),
-            OsString::from(base.as_str()),
+            OsString::from(range.base.as_str()),
             OsString::from("--to"),
-            OsString::from(head.as_str()),
+            OsString::from(range.head.as_str()),
         ];
         let patch = self.run(&args)?;
         let files = parse_git_patch(&patch)
             .map_err(|error| PortError::InvalidData(format!("invalid git patch: {error}")))?;
-        Ok(Diff {
-            range: DiffRange { base, head },
-            files,
-        })
+        Ok(Diff { range, files })
     }
 }
 

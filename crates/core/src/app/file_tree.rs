@@ -26,8 +26,8 @@ pub struct TreeRow {
 }
 
 #[derive(Default)]
-struct DirNode {
-    dirs: BTreeMap<String, DirNode>,
+struct DirNode<'a> {
+    dirs: BTreeMap<&'a str, DirNode<'a>>,
     files: Vec<usize>,
 }
 
@@ -38,37 +38,33 @@ pub fn file_tree(
     collapsed_dirs: &BTreeSet<RepoPath>,
 ) -> Vec<TreeRow> {
     let mut root = DirNode::default();
-    for (index, file) in diff.files.iter().enumerate() {
-        insert_file(&mut root, index, file.path.as_str());
-    }
     let filtering = !filter.is_empty();
     let needle = filter.to_lowercase();
-    let matches: Vec<bool> = diff
-        .files
-        .iter()
-        .map(|file| !filtering || is_subsequence(&needle, &file.path.as_str().to_lowercase()))
-        .collect();
+    for (index, file) in diff.files.iter().enumerate() {
+        let path = file.path.as_str();
+        if !filtering || is_subsequence(&needle, &path.to_lowercase()) {
+            insert_file(&mut root, index, path);
+        }
+    }
     let context = Emit {
         diff,
         review,
-        matches: &matches,
         filtering,
         collapsed_dirs,
     };
     let mut rows = Vec::new();
-    emit_children(&mut rows, &root, "", 0, &context);
+    emit_children(&mut rows, root, "", 0, &context);
     rows
 }
 
 struct Emit<'a> {
     diff: &'a Diff,
     review: &'a WorkspaceReview,
-    matches: &'a [bool],
     filtering: bool,
     collapsed_dirs: &'a BTreeSet<RepoPath>,
 }
 
-fn insert_file(root: &mut DirNode, file: usize, path: &str) {
+fn insert_file<'a>(root: &mut DirNode<'a>, file: usize, path: &'a str) {
     let mut segments = path.split('/').peekable();
     let mut node = root;
     while let Some(segment) = segments.next() {
@@ -76,29 +72,26 @@ fn insert_file(root: &mut DirNode, file: usize, path: &str) {
             node.files.push(file);
             return;
         }
-        node = node.dirs.entry(segment.to_string()).or_default();
+        node = node.dirs.entry(segment).or_default();
     }
 }
 
 fn emit_children(
     rows: &mut Vec<TreeRow>,
-    node: &DirNode,
+    node: DirNode<'_>,
     prefix: &str,
     depth: u16,
     context: &Emit<'_>,
 ) {
-    let mut dirs: Vec<(&String, &DirNode)> = node
-        .dirs
-        .iter()
-        .filter(|(_, child)| subtree_has_match(child, context.matches))
-        .collect();
+    let mut dirs: Vec<_> = node.dirs.into_iter().collect();
     dirs.sort_by(|(left, _), (right, _)| case_insensitive_cmp(left, right));
 
     for (segment, child) in dirs {
-        let mut label = segment.clone();
+        let mut label = segment.to_string();
         let mut current = child;
-        while let Some((child_segment, child_node)) =
-            single_visible_child_dir(current, context.matches)
+        while current.files.is_empty()
+            && current.dirs.len() == 1
+            && let Some((child_segment, child_node)) = current.dirs.pop_first()
         {
             label.push('/');
             label.push_str(child_segment);
@@ -121,12 +114,7 @@ fn emit_children(
         }
     }
 
-    let mut files: Vec<usize> = node
-        .files
-        .iter()
-        .copied()
-        .filter(|&index| context.matches.get(index).copied().unwrap_or(false))
-        .collect();
+    let mut files = node.files;
     files.sort_by(|&left, &right| {
         case_insensitive_cmp(
             file_name(context.diff, left),
@@ -146,40 +134,6 @@ fn emit_children(
             },
         });
     }
-}
-
-fn single_visible_child_dir<'a>(
-    node: &'a DirNode,
-    matches: &[bool],
-) -> Option<(&'a str, &'a DirNode)> {
-    if node
-        .files
-        .iter()
-        .any(|&index| matches.get(index).copied().unwrap_or(false))
-    {
-        return None;
-    }
-    let mut found = None;
-    for (segment, child) in &node.dirs {
-        if !subtree_has_match(child, matches) {
-            continue;
-        }
-        if found.is_some() {
-            return None;
-        }
-        found = Some((segment.as_str(), child));
-    }
-    found
-}
-
-fn subtree_has_match(node: &DirNode, matches: &[bool]) -> bool {
-    node.files
-        .iter()
-        .any(|&index| matches.get(index).copied().unwrap_or(false))
-        || node
-            .dirs
-            .values()
-            .any(|child| subtree_has_match(child, matches))
 }
 
 fn case_insensitive_cmp(left: &str, right: &str) -> Ordering {

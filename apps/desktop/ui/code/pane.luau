@@ -20,7 +20,7 @@ export type Snapshot = {
 	layout: string,
 	count: number,
 	sticky: { number },
-	version: number,
+	rows_version: number,
 	scroll_to: ScrollTo?,
 	filter: string,
 	tree: { any },
@@ -37,7 +37,7 @@ local EMPTY: Snapshot = {
 	layout = "unified",
 	count = 0,
 	sticky = {},
-	version = 0,
+	rows_version = 0,
 	scroll_to = nil,
 	filter = "",
 	tree = {},
@@ -385,7 +385,7 @@ local function diff_model(snapshot: Snapshot): any
 		layout = snapshot.layout,
 		count = snapshot.count,
 		sticky = snapshot.sticky,
-		version = snapshot.version,
+		version = snapshot.rows_version,
 		scroll_to = snapshot.scroll_to,
 	}
 end
@@ -402,7 +402,7 @@ local function ready_view(read: () -> Snapshot, dispatch: Dispatch): Node
 		end
 		local diff = ui.presence(function(): string
 			local snapshot = read()
-			return `{snapshot.workspace}:{snapshot.version}`
+			return `{snapshot.workspace}:{snapshot.rows_version}`
 		end, function(_key: string): Node
 			return Diff.view(read_diff, dispatch)
 		end)
