@@ -1,0 +1,140 @@
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use crate::domain::diff::{Diff, FileDiff, Line};
+use crate::domain::guide::GuideResponse;
+use crate::domain::workspace::{CommitId, RepoPath};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Side {
+    Old,
+    New,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Anchor {
+    pub path: RepoPath,
+    pub side: Side,
+    pub start: u32,
+    pub end: u32,
+    pub excerpt: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Target {
+    File(RepoPath),
+    Lines(Anchor),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Comment {
+    pub id: String,
+    pub target: Target,
+    pub body: String,
+    pub made_at: CommitId,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewStatus {
+    Unreviewed,
+    NewChanges,
+    FeedbackSent,
+    Reviewed,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(default)]
+pub struct WorkspaceReview {
+    pub reviewed_at: Option<CommitId>,
+    pub feedback_sent_at: Option<CommitId>,
+    pub hidden: bool,
+    pub seen: BTreeMap<RepoPath, u64>,
+    pub drafts: Vec<Comment>,
+    pub guide_responses: BTreeMap<String, GuideResponse>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AnchorState {
+    Valid,
+    Outdated,
+}
+
+impl WorkspaceReview {
+    pub fn status(&self, head: &CommitId) -> ReviewStatus {
+        if self.reviewed_at.as_ref() == Some(head) {
+            return ReviewStatus::Reviewed;
+        }
+        if self.feedback_sent_at.as_ref() == Some(head) {
+            return ReviewStatus::FeedbackSent;
+        }
+        if self.reviewed_at.is_some() || self.feedback_sent_at.is_some() {
+            return ReviewStatus::NewChanges;
+        }
+        ReviewStatus::Unreviewed
+    }
+
+    pub fn is_seen(&self, file: &FileDiff) -> bool {
+        self.seen.get(&file.path) == Some(&file.fingerprint)
+    }
+
+    pub fn mark_seen(&mut self, file: &FileDiff) {
+        self.seen.insert(file.path.clone(), file.fingerprint);
+    }
+
+    pub fn unmark_seen(&mut self, path: &RepoPath) {
+        self.seen.remove(path);
+    }
+
+    pub fn mark_reviewed(&mut self, head: &CommitId) {
+        self.reviewed_at = Some(head.clone());
+    }
+
+    pub fn unmark_reviewed(&mut self) {
+        self.reviewed_at = None;
+    }
+}
+
+impl Anchor {
+    pub fn state(&self, diff: &Diff) -> AnchorState {
+        if self.start == 0 || self.start > self.end {
+            return AnchorState::Outdated;
+        }
+        let Some(file) = diff.files.iter().find(|file| file.path == self.path) else {
+            return AnchorState::Outdated;
+        };
+        let lines: Vec<&Line> = file
+            .hunks
+            .iter()
+            .flat_map(|hunk| hunk.lines.iter())
+            .filter(|line| match self.side {
+                Side::Old => line.old_no.is_some(),
+                Side::New => line.new_no.is_some(),
+            })
+            .collect();
+        for number in self.start..=self.end {
+            let exists = lines.iter().any(|line| match self.side {
+                Side::Old => line.old_no == Some(number),
+                Side::New => line.new_no == Some(number),
+            });
+            if !exists {
+                return AnchorState::Outdated;
+            }
+        }
+        let first_text = lines.iter().find_map(|line| match self.side {
+            Side::Old if line.old_no == Some(self.start) => Some(&line.text),
+            Side::New if line.new_no == Some(self.start) => Some(&line.text),
+            _ => None,
+        });
+        if first_text.map(String::as_str) == Some(self.excerpt.as_str()) {
+            AnchorState::Valid
+        } else {
+            AnchorState::Outdated
+        }
+    }
+}

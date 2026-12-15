@@ -1,0 +1,56 @@
+use std::path::{Path, PathBuf};
+
+use thiserror::Error;
+
+use crate::domain::diff::Diff;
+use crate::domain::guide::Guide;
+use crate::domain::review::WorkspaceReview;
+use crate::domain::workspace::{CommitId, Repo, Workspace};
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum Snapshot {
+    Refresh,
+    Skip,
+}
+
+#[derive(Debug, Error)]
+pub enum PortError {
+    #[error("not a repository: {}", .0.display())]
+    NotARepo(PathBuf),
+    #[error("command failed: {command}\n{stderr}")]
+    CommandFailed { command: String, stderr: String },
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error("invalid data: {0}")]
+    InvalidData(String),
+}
+
+pub trait Vcs: Send + Sync {
+    fn repo(&self, cwd: &Path) -> Result<Repo, PortError>;
+    fn workspaces(&self, repo: &Repo) -> Result<Vec<Workspace>, PortError>;
+    fn diff(&self, repo: &Repo, ws: &Workspace, snapshot: Snapshot) -> Result<Diff, PortError>;
+}
+
+pub trait ReviewStore: Send + Sync {
+    fn load(&self, repo: &Repo, workspace: &str) -> Result<WorkspaceReview, PortError>;
+    fn save(&self, repo: &Repo, workspace: &str, review: &WorkspaceReview)
+    -> Result<(), PortError>;
+}
+
+pub trait GuideStore: Send + Sync {
+    fn latest(&self, repo: &Repo, workspace: &str) -> Result<Option<Guide>, PortError>;
+    fn path_for(&self, repo: &Repo, workspace: &str, head: &CommitId) -> PathBuf;
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadInfo {
+    pub id: String,
+    pub title: String,
+    pub working: bool,
+    pub awaiting_user: bool,
+    pub url: String,
+}
+
+pub trait Threads: Send + Sync {
+    fn for_workspace(&self, workspace_path: &Path) -> Result<Vec<ThreadInfo>, PortError>;
+}
