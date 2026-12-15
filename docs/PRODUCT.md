@@ -34,6 +34,7 @@ The test for every feature: does it help me find the change, understand it, or r
 
 ## Open
 
+- Marking a file as seen collapses it, as on GitHub. Built that way; to confirm in use.
 - Whether sending is blocked when the target thread is waiting for my answer, or only warns. Proposal: block.
 - Whether `Ok` on a guide decision is sent as feedback. Proposal: yes.
 - What Reviu does when a workspace has no thread and I want to send feedback.

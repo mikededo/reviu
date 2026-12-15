@@ -97,9 +97,159 @@ pub struct ThreadInfo { pub id: String, pub title: String, pub working: bool, pu
 pub trait Threads: Send + Sync {
     fn for_workspace(&self, workspace_path: &Path) -> Result<Vec<ThreadInfo>, PortError>;
 }
+pub trait SettingsStore: Send + Sync {
+    fn load(&self) -> Result<Settings, PortError>;      // missing = default
+    fn save(&self, settings: &Settings) -> Result<(), PortError>;
+}
 ```
 
 Ports are synchronous and blocking. The desktop app calls them off the UI thread and writes the result into zgx state. Sending a review and requesting a guide are added to `Threads` when that step is built.
+
+## App layer
+
+`reviu-core::app` is a state machine with no IO. The UI sends a `Msg`, `update` changes the `AppState` and returns the `Effect`s it needs, and `run_effect` performs one effect against the ports and returns the `Msg` with its result. `run_effect` blocks, so the desktop app runs it off the UI thread. Nothing else in the app calls a port.
+
+```rust
+pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect>;
+pub fn run_effect(ports: &Ports, effect: Effect) -> Msg;      // blocking
+pub struct Ports { pub vcs: Arc<dyn Vcs>, pub reviews: Arc<dyn ReviewStore>, pub guides: Arc<dyn GuideStore>, pub threads: Arc<dyn Threads>, pub settings: Arc<dyn SettingsStore> }
+```
+
+### Rows of a diff (`app/diff_rows.rs`)
+
+The Code tab is one virtual list over every file of the diff. Core decides the rows; the view only draws row `i`.
+
+```rust
+pub enum DiffLayout { Unified, Split }
+pub enum Row {
+    FileHeader { file: usize },
+    HunkHeader { file: usize, hunk: usize },
+    Line { file: usize, hunk: usize, line: usize },                                   // Unified
+    SplitLine { file: usize, hunk: usize, left: Option<usize>, right: Option<usize> }, // Split: indexes into hunk.lines
+    Note { file: usize, note: FileNote },                                             // a file with nothing to show as lines
+}
+pub enum FileNote { Binary, ModeOnly, RenamedOnly, Empty }
+pub struct DiffRows { pub rows: Vec<Row>, pub file_starts: Vec<usize> }               // file_starts[f] = row of f's FileHeader
+impl DiffRows {
+    pub fn build(diff: &Diff, layout: DiffLayout, collapsed: &BTreeSet<RepoPath>) -> DiffRows;
+    pub fn file_at(&self, row: usize) -> Option<usize>;        // file the row belongs to; binary search on file_starts
+    pub fn row_of_file(&self, file: usize) -> Option<usize>;
+    pub fn next_change(&self, diff: &Diff, from_row: usize) -> Option<usize>;  // first row of the next run of changed lines
+    pub fn prev_change(&self, diff: &Diff, from_row: usize) -> Option<usize>;
+}
+```
+
+- A collapsed file contributes its `FileHeader` only.
+- Split pairing, inside a hunk: a context line goes on both sides. A run of removed lines followed by a run of added lines is paired row by row; the longer run continues with `None` on the other side.
+- A "change" for `next_change` is a maximal run of consecutive rows that hold an added or removed line. `n`/`p` jump between them across files.
+
+### File tree (`app/file_tree.rs`)
+
+```rust
+pub enum TreeKind { Dir { collapsed: bool }, File { file: usize, status: FileStatus, seen: bool } }
+pub struct TreeRow { pub depth: u16, pub name: String, pub path: RepoPath, pub kind: TreeKind }
+pub fn file_tree(diff: &Diff, review: &WorkspaceReview, filter: &str, collapsed_dirs: &BTreeSet<RepoPath>) -> Vec<TreeRow>;
+```
+
+- Only changed files. Directories first, then files, each sorted by name, case-insensitive.
+- A chain of directories with a single child directory is shown as one row (`src/app/views`), as GitHub does.
+- `filter` matches the path, case-insensitive, as a subsequence. With a filter, directories of matching files are shown expanded and `collapsed_dirs` is ignored.
+- Rows under a collapsed directory are omitted.
+
+### State (`app/state.rs`)
+
+```rust
+pub enum Load<T> { Idle, Loading, Ready(T), Failed(String) }
+pub enum Route { Home, Workspace { name: String, tab: Tab } }
+pub enum Tab { Code, Guide }
+pub enum ThemeChoice { System, Dark, Light }
+pub struct Settings { pub theme: ThemeChoice, pub layout: DiffLayout }
+pub struct DiffStats { pub files: u32, pub additions: u32, pub deletions: u32 }
+pub struct WorkspaceEntry { pub workspace: Workspace, pub review: WorkspaceReview, pub threads: Vec<ThreadInfo>, pub stats: Load<DiffStats> }
+pub struct OpenWorkspace {
+    pub name: String,
+    pub request: u64,                      // id of the diff request in flight; a result with another id is dropped
+    pub diff: Load<Arc<Diff>>,
+    pub rows: Arc<DiffRows>,               // rebuilt when diff, layout or collapsed change
+    pub tree: Arc<Vec<TreeRow>>,           // rebuilt when diff, review, filter or collapsed_dirs change
+    pub filter: String,
+    pub collapsed: BTreeSet<RepoPath>,     // files
+    pub collapsed_dirs: BTreeSet<RepoPath>,
+    pub selected: BTreeSet<usize>,         // files selected in the tree
+    pub select_anchor: Option<usize>,
+    pub scroll_to: Option<ScrollRequest>,  // the view applies it, then sends Msg::ScrollApplied(id)
+}
+pub struct ScrollRequest { pub id: u64, pub row: usize }
+pub struct AppState {
+    pub repo: Load<Repo>, pub workspaces: Vec<WorkspaceEntry>, pub show_hidden: bool,
+    pub route: Route, pub open: Option<OpenWorkspace>,
+    pub settings: Settings, pub palette: Option<PaletteState>, pub notice: Option<Notice>,
+}
+pub enum Msg {
+    Started { cwd: PathBuf }, SettingsLoaded(Settings), RepoLoaded(Result<(Repo, Vec<WorkspaceEntry>), String>),
+    StatsLoaded { workspace: String, stats: Result<DiffStats, String> },
+    GoHome, OpenWorkspace(String), Reload, DiffLoaded { request: u64, result: Result<Diff, String> },
+    SetTab(Tab), SetLayout(DiffLayout), SetTheme(ThemeChoice), SetFilter(String),
+    ToggleDir(RepoPath), ClickFile { file: usize, shift: bool, toggle: bool }, ToggleCollapsed(usize),
+    ToggleSeen(usize), MarkSelectedSeen, NextChange { from_row: usize }, PrevChange { from_row: usize },
+    NextFile { from_row: usize }, PrevFile { from_row: usize }, ScrollApplied(u64),
+    SetReviewed { workspace: String, reviewed: bool }, SetHidden { workspace: String, hidden: bool }, ShowHidden(bool),
+    Palette(PaletteMsg), Saved(Result<(), String>), DismissNotice,
+}
+pub enum Effect {
+    LoadSettings, SaveSettings(Settings), LoadRepo { cwd: PathBuf }, LoadStats { repo: Repo, workspace: Workspace },
+    LoadDiff { request: u64, repo: Repo, workspace: Workspace, snapshot: Snapshot },
+    SaveReview { repo: Repo, workspace: String, review: WorkspaceReview },
+}
+```
+
+`Settings`, `ThemeChoice` and `DiffLayout` are defined in `domain/settings.rs`, because the `SettingsStore` port names them and ports never depend on `app`.
+
+Behaviour `update` must hold, each with a test:
+
+- `Started` returns `LoadSettings` and `LoadRepo`. `RepoLoaded` fills the workspaces and returns one `LoadStats` per workspace. Workspaces keep jj's order; the `default` workspace is listed last.
+- `OpenWorkspace` sets the route, creates `OpenWorkspace` with `diff: Loading` and returns `LoadDiff` with `Snapshot::Refresh`. `Reload` does the same and keeps filter, collapsed sets and selection. A `DiffLoaded` whose `request` is not the current one changes nothing.
+- A diff that arrives after the review's head changed updates the entry's `workspace.head` to `diff.range.head`, so the status is computed against what is on screen.
+- `ClickFile`: plain click selects only that file and requests a scroll to its header. `shift` selects the range from `select_anchor`. `toggle` (Cmd) adds or removes one file. Neither `shift` nor `toggle` scrolls.
+- `ToggleSeen` marks or unmarks a file and collapses it when it becomes seen, expands it when it stops being seen. `MarkSelectedSeen` marks every selected file. Each returns `SaveReview`.
+- `SetReviewed`, `SetHidden` change the review and return `SaveReview`. Hiding the open workspace goes home. Hidden workspaces are left out of every list unless `show_hidden`.
+- `SetLayout`, `SetTheme` change the settings and return `SaveSettings`.
+- A failed effect sets `notice` with a short Spanish message; it never panics and never leaves a `Loading` behind.
+- The state is saved optimistically: the UI shows the change before `Saved` arrives.
+
+### What the views read (`app/view.rs`)
+
+Pure functions from `&AppState` to plain data, one per region, so a view never inspects the domain:
+
+```rust
+pub struct SidebarItem { pub name: String, pub status: ReviewStatus, pub working: bool, pub active: bool, pub hidden: bool }
+pub fn sidebar(state: &AppState) -> Vec<SidebarItem>;
+pub struct HomeModel { pub reviewed: u32, pub total: u32, pub additions: u32, pub deletions: u32, pub drafts: u32, pub has_hidden: bool, pub next: Option<String>, pub cards: Vec<HomeCard> }
+pub struct HomeCard { pub name: String, pub repo: String, pub title: String, pub status: ReviewStatus, pub working: bool, pub drafts: u32, pub stats: Load<DiffStats> }
+pub fn home(state: &AppState) -> HomeModel;
+pub struct HeaderModel { pub name: String, pub repo: String, pub status: ReviewStatus, pub working: bool, pub base: String, pub head: String, pub files: u32, pub additions: u32, pub deletions: u32, pub drafts: u32 }
+pub fn header(state: &AppState) -> Option<HeaderModel>;       // base/head are short commit ids
+```
+
+`HomeCard.title` is the first line of the head's description, or the workspace name when it is empty. `next` is the first workspace that is not reviewed.
+
+### Command palette (`app/palette.rs`)
+
+```rust
+pub enum PaletteGroup { Workspaces, Files, Guide, Actions }
+pub enum Command { OpenWorkspace(String), JumpToFile(usize), GoHome, Reload, SetTab(Tab), SetLayout(DiffLayout), SetTheme(ThemeChoice), ToggleReviewed, MarkSelectedSeen, ShowHidden(bool) }
+pub struct PaletteItem { pub group: PaletteGroup, pub title: String, pub detail: String, pub command: Command }
+pub struct PaletteState { pub query: String, pub selected: usize, pub items: Vec<PaletteItem> }
+pub enum PaletteMsg { Open, Close, Query(String), Move(i32), Confirm }
+```
+
+- Items are recomputed on `Open` and `Query`. An empty query lists workspaces, then actions. `>` at the start limits to actions, `@` to files of the open workspace.
+- Matching is a case-insensitive subsequence over the title; better matches (shorter span, earlier start) come first; ties keep group order.
+- `Move` wraps around. `Confirm` closes the palette and behaves exactly as the `Msg` the command stands for.
+
+### Scroll position
+
+The scroll offset of each list is view state: the desktop app owns one offset signal per workspace and restores it when the workspace is reopened. Core never stores pixels. It offers row arithmetic (`file_at`, `row_of_file`, `next_change`) and asks for a scroll through `scroll_to`.
 
 ## Decisions
 
