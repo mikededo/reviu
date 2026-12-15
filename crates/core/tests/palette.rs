@@ -1,0 +1,634 @@
+use std::path::PathBuf;
+
+use reviu_core::app::palette::{Command, PaletteGroup, PaletteMsg, items};
+use reviu_core::app::state::{
+    AppState, DiffLayout, Load, Msg, Settings, ThemeChoice, WorkspaceEntry, update,
+};
+use reviu_core::domain::diff::{Diff, parse_git_patch};
+use reviu_core::domain::review::WorkspaceReview;
+use reviu_core::domain::workspace::{ChangeId, CommitId, DiffRange, Repo, Revision, Workspace};
+
+fn added_patch(path: &str) -> String {
+    format!(
+        "diff --git a/{path} b/{path}\n\
+new file mode 100644\n\
+--- /dev/null\n\
++++ b/{path}\n\
+@@ -0,0 +1 @@\n\
++x\n"
+    )
+}
+
+fn diff_of(paths: &[&str], head: &str) -> Diff {
+    let patch: String = paths.iter().map(|path| added_patch(path)).collect();
+    Diff {
+        range: DiffRange {
+            base: CommitId::new("base"),
+            head: CommitId::new(head),
+        },
+        files: parse_git_patch(&patch).expect("fixture patch parses"),
+    }
+}
+
+fn repo() -> Repo {
+    Repo {
+        root: PathBuf::from("/repo"),
+        name: "reviu".to_string(),
+    }
+}
+
+fn ws(name: &str, head: &str) -> Workspace {
+    Workspace {
+        name: name.to_string(),
+        path: PathBuf::from(format!("/repo/{name}")),
+        head: Revision {
+            commit: CommitId::new(head),
+            change: ChangeId::new(format!("change-{name}")),
+            description: format!("{name} description"),
+        },
+        is_default: name == "default",
+    }
+}
+
+fn entry(name: &str) -> WorkspaceEntry {
+    WorkspaceEntry {
+        workspace: ws(name, &format!("{name}-head")),
+        review: WorkspaceReview::default(),
+        threads: Vec::new(),
+        stats: Load::Idle,
+    }
+}
+
+fn state_with_entries(entries: Vec<WorkspaceEntry>) -> AppState {
+    let mut state = AppState::new();
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
+    state
+}
+
+fn state_with_workspaces(names: &[&str]) -> AppState {
+    state_with_entries(names.iter().map(|name| entry(name)).collect())
+}
+
+fn open_diff(state: &mut AppState, name: &str, diff: Diff) {
+    update(state, Msg::OpenWorkspace(name.to_string()));
+    let request = state.open.as_ref().expect("open workspace").request;
+    update(
+        state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(diff),
+        },
+    );
+}
+
+fn workspace_state() -> AppState {
+    let mut state = state_with_workspaces(&["a", "b"]);
+    open_diff(
+        &mut state,
+        "a",
+        diff_of(&["src/a.rs", "lib/b.rs"], "a-head"),
+    );
+    state
+}
+
+fn titles(list: &[reviu_core::app::palette::PaletteItem]) -> Vec<&str> {
+    list.iter().map(|item| item.title.as_str()).collect()
+}
+
+#[test]
+fn home_candidates_list_visible_workspaces_then_actions_without_files() {
+    let hidden = WorkspaceReview {
+        hidden: true,
+        ..WorkspaceReview::default()
+    };
+    let state = state_with_entries(vec![
+        WorkspaceEntry {
+            workspace: ws("a", "a-head"),
+            review: WorkspaceReview::default(),
+            threads: Vec::new(),
+            stats: Load::Idle,
+        },
+        WorkspaceEntry {
+            workspace: ws("b", "b-head"),
+            review: WorkspaceReview::default(),
+            threads: Vec::new(),
+            stats: Load::Idle,
+        },
+        WorkspaceEntry {
+            workspace: ws("h", "h-head"),
+            review: hidden,
+            threads: Vec::new(),
+            stats: Load::Idle,
+        },
+    ]);
+    let list = items(&state, "");
+    assert_eq!(
+        list.iter()
+            .map(|item| item.command.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            Command::OpenWorkspace("a".to_string()),
+            Command::OpenWorkspace("b".to_string()),
+            Command::GoHome,
+            Command::Reload,
+            Command::SetLayout(DiffLayout::Split),
+            Command::SetTheme(ThemeChoice::Dark),
+            Command::SetTheme(ThemeChoice::Light),
+            Command::ShowHidden(true),
+        ]
+    );
+    assert_eq!(
+        titles(&list),
+        vec![
+            "a",
+            "b",
+            "Ir a Inicio",
+            "Recargar",
+            "Vista: Dividido",
+            "Cambiar tema: Oscuro",
+            "Cambiar tema: Claro",
+            "Mostrar ocultos",
+        ]
+    );
+    assert_eq!(list[0].group, PaletteGroup::Workspaces);
+    assert_eq!(list[0].detail, "Sin revisar");
+    assert_eq!(list[2].group, PaletteGroup::Actions);
+
+    let mut showing = state.clone();
+    update(&mut showing, Msg::ShowHidden(true));
+    let list = items(&showing, "");
+    assert!(list.iter().any(|item| {
+        item.command == Command::OpenWorkspace("h".to_string()) && item.detail == "Sin revisar"
+    }));
+    assert!(
+        list.iter()
+            .any(|item| item.command == Command::ShowHidden(false)
+                && item.title == "Ocultar ocultos")
+    );
+
+    let mut dark = state.clone();
+    update(&mut dark, Msg::SetTheme(ThemeChoice::Dark));
+    let list = items(&dark, ">");
+    let theme_commands: Vec<Command> = list
+        .iter()
+        .filter(|item| matches!(item.command, Command::SetTheme(_)))
+        .map(|item| item.command.clone())
+        .collect();
+    assert_eq!(
+        theme_commands,
+        vec![
+            Command::SetTheme(ThemeChoice::System),
+            Command::SetTheme(ThemeChoice::Light),
+        ]
+    );
+}
+
+#[test]
+fn workspace_details_use_spanish_status_names() {
+    let reviewed = WorkspaceReview {
+        reviewed_at: Some(CommitId::new("a-head")),
+        ..WorkspaceReview::default()
+    };
+    let sent = WorkspaceReview {
+        feedback_sent_at: Some(CommitId::new("b-head")),
+        ..WorkspaceReview::default()
+    };
+    let changed = WorkspaceReview {
+        reviewed_at: Some(CommitId::new("old-head")),
+        ..WorkspaceReview::default()
+    };
+    let state = state_with_entries(vec![
+        WorkspaceEntry {
+            workspace: ws("a", "a-head"),
+            review: reviewed,
+            threads: Vec::new(),
+            stats: Load::Idle,
+        },
+        WorkspaceEntry {
+            workspace: ws("b", "b-head"),
+            review: sent,
+            threads: Vec::new(),
+            stats: Load::Idle,
+        },
+        WorkspaceEntry {
+            workspace: ws("c", "c-head"),
+            review: changed,
+            threads: Vec::new(),
+            stats: Load::Idle,
+        },
+        WorkspaceEntry {
+            workspace: ws("d", "d-head"),
+            review: WorkspaceReview::default(),
+            threads: Vec::new(),
+            stats: Load::Idle,
+        },
+    ]);
+    let list = items(&state, "");
+    let details: Vec<&str> = list
+        .iter()
+        .filter(|item| item.group == PaletteGroup::Workspaces)
+        .map(|item| item.detail.as_str())
+        .collect();
+    assert_eq!(
+        details,
+        vec![
+            "Revisado",
+            "Feedback enviado",
+            "Nuevos cambios",
+            "Sin revisar"
+        ]
+    );
+}
+
+#[test]
+fn workspace_context_adds_files_and_only_currently_meaningful_actions() {
+    let mut state = workspace_state();
+    let list = items(&state, "");
+    assert_eq!(
+        list.iter()
+            .map(|item| item.command.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            Command::OpenWorkspace("a".to_string()),
+            Command::OpenWorkspace("b".to_string()),
+            Command::GoHome,
+            Command::Reload,
+            Command::SetTab(reviu_core::app::state::Tab::Guide),
+            Command::SetLayout(DiffLayout::Split),
+            Command::SetTheme(ThemeChoice::Dark),
+            Command::SetTheme(ThemeChoice::Light),
+            Command::ToggleReviewed,
+        ]
+    );
+    assert_eq!(titles(&list)[4], "Cambiar a Guía");
+    assert_eq!(titles(&list)[8], "Marcar workspace como revisado");
+
+    let files = items(&state, "@");
+    assert_eq!(
+        files
+            .iter()
+            .map(|item| item.command.clone())
+            .collect::<Vec<_>>(),
+        vec![Command::JumpToFile(0), Command::JumpToFile(1)]
+    );
+    assert_eq!(titles(&files), vec!["a.rs", "b.rs"]);
+    assert_eq!(files[0].detail, "src");
+    assert_eq!(files[1].detail, "lib");
+    assert!(files.iter().all(|item| item.group == PaletteGroup::Files));
+
+    update(&mut state, Msg::SetTab(reviu_core::app::state::Tab::Guide));
+    update(&mut state, Msg::SetLayout(DiffLayout::Split));
+    let list = items(&state, ">");
+    assert!(list.iter().any(|item| {
+        item.command == Command::SetTab(reviu_core::app::state::Tab::Code)
+            && item.title == "Cambiar a Código"
+    }));
+    assert!(list.iter().any(
+        |item| item.command == Command::SetLayout(DiffLayout::Unified)
+            && item.title == "Vista: Unificado"
+    ));
+
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 1,
+            shift: false,
+            toggle: false,
+        },
+    );
+    let list = items(&state, ">");
+    assert!(list.iter().any(|item| {
+        item.command == Command::MarkSelectedSeen
+            && item.title == "Marcar seleccionados como vistos"
+    }));
+
+    update(
+        &mut state,
+        Msg::SetReviewed {
+            workspace: "a".to_string(),
+            reviewed: true,
+        },
+    );
+    let list = items(&state, ">");
+    assert!(list.iter().any(|item| {
+        item.command == Command::ToggleReviewed && item.title == "Quitar la marca de revisado"
+    }));
+}
+
+#[test]
+fn query_prefixes_limit_groups_and_filter_the_rest() {
+    let mut state = workspace_state();
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 0,
+            shift: false,
+            toggle: false,
+        },
+    );
+    let empty = items(&state, "");
+    assert!(empty.iter().all(|item| item.group != PaletteGroup::Files));
+    assert!(
+        empty
+            .iter()
+            .any(|item| item.group == PaletteGroup::Workspaces)
+    );
+    assert!(empty.iter().any(|item| item.group == PaletteGroup::Actions));
+
+    let actions = items(&state, ">");
+    assert!(!actions.is_empty());
+    assert!(
+        actions
+            .iter()
+            .all(|item| item.group == PaletteGroup::Actions)
+    );
+    let filtered_actions = items(&state, ">rec");
+    assert!(
+        filtered_actions
+            .iter()
+            .all(|item| item.group == PaletteGroup::Actions)
+    );
+    assert!(
+        filtered_actions
+            .iter()
+            .any(|item| item.command == Command::Reload)
+    );
+    assert!(items(&state, ">zzzz").is_empty());
+
+    let files = items(&state, "@");
+    assert_eq!(files.len(), 2);
+    assert!(files.iter().all(|item| item.group == PaletteGroup::Files));
+    let one_file = items(&state, "@b");
+    assert_eq!(titles(&one_file), vec!["b.rs"]);
+    assert!(items(&state, "@zzzz").is_empty());
+
+    let all = items(&state, "b");
+    assert!(
+        all.iter()
+            .any(|item| { item.group == PaletteGroup::Workspaces && item.title == "b" })
+    );
+    assert!(
+        all.iter()
+            .any(|item| { item.group == PaletteGroup::Files && item.title == "b.rs" })
+    );
+    assert!(all.iter().any(|item| item.group == PaletteGroup::Actions));
+
+    let bare_file = items(&state, "b.rs");
+    assert_eq!(bare_file.len(), 1);
+    assert_eq!(bare_file[0].group, PaletteGroup::Files);
+    assert_eq!(bare_file[0].title, "b.rs");
+
+    let home = state_with_workspaces(&["a"]);
+    assert!(items(&home, "@").is_empty());
+}
+
+#[test]
+fn matching_orders_by_span_then_start_then_group_and_candidate_order() {
+    let state = state_with_workspaces(&["abx", "xab", "axb"]);
+    let list = items(&state, "ab");
+    let list_titles = titles(&list);
+    let workspace_titles: Vec<&str> = list
+        .iter()
+        .filter(|item| item.group == PaletteGroup::Workspaces)
+        .map(|item| item.title.as_str())
+        .collect();
+    assert_eq!(workspace_titles, vec!["abx", "xab", "axb"]);
+    assert_eq!(&list_titles[..3], ["abx", "xab", "axb"]);
+
+    let mut ties = state_with_workspaces(&["a0", "a1"]);
+    open_diff(&mut ties, "a0", diff_of(&["a.rs", "a2.rs"], "a0-head"));
+    let list = items(&ties, "a");
+    assert_eq!(&titles(&list)[..4], ["a0", "a1", "a.rs", "a2.rs"]);
+
+    assert!(items(&state, "zzzz").is_empty());
+}
+
+#[test]
+fn items_are_capped_at_fifty() {
+    let names: Vec<String> = (0..60).map(|index| format!("w{index:02}")).collect();
+    let entries: Vec<WorkspaceEntry> = names.iter().map(|name| entry(name)).collect();
+    let state = state_with_entries(entries);
+    let list = items(&state, "");
+    assert_eq!(list.len(), 50);
+    assert_eq!(list[0].title, "w00");
+    assert_eq!(list[49].title, "w49");
+}
+
+#[test]
+fn open_query_move_close_update_palette_state() {
+    let state = workspace_state();
+    assert!(state.palette.is_none());
+    let mut with_palette = state.clone();
+    let effects = update(&mut with_palette, Msg::Palette(PaletteMsg::Open));
+    assert!(effects.is_empty());
+    let palette = with_palette.palette.as_ref().expect("palette");
+    assert_eq!(palette.query, "");
+    assert_eq!(palette.selected, 0);
+    assert_eq!(palette.items, items(&state, ""));
+
+    update(&mut with_palette, Msg::Palette(PaletteMsg::Move(2)));
+    assert_eq!(with_palette.palette.as_ref().expect("palette").selected, 2);
+    update(
+        &mut with_palette,
+        Msg::Palette(PaletteMsg::Query("rec".to_string())),
+    );
+    let palette = with_palette.palette.as_ref().expect("palette");
+    assert_eq!(palette.query, "rec");
+    assert_eq!(palette.selected, 0);
+    assert_eq!(palette.items, items(&state, "rec"));
+
+    let count = with_palette.palette.as_ref().expect("palette").items.len();
+    assert!(count > 0);
+    update(&mut with_palette, Msg::Palette(PaletteMsg::Move(-1)));
+    assert_eq!(
+        with_palette.palette.as_ref().expect("palette").selected,
+        count - 1
+    );
+    update(&mut with_palette, Msg::Palette(PaletteMsg::Move(1)));
+    assert_eq!(with_palette.palette.as_ref().expect("palette").selected, 0);
+
+    update(
+        &mut with_palette,
+        Msg::Palette(PaletteMsg::Query("zzzz".to_string())),
+    );
+    let before = with_palette.palette.clone();
+    let effects = update(&mut with_palette, Msg::Palette(PaletteMsg::Move(3)));
+    assert!(effects.is_empty());
+    assert_eq!(with_palette.palette, before);
+
+    let effects = update(
+        &mut with_palette,
+        Msg::Palette(PaletteMsg::Query("rec".to_string())),
+    );
+    assert!(effects.is_empty());
+    let effects = update(&mut with_palette, Msg::Palette(PaletteMsg::Close));
+    assert!(effects.is_empty());
+    assert!(with_palette.palette.is_none());
+}
+
+#[test]
+fn palette_messages_while_closed_do_nothing() {
+    let base = workspace_state();
+    for msg in [
+        PaletteMsg::Close,
+        PaletteMsg::Query("rec".to_string()),
+        PaletteMsg::Move(1),
+        PaletteMsg::Confirm,
+    ] {
+        let mut state = base.clone();
+        let effects = update(&mut state, Msg::Palette(msg));
+        assert!(effects.is_empty());
+        assert_eq!(state, base);
+    }
+}
+
+fn assert_confirm_matches(base: &AppState, query: &str, target: &Command, direct: Msg) {
+    let mut via = base.clone();
+    update(&mut via, Msg::Palette(PaletteMsg::Open));
+    update(&mut via, Msg::Palette(PaletteMsg::Query(query.to_string())));
+    let index = via
+        .palette
+        .as_ref()
+        .expect("palette")
+        .items
+        .iter()
+        .position(|item| &item.command == target)
+        .expect("target item");
+    update(&mut via, Msg::Palette(PaletteMsg::Move(index as i32)));
+    assert_eq!(via.palette.as_ref().expect("palette").selected, index);
+    let palette_effects = update(&mut via, Msg::Palette(PaletteMsg::Confirm));
+    assert!(via.palette.is_none());
+
+    let mut direct_state = base.clone();
+    let direct_effects = update(&mut direct_state, direct);
+    assert_eq!(palette_effects, direct_effects);
+    assert_eq!(via, direct_state);
+}
+
+#[test]
+fn confirm_maps_every_command_to_the_same_state_and_effects_as_the_message() {
+    let plain = state_with_workspaces(&["a", "b"]);
+    assert_confirm_matches(
+        &plain,
+        "",
+        &Command::OpenWorkspace("b".to_string()),
+        Msg::OpenWorkspace("b".to_string()),
+    );
+    assert_confirm_matches(
+        &plain,
+        "",
+        &Command::SetTheme(ThemeChoice::Dark),
+        Msg::SetTheme(ThemeChoice::Dark),
+    );
+
+    let workspace = workspace_state();
+    assert_confirm_matches(
+        &workspace,
+        "@",
+        &Command::JumpToFile(1),
+        Msg::ClickFile {
+            file: 1,
+            shift: false,
+            toggle: false,
+        },
+    );
+    assert_confirm_matches(&workspace, "", &Command::GoHome, Msg::GoHome);
+    assert_confirm_matches(&workspace, ">", &Command::Reload, Msg::Reload);
+    assert_confirm_matches(
+        &workspace,
+        "",
+        &Command::SetTab(reviu_core::app::state::Tab::Guide),
+        Msg::SetTab(reviu_core::app::state::Tab::Guide),
+    );
+    assert_confirm_matches(
+        &workspace,
+        "",
+        &Command::SetLayout(DiffLayout::Split),
+        Msg::SetLayout(DiffLayout::Split),
+    );
+    assert_confirm_matches(
+        &workspace,
+        "",
+        &Command::ToggleReviewed,
+        Msg::SetReviewed {
+            workspace: "a".to_string(),
+            reviewed: true,
+        },
+    );
+
+    let mut selected = workspace.clone();
+    update(
+        &mut selected,
+        Msg::ClickFile {
+            file: 0,
+            shift: false,
+            toggle: false,
+        },
+    );
+    assert_confirm_matches(
+        &selected,
+        "",
+        &Command::MarkSelectedSeen,
+        Msg::MarkSelectedSeen,
+    );
+
+    let mut reviewed = workspace.clone();
+    update(
+        &mut reviewed,
+        Msg::SetReviewed {
+            workspace: "a".to_string(),
+            reviewed: true,
+        },
+    );
+    assert_confirm_matches(
+        &reviewed,
+        "",
+        &Command::ToggleReviewed,
+        Msg::SetReviewed {
+            workspace: "a".to_string(),
+            reviewed: false,
+        },
+    );
+
+    let hidden_review = WorkspaceReview {
+        hidden: true,
+        ..WorkspaceReview::default()
+    };
+    let hidden = state_with_entries(vec![
+        entry("a"),
+        WorkspaceEntry {
+            workspace: ws("h", "h-head"),
+            review: hidden_review,
+            threads: Vec::new(),
+            stats: Load::Idle,
+        },
+    ]);
+    assert_confirm_matches(
+        &hidden,
+        "",
+        &Command::ShowHidden(true),
+        Msg::ShowHidden(true),
+    );
+    let mut showing = hidden.clone();
+    update(&mut showing, Msg::ShowHidden(true));
+    assert_confirm_matches(
+        &showing,
+        "",
+        &Command::ShowHidden(false),
+        Msg::ShowHidden(false),
+    );
+}
+
+#[test]
+fn confirm_with_empty_items_closes_without_effects() {
+    let mut state = workspace_state();
+    update(&mut state, Msg::Palette(PaletteMsg::Open));
+    update(
+        &mut state,
+        Msg::Palette(PaletteMsg::Query("zzzz".to_string())),
+    );
+    let effects = update(&mut state, Msg::Palette(PaletteMsg::Confirm));
+    assert!(effects.is_empty());
+    assert!(state.palette.is_none());
+    assert_eq!(state.settings, Settings::default());
+}

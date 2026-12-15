@@ -1,0 +1,255 @@
+use serde::Serialize;
+
+use crate::app::state::{AppState, DiffLayout, Route, Tab, ThemeChoice};
+use crate::domain::review::ReviewStatus;
+
+const MAX_ITEMS: usize = 50;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaletteGroup {
+    Workspaces,
+    Files,
+    Guide,
+    Actions,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Command {
+    OpenWorkspace(String),
+    JumpToFile(usize),
+    GoHome,
+    Reload,
+    SetTab(Tab),
+    SetLayout(DiffLayout),
+    SetTheme(ThemeChoice),
+    ToggleReviewed,
+    MarkSelectedSeen,
+    ShowHidden(bool),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PaletteItem {
+    pub group: PaletteGroup,
+    pub title: String,
+    pub detail: String,
+    pub command: Command,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PaletteState {
+    pub query: String,
+    pub selected: usize,
+    pub items: Vec<PaletteItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaletteMsg {
+    Open,
+    Close,
+    Query(String),
+    Move(i32),
+    Confirm,
+}
+
+pub fn items(state: &AppState, query: &str) -> Vec<PaletteItem> {
+    let candidates = candidates(state);
+    let (filter, rest) = parse_query(query);
+    let needle = rest.to_lowercase();
+    if needle.is_empty() {
+        return candidates
+            .into_iter()
+            .filter(|item| match filter {
+                Filter::Bare => item.group != PaletteGroup::Files,
+                Filter::Only(group) => item.group == group,
+            })
+            .take(MAX_ITEMS)
+            .collect();
+    }
+    let mut scored: Vec<((usize, usize), PaletteItem)> = Vec::new();
+    for item in candidates {
+        if let Filter::Only(group) = filter
+            && item.group != group
+        {
+            continue;
+        }
+        if let Some(score) = match_title(&item.title, &needle) {
+            scored.push((score, item));
+        }
+    }
+    scored.sort_by_key(|(score, _)| *score);
+    scored
+        .into_iter()
+        .take(MAX_ITEMS)
+        .map(|(_, item)| item)
+        .collect()
+}
+
+enum Filter {
+    Bare,
+    Only(PaletteGroup),
+}
+
+fn parse_query(query: &str) -> (Filter, &str) {
+    if let Some(rest) = query.strip_prefix('>') {
+        (Filter::Only(PaletteGroup::Actions), rest.trim())
+    } else if let Some(rest) = query.strip_prefix('@') {
+        (Filter::Only(PaletteGroup::Files), rest.trim())
+    } else {
+        (Filter::Bare, query.trim())
+    }
+}
+
+fn candidates(state: &AppState) -> Vec<PaletteItem> {
+    let mut items = Vec::new();
+    for entry in state
+        .workspaces
+        .iter()
+        .filter(|entry| state.show_hidden || !entry.review.hidden)
+    {
+        items.push(PaletteItem {
+            group: PaletteGroup::Workspaces,
+            title: entry.workspace.name.clone(),
+            detail: status_label(entry.review.status(&entry.workspace.head.commit)).to_string(),
+            command: Command::OpenWorkspace(entry.workspace.name.clone()),
+        });
+    }
+    if let Some(open) = state.open.as_ref()
+        && let Some(diff) = open.diff.ready()
+    {
+        for (index, file) in diff.files.iter().enumerate() {
+            let path = file.path.as_str();
+            let (detail, name) = match path.rsplit_once('/') {
+                Some((directory, name)) => (directory, name),
+                None => ("", path),
+            };
+            items.push(PaletteItem {
+                group: PaletteGroup::Files,
+                title: name.to_string(),
+                detail: detail.to_string(),
+                command: Command::JumpToFile(index),
+            });
+        }
+    }
+    items.push(action(Command::GoHome, "Ir a Inicio"));
+    items.push(action(Command::Reload, "Recargar"));
+    if let Route::Workspace { tab, .. } = &state.route {
+        let (other, title) = match tab {
+            Tab::Code => (Tab::Guide, "Cambiar a Guía"),
+            Tab::Guide => (Tab::Code, "Cambiar a Código"),
+        };
+        items.push(action(Command::SetTab(other), title));
+    }
+    let (other_layout, layout_title) = match state.settings.layout {
+        DiffLayout::Unified => (DiffLayout::Split, "Vista: Dividido"),
+        DiffLayout::Split => (DiffLayout::Unified, "Vista: Unificado"),
+    };
+    items.push(action(Command::SetLayout(other_layout), layout_title));
+    for theme in [ThemeChoice::System, ThemeChoice::Dark, ThemeChoice::Light] {
+        if theme != state.settings.theme {
+            items.push(action(
+                Command::SetTheme(theme),
+                format!("Cambiar tema: {}", theme_label(theme)),
+            ));
+        }
+    }
+    if let Some((_, reviewed)) = open_workspace_reviewed(state) {
+        let title = if reviewed {
+            "Quitar la marca de revisado"
+        } else {
+            "Marcar workspace como revisado"
+        };
+        items.push(action(Command::ToggleReviewed, title));
+    }
+    if state
+        .open
+        .as_ref()
+        .is_some_and(|open| !open.selected.is_empty())
+    {
+        items.push(action(
+            Command::MarkSelectedSeen,
+            "Marcar seleccionados como vistos",
+        ));
+    }
+    if state.workspaces.iter().any(|entry| entry.review.hidden) {
+        let title = if state.show_hidden {
+            "Ocultar ocultos"
+        } else {
+            "Mostrar ocultos"
+        };
+        items.push(action(Command::ShowHidden(!state.show_hidden), title));
+    }
+    items
+}
+
+fn action(command: Command, title: impl Into<String>) -> PaletteItem {
+    PaletteItem {
+        group: PaletteGroup::Actions,
+        title: title.into(),
+        detail: String::new(),
+        command,
+    }
+}
+
+fn open_workspace_reviewed(state: &AppState) -> Option<(&str, bool)> {
+    let Route::Workspace { name, .. } = &state.route else {
+        return None;
+    };
+    let entry = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == *name)?;
+    let reviewed = entry.review.status(&entry.workspace.head.commit) == ReviewStatus::Reviewed;
+    Some((name.as_str(), reviewed))
+}
+
+fn status_label(status: ReviewStatus) -> &'static str {
+    match status {
+        ReviewStatus::Unreviewed => "Sin revisar",
+        ReviewStatus::NewChanges => "Nuevos cambios",
+        ReviewStatus::FeedbackSent => "Feedback enviado",
+        ReviewStatus::Reviewed => "Revisado",
+    }
+}
+
+fn theme_label(theme: ThemeChoice) -> &'static str {
+    match theme {
+        ThemeChoice::System => "Sistema",
+        ThemeChoice::Dark => "Oscuro",
+        ThemeChoice::Light => "Claro",
+    }
+}
+
+fn match_title(title: &str, needle: &str) -> Option<(usize, usize)> {
+    let title: Vec<char> = title.to_lowercase().chars().collect();
+    let needle: Vec<char> = needle.chars().collect();
+    let first = *needle.first()?;
+    let mut best: Option<(usize, usize)> = None;
+    for start in 0..title.len() {
+        if title[start] != first {
+            continue;
+        }
+        let mut matched = start;
+        let mut complete = true;
+        for &wanted in &needle[1..] {
+            let Some(offset) = title[matched + 1..]
+                .iter()
+                .position(|&character| character == wanted)
+            else {
+                complete = false;
+                break;
+            };
+            matched += 1 + offset;
+        }
+        if !complete {
+            continue;
+        }
+        let score = (matched - start, start);
+        if best.is_none_or(|current| score < current) {
+            best = Some(score);
+        }
+    }
+    best
+}

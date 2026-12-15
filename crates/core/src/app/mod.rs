@@ -1,3 +1,5 @@
 pub mod diff_rows;
 pub mod file_tree;
+pub mod palette;
 pub mod state;
+pub mod view;

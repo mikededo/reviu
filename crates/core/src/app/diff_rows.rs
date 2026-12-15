@@ -1,5 +1,7 @@
 use std::collections::BTreeSet;
 
+use serde::Serialize;
+
 use crate::domain::diff::{Diff, FileDiff, FileStatus, Line, LineKind};
 use crate::domain::settings::DiffLayout;
 use crate::domain::workspace::RepoPath;
@@ -30,7 +32,8 @@ pub enum Row {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum FileNote {
     Binary,
     ModeOnly,

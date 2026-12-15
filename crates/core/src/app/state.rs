@@ -2,16 +2,19 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
+use serde::Serialize;
+
 use crate::app::diff_rows::DiffRows;
 use crate::app::file_tree::{TreeRow, file_tree};
+use crate::app::palette::{self, Command, PaletteMsg, PaletteState};
 use crate::domain::diff::Diff;
-use crate::domain::review::WorkspaceReview;
+use crate::domain::review::{ReviewStatus, WorkspaceReview};
 use crate::domain::workspace::{Repo, RepoPath, Workspace};
 use crate::ports::{ReviewStore, Snapshot, ThreadInfo, Threads, Vcs};
 
 pub use crate::domain::settings::{DiffLayout, Settings, ThemeChoice};
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub enum Load<T> {
     #[default]
     Idle,
@@ -39,14 +42,15 @@ pub enum Route {
     Workspace { name: String, tab: Tab },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum Tab {
     #[default]
     Code,
     Guide,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
 pub struct DiffStats {
     pub files: u32,
     pub additions: u32,
@@ -138,6 +142,7 @@ pub struct AppState {
     pub route: Route,
     pub open: Option<OpenWorkspace>,
     pub settings: Settings,
+    pub palette: Option<PaletteState>,
     pub notice: Option<Notice>,
     pub next_request: u64,
     pub next_scroll: u64,
@@ -152,6 +157,7 @@ impl AppState {
             route: Route::Home,
             open: None,
             settings: Settings::default(),
+            palette: None,
             notice: None,
             next_request: 0,
             next_scroll: 0,
@@ -218,6 +224,7 @@ pub enum Msg {
         hidden: bool,
     },
     ShowHidden(bool),
+    Palette(PaletteMsg),
     Saved(Result<(), String>),
     DismissNotice,
 }
@@ -490,6 +497,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             state.show_hidden = show;
             Vec::new()
         }
+        Msg::Palette(msg) => palette_update(state, msg),
         Msg::Saved(Ok(())) => Vec::new(),
         Msg::Saved(Err(_)) => {
             state.notice = Some(Notice::error("No se pudo guardar"));
@@ -871,6 +879,96 @@ fn set_hidden(state: &mut AppState, workspace: String, hidden: bool) -> Vec<Effe
         workspace,
         review,
     }]
+}
+
+fn palette_update(state: &mut AppState, msg: PaletteMsg) -> Vec<Effect> {
+    match msg {
+        PaletteMsg::Open => {
+            let items = palette::items(state, "");
+            state.palette = Some(PaletteState {
+                query: String::new(),
+                selected: 0,
+                items,
+            });
+            Vec::new()
+        }
+        PaletteMsg::Close => {
+            state.palette = None;
+            Vec::new()
+        }
+        PaletteMsg::Query(query) => {
+            if state.palette.is_none() {
+                return Vec::new();
+            }
+            let items = palette::items(state, &query);
+            if let Some(palette) = state.palette.as_mut() {
+                palette.query = query;
+                palette.selected = 0;
+                palette.items = items;
+            }
+            Vec::new()
+        }
+        PaletteMsg::Move(delta) => {
+            let Some(palette) = state.palette.as_mut() else {
+                return Vec::new();
+            };
+            let len = palette.items.len() as i64;
+            if len == 0 {
+                return Vec::new();
+            }
+            palette.selected =
+                (palette.selected as i64 + i64::from(delta)).rem_euclid(len) as usize;
+            Vec::new()
+        }
+        PaletteMsg::Confirm => {
+            let Some(palette) = state.palette.take() else {
+                return Vec::new();
+            };
+            let Some(item) = palette.items.get(palette.selected) else {
+                return Vec::new();
+            };
+            match item.command.clone() {
+                Command::OpenWorkspace(name) => update(state, Msg::OpenWorkspace(name)),
+                Command::JumpToFile(file) => update(
+                    state,
+                    Msg::ClickFile {
+                        file,
+                        shift: false,
+                        toggle: false,
+                    },
+                ),
+                Command::GoHome => update(state, Msg::GoHome),
+                Command::Reload => update(state, Msg::Reload),
+                Command::SetTab(tab) => update(state, Msg::SetTab(tab)),
+                Command::SetLayout(layout) => update(state, Msg::SetLayout(layout)),
+                Command::SetTheme(theme) => update(state, Msg::SetTheme(theme)),
+                Command::MarkSelectedSeen => update(state, Msg::MarkSelectedSeen),
+                Command::ShowHidden(show) => update(state, Msg::ShowHidden(show)),
+                Command::ToggleReviewed => {
+                    let Some((workspace, reviewed)) = open_reviewed(state) else {
+                        return Vec::new();
+                    };
+                    update(
+                        state,
+                        Msg::SetReviewed {
+                            workspace,
+                            reviewed: !reviewed,
+                        },
+                    )
+                }
+            }
+        }
+    }
+}
+
+fn open_reviewed(state: &AppState) -> Option<(String, bool)> {
+    let name = state.open.as_ref()?.name.clone();
+    let entry = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == name)?;
+    let reviewed = entry.review.status(&entry.workspace.head.commit) == ReviewStatus::Reviewed;
+    Some((name, reviewed))
 }
 
 fn rebuild_rows(state: &mut AppState) {

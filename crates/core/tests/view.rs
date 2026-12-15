@@ -1,0 +1,664 @@
+use std::path::PathBuf;
+
+use reviu_core::app::state::{
+    AppState, DiffLayout, DiffStats, Load, Msg, Route, Tab, WorkspaceEntry, update,
+};
+use reviu_core::app::view::{RowView, SideLine, header, home, row_count, row_view, sidebar, tree};
+use reviu_core::domain::diff::{Diff, LineKind, parse_git_patch};
+use reviu_core::domain::review::{Comment, ReviewStatus, Target, WorkspaceReview};
+use reviu_core::domain::workspace::{
+    ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace,
+};
+use reviu_core::ports::ThreadInfo;
+
+fn added_patch(path: &str) -> String {
+    format!(
+        "diff --git a/{path} b/{path}\n\
+new file mode 100644\n\
+--- /dev/null\n\
++++ b/{path}\n\
+@@ -0,0 +1 @@\n\
++x\n"
+    )
+}
+
+fn diff_of(paths: &[&str], head: &str) -> Diff {
+    let patch: String = paths.iter().map(|path| added_patch(path)).collect();
+    Diff {
+        range: DiffRange {
+            base: CommitId::new("base"),
+            head: CommitId::new(head),
+        },
+        files: parse_git_patch(&patch).expect("fixture patch parses"),
+    }
+}
+
+fn long_diff() -> Diff {
+    Diff {
+        range: DiffRange {
+            base: CommitId::new("aaaaaaaaaaaa1111"),
+            head: CommitId::new("bbbbbbbbbbbb2222"),
+        },
+        files: parse_git_patch(&format!("{}{}", added_patch("a.rs"), added_patch("b.rs")))
+            .expect("fixture patch parses"),
+    }
+}
+
+fn rich_diff() -> Diff {
+    let patch = "\
+diff --git a/src/main.rs b/src/main.rs
+--- a/src/main.rs
++++ b/src/main.rs
+@@ -10,2 +10,3 @@ fn main()
+ ctx
+-old
++new
++added
+diff --git a/img.png b/img.png
+new file mode 100644
+index 0000000..1111111
+Binary files /dev/null and b/img.png differ
+diff --git a/old.rs b/new.rs
+similarity index 100%
+rename from old.rs
+rename to new.rs
+";
+    Diff {
+        range: DiffRange {
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+        },
+        files: parse_git_patch(patch).expect("fixture patch parses"),
+    }
+}
+
+fn no_heading_diff() -> Diff {
+    let patch = "\
+diff --git a/a.txt b/a.txt
+--- a/a.txt
++++ b/a.txt
+@@ -1 +1 @@
+-x
++y
+";
+    Diff {
+        range: DiffRange {
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+        },
+        files: parse_git_patch(patch).expect("fixture patch parses"),
+    }
+}
+
+fn repo() -> Repo {
+    Repo {
+        root: PathBuf::from("/repo"),
+        name: "reviu".to_string(),
+    }
+}
+
+fn ws(name: &str, head: &str) -> Workspace {
+    Workspace {
+        name: name.to_string(),
+        path: PathBuf::from(format!("/repo/{name}")),
+        head: Revision {
+            commit: CommitId::new(head),
+            change: ChangeId::new(format!("change-{name}")),
+            description: format!("{name} description"),
+        },
+        is_default: name == "default",
+    }
+}
+
+fn ws_with_description(name: &str, head: &str, description: &str) -> Workspace {
+    let mut workspace = ws(name, head);
+    workspace.head.description = description.to_string();
+    workspace
+}
+
+fn thread(id: &str, working: bool) -> ThreadInfo {
+    ThreadInfo {
+        id: id.to_string(),
+        title: format!("Thread {id}"),
+        working,
+        awaiting_user: false,
+        url: format!("https://t3.example/{id}"),
+    }
+}
+
+fn draft(id: &str, path: &str, made_at: &str) -> Comment {
+    Comment {
+        id: id.to_string(),
+        target: Target::File(RepoPath::new(path)),
+        body: "body".to_string(),
+        made_at: CommitId::new(made_at),
+    }
+}
+
+fn entry(name: &str) -> WorkspaceEntry {
+    WorkspaceEntry {
+        workspace: ws(name, &format!("{name}-head")),
+        review: WorkspaceReview::default(),
+        threads: Vec::new(),
+        stats: Load::Idle,
+    }
+}
+
+fn state_with_entries(entries: Vec<WorkspaceEntry>) -> AppState {
+    let mut state = AppState::new();
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
+    state
+}
+
+fn state_with_workspaces(names: &[&str]) -> AppState {
+    state_with_entries(names.iter().map(|name| entry(name)).collect())
+}
+
+fn open_diff(state: &mut AppState, name: &str, diff: Diff) {
+    update(state, Msg::OpenWorkspace(name.to_string()));
+    let request = state.open.as_ref().expect("open workspace").request;
+    update(
+        state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(diff),
+        },
+    );
+}
+
+#[test]
+fn sidebar_respects_hidden_flag_and_route_and_reports_status_and_working() {
+    let hidden_review = WorkspaceReview {
+        hidden: true,
+        ..WorkspaceReview::default()
+    };
+    let state = state_with_entries(vec![
+        WorkspaceEntry {
+            workspace: ws("a", "a-head"),
+            review: WorkspaceReview::default(),
+            threads: vec![thread("t1", false), thread("t2", true)],
+            stats: Load::Idle,
+        },
+        WorkspaceEntry {
+            workspace: ws("hidden", "hidden-head"),
+            review: hidden_review,
+            threads: Vec::new(),
+            stats: Load::Idle,
+        },
+    ]);
+    assert_eq!(sidebar(&state).len(), 1);
+    let item = &sidebar(&state)[0];
+    assert_eq!(item.name, "a");
+    assert_eq!(item.status, ReviewStatus::Unreviewed);
+    assert!(item.working);
+    assert!(!item.active);
+    assert!(!item.hidden);
+
+    let mut showing = state.clone();
+    update(&mut showing, Msg::ShowHidden(true));
+    let items = sidebar(&showing);
+    assert_eq!(items.len(), 2);
+    assert_eq!(items[1].name, "hidden");
+    assert!(items[1].hidden);
+
+    let mut open = state.clone();
+    open_diff(&mut open, "a", diff_of(&["a.rs"], "a-head"));
+    assert!(sidebar(&open)[0].active);
+    update(&mut open, Msg::GoHome);
+    assert!(!sidebar(&open)[0].active);
+}
+
+#[test]
+fn home_aggregates_visible_workspaces_and_cards() {
+    let mut a_review = WorkspaceReview::default();
+    a_review.drafts.push(draft("c1", "a.rs", "a-head"));
+    let b_review = WorkspaceReview {
+        reviewed_at: Some(CommitId::new("b-head")),
+        ..WorkspaceReview::default()
+    };
+    let c_review = WorkspaceReview {
+        feedback_sent_at: Some(CommitId::new("c-head")),
+        ..WorkspaceReview::default()
+    };
+    let h_review = WorkspaceReview {
+        hidden: true,
+        ..WorkspaceReview::default()
+    };
+    let state = state_with_entries(vec![
+        WorkspaceEntry {
+            workspace: ws_with_description("a", "a-head", "first line\nsecond"),
+            review: a_review,
+            threads: vec![thread("t1", true)],
+            stats: Load::Ready(DiffStats {
+                files: 2,
+                additions: 10,
+                deletions: 3,
+            }),
+        },
+        WorkspaceEntry {
+            workspace: ws_with_description("b", "b-head", ""),
+            review: b_review.clone(),
+            threads: Vec::new(),
+            stats: Load::Ready(DiffStats {
+                files: 1,
+                additions: 5,
+                deletions: 4,
+            }),
+        },
+        WorkspaceEntry {
+            workspace: ws("c", "c-head"),
+            review: c_review,
+            threads: Vec::new(),
+            stats: Load::Idle,
+        },
+        WorkspaceEntry {
+            workspace: ws("h", "h-head"),
+            review: h_review,
+            threads: Vec::new(),
+            stats: Load::Ready(DiffStats {
+                files: 9,
+                additions: 100,
+                deletions: 100,
+            }),
+        },
+    ]);
+    let model = home(&state);
+    assert_eq!(model.reviewed, 1);
+    assert_eq!(model.total, 3);
+    assert_eq!(model.additions, 15);
+    assert_eq!(model.deletions, 7);
+    assert_eq!(model.drafts, 1);
+    assert!(model.has_hidden);
+    assert_eq!(model.next, Some("a".to_string()));
+    assert_eq!(model.cards.len(), 3);
+    assert_eq!(model.cards[0].name, "a");
+    assert_eq!(model.cards[0].repo, "reviu");
+    assert_eq!(model.cards[0].title, "first line");
+    assert_eq!(model.cards[0].status, ReviewStatus::Unreviewed);
+    assert!(model.cards[0].working);
+    assert_eq!(model.cards[0].drafts, 1);
+    assert_eq!(model.cards[1].title, "b");
+    assert_eq!(model.cards[1].status, ReviewStatus::Reviewed);
+    assert_eq!(model.cards[2].status, ReviewStatus::FeedbackSent);
+    assert_eq!(model.cards[2].stats, Load::<DiffStats>::Idle);
+
+    let mut showing = state.clone();
+    update(&mut showing, Msg::ShowHidden(true));
+    let showing_model = home(&showing);
+    assert_eq!(showing_model.reviewed, 1);
+    assert_eq!(showing_model.total, 4);
+    assert_eq!(showing_model.additions, 115);
+    assert_eq!(showing_model.deletions, 107);
+    assert_eq!(showing_model.cards.len(), 4);
+    assert_eq!(showing_model.next, Some("a".to_string()));
+
+    let all_reviewed = state_with_entries(vec![WorkspaceEntry {
+        workspace: ws("b", "b-head"),
+        review: b_review,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    }]);
+    assert_eq!(home(&all_reviewed).next, None);
+}
+
+#[test]
+fn header_is_none_at_home_and_reads_open_diff_when_ready() {
+    let mut state = state_with_entries(vec![WorkspaceEntry {
+        workspace: ws("a", "a-head"),
+        review: WorkspaceReview {
+            drafts: vec![draft("c1", "a.rs", "a-head"), draft("c2", "b.rs", "a-head")],
+            ..WorkspaceReview::default()
+        },
+        threads: vec![thread("t1", true)],
+        stats: Load::Idle,
+    }]);
+    assert_eq!(header(&state), None);
+
+    update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    let loading = header(&state).expect("header while loading");
+    assert_eq!(loading.name, "a");
+    assert_eq!(loading.repo, "reviu");
+    assert_eq!(loading.status, ReviewStatus::Unreviewed);
+    assert!(loading.working);
+    assert_eq!(loading.base, "");
+    assert_eq!(loading.head, "");
+    assert_eq!(loading.files, 0);
+    assert_eq!(loading.additions, 0);
+    assert_eq!(loading.deletions, 0);
+    assert_eq!(loading.drafts, 2);
+
+    let request = state.open.as_ref().expect("open").request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(long_diff()),
+        },
+    );
+    let ready = header(&state).expect("header with diff");
+    assert_eq!(ready.name, "a");
+    assert_eq!(ready.repo, "reviu");
+    assert_eq!(ready.base, "aaaaaaaaaaaa");
+    assert_eq!(ready.head, "bbbbbbbbbbbb");
+    assert_eq!(ready.files, 2);
+    assert_eq!(ready.additions, 2);
+    assert_eq!(ready.deletions, 0);
+    assert_eq!(ready.drafts, 2);
+
+    update(&mut state, Msg::GoHome);
+    assert_eq!(header(&state), None);
+}
+
+#[test]
+fn row_view_maps_every_unified_variant_and_handles_missing_states() {
+    let mut state = state_with_workspaces(&["a"]);
+    assert_eq!(row_count(&state), 0);
+    assert_eq!(row_view(&state, 0), None);
+
+    update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    assert_eq!(row_count(&state), 0);
+    assert_eq!(row_view(&state, 0), None);
+
+    let request = state.open.as_ref().expect("open").request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(rich_diff()),
+        },
+    );
+    assert_eq!(row_count(&state), 10);
+    assert_eq!(row_view(&state, 10), None);
+    assert_eq!(
+        row_view(&state, 0),
+        Some(RowView::FileHeader {
+            file: 0,
+            path: "src/main.rs".to_string(),
+            old_path: None,
+            status: reviu_core::domain::diff::FileStatus::Modified,
+            additions: 2,
+            deletions: 1,
+            seen: false,
+            collapsed: false,
+            selected: false,
+        })
+    );
+    assert_eq!(
+        row_view(&state, 1),
+        Some(RowView::HunkHeader {
+            text: "@@ -10,2 +10,3 @@ fn main()".to_string(),
+        })
+    );
+    assert_eq!(
+        row_view(&state, 2),
+        Some(RowView::Line {
+            kind: LineKind::Context,
+            old_no: Some(10),
+            new_no: Some(10),
+            text: "ctx".to_string(),
+        })
+    );
+    assert_eq!(
+        row_view(&state, 3),
+        Some(RowView::Line {
+            kind: LineKind::Removed,
+            old_no: Some(11),
+            new_no: None,
+            text: "old".to_string(),
+        })
+    );
+    assert_eq!(
+        row_view(&state, 4),
+        Some(RowView::Line {
+            kind: LineKind::Added,
+            old_no: None,
+            new_no: Some(11),
+            text: "new".to_string(),
+        })
+    );
+    assert_eq!(
+        row_view(&state, 5),
+        Some(RowView::Line {
+            kind: LineKind::Added,
+            old_no: None,
+            new_no: Some(12),
+            text: "added".to_string(),
+        })
+    );
+    assert_eq!(
+        row_view(&state, 7),
+        Some(RowView::Note {
+            note: reviu_core::app::diff_rows::FileNote::Binary,
+        })
+    );
+    assert_eq!(
+        row_view(&state, 8),
+        Some(RowView::FileHeader {
+            file: 2,
+            path: "new.rs".to_string(),
+            old_path: Some("old.rs".to_string()),
+            status: reviu_core::domain::diff::FileStatus::Renamed,
+            additions: 0,
+            deletions: 0,
+            seen: false,
+            collapsed: false,
+            selected: false,
+        })
+    );
+    assert_eq!(
+        row_view(&state, 9),
+        Some(RowView::Note {
+            note: reviu_core::app::diff_rows::FileNote::RenamedOnly,
+        })
+    );
+}
+
+#[test]
+fn row_view_rebuilds_hunk_header_without_trailing_space() {
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", no_heading_diff());
+    assert_eq!(
+        row_view(&state, 1),
+        Some(RowView::HunkHeader {
+            text: "@@ -1,1 +1,1 @@".to_string(),
+        })
+    );
+}
+
+#[test]
+fn row_view_reflects_selection_collapsed_and_seen() {
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", rich_diff());
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 2,
+            shift: false,
+            toggle: false,
+        },
+    );
+    let Some(RowView::FileHeader { selected, .. }) = row_view(&state, 8) else {
+        panic!("expected file header");
+    };
+    assert!(selected);
+
+    update(&mut state, Msg::ToggleCollapsed(0));
+    let Some(RowView::FileHeader { collapsed, .. }) = row_view(&state, 0) else {
+        panic!("expected file header");
+    };
+    assert!(collapsed);
+    assert_eq!(row_count(&state), 5);
+    assert!(matches!(
+        row_view(&state, 1),
+        Some(RowView::FileHeader { file: 1, .. })
+    ));
+
+    update(&mut state, Msg::ToggleSeen(1));
+    let Some(RowView::FileHeader {
+        file: 1,
+        seen,
+        collapsed,
+        ..
+    }) = row_view(&state, 1)
+    else {
+        panic!("expected file header");
+    };
+    assert!(seen);
+    assert!(collapsed);
+}
+
+#[test]
+fn row_view_maps_split_lines_with_old_and_new_numbers() {
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", rich_diff());
+    update(&mut state, Msg::SetLayout(DiffLayout::Split));
+    assert_eq!(
+        row_view(&state, 2),
+        Some(RowView::SplitLine {
+            left: Some(SideLine {
+                kind: LineKind::Context,
+                no: 10,
+                text: "ctx".to_string(),
+            }),
+            right: Some(SideLine {
+                kind: LineKind::Context,
+                no: 10,
+                text: "ctx".to_string(),
+            }),
+        })
+    );
+    assert_eq!(
+        row_view(&state, 3),
+        Some(RowView::SplitLine {
+            left: Some(SideLine {
+                kind: LineKind::Removed,
+                no: 11,
+                text: "old".to_string(),
+            }),
+            right: Some(SideLine {
+                kind: LineKind::Added,
+                no: 11,
+                text: "new".to_string(),
+            }),
+        })
+    );
+    assert_eq!(
+        row_view(&state, 4),
+        Some(RowView::SplitLine {
+            left: None,
+            right: Some(SideLine {
+                kind: LineKind::Added,
+                no: 12,
+                text: "added".to_string(),
+            }),
+        })
+    );
+    assert_eq!(row_count(&state), 9);
+    assert_eq!(row_view(&state, 9), None);
+}
+
+#[test]
+fn tree_maps_dirs_files_selection_seen_and_collapse() {
+    let mut state = state_with_workspaces(&["a"]);
+    assert!(tree(&state).is_empty());
+    open_diff(
+        &mut state,
+        "a",
+        diff_of(&["src/a.rs", "README.md"], "a-head"),
+    );
+    let rows = tree(&state);
+    assert_eq!(rows.len(), 3);
+    let dir = rows.iter().find(|row| row.path == "src").expect("dir row");
+    assert!(dir.dir);
+    assert_eq!(dir.depth, 0);
+    assert_eq!(dir.name, "src");
+    assert!(!dir.collapsed);
+    assert_eq!(dir.file, None);
+    assert_eq!(dir.status, None);
+    assert!(!dir.seen);
+    assert!(!dir.selected);
+    assert!(!dir.current);
+
+    let file = rows
+        .iter()
+        .find(|row| row.path == "src/a.rs")
+        .expect("file row");
+    assert!(!file.dir);
+    assert_eq!(file.depth, 1);
+    assert_eq!(file.name, "a.rs");
+    assert_eq!(file.file, Some(0));
+    assert_eq!(
+        file.status,
+        Some(reviu_core::domain::diff::FileStatus::Added)
+    );
+    assert!(!file.seen);
+    assert!(!file.selected);
+
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 1,
+            shift: false,
+            toggle: false,
+        },
+    );
+    let rows = tree(&state);
+    assert!(
+        rows.iter()
+            .find(|row| row.path == "README.md")
+            .is_some_and(|row| row.selected)
+    );
+    assert!(
+        !rows
+            .iter()
+            .find(|row| row.path == "src/a.rs")
+            .is_some_and(|row| row.selected)
+    );
+
+    update(&mut state, Msg::ToggleSeen(0));
+    let rows = tree(&state);
+    assert!(
+        rows.iter()
+            .find(|row| row.path == "src/a.rs")
+            .is_some_and(|row| row.seen)
+    );
+
+    update(&mut state, Msg::ToggleDir(RepoPath::new("src")));
+    let rows = tree(&state);
+    assert!(
+        rows.iter()
+            .find(|row| row.path == "src")
+            .is_some_and(|row| row.collapsed)
+    );
+    assert!(!rows.iter().any(|row| row.path == "src/a.rs"));
+}
+
+#[test]
+fn line_row_and_sidebar_item_json_pin_the_ui_field_names() {
+    let mut state = state_with_entries(vec![WorkspaceEntry {
+        workspace: ws("a", "a-head"),
+        review: WorkspaceReview::default(),
+        threads: Vec::new(),
+        stats: Load::Idle,
+    }]);
+    let sidebar_json = serde_json::to_string(&sidebar(&state)[0]).expect("sidebar json");
+    assert_eq!(
+        sidebar_json,
+        r#"{"name":"a","status":"unreviewed","working":false,"active":false,"hidden":false}"#
+    );
+
+    open_diff(&mut state, "a", rich_diff());
+    let line_json =
+        serde_json::to_string(&row_view(&state, 4).expect("line row")).expect("line json");
+    assert_eq!(
+        line_json,
+        r#"{"type":"line","kind":"added","old_no":null,"new_no":11,"text":"new"}"#
+    );
+    assert_eq!(
+        state.route,
+        Route::Workspace {
+            name: "a".to_string(),
+            tab: Tab::Code,
+        }
+    );
+}
