@@ -1,0 +1,530 @@
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use reviu_core::app::state::{DiffStats, Effect, Load, Msg, Ports, WorkspaceEntry, run_effect};
+use reviu_core::domain::diff::{Diff, parse_git_patch};
+use reviu_core::domain::guide::Guide;
+use reviu_core::domain::review::WorkspaceReview;
+use reviu_core::domain::settings::{DiffLayout, Settings, ThemeChoice};
+use reviu_core::domain::workspace::{ChangeId, CommitId, DiffRange, Repo, Revision, Workspace};
+use reviu_core::ports::{
+    GuideStore, PortError, ReviewStore, SettingsStore, Snapshot, ThreadInfo, Threads, Vcs,
+};
+
+#[derive(Clone, Default)]
+struct CallLog(Arc<Mutex<Vec<String>>>);
+
+impl CallLog {
+    fn push(&self, entry: impl Into<String>) {
+        self.0.lock().expect("call log lock").push(entry.into());
+    }
+
+    fn entries(&self) -> Vec<String> {
+        self.0.lock().expect("call log lock").clone()
+    }
+}
+
+fn port_err(message: String) -> PortError {
+    PortError::Io(std::io::Error::other(message))
+}
+
+struct FakeVcs {
+    repo: Result<Repo, String>,
+    workspaces: Result<Vec<Workspace>, String>,
+    diff: Result<Diff, String>,
+    log: CallLog,
+}
+
+impl Vcs for FakeVcs {
+    fn repo(&self, cwd: &Path) -> Result<Repo, PortError> {
+        self.log.push(format!("repo:{}", cwd.display()));
+        self.repo.clone().map_err(port_err)
+    }
+
+    fn workspaces(&self, repo: &Repo) -> Result<Vec<Workspace>, PortError> {
+        self.log.push(format!("workspaces:{}", repo.name));
+        self.workspaces.clone().map_err(port_err)
+    }
+
+    fn diff(&self, repo: &Repo, ws: &Workspace, snapshot: Snapshot) -> Result<Diff, PortError> {
+        self.log
+            .push(format!("diff:{}:{}:{snapshot:?}", repo.name, ws.name));
+        self.diff.clone().map_err(port_err)
+    }
+}
+
+struct FakeReviewStore {
+    load: Result<WorkspaceReview, String>,
+    save: Result<(), String>,
+    log: CallLog,
+}
+
+impl ReviewStore for FakeReviewStore {
+    fn load(&self, repo: &Repo, workspace: &str) -> Result<WorkspaceReview, PortError> {
+        self.log
+            .push(format!("review.load:{}:{}", repo.name, workspace));
+        self.load.clone().map_err(port_err)
+    }
+
+    fn save(
+        &self,
+        _repo: &Repo,
+        workspace: &str,
+        _review: &WorkspaceReview,
+    ) -> Result<(), PortError> {
+        self.log.push(format!("review.save:{workspace}"));
+        self.save.clone().map_err(port_err)
+    }
+}
+
+struct FakeGuideStore {
+    log: CallLog,
+}
+
+impl GuideStore for FakeGuideStore {
+    fn latest(&self, _repo: &Repo, _workspace: &str) -> Result<Option<Guide>, PortError> {
+        self.log.push("guide.latest");
+        Ok(None)
+    }
+
+    fn path_for(&self, _repo: &Repo, _workspace: &str, _head: &CommitId) -> PathBuf {
+        self.log.push("guide.path_for");
+        PathBuf::new()
+    }
+}
+
+struct FakeThreads {
+    threads: Result<Vec<ThreadInfo>, String>,
+    log: CallLog,
+}
+
+impl Threads for FakeThreads {
+    fn for_workspace(&self, workspace_path: &Path) -> Result<Vec<ThreadInfo>, PortError> {
+        self.log
+            .push(format!("threads:{}", workspace_path.display()));
+        self.threads.clone().map_err(port_err)
+    }
+}
+
+struct FakeSettingsStore {
+    load: Result<Settings, String>,
+    save: Result<(), String>,
+    log: CallLog,
+}
+
+impl SettingsStore for FakeSettingsStore {
+    fn load(&self) -> Result<Settings, PortError> {
+        self.log.push("settings.load");
+        self.load.clone().map_err(port_err)
+    }
+
+    fn save(&self, settings: &Settings) -> Result<(), PortError> {
+        self.log.push(format!(
+            "settings.save:{:?}:{:?}",
+            settings.theme, settings.layout
+        ));
+        self.save.clone().map_err(port_err)
+    }
+}
+
+struct Harness {
+    vcs: Arc<FakeVcs>,
+    reviews: Arc<FakeReviewStore>,
+    guides: Arc<FakeGuideStore>,
+    threads: Arc<FakeThreads>,
+    settings: Arc<FakeSettingsStore>,
+    log: CallLog,
+}
+
+impl Harness {
+    fn ports(&self) -> Ports {
+        Ports {
+            vcs: self.vcs.clone(),
+            reviews: self.reviews.clone(),
+            guides: self.guides.clone(),
+            threads: self.threads.clone(),
+            settings: self.settings.clone(),
+        }
+    }
+
+    fn calls(&self) -> Vec<String> {
+        self.log.entries()
+    }
+}
+
+fn added_patch(path: &str) -> String {
+    format!(
+        "diff --git a/{path} b/{path}\n\
+new file mode 100644\n\
+--- /dev/null\n\
++++ b/{path}\n\
+@@ -0,0 +1 @@\n\
++x\n"
+    )
+}
+
+fn diff_of(paths: &[&str], head: &str) -> Diff {
+    let patch: String = paths.iter().map(|path| added_patch(path)).collect();
+    Diff {
+        range: DiffRange {
+            base: CommitId::new("base"),
+            head: CommitId::new(head),
+        },
+        files: parse_git_patch(&patch).expect("fixture patch parses"),
+    }
+}
+
+fn repo() -> Repo {
+    Repo {
+        root: PathBuf::from("/repo"),
+        name: "reviu".to_string(),
+    }
+}
+
+fn workspace(name: &str) -> Workspace {
+    Workspace {
+        name: name.to_string(),
+        path: PathBuf::from(format!("/repo/{name}")),
+        head: Revision {
+            commit: CommitId::new(format!("{name}-head")),
+            change: ChangeId::new(format!("change-{name}")),
+            description: format!("{name} description"),
+        },
+        is_default: name == "default",
+    }
+}
+
+fn thread(id: &str) -> ThreadInfo {
+    ThreadInfo {
+        id: id.to_string(),
+        title: format!("Thread {id}"),
+        working: false,
+        awaiting_user: false,
+        url: format!("https://t3.example/{id}"),
+    }
+}
+
+fn new_harness() -> Harness {
+    let log = CallLog::default();
+    Harness {
+        vcs: Arc::new(FakeVcs {
+            repo: Ok(repo()),
+            workspaces: Ok(vec![workspace("a"), workspace("b")]),
+            diff: Ok(diff_of(&["a.rs"], "head")),
+            log: log.clone(),
+        }),
+        reviews: Arc::new(FakeReviewStore {
+            load: Ok(WorkspaceReview::default()),
+            save: Ok(()),
+            log: log.clone(),
+        }),
+        guides: Arc::new(FakeGuideStore { log: log.clone() }),
+        threads: Arc::new(FakeThreads {
+            threads: Ok(vec![thread("t1")]),
+            log: log.clone(),
+        }),
+        settings: Arc::new(FakeSettingsStore {
+            load: Ok(Settings::default()),
+            save: Ok(()),
+            log: log.clone(),
+        }),
+        log,
+    }
+}
+
+#[test]
+fn load_settings_returns_loaded_settings() {
+    let mut harness = new_harness();
+    let expected = Settings {
+        theme: ThemeChoice::Dark,
+        layout: DiffLayout::Split,
+    };
+    Arc::get_mut(&mut harness.settings)
+        .expect("unique settings fake")
+        .load = Ok(expected.clone());
+    let ports = harness.ports();
+    let msg = run_effect(&ports, Effect::LoadSettings);
+    assert_eq!(msg, Msg::SettingsLoaded(expected));
+    assert_eq!(harness.calls(), vec!["settings.load"]);
+}
+
+#[test]
+fn load_settings_falls_back_to_default_on_failure() {
+    let mut harness = new_harness();
+    Arc::get_mut(&mut harness.settings)
+        .expect("unique settings fake")
+        .load = Err("broken".to_string());
+    let ports = harness.ports();
+    let msg = run_effect(&ports, Effect::LoadSettings);
+    assert_eq!(msg, Msg::SettingsLoaded(Settings::default()));
+}
+
+#[test]
+fn save_settings_returns_saved_result() {
+    let harness = new_harness();
+    let settings = Settings {
+        theme: ThemeChoice::Light,
+        layout: DiffLayout::Split,
+    };
+    let ports = harness.ports();
+    let msg = run_effect(&ports, Effect::SaveSettings(settings.clone()));
+    assert_eq!(msg, Msg::Saved(Ok(())));
+    assert_eq!(harness.calls(), vec!["settings.save:Light:Split"]);
+
+    let mut failing = new_harness();
+    Arc::get_mut(&mut failing.settings)
+        .expect("unique settings fake")
+        .save = Err("denied".to_string());
+    let ports = failing.ports();
+    let msg = run_effect(&ports, Effect::SaveSettings(settings));
+    assert_eq!(msg, Msg::Saved(Err("denied".to_string())));
+}
+
+#[test]
+fn save_review_returns_saved_result() {
+    let harness = new_harness();
+    let review = WorkspaceReview {
+        hidden: true,
+        ..WorkspaceReview::default()
+    };
+    let effect = Effect::SaveReview {
+        repo: repo(),
+        workspace: "a".to_string(),
+        review: review.clone(),
+    };
+    let ports = harness.ports();
+    let msg = run_effect(&ports, effect.clone());
+    assert_eq!(msg, Msg::Saved(Ok(())));
+    assert_eq!(harness.calls(), vec!["review.save:a"]);
+
+    let mut failing = new_harness();
+    Arc::get_mut(&mut failing.reviews)
+        .expect("unique review fake")
+        .save = Err("read only".to_string());
+    let ports = failing.ports();
+    let msg = run_effect(&ports, effect);
+    assert_eq!(msg, Msg::Saved(Err("read only".to_string())));
+}
+
+#[test]
+fn load_repo_loads_workspaces_reviews_and_threads() {
+    let mut harness = new_harness();
+    let review = WorkspaceReview {
+        reviewed_at: Some(CommitId::new("head")),
+        ..WorkspaceReview::default()
+    };
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique review fake")
+        .load = Ok(review.clone());
+    let ports = harness.ports();
+    let msg = run_effect(
+        &ports,
+        Effect::LoadRepo {
+            cwd: PathBuf::from("/work"),
+        },
+    );
+    let expected = Msg::RepoLoaded(Ok((
+        repo(),
+        vec![
+            WorkspaceEntry {
+                workspace: workspace("a"),
+                review: review.clone(),
+                threads: vec![thread("t1")],
+                stats: Load::Idle,
+            },
+            WorkspaceEntry {
+                workspace: workspace("b"),
+                review,
+                threads: vec![thread("t1")],
+                stats: Load::Idle,
+            },
+        ],
+    )));
+    assert_eq!(msg, expected);
+    assert_eq!(
+        harness.calls(),
+        vec![
+            "repo:/work",
+            "workspaces:reviu",
+            "review.load:reviu:a",
+            "threads:/repo/a",
+            "review.load:reviu:b",
+            "threads:/repo/b",
+        ]
+    );
+}
+
+#[test]
+fn load_repo_uses_default_review_and_empty_threads_when_stores_fail() {
+    let mut harness = new_harness();
+    {
+        let reviews = Arc::get_mut(&mut harness.reviews).expect("unique review fake");
+        reviews.load = Err("review broken".to_string());
+    }
+    Arc::get_mut(&mut harness.threads)
+        .expect("unique threads fake")
+        .threads = Err("threads broken".to_string());
+    let ports = harness.ports();
+    let msg = run_effect(
+        &ports,
+        Effect::LoadRepo {
+            cwd: PathBuf::from("/work"),
+        },
+    );
+    let expected = Msg::RepoLoaded(Ok((
+        repo(),
+        vec![
+            WorkspaceEntry {
+                workspace: workspace("a"),
+                review: WorkspaceReview::default(),
+                threads: Vec::new(),
+                stats: Load::Idle,
+            },
+            WorkspaceEntry {
+                workspace: workspace("b"),
+                review: WorkspaceReview::default(),
+                threads: Vec::new(),
+                stats: Load::Idle,
+            },
+        ],
+    )));
+    assert_eq!(msg, expected);
+    assert_eq!(
+        harness.calls(),
+        vec![
+            "repo:/work",
+            "workspaces:reviu",
+            "review.load:reviu:a",
+            "threads:/repo/a",
+            "review.load:reviu:b",
+            "threads:/repo/b",
+        ]
+    );
+}
+
+#[test]
+fn load_repo_returns_error_when_vcs_repo_fails() {
+    let mut harness = new_harness();
+    Arc::get_mut(&mut harness.vcs)
+        .expect("unique vcs fake")
+        .repo = Err("not a repo".to_string());
+    let ports = harness.ports();
+    let msg = run_effect(
+        &ports,
+        Effect::LoadRepo {
+            cwd: PathBuf::from("/work"),
+        },
+    );
+    assert_eq!(msg, Msg::RepoLoaded(Err("not a repo".to_string())));
+    assert_eq!(harness.calls(), vec!["repo:/work"]);
+}
+
+#[test]
+fn load_repo_returns_error_when_vcs_workspaces_fails() {
+    let mut harness = new_harness();
+    Arc::get_mut(&mut harness.vcs)
+        .expect("unique vcs fake")
+        .workspaces = Err("jj failed".to_string());
+    let ports = harness.ports();
+    let msg = run_effect(
+        &ports,
+        Effect::LoadRepo {
+            cwd: PathBuf::from("/work"),
+        },
+    );
+    assert_eq!(msg, Msg::RepoLoaded(Err("jj failed".to_string())));
+    assert_eq!(harness.calls(), vec!["repo:/work", "workspaces:reviu"]);
+}
+
+#[test]
+fn load_stats_returns_stats_and_uses_skip_snapshot() {
+    let mut harness = new_harness();
+    let diff = diff_of(&["a.rs", "b.rs"], "head");
+    Arc::get_mut(&mut harness.vcs)
+        .expect("unique vcs fake")
+        .diff = Ok(diff.clone());
+    let ports = harness.ports();
+    let msg = run_effect(
+        &ports,
+        Effect::LoadStats {
+            repo: repo(),
+            workspace: workspace("a"),
+        },
+    );
+    assert_eq!(
+        msg,
+        Msg::StatsLoaded {
+            workspace: "a".to_string(),
+            stats: Ok(DiffStats::of(&diff)),
+        }
+    );
+    assert_eq!(harness.calls(), vec!["diff:reviu:a:Skip"]);
+
+    let mut failing = new_harness();
+    Arc::get_mut(&mut failing.vcs)
+        .expect("unique vcs fake")
+        .diff = Err("bad diff".to_string());
+    let ports = failing.ports();
+    let msg = run_effect(
+        &ports,
+        Effect::LoadStats {
+            repo: repo(),
+            workspace: workspace("a"),
+        },
+    );
+    assert_eq!(
+        msg,
+        Msg::StatsLoaded {
+            workspace: "a".to_string(),
+            stats: Err("bad diff".to_string()),
+        }
+    );
+    assert_eq!(failing.calls(), vec!["diff:reviu:a:Skip"]);
+}
+
+#[test]
+fn load_diff_passes_request_and_snapshot_to_vcs() {
+    let harness = new_harness();
+    let diff = diff_of(&["a.rs"], "head");
+    let ports = harness.ports();
+    let msg = run_effect(
+        &ports,
+        Effect::LoadDiff {
+            request: 7,
+            repo: repo(),
+            workspace: workspace("a"),
+            snapshot: Snapshot::Refresh,
+        },
+    );
+    assert_eq!(
+        msg,
+        Msg::DiffLoaded {
+            request: 7,
+            result: Ok(diff),
+        }
+    );
+    assert_eq!(harness.calls(), vec!["diff:reviu:a:Refresh"]);
+
+    let mut failing = new_harness();
+    Arc::get_mut(&mut failing.vcs)
+        .expect("unique vcs fake")
+        .diff = Err("boom".to_string());
+    let ports = failing.ports();
+    let msg = run_effect(
+        &ports,
+        Effect::LoadDiff {
+            request: 8,
+            repo: repo(),
+            workspace: workspace("a"),
+            snapshot: Snapshot::Skip,
+        },
+    );
+    assert_eq!(
+        msg,
+        Msg::DiffLoaded {
+            request: 8,
+            result: Err("boom".to_string()),
+        }
+    );
+    assert_eq!(failing.calls(), vec!["diff:reviu:a:Skip"]);
+}

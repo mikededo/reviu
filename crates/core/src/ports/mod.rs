@@ -5,6 +5,7 @@ use thiserror::Error;
 use crate::domain::diff::Diff;
 use crate::domain::guide::Guide;
 use crate::domain::review::WorkspaceReview;
+use crate::domain::settings::Settings;
 use crate::domain::workspace::{CommitId, Repo, Workspace};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -53,4 +54,9 @@ pub struct ThreadInfo {
 
 pub trait Threads: Send + Sync {
     fn for_workspace(&self, workspace_path: &Path) -> Result<Vec<ThreadInfo>, PortError>;
+}
+
+pub trait SettingsStore: Send + Sync {
+    fn load(&self) -> Result<Settings, PortError>;
+    fn save(&self, settings: &Settings) -> Result<(), PortError>;
 }
