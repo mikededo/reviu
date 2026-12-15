@@ -1,6 +1,6 @@
 # Architecture
 
-Reviu is a desktop app to review what an agent changed in a jj workspace, before or without a pull request. Reviu reads code and sends feedback to a T3 thread. It never edits code, moves commits or removes workspaces.
+Reviu is a desktop app to review what an agent changed in a jj workspace or Git worktree, before or without a pull request. Reviu reads code and sends feedback to a T3 thread. It never edits code, moves commits or removes workspaces.
 
 Terms are defined in [GLOSSARY.md](GLOSSARY.md). The guide format is in [GUIDE-MODEL.md](GUIDE-MODEL.md). The visual contract is `mockups/reviu-mockup.html`.
 
@@ -9,6 +9,7 @@ Terms are defined in [GLOSSARY.md](GLOSSARY.md). The guide format is in [GUIDE-M
 ```
 crates/core      reviu-core      domain + ports + use cases. No IO, no UI, no async runtime.
 crates/jj        reviu-jj        driven adapter: the `jj` CLI behind the `Vcs` port.
+crates/git       reviu-git       driven adapter: read-only `GitCli` behind the same `Vcs` port.
 crates/store     reviu-store     driven adapter: JSON files behind `ReviewStore` and `GuideStore`.
 crates/t3        reviu-t3        driven adapter: T3 and `lim` behind `Threads` (later).
 apps/desktop     reviu-desktop   driving adapter: the zgx window. Binary `reviu`. Composition root.
@@ -37,7 +38,7 @@ app/      use cases and view models: what the UI shows and what a key press mean
 ```rust
 // domain/workspace.rs
 pub struct RepoPath(String);        // path inside the repo, `/` separated
-pub struct CommitId(String);        // full hex
+pub struct CommitId(String);        // full hex for commits; see Git snapshot identity below
 pub struct ChangeId(String);
 pub struct Repo { pub root: PathBuf, pub name: String }
 pub struct Revision { pub commit: CommitId, pub change: ChangeId, pub description: String }
@@ -189,7 +190,7 @@ pub struct AppState {
 }
 pub enum Msg {
     Started { cwd: PathBuf }, SettingsLoaded(Result<Settings, String>), RepoLoaded(Result<(Repo, Vec<WorkspaceEntry>), String>),
-    StatsLoaded { workspace: String, stats: Result<DiffStats, String> },
+    StatsLoaded { workspace: String, request: u64, result: Result<Diff, String> },
     GoHome, OpenWorkspace(String), Reload, DiffLoaded { request: u64, result: Result<Diff, String> },
     SetTab(Tab), SetLayout(DiffLayout), SetTheme(ThemeChoice), SetFilter(String),
     ToggleDir(RepoPath), ClickFile { file: usize, shift: bool, toggle: bool }, ToggleCollapsed(usize),
@@ -199,7 +200,7 @@ pub enum Msg {
     Palette(PaletteMsg), Saved(Result<(), String>), DismissNotice,
 }
 pub enum Effect {
-    LoadSettings, SaveSettings(Settings), LoadRepo { cwd: PathBuf }, LoadStats { repo: Repo, workspace: Workspace },
+    LoadSettings, SaveSettings(Settings), LoadRepo { cwd: PathBuf }, LoadStats { repo: Repo, workspace: Workspace, request: u64 },
     LoadDiff { request: u64, repo: Repo, workspace: Workspace, snapshot: Snapshot },
     SaveReview { repo: Repo, workspace: String, review: WorkspaceReview },
 }
@@ -210,7 +211,7 @@ pub enum Effect {
 Behaviour `update` must hold, each with a test:
 
 - `Started` returns `LoadSettings` and `LoadRepo`. `RepoLoaded` fills the workspaces and returns one `LoadStats` per workspace. Workspaces keep jj's order; the `default` workspace is listed last.
-- `OpenWorkspace` sets the route, creates `OpenWorkspace` with `diff: Loading` and returns `LoadDiff` with `Snapshot::Refresh`. `Reload` does the same and keeps filter, collapsed sets and selection. A `DiffLoaded` whose `request` is not the current one changes nothing.
+- `OpenWorkspace` changes the route and restores that workspace's last ready view in the same update. Only a genuinely cold open uses `Loading`. Home already reads each diff with `Snapshot::Skip` for statistics: reuse that result for the first paint. Keep a bounded, repo-scoped cache in `AppState` of ready workspaces (including empty diffs). Never show another workspace's data. Revalidate with `LoadDiff` and `Snapshot::Refresh` in the background. Ignore late stats after accepting a newer diff, not when starting a request that the user might interrupt. Clear cached views on repository reload. An unchanged refresh must not replace the displayed rows or disturb scroll, filter, selection or collapsed files. `Reload` does the same and keeps filter, collapsed sets and selection. A `DiffLoaded` whose `request` is not the current one changes nothing.
 - A diff that arrives after the review's head changed updates the entry's `workspace.head` to `diff.range.head`, so the status is computed against what is on screen.
 - `ClickFile`: plain click selects only that file and requests a scroll to its header. `shift` selects the range from `select_anchor`. `toggle` (Cmd) adds or removes one file. Neither `shift` nor `toggle` scrolls.
 - `ToggleSeen` marks or unmarks a file and collapses it when it becomes seen, expands it when it stops being seen. `MarkSelectedSeen` marks every selected file. Each returns `SaveReview`.
@@ -252,10 +253,13 @@ pub enum PaletteMsg { Open, Close, Query(String), Move(i32), Confirm }
 
 ### Scroll position
 
-The scroll offset of each list is view state: the desktop app owns one offset signal per workspace and restores it when the workspace is reopened. Core never stores pixels. It offers row arithmetic (`file_at`, `row_of_file`, `next_change`) and asks for a scroll through `scroll_to`.
+The desktop view remembers the top visible diff row per workspace. A newly mounted virtual list initially estimates row heights, so restoring the same pixel offset can land on different lines. Once the list is ready, restore the saved row with `scroll_to_row`. An explicit navigation request takes precedence. Core owns row arithmetic (`file_at`, `row_of_file`, `next_change`) and requests jumps through `scroll_to`; it never stores pixels.
 
 ## Decisions
 
+- **Repository selection.** At launch use the nearest enclosing repository marker (`.jj` wins a tie with `.git`). A linked Git worktree has a `.git` file. Never switch adapters on command failure. All Git worktrees share the primary checkout's repo identity. List the primary and linked checkouts, not every branch; exclude bare and prunable entries. Use stable worktree names, not branch names, for review storage.
+- **Git range.** Follow lim's trunk order: `origin/HEAD`, `origin/main`, `main`, then `origin/master` or `master`. Compare the merge base with the final working tree, including staged, unstaged and non-ignored untracked content once. Without a known trunk use HEAD as the base for local edits. For an unborn branch use the empty tree. Neither snapshot mode may modify the repository, index or refs. The reviewed state must distinguish edits at unchanged HEAD; never label a dirty snapshot as a real Git commit.
+- **Git snapshot identity.** A dirty worktree is not a commit. Its review key is `worktree:<HEAD or unborn>:<16-digit patch fingerprint>`. Use the real short HEAD and a local-changes label for display, not a shortened review key. Only full commit hashes qualify for commit-based guide paths. The working tree may differ from the listed HEAD; derive review status from the accepted diff's identity.
 - **What the diff shows.** From the fork point of the workspace with trunk to the workspace's working-copy commit: everything the task changed, as a pull request would show it. Other ranges (comparing revisions) come later through `DiffRange`.
 - **Freshness.** Opening or reloading a workspace takes a jj snapshot of that workspace first (`Snapshot::Refresh`), so the diff includes edits the agent has not recorded yet. Listing workspaces never snapshots. The header always shows the commit being read. Reload is manual.
 - **Where state lives.** Outside the reviewed repos: `<data dir>/reviu/repos/<repo key>/<workspace key>/review.json` and `.../guides/<head commit>.json`. Each key uses a sanitized name (up to 64 characters), a hyphen and a 16-digit hex FNV-1a hash of the repo root or original workspace name, respectively. `<data dir>` is `~/Library/Application Support` on macOS.

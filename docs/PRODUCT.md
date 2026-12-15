@@ -6,7 +6,7 @@ The test for every feature: does it help me find the change, understand it, or r
 
 ## First cut
 
-1. Launch `reviu` in a repository and see its jj workspaces, with or without a thread.
+1. Launch `reviu` inside a jj workspace, a Git checkout or a linked Git worktree. See the repository's workspaces even without a thread. Prefer jj in colocated repositories.
 2. Open one workspace and read its diff: changed-files tree, all files in one scroll, unified or split.
 3. Mark files as seen and a workspace as reviewed. Hide a workspace. The state survives a restart.
 4. Home, command palette, both themes.
@@ -19,7 +19,7 @@ The test for every feature: does it help me find the change, understand it, or r
 
 ## Out
 
-- Editing code, moving commits, removing workspaces.
+- Editing code, staging files, moving commits, creating or removing workspaces, or fetching remote changes.
 - Managing issues or pull requests. Links only.
 - Following the agent live. Review happens when the agent has finished; reload is manual.
 - Generating guides automatically.
@@ -27,6 +27,8 @@ The test for every feature: does it help me find the change, understand it, or r
 
 ## Decided
 
+- Switching workspaces displays the last available diff immediately and refreshes it in the background. The header and file pane keep their positions while loading.
+- Git review includes committed changes since the fork point and the current local edits, including non-ignored new files. When no trunk is known, show local changes against HEAD.
 - Feedback goes to the agent's T3 thread, never to GitHub.
 - The guide is optional and requested per workspace ([ADR 0003](adr/0003-guide-is-json-written-on-demand.md)).
 - When a workspace has several threads, I choose the target when sending.

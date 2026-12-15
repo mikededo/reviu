@@ -1,72 +1,63 @@
-use zgx::{compose::prelude::*, text_layout::FontFamily};
-use zgx_desktop::{Application, WindowOptions};
+use std::path::Path;
+use std::sync::Arc;
+use std::time::Duration;
 
-const ROW_HEIGHT: f32 = 20.;
-const ROW_COUNT: usize = 20_000;
+use reviu_core::app::state::Ports;
+use reviu_core::ports::{GuideStore, ReviewStore, SettingsStore, Threads};
+use reviu_store::FsStore;
+use zgx::theme::Appearance;
+use zgx_desktop::{Application, Titlebar, WindowOptions};
+use zgx_script::ScriptHost;
+
+mod host;
+mod model;
+mod repository;
+
+use host::{NoThreads, install};
+
+fn entry() -> std::path::PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/app.luau")
+}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let cwd = std::env::current_dir()?;
+    let store = Arc::new(FsStore::default_location()?);
+    let ports = Ports {
+        vcs: repository::vcs(&cwd),
+        reviews: store.clone() as Arc<dyn ReviewStore>,
+        guides: store.clone() as Arc<dyn GuideStore>,
+        threads: Arc::new(NoThreads) as Arc<dyn Threads>,
+        settings: store as Arc<dyn SettingsStore>,
+    };
+
     Application::new()
         .window(WindowOptions {
             title: "Reviu".into(),
             width: 1100.,
             height: 720.,
             min_size: Some((760., 500.)),
+            decorations: cfg!(target_os = "macos"),
+            titlebar: Titlebar::Inset,
             ..Default::default()
         })
-        .run(|cx| {
-            let offset = cx.ui.signal(0.);
-            let sidebar = column()
-                .w(240.)
-                .shrink_0()
-                .h_full()
-                .p(12.)
-                .gap(6.)
-                .bg(rgb(0x161b22))
-                .text_color(rgb(0xe6edf3))
-                .text_size(13.)
-                .child(text("Reviu").font_bold())
-                .child(text("Workspace: spike"))
-                .child(text("Files"))
-                .child(text("Guide"))
-                .child(text("Review"));
-
-            let list = virtual_list(
-                offset,
-                ROW_HEIGHT,
-                4,
-                || ROW_COUNT,
-                |index| index,
-                |_, key, _| {
-                    row()
-                        .px(12.)
-                        .h(ROW_HEIGHT)
-                        .items_center()
-                        .bg(rgb(if key % 2 == 0 { 0x0d1117 } else { 0x111820 }))
-                        .child(
-                            text(format!(
-                                "{key:05}  fn line_{key}() -> usize {{ {key} }} // monospace row"
-                            ))
-                            .font_family(FontFamily::Monospace)
-                            .text_size(13.)
-                            .text_color(rgb(0xc9d1d9)),
-                        )
-                },
-            )
-            .w_full()
-            .h_full()
-            .min_w(0.)
-            .grow()
-            .scrollbar(true)
-            .keyboard_navigation(true);
-
-            cx.render(
-                row()
-                    .w_full()
-                    .h_full()
-                    .items_stretch()
-                    .bg(rgb(0x0d1117))
-                    .child(sidebar)
-                    .child(list),
+        .run(move |cx| {
+            let host = ScriptHost::new(&cx.ui.runtime, entry());
+            host.window_chrome(
+                cx.window_info.titlebar_area.clone(),
+                cx.window_info.controls.clone(),
             );
+            host.window_size(cx.viewport.clone());
+            let themes = cx.ui.theme().clone();
+            let desktop = install(&host, ports, cwd, move || {
+                matches!(themes.system_appearance(), Appearance::Dark)
+            });
+            let shutdown = desktop.clone();
+            cx.on_closed(move || shutdown.shutdown());
+            cx.tasks.spawn(desktop.clone().run());
+            desktop.start();
+            let _ = host.reload();
+            #[cfg(debug_assertions)]
+            cx.tasks.spawn(host.watch(Duration::from_millis(250)));
+            cx.render(host.view());
         })
 }

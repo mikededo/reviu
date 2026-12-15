@@ -27,6 +27,12 @@ impl fmt::Display for RepoPath {
 #[serde(transparent)]
 pub struct CommitId(String);
 
+const SHORT_ID_LEN: usize = 12;
+const WORKTREE_PREFIX: &str = "worktree:";
+const UNBORN_HEAD: &str = "unborn";
+const NO_COMMITS_LABEL: &str = "Sin commits";
+const LOCAL_CHANGES_MARK: &str = "*";
+
 impl CommitId {
     pub fn new(value: impl Into<String>) -> Self {
         Self(value.into())
@@ -36,14 +42,24 @@ impl CommitId {
         &self.0
     }
 
-    pub fn short(&self) -> &str {
-        let end = self
-            .0
-            .char_indices()
-            .nth(12)
-            .map_or(self.0.len(), |(index, _)| index);
-        &self.0[..end]
+    pub fn short(&self) -> String {
+        if let Some(rest) = self.0.strip_prefix(WORKTREE_PREFIX) {
+            let head = rest.rsplit_once(':').map_or(rest, |(head, _)| head);
+            if head == UNBORN_HEAD || head.is_empty() {
+                return NO_COMMITS_LABEL.to_string();
+            }
+            return format!("{}{LOCAL_CHANGES_MARK}", shorten(head));
+        }
+        shorten(&self.0).to_string()
     }
+}
+
+fn shorten(value: &str) -> &str {
+    let end = value
+        .char_indices()
+        .nth(SHORT_ID_LEN)
+        .map_or(value.len(), |(index, _)| index);
+    &value[..end]
 }
 
 impl fmt::Display for CommitId {

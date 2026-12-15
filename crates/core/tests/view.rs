@@ -3,7 +3,9 @@ use std::path::PathBuf;
 use reviu_core::app::state::{
     AppState, DiffLayout, DiffStats, Load, Msg, Route, Settings, Tab, WorkspaceEntry, update,
 };
-use reviu_core::app::view::{RowView, SideLine, header, home, row_count, row_view, sidebar, tree};
+use reviu_core::app::view::{
+    RowView, SideLine, header, home, row_count, row_view, seen_count, sidebar, tree,
+};
 use reviu_core::domain::diff::{Diff, LineKind, parse_git_patch};
 use reviu_core::domain::review::{Comment, ReviewStatus, Target, WorkspaceReview};
 use reviu_core::domain::workspace::{
@@ -12,13 +14,17 @@ use reviu_core::domain::workspace::{
 use reviu_core::ports::ThreadInfo;
 
 fn added_patch(path: &str) -> String {
+    added_patch_with(path, "x")
+}
+
+fn added_patch_with(path: &str, content: &str) -> String {
     format!(
         "diff --git a/{path} b/{path}\n\
 new file mode 100644\n\
 --- /dev/null\n\
 +++ b/{path}\n\
 @@ -0,0 +1 @@\n\
-+x\n"
++{content}\n"
     )
 }
 
@@ -360,6 +366,74 @@ fn header_is_none_at_home_and_reads_open_diff_when_ready() {
 }
 
 #[test]
+fn header_shows_git_worktree_head_as_real_short_hash_with_local_changes() {
+    let base = "fedcba9876543210fedcba9876543210fedcba98";
+    let head = "worktree:0123456789abcdef0123456789abcdef01234567:1111111111111111";
+    let later = "worktree:0123456789abcdef0123456789abcdef01234567:2222222222222222";
+    let mut state = state_with_entries(vec![WorkspaceEntry {
+        workspace: ws("main", head),
+        review: WorkspaceReview {
+            reviewed_at: Some(CommitId::new(head)),
+            ..WorkspaceReview::default()
+        },
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    }]);
+    let diff = |head: &str| Diff {
+        range: DiffRange {
+            base: CommitId::new(base),
+            head: CommitId::new(head),
+        },
+        files: parse_git_patch(&added_patch("a.rs")).expect("fixture patch parses"),
+    };
+    open_diff(&mut state, "main", diff(head));
+    let model = header(&state).expect("header with diff");
+    assert_eq!(model.base, "fedcba987654");
+    assert_eq!(model.head, "0123456789ab*");
+    assert_eq!(model.status, ReviewStatus::Reviewed);
+
+    update(&mut state, Msg::Reload);
+    let request = state.open.as_ref().expect("open workspace").request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(diff(later)),
+        },
+    );
+    let model = header(&state).expect("header after reload");
+    assert_eq!(model.head, "0123456789ab*");
+    assert_eq!(model.status, ReviewStatus::NewChanges);
+}
+
+#[test]
+fn header_shows_sin_commits_for_unborn_git_worktree() {
+    let head = "worktree:unborn:abcdef0123456789";
+    let mut state = state_with_entries(vec![WorkspaceEntry {
+        workspace: ws("main", head),
+        review: WorkspaceReview::default(),
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    }]);
+    open_diff(
+        &mut state,
+        "main",
+        Diff {
+            range: DiffRange {
+                base: CommitId::new("4b825dc642cb6eb9a060e54bf8d69288fbee4904"),
+                head: CommitId::new(head),
+            },
+            files: parse_git_patch(&added_patch("a.rs")).expect("fixture patch parses"),
+        },
+    );
+    let model = header(&state).expect("header with diff");
+    assert_eq!(model.base, "4b825dc642cb");
+    assert_eq!(model.head, "Sin commits");
+}
+
+#[test]
 fn row_view_maps_every_unified_variant_and_handles_missing_states() {
     let mut state = state_with_workspaces(&["a"]);
     assert_eq!(row_count(&state), 0);
@@ -641,6 +715,68 @@ fn tree_maps_dirs_files_selection_seen_and_collapse() {
             .is_some_and(|row| row.collapsed)
     );
     assert!(!rows.iter().any(|row| row.path == "src/a.rs"));
+}
+
+#[test]
+fn seen_count_uses_full_ready_diff_independent_of_filter_collapse_and_stale_fingerprints() {
+    let mut state = state_with_workspaces(&["a"]);
+    assert_eq!(seen_count(&state), 0);
+
+    open_diff(
+        &mut state,
+        "a",
+        diff_of(&["src/a.rs", "src/b.rs", "z.rs"], "a-head"),
+    );
+    update(&mut state, Msg::ToggleSeen(0));
+    update(&mut state, Msg::ToggleSeen(1));
+    assert_eq!(seen_count(&state), 2);
+
+    update(&mut state, Msg::ToggleDir(RepoPath::new("src")));
+    assert!(!tree(&state).iter().any(|row| row.path == "src/a.rs"));
+    assert_eq!(seen_count(&state), 2);
+
+    update(&mut state, Msg::SetFilter("z.rs".to_string()));
+    assert_eq!(tree(&state).len(), 1);
+    assert_eq!(seen_count(&state), 2);
+
+    update(&mut state, Msg::Reload);
+    let request = state.open.as_ref().expect("open workspace").request;
+    let changed = Diff {
+        range: DiffRange {
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+        },
+        files: parse_git_patch(&format!(
+            "{}{}{}",
+            added_patch_with("src/a.rs", "y"),
+            added_patch("src/b.rs"),
+            added_patch("z.rs")
+        ))
+        .expect("fixture patch parses"),
+    };
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(changed),
+        },
+    );
+    assert_eq!(seen_count(&state), 1);
+
+    update(&mut state, Msg::SetFilter(String::new()));
+    update(&mut state, Msg::ToggleDir(RepoPath::new("src")));
+    let rows = tree(&state);
+    assert!(
+        rows.iter()
+            .find(|row| row.path == "src/a.rs")
+            .is_some_and(|row| !row.seen)
+    );
+    assert!(
+        rows.iter()
+            .find(|row| row.path == "src/b.rs")
+            .is_some_and(|row| row.seen)
+    );
+    assert_eq!(seen_count(&state), 1);
 }
 
 #[test]

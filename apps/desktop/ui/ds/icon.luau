@@ -1,0 +1,127 @@
+--!strict
+-- Icon view over the mockup's Phosphor set (MIT; see icon_svgs.luau).
+-- Mockup names map to Phosphor names; <= 12 px uses the bold cut as in the mockup.
+
+export type Name =
+	-- Phosphor names
+	"arrow-clockwise"
+	| "arrow-down"
+	| "arrow-right"
+	| "arrow-square-out"
+	| "arrow-up"
+	| "arrows-out-line-vertical"
+	| "book-open-text"
+	| "caret-down"
+	| "caret-right"
+	| "chat-teardrop-text"
+	| "check"
+	| "check-circle"
+	| "check-circle-fill"
+	| "code"
+	| "columns"
+	| "eye"
+	| "file"
+	| "file-c"
+	| "file-code"
+	| "file-cpp"
+	| "file-css"
+	| "file-csv"
+	| "file-html"
+	| "file-js"
+	| "file-jsx"
+	| "file-md"
+	| "file-py"
+	| "file-rs"
+	| "file-sql"
+	| "file-svg"
+	| "file-ts"
+	| "file-tsx"
+	| "file-txt"
+	| "file-vue"
+	| "folder"
+	| "folder-open"
+	| "git-branch"
+	| "hash"
+	| "magnifying-glass"
+	| "moon"
+	| "paper-plane-tilt"
+	| "rows"
+	| "signpost"
+	| "sun"
+	| "trash"
+	| "warning"
+	| "x"
+	-- Mockup aliases
+	| "search"
+	| "chevD"
+	| "chevR"
+	| "folderOpen"
+	| "checkCircle"
+	| "done"
+	| "branch"
+	| "comment"
+	| "send"
+	| "unfold"
+	| "guide"
+	| "warn"
+	| "arrow"
+	| "refresh"
+	| "split"
+	| "unified"
+	| "ext"
+	| "decision"
+	| "section"
+	| "down"
+	| "up"
+
+local ALIASES: { [string]: string } = {
+	search = "magnifying-glass",
+	chevD = "caret-down",
+	chevR = "caret-right",
+	folderOpen = "folder-open",
+	checkCircle = "check-circle",
+	done = "check-circle-fill",
+	branch = "git-branch",
+	comment = "chat-teardrop-text",
+	send = "paper-plane-tilt",
+	unfold = "arrows-out-line-vertical",
+	guide = "book-open-text",
+	warn = "warning",
+	arrow = "arrow-right",
+	refresh = "arrow-clockwise",
+	split = "columns",
+	unified = "rows",
+	ext = "arrow-square-out",
+	decision = "signpost",
+	section = "hash",
+	down = "arrow-down",
+	up = "arrow-up",
+}
+
+local SVGS: { [string]: string } = require("@self/icon_svgs")
+
+local M = {}
+
+local function glyph(name: string, size: number): string
+	local base = ALIASES[name] or name
+	if SVGS[base] == nil then
+		error(`icon.view: unknown icon "{name}"`)
+	end
+	local bold = base .. "-bold"
+	return if size <= 12 and SVGS[bold] ~= nil then SVGS[bold] else SVGS[base]
+end
+
+function M.view(name: Name, size: number?, color: string?): Node
+	local px = size or 14
+	return ui.svg {
+		code = glyph(name, px),
+		w = px,
+		h = px,
+		shrink = 0,
+		aria_hidden = true,
+		tint = "currentColor",
+		color = color,
+	}
+end
+
+return M

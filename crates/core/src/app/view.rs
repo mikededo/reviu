@@ -132,8 +132,8 @@ pub fn header(state: &AppState) -> Option<HeaderModel> {
         .map(|diff| {
             let stats = DiffStats::of(diff);
             (
-                diff.range.base.short().to_string(),
-                diff.range.head.short().to_string(),
+                diff.range.base.short(),
+                diff.range.head.short(),
                 stats.files,
                 stats.additions,
                 stats.deletions,
@@ -201,6 +201,26 @@ pub fn row_count(state: &AppState) -> usize {
         return 0;
     }
     open.rows.rows.len()
+}
+
+pub fn seen_count(state: &AppState) -> usize {
+    let Some(open) = state.open.as_ref() else {
+        return 0;
+    };
+    let Some(diff) = open.diff.ready() else {
+        return 0;
+    };
+    let Some(entry) = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == open.name)
+    else {
+        return 0;
+    };
+    diff.files
+        .iter()
+        .filter(|file| entry.review.is_seen(file))
+        .count()
 }
 
 pub fn row_view(state: &AppState, row: usize) -> Option<RowView> {

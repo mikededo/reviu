@@ -1,0 +1,1970 @@
+use std::cell::RefCell;
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, mpsc};
+use std::thread::{self, ThreadId};
+use std::time::{Duration, Instant};
+
+use reviu_core::app::state::{Msg, Ports};
+use reviu_core::domain::diff::{Diff, parse_git_patch};
+use reviu_core::domain::guide::Guide;
+use reviu_core::domain::review::WorkspaceReview;
+use reviu_core::domain::settings::Settings;
+use reviu_core::domain::workspace::{ChangeId, CommitId, DiffRange, Repo, Revision, Workspace};
+use reviu_core::ports::{
+    GuideStore, PortError, ReviewStore, SettingsStore, Snapshot, Threads, Vcs,
+};
+use zgx::scene::Rect;
+use zgx_script::ScriptHost;
+use zgx_script::testing::TestApp;
+
+use super::{Desktop, NoThreads, install};
+
+const FIXTURE: &str = r#"
+local store = ui.shared("app.model", nil :: any)
+local model = ui.computed(function(): any
+	return store:get()
+end)
+
+local function dispatch(kind: string, value: any)
+	ui.invoke("app.dispatch", { kind = kind, value = value })
+end
+
+local function sidebar(): string
+	local out = {}
+	for _, item in model:get().sidebar do
+		table.insert(
+			out,
+			item.name
+				.. ":"
+				.. item.status
+				.. ":"
+				.. tostring(item.working)
+				.. ":"
+				.. tostring(item.active)
+				.. ":"
+				.. tostring(item.hidden)
+		)
+	end
+	return table.concat(out, ",")
+end
+
+local function home(): string
+	local h = model:get().home
+	local cards = {}
+	for _, card in h.cards do
+		local stats = card.stats
+		table.insert(
+			cards,
+			card.name
+				.. ":"
+				.. card.status
+				.. ":"
+				.. stats.state
+				.. ":"
+				.. tostring(stats.files)
+				.. ":"
+				.. card.title
+		)
+	end
+	return table.concat({
+		tostring(h.reviewed),
+		tostring(h.total),
+		tostring(h.additions),
+		tostring(h.deletions),
+		tostring(h.drafts),
+		tostring(h.has_hidden),
+		tostring(h.next or ""),
+		table.concat(cards, ";"),
+	}, "|")
+end
+
+local function header(): string
+	local h = model:get().header
+	if not h then
+		return ""
+	end
+	return h.name
+		.. "|"
+		.. h.base
+		.. "|"
+		.. h.head
+		.. "|"
+		.. tostring(h.files)
+		.. "|"
+		.. tostring(h.additions)
+		.. "|"
+		.. tostring(h.deletions)
+		.. "|"
+		.. h.status
+end
+
+return ui.column {
+	w_full = true,
+	h_full = true,
+	items = "start",
+	ui.row {
+		ui.button { id = "open-a", "open", on_click = function() dispatch("open_workspace", "a") end },
+		ui.button { id = "go-home", "home", on_click = function() dispatch("go_home") end },
+		ui.button { id = "reload", "reload", on_click = function() dispatch("reload") end },
+		ui.button { id = "theme-light", "light", on_click = function() dispatch("set_theme", "light") end },
+	},
+	ui.row {
+		ui.button { id = "theme-dark", "dark", on_click = function() dispatch("set_theme", "dark") end },
+		ui.button { id = "theme-system", "system", on_click = function() dispatch("set_theme", "system") end },
+		ui.button { id = "review-on", "on", on_click = function() dispatch("set_reviewed", { workspace = "a", reviewed = true }) end },
+		ui.button { id = "review-off", "off", on_click = function() dispatch("set_reviewed", { workspace = "a", reviewed = false }) end },
+	},
+	ui.row {
+		ui.button { id = "hide-a", "hide", on_click = function() dispatch("set_hidden", { workspace = "a", hidden = true }) end },
+		ui.button { id = "show-hidden", "shown", on_click = function() dispatch("show_hidden", true) end },
+		ui.button { id = "dismiss", "dismiss", on_click = function() dispatch("dismiss_notice") end },
+		ui.button { id = "palette", "palette", on_click = function() dispatch("palette_open") end },
+	},
+	ui.text { id = "route", function() return model:get().route end },
+	ui.text { id = "theme", function() return model:get().theme end },
+	ui.text { id = "repo_state", function() return model:get().repo_state end },
+	ui.text { id = "error", function() return tostring(model:get().error or "") end },
+	ui.text { id = "notice", function() return tostring(model:get().notice or "") end },
+	ui.text { id = "show_hidden", function() return tostring(model:get().show_hidden) end },
+	ui.text { id = "sidebar", sidebar },
+	ui.text { id = "home", home },
+	ui.text { id = "header", header },
+}
+"#;
+
+const CODE_FIXTURE: &str = r#"
+local store = ui.shared("app.model", nil :: any)
+local model = ui.computed(function(): any
+	return store:get()
+end)
+
+local function dispatch(kind: string, value: any)
+	ui.invoke("app.dispatch", { kind = kind, value = value })
+end
+
+local function code(): any
+	return model:get().code
+end
+
+local function sticky(): string
+	local out = {}
+	for _, row in code().sticky do
+		table.insert(out, tostring(row))
+	end
+	return table.concat(out, ",")
+end
+
+local function tree(): string
+	local out = {}
+	for _, t in code().tree do
+		table.insert(
+			out,
+			table.concat({
+				tostring(t.depth),
+				t.name,
+				t.path,
+				tostring(t.dir),
+				tostring(t.collapsed),
+				tostring(t.file or ""),
+				tostring(t.status or ""),
+				tostring(t.seen),
+				tostring(t.selected),
+				tostring(t.current),
+			}, ":")
+		)
+	end
+	return table.concat(out, ";")
+end
+
+local function scroll(): string
+	local s = code().scroll_to
+	if s == nil then
+		return ""
+	end
+	return tostring(s.id) .. ":" .. tostring(s.row)
+end
+
+local function side(s: any): string
+	if s == nil then
+		return ""
+	end
+	return s.kind .. ":" .. tostring(s.no) .. ":" .. s.text
+end
+
+local function row(i: any): string
+	local _ = code().version
+	local r = ui.call_sync("diff.row", i)
+	if r == nil then
+		return ""
+	end
+	if r.type == "file_header" then
+		return r.type
+			.. "::"
+			.. string.format(
+				"%d|%s|%s|%s|%d|%d|%s|%s|%s",
+				r.file,
+				r.path,
+				r.old_path or "",
+				r.status,
+				r.additions,
+				r.deletions,
+				tostring(r.seen),
+				tostring(r.collapsed),
+				tostring(r.selected)
+			)
+	elseif r.type == "hunk_header" then
+		return r.type .. "::" .. r.text
+	elseif r.type == "line" then
+		return r.type
+			.. "::"
+			.. r.kind
+			.. "|"
+			.. (if r.old_no == nil then "" else tostring(r.old_no))
+			.. "|"
+			.. (if r.new_no == nil then "" else tostring(r.new_no))
+			.. "|"
+			.. r.text
+	elseif r.type == "split_line" then
+		return r.type .. "::" .. side(r.left) .. "|" .. side(r.right)
+	elseif r.type == "note" then
+		return r.type .. "::" .. r.note
+	end
+	return r.type
+end
+
+local function action(id: string, kind: string, value: any)
+	return ui.button {
+		id = id,
+		".",
+		on_click = function()
+			dispatch(kind, value)
+		end,
+	}
+end
+
+return ui.column {
+	w_full = true,
+	h_full = true,
+	ui.row {
+		action("open-a", "open_workspace", "a"),
+		action("go-home", "go_home", nil),
+		action("reload", "reload", nil),
+		action("toggle-seen-0", "toggle_seen", 0),
+		action("toggle-seen-1", "toggle_seen", 1),
+	},
+	ui.row {
+		action("toggle-collapsed-0", "toggle_collapsed", 0),
+		action("toggle-collapsed-1", "toggle_collapsed", 1),
+		action("layout-split", "set_layout", "split"),
+		action("layout-unified", "set_layout", "unified"),
+		action("layout-bad", "set_layout", "columns"),
+	},
+	ui.row {
+		action("set-filter", "set_filter", "b"),
+		action("set-filter-empty", "set_filter", ""),
+		action("set-filter-number", "set_filter", 42),
+		action("toggle-dir", "toggle_dir", "src"),
+		action("toggle-dir-empty", "toggle_dir", ""),
+	},
+	ui.row {
+		action("click-file-0", "click_file", { file = 0, shift = false, toggle = false }),
+		action("click-file-1", "click_file", { file = 1, shift = false, toggle = false }),
+		action("click-file-shift-0", "click_file", { file = 0, shift = true, toggle = false }),
+		action("click-file-toggle-1", "click_file", { file = 1, shift = false, toggle = true }),
+		action("click-file-oob", "click_file", { file = 2, shift = false, toggle = false }),
+	},
+	ui.row {
+		action("click-file-neg", "click_file", { file = -1, shift = false, toggle = false }),
+		action("click-file-missing", "click_file", { file = 0 }),
+		action("click-file-badbool", "click_file", { file = 0, shift = "no", toggle = false }),
+		action("mark-selected-seen", "mark_selected_seen", nil),
+		action("scroll-applied", "scroll_applied", 1),
+	},
+	ui.row {
+		action("scroll-applied-wrong", "scroll_applied", 99),
+		action("scroll-applied-neg", "scroll_applied", -1),
+		action("scroll-applied-frac", "scroll_applied", 1.5),
+		action("next-change-1", "next_change", 1),
+		action("next-change-4", "next_change", 4),
+	},
+	ui.row {
+		action("next-change-0", "next_change", 0),
+		action("next-change-oob", "next_change", 11),
+		action("prev-change-9", "prev_change", 9),
+		action("prev-file-7", "prev_file", 7),
+		action("next-file-1", "next_file", 1),
+	},
+	ui.row {
+		action("prev-file-0", "prev_file", 0),
+		action("next-file-oob", "next_file", 11),
+		action("toggle-seen-neg", "toggle_seen", -1),
+		action("toggle-seen-oob", "toggle_seen", 2),
+		action("toggle-collapsed-oob", "toggle_collapsed", 2),
+	},
+	ui.row {
+		action("unknown-kind", "mystery", nil),
+	},
+	ui.text { id = "repo_state", function() return model:get().repo_state end },
+	ui.text { id = "code_workspace", function() return code().workspace end },
+	ui.text { id = "code_state", function() return code().state end },
+	ui.text { id = "code_error", function() return tostring(code().error or "") end },
+	ui.text { id = "code_layout", function() return code().layout end },
+	ui.text { id = "code_count", function() return tostring(code().count) end },
+	ui.text { id = "code_sticky", sticky },
+	ui.text { id = "code_version", function() return tostring(code().version) end },
+	ui.text { id = "code_scroll", scroll },
+	ui.text { id = "code_filter", function() return code().filter end },
+	ui.text { id = "code_tree", tree },
+	ui.text { id = "code_selected", function() return tostring(code().selected_count) end },
+	ui.text { id = "code_seen", function() return tostring(code().seen_count) end },
+	ui.text { id = "code_files", function() return tostring(code().files) end },
+	ui.text { id = "code_review_error", function() return tostring(code().review_error or "") end },
+	ui.text { id = "row1", function() return row(1) end },
+	ui.text { id = "row2", function() return row(2) end },
+	ui.text { id = "row3", function() return row(3) end },
+	ui.text { id = "row4", function() return row(4) end },
+	ui.text { id = "row5", function() return row(5) end },
+	ui.text { id = "row6", function() return row(6) end },
+	ui.text { id = "row7", function() return row(7) end },
+	ui.text { id = "row8", function() return row(8) end },
+	ui.text { id = "row9", function() return row(9) end },
+	ui.text { id = "row10", function() return row(10) end },
+	ui.text {
+		id = "row_invalid",
+		function()
+			return row(0) .. "|" .. row(11) .. "|" .. row(-1) .. "|" .. row(1.5) .. "|" .. row(true)
+		end,
+	},
+}
+"#;
+
+#[derive(Clone, Default)]
+struct Log {
+    entries: Arc<Mutex<Vec<(String, ThreadId)>>>,
+}
+
+impl Log {
+    fn push(&self, entry: impl Into<String>) {
+        self.entries
+            .lock()
+            .expect("log lock")
+            .push((entry.into(), thread::current().id()));
+    }
+
+    fn contains(&self, prefix: &str) -> bool {
+        self.entries
+            .lock()
+            .expect("log lock")
+            .iter()
+            .any(|(name, _)| name.starts_with(prefix))
+    }
+
+    fn threads(&self) -> Vec<ThreadId> {
+        self.entries
+            .lock()
+            .expect("log lock")
+            .iter()
+            .map(|(_, id)| *id)
+            .collect()
+    }
+}
+
+type DiffFn = Box<dyn Fn(&Workspace, Snapshot) -> Result<Diff, String> + Send + Sync>;
+
+struct FakeVcs {
+    repo: Result<Repo, String>,
+    workspaces: Result<Vec<Workspace>, String>,
+    diff: DiffFn,
+    log: Log,
+}
+
+impl Vcs for FakeVcs {
+    fn repo(&self, cwd: &Path) -> Result<Repo, PortError> {
+        self.log.push(format!("repo:{}", cwd.display()));
+        self.repo.clone().map_err(port_err)
+    }
+
+    fn workspaces(&self, repo: &Repo) -> Result<Vec<Workspace>, PortError> {
+        self.log.push(format!("workspaces:{}", repo.name));
+        self.workspaces.clone().map_err(port_err)
+    }
+
+    fn diff(&self, repo: &Repo, ws: &Workspace, snapshot: Snapshot) -> Result<Diff, PortError> {
+        self.log
+            .push(format!("diff:{}:{}:{snapshot:?}", repo.name, ws.name));
+        (self.diff)(ws, snapshot).map_err(port_err)
+    }
+}
+
+struct FakeReviewStore {
+    load: Result<WorkspaceReview, String>,
+    save: Result<(), String>,
+    saved: Arc<Mutex<Vec<(String, WorkspaceReview)>>>,
+    delay_first_save: bool,
+    save_calls: AtomicUsize,
+    log: Log,
+}
+
+impl ReviewStore for FakeReviewStore {
+    fn load(&self, _repo: &Repo, workspace: &str) -> Result<WorkspaceReview, PortError> {
+        self.log.push(format!("review.load:{workspace}"));
+        self.load.clone().map_err(port_err)
+    }
+
+    fn save(
+        &self,
+        _repo: &Repo,
+        workspace: &str,
+        review: &WorkspaceReview,
+    ) -> Result<(), PortError> {
+        let call = self.save_calls.fetch_add(1, Ordering::SeqCst);
+        self.log.push(format!("review.save:{workspace}"));
+        if self.delay_first_save && call == 0 {
+            thread::sleep(Duration::from_millis(80));
+        }
+        match &self.save {
+            Ok(()) => {
+                self.saved
+                    .lock()
+                    .expect("saved lock")
+                    .push((workspace.to_string(), review.clone()));
+                Ok(())
+            }
+            Err(text) => Err(port_err(text.clone())),
+        }
+    }
+}
+
+struct FakeSettingsStore {
+    load: Result<Settings, String>,
+    save: Result<(), String>,
+    log: Log,
+}
+
+impl SettingsStore for FakeSettingsStore {
+    fn load(&self) -> Result<Settings, PortError> {
+        self.log.push("settings.load");
+        self.load.clone().map_err(port_err)
+    }
+
+    fn save(&self, _settings: &Settings) -> Result<(), PortError> {
+        self.log.push("settings.save");
+        self.save.clone().map_err(port_err)
+    }
+}
+
+struct FakeGuideStore;
+
+impl GuideStore for FakeGuideStore {
+    fn latest(&self, _repo: &Repo, _workspace: &str) -> Result<Option<Guide>, PortError> {
+        Ok(None)
+    }
+
+    fn path_for(
+        &self,
+        _repo: &Repo,
+        _workspace: &str,
+        _head: &CommitId,
+    ) -> Result<PathBuf, PortError> {
+        Ok(PathBuf::new())
+    }
+}
+
+struct Harness {
+    vcs: Arc<FakeVcs>,
+    reviews: Arc<FakeReviewStore>,
+    settings: Arc<FakeSettingsStore>,
+    log: Log,
+}
+
+impl Harness {
+    fn ports(&self) -> Ports {
+        Ports {
+            vcs: self.vcs.clone(),
+            reviews: self.reviews.clone(),
+            guides: Arc::new(FakeGuideStore) as Arc<dyn GuideStore>,
+            threads: Arc::new(NoThreads) as Arc<dyn Threads>,
+            settings: self.settings.clone(),
+        }
+    }
+}
+
+fn port_err(message: String) -> PortError {
+    PortError::Io(std::io::Error::other(message))
+}
+
+fn repo() -> Repo {
+    Repo {
+        root: PathBuf::from("/repo"),
+        name: "reviu".to_string(),
+    }
+}
+
+fn workspace(name: &str, head: &str) -> Workspace {
+    Workspace {
+        name: name.to_string(),
+        path: PathBuf::from(format!("/repo/{name}")),
+        head: Revision {
+            commit: CommitId::new(head),
+            change: ChangeId::new(format!("change-{name}")),
+            description: format!("{name} description"),
+        },
+        is_default: name == "default",
+    }
+}
+
+fn added_patch(path: &str) -> String {
+    format!(
+        "diff --git a/{path} b/{path}\n\
+new file mode 100644\n\
+--- /dev/null\n\
++++ b/{path}\n\
+@@ -0,0 +1 @@\n\
++x\n"
+    )
+}
+
+fn diff_of(path: &str, head: &str) -> Diff {
+    Diff {
+        range: DiffRange {
+            base: CommitId::new("aaaaaaaaaaaa1111"),
+            head: CommitId::new(head),
+        },
+        files: parse_git_patch(&added_patch(path)).expect("fixture patch parses"),
+    }
+}
+
+fn empty_diff() -> Diff {
+    Diff {
+        range: DiffRange {
+            base: CommitId::new("aaaaaaaaaaaa1111"),
+            head: CommitId::new("bbbbbbbbbbbb2222"),
+        },
+        files: Vec::new(),
+    }
+}
+
+fn code_diff() -> Diff {
+    let patch = "\
+diff --git a/src/a.rs b/src/a.rs
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -1,2 +1,3 @@ fn main()
+ ctx
+-old
++new
++added
+diff --git a/src/b.rs b/src/b.rs
+new file mode 100644
+--- /dev/null
++++ b/src/b.rs
+@@ -0,0 +1,2 @@
++one
++two
+";
+    Diff {
+        range: DiffRange {
+            base: CommitId::new("aaaaaaaaaaaa1111"),
+            head: CommitId::new("bbbbbbbbbbbb2222"),
+        },
+        files: parse_git_patch(patch).expect("fixture patch parses"),
+    }
+}
+
+fn tall_diff(label: &str, files: usize) -> Diff {
+    let mut patch = String::new();
+    for index in 0..files {
+        let path = format!("f{index}.rs");
+        patch.push_str(&format!(
+            "diff --git a/{path} b/{path}\n\
+new file mode 100644\n\
+--- /dev/null\n\
++++ b/{path}\n\
+@@ -0,0 +1 @@\n\
++{label}{index}\n"
+        ));
+    }
+    Diff {
+        range: DiffRange {
+            base: CommitId::new("aaaaaaaaaaaa1111"),
+            head: CommitId::new("bbbbbbbbbbbb2222"),
+        },
+        files: parse_git_patch(&patch).expect("tall fixture patch parses"),
+    }
+}
+
+fn harness() -> Harness {
+    let log = Log::default();
+    Harness {
+        vcs: Arc::new(FakeVcs {
+            repo: Ok(repo()),
+            workspaces: Ok(vec![
+                workspace("default", "bbbbbbbbbbbb2222"),
+                workspace("a", "bbbbbbbbbbbb2222"),
+            ]),
+            diff: Box::new(|_, _| Ok(diff_of("a.rs", "bbbbbbbbbbbb2222"))),
+            log: log.clone(),
+        }),
+        reviews: Arc::new(FakeReviewStore {
+            load: Ok(WorkspaceReview::default()),
+            save: Ok(()),
+            saved: Arc::default(),
+            delay_first_save: false,
+            save_calls: AtomicUsize::new(0),
+            log: log.clone(),
+        }),
+        settings: Arc::new(FakeSettingsStore {
+            load: Ok(Settings::default()),
+            save: Ok(()),
+            log: log.clone(),
+        }),
+        log,
+    }
+}
+
+fn mount(ports: Ports, system_dark: bool) -> TestApp {
+    mount_fixture(ports, system_dark, FIXTURE)
+}
+
+fn mount_fixture(ports: Ports, system_dark: bool, fixture: &'static str) -> TestApp {
+    let slot: Rc<RefCell<Option<Rc<Desktop>>>> = Rc::new(RefCell::new(None));
+    let set = slot.clone();
+    let app = TestApp::new(move |runtime| {
+        let host = ScriptHost::inline(runtime, "fixture", fixture);
+        let desktop = install(&host, ports, PathBuf::from("/work/repo"), move || {
+            system_dark
+        });
+        *set.borrow_mut() = Some(desktop);
+        host
+    });
+    let desktop = slot.borrow().clone().expect("desktop installed");
+    app.executor.borrow_mut().spawn(desktop.clone().run());
+    desktop.start();
+    app.frames(1);
+    app
+}
+
+#[test]
+fn the_shell_starts_the_sidebar_at_the_window_top_and_insets_only_the_panel() {
+    let harness = harness();
+    let mut app = mount_real_shell(&harness);
+    app.ui.scene.borrow_mut().resize(1100., 720.);
+    app.frames(2);
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.find("workspace-a").is_some()),
+        "real shell did not render home: {:?}",
+        app.error()
+    );
+    let sidebar = app.bounds("sidebar");
+    let panel = app.bounds("main-panel");
+    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+    assert!(
+        near(sidebar.x, 0.) && near(sidebar.y, 0.),
+        "sidebar {sidebar:?}"
+    );
+    assert!(
+        near(sidebar.y + sidebar.height, 712.),
+        "sidebar bottom {sidebar:?}"
+    );
+    assert!(
+        near(panel.x, sidebar.width),
+        "panel {panel:?} vs sidebar {sidebar:?}"
+    );
+    assert!(near(panel.y, 8.), "panel top {panel:?}");
+    assert!(near(panel.x + panel.width, 1092.), "panel right {panel:?}");
+    assert!(near(panel.y + panel.height, 712.), "panel bottom {panel:?}");
+}
+
+fn wait_text(app: &mut TestApp, id: &str, expected: &str) {
+    let ok = app.wait_until(|app| app.text(id) == expected);
+    assert!(ok, "`{id}` was {:?}, expected {expected:?}", app.text(id));
+}
+
+fn wait_contains(app: &mut TestApp, id: &str, needle: &str) {
+    let ok = app.wait_until(|app| app.text(id).contains(needle));
+    assert!(
+        ok,
+        "`{id}` was {:?}, expected to contain {needle:?}",
+        app.text(id)
+    );
+}
+
+#[test]
+fn startup_publishes_core_view_models_and_dispatch_round_trips() {
+    let harness = harness();
+    let main_thread = thread::current().id();
+    let mut app = mount(harness.ports(), true);
+
+    wait_text(&mut app, "repo_state", "ready");
+    wait_text(
+        &mut app,
+        "home",
+        "0|2|2|0|0|false|a|a:unreviewed:ready:1:a description;default:unreviewed:ready:1:default description",
+    );
+    assert_eq!(
+        app.text("sidebar"),
+        "a:unreviewed:false:false:false,default:unreviewed:false:false:false"
+    );
+    assert_eq!(app.text("route"), "home");
+    assert_eq!(app.text("theme"), "dark");
+    assert_eq!(app.text("header"), "");
+    assert!(harness.log.threads().iter().all(|id| *id != main_thread));
+    assert!(harness.log.contains("repo:/work/repo"));
+    assert!(harness.log.contains("workspaces:reviu"));
+
+    app.click("open-a");
+    wait_text(&mut app, "route", "workspace");
+    wait_text(
+        &mut app,
+        "header",
+        "a|aaaaaaaaaaaa|bbbbbbbbbbbb|1|1|0|unreviewed",
+    );
+    assert_eq!(
+        app.text("sidebar"),
+        "a:unreviewed:false:true:false,default:unreviewed:false:false:false"
+    );
+
+    app.click("go-home");
+    wait_text(&mut app, "route", "home");
+    assert_eq!(app.text("header"), "");
+
+    app.click("theme-light");
+    assert!(app.wait_until(|app| {
+        app.text("theme") == "light" && harness.log.contains("settings.save")
+    }));
+    app.click("theme-system");
+    wait_text(&mut app, "theme", "dark");
+    assert_eq!(app.text("repo_state"), "ready");
+    assert_eq!(app.text("error"), "");
+    assert_eq!(app.text("notice"), "");
+
+    app.click("palette");
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn hiding_and_showing_workspaces_updates_the_lists() {
+    let mut harness = harness();
+    Arc::get_mut(&mut harness.vcs)
+        .expect("unique vcs")
+        .workspaces = Ok(vec![workspace("a", "bbbbbbbbbbbb2222")]);
+    let mut app = mount(harness.ports(), true);
+
+    wait_text(&mut app, "repo_state", "ready");
+    wait_contains(&mut app, "home", "a:unreviewed:");
+
+    app.click("hide-a");
+    wait_text(&mut app, "sidebar", "");
+    wait_text(&mut app, "home", "0|0|0|0|0|true||");
+
+    app.click("show-hidden");
+    wait_text(&mut app, "sidebar", "a:unreviewed:false:false:true");
+    assert_eq!(app.text("show_hidden"), "true");
+    wait_contains(&mut app, "home", "0|1|");
+}
+
+#[test]
+fn a_repo_failure_sets_the_error_state_and_a_dismissible_notice() {
+    let mut harness = harness();
+    Arc::get_mut(&mut harness.vcs).expect("unique vcs").repo = Err("missing repo".to_string());
+    let mut app = mount(harness.ports(), true);
+
+    wait_text(&mut app, "repo_state", "failed");
+    assert_eq!(app.text("error"), "missing repo");
+    wait_text(&mut app, "notice", "No se pudo abrir el repositorio");
+    assert_eq!(app.text("sidebar"), "");
+    assert_eq!(app.text("home"), "0|0|0|0|0|false||");
+
+    app.click("dismiss");
+    wait_text(&mut app, "notice", "");
+    assert_eq!(app.text("repo_state"), "failed");
+}
+
+#[test]
+fn a_settings_failure_keeps_theme_changes_in_the_session_only() {
+    let mut harness = harness();
+    Arc::get_mut(&mut harness.vcs)
+        .expect("unique vcs")
+        .workspaces = Ok(Vec::new());
+    Arc::get_mut(&mut harness.settings)
+        .expect("unique settings")
+        .load = Err("broken settings".to_string());
+    let mut app = mount(harness.ports(), true);
+
+    wait_text(&mut app, "notice", "No se pudo cargar la configuración");
+    wait_text(&mut app, "repo_state", "ready");
+    assert_eq!(app.text("theme"), "dark");
+
+    app.click("theme-light");
+    wait_text(&mut app, "theme", "light");
+    app.frames(2);
+    assert!(!harness.log.contains("settings.save"));
+}
+
+#[test]
+fn a_review_read_failure_keeps_the_workspace_readable_and_blocks_writes() {
+    let mut harness = harness();
+    Arc::get_mut(&mut harness.vcs)
+        .expect("unique vcs")
+        .workspaces = Ok(vec![workspace("a", "bbbbbbbbbbbb2222")]);
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Err("unreadable".to_string());
+    let mut app = mount(harness.ports(), false);
+
+    wait_text(&mut app, "notice", "No se pudo cargar la revisión");
+    wait_text(&mut app, "repo_state", "ready");
+    wait_contains(&mut app, "home", "a:unreviewed:");
+    assert_eq!(app.text("sidebar"), "a:unreviewed:false:false:false");
+    assert_eq!(app.text("theme"), "light");
+
+    app.click("review-on");
+    app.frames(2);
+    assert!(!harness.log.contains("review.save"));
+    assert!(app.text("home").contains("a:unreviewed:"));
+}
+
+#[test]
+fn a_review_save_failure_shows_a_notice_after_the_optimistic_change() {
+    let mut harness = harness();
+    Arc::get_mut(&mut harness.vcs)
+        .expect("unique vcs")
+        .workspaces = Ok(vec![workspace("a", "bbbbbbbbbbbb2222")]);
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .save = Err("disk full".to_string());
+    let mut app = mount(harness.ports(), true);
+
+    wait_text(&mut app, "repo_state", "ready");
+    wait_contains(&mut app, "home", "a:unreviewed:");
+
+    app.click("review-on");
+    wait_contains(&mut app, "home", "a:reviewed:");
+    wait_text(&mut app, "notice", "No se pudo guardar");
+    assert!(harness.log.contains("review.save:a"));
+    assert_eq!(app.text("sidebar"), "a:reviewed:false:false:false");
+}
+
+#[test]
+fn saves_are_ordered_and_run_off_the_ui_thread() {
+    let mut harness = harness();
+    Arc::get_mut(&mut harness.vcs)
+        .expect("unique vcs")
+        .workspaces = Ok(vec![workspace("a", "bbbbbbbbbbbb2222")]);
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .delay_first_save = true;
+    let saved = harness.reviews.saved.clone();
+    let main_thread = thread::current().id();
+    let mut app = mount(harness.ports(), true);
+
+    wait_text(&mut app, "repo_state", "ready");
+    wait_contains(&mut app, "home", "a:unreviewed:");
+
+    app.click("review-on");
+    app.click("review-off");
+    let done = app.wait_until(|_| saved.lock().expect("saved lock").len() == 2);
+    assert!(done, "both saves should finish");
+    let saved = saved.lock().expect("saved lock").clone();
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[0].0, "a");
+    assert!(saved[0].1.reviewed_at.is_some());
+    assert_eq!(saved[1].0, "a");
+    assert!(saved[1].1.reviewed_at.is_none());
+    assert!(harness.log.threads().iter().all(|id| *id != main_thread));
+    wait_contains(&mut app, "home", "a:unreviewed:");
+    assert_eq!(app.text("notice"), "");
+}
+
+#[test]
+fn a_stale_diff_result_does_not_replace_the_newer_one() {
+    let mut harness = harness();
+    Arc::get_mut(&mut harness.vcs)
+        .expect("unique vcs")
+        .workspaces = Ok(vec![workspace("a", "bbbbbbbbbbbb2222")]);
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let entered = Arc::new(Mutex::new(entered_tx));
+    let release = Arc::new(Mutex::new(release_rx));
+    let refresh_calls = Arc::new(AtomicUsize::new(0));
+    let next_refresh = refresh_calls.clone();
+    let entered_in_diff = entered.clone();
+    let release_in_diff = release.clone();
+    Arc::get_mut(&mut harness.vcs).expect("unique vcs").diff =
+        Box::new(move |_ws, snapshot| match snapshot {
+            Snapshot::Skip => Ok(diff_of("stat.rs", "9999999999999999")),
+            Snapshot::Refresh => {
+                let call = next_refresh.fetch_add(1, Ordering::SeqCst);
+                if call == 0 {
+                    entered_in_diff
+                        .lock()
+                        .expect("entered lock")
+                        .send(())
+                        .expect("signal entered");
+                    release_in_diff
+                        .lock()
+                        .expect("release lock")
+                        .recv()
+                        .expect("wait release");
+                    Ok(diff_of("old.rs", "1111111111111111"))
+                } else {
+                    Ok(diff_of("new.rs", "2222222222222222"))
+                }
+            }
+        });
+    let mut app = mount(harness.ports(), true);
+
+    wait_text(&mut app, "repo_state", "ready");
+    app.click("open-a");
+    wait_text(&mut app, "route", "workspace");
+    entered_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the first diff starts");
+
+    app.click("reload");
+    wait_text(
+        &mut app,
+        "header",
+        "a|aaaaaaaaaaaa|222222222222|1|1|0|unreviewed",
+    );
+
+    release_tx.send(()).expect("release the stale diff");
+    let deadline = Instant::now() + Duration::from_millis(100);
+    while Instant::now() < deadline {
+        app.frames(1);
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        app.text("header"),
+        "a|aaaaaaaaaaaa|222222222222|1|1|0|unreviewed"
+    );
+}
+
+#[derive(Clone, Copy, Debug)]
+struct HeaderBoxes {
+    header: Rect,
+    title: Rect,
+    title_row: Rect,
+    meta: Rect,
+    files: Rect,
+    counts: Rect,
+    ratio: Rect,
+    mark_done: Rect,
+    send: Rect,
+}
+
+fn header_boxes(app: &mut TestApp) -> HeaderBoxes {
+    HeaderBoxes {
+        header: app.bounds("workspace-header"),
+        title: app.bounds("workspace-title"),
+        title_row: app.bounds("workspace-title-row"),
+        meta: app.bounds("workspace-meta"),
+        files: app.bounds("workspace-files"),
+        counts: app.bounds("workspace-counts"),
+        ratio: app.bounds("workspace-ratio"),
+        mark_done: app.bounds("mark-done"),
+        send: app.bounds("send-feedback"),
+    }
+}
+
+fn assert_same_rect(what: &str, expected: Rect, actual: Rect) {
+    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+    assert!(
+        near(expected.x, actual.x)
+            && near(expected.y, actual.y)
+            && near(expected.width, actual.width)
+            && near(expected.height, actual.height),
+        "{what}: {actual:?} differs from {expected:?}"
+    );
+}
+
+fn assert_same_header_line(what: &str, expected: HeaderBoxes, actual: HeaderBoxes) {
+    assert_same_rect(&format!("{what}: header"), expected.header, actual.header);
+    assert_same_rect(
+        &format!("{what}: title row"),
+        expected.title_row,
+        actual.title_row,
+    );
+    assert_same_rect(&format!("{what}: meta"), expected.meta, actual.meta);
+    assert_same_rect(&format!("{what}: counts"), expected.counts, actual.counts);
+    assert_same_rect(&format!("{what}: ratio"), expected.ratio, actual.ratio);
+    let near_edge = |a: f32, b: f32| (a - b).abs() < 0.01;
+    assert!(
+        near_edge(
+            expected.files.x + expected.files.width,
+            actual.files.x + actual.files.width
+        ) && near_edge(expected.files.y, actual.files.y)
+            && near_edge(expected.files.height, actual.files.height),
+        "{what}: files {actual:?} differs from {expected:?}"
+    );
+    assert_same_rect(
+        &format!("{what}: mark done"),
+        expected.mark_done,
+        actual.mark_done,
+    );
+    assert_same_rect(&format!("{what}: send"), expected.send, actual.send);
+    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+    assert!(
+        near(expected.title.x, actual.title.x)
+            && near(expected.title.y, actual.title.y)
+            && near(expected.title.height, actual.title.height),
+        "{what}: title {actual:?} differs from {expected:?}"
+    );
+}
+
+fn mount_real_shell_with_desktop(harness: &Harness) -> (Rc<Desktop>, TestApp) {
+    let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/app.luau");
+    let slot: Rc<RefCell<Option<Rc<Desktop>>>> = Rc::new(RefCell::new(None));
+    let set = slot.clone();
+    let ports = harness.ports();
+    let app = TestApp::new(move |runtime| {
+        let host = ScriptHost::new(runtime, entry.clone());
+        let desktop = install(&host, ports, PathBuf::from("/work/repo"), || true);
+        *set.borrow_mut() = Some(desktop);
+        host
+    });
+    let desktop = slot.borrow().clone().expect("desktop installed");
+    app.executor.borrow_mut().spawn(desktop.clone().run());
+    desktop.start();
+    app.frames(1);
+    (desktop, app)
+}
+
+fn mount_real_shell(harness: &Harness) -> TestApp {
+    mount_real_shell_with_desktop(harness).1
+}
+
+#[test]
+fn the_real_shell_loads_and_renders_the_home() {
+    let harness = harness();
+    let mut app = mount_real_shell(&harness);
+
+    let loaded = app.wait_until(|app| {
+        app.error().is_none()
+            && app.find("workspace-a").is_some()
+            && app.find("workspace-default").is_some()
+    });
+    assert!(loaded, "real shell did not render home: {:?}", app.error());
+    assert!(app.find("home").is_some());
+
+    app.click("workspace-a");
+    let opened = app.wait_until(|app| app.error().is_none() && app.find("workspace").is_some());
+    assert!(
+        opened,
+        "real shell did not open a workspace: {:?}",
+        app.error()
+    );
+    assert!(app.text("workspace").contains("a"));
+}
+
+#[test]
+fn the_real_shell_renders_the_code_tab_and_navigates_workspaces() {
+    let mut harness = harness();
+    Arc::get_mut(&mut harness.vcs).expect("unique vcs").diff =
+        Box::new(|ws, _| match ws.name.as_str() {
+            "a" => Ok(code_diff()),
+            _ => Ok(diff_of("other.rs", "cccccccccccc3333")),
+        });
+    let mut app = mount_real_shell(&harness);
+    app.ui.scene.borrow_mut().resize(1100., 720.);
+    app.frames(2);
+
+    assert!(app.wait_until(|app| { app.error().is_none() && app.find("workspace-a").is_some() }));
+    app.click("workspace-a");
+    let ready = app.wait_until(|app| {
+        app.error().is_none()
+            && app.find("code-ready").is_some()
+            && app.find("filter").is_some()
+            && app.find("diff-list").is_some()
+    });
+    assert!(
+        ready,
+        "real shell did not render the code tab: {:?}",
+        app.error()
+    );
+    assert!(app.find(r#"role:treeitem "src""#).is_some());
+    assert!(app.find(r#"role:treeitem "a.rs""#).is_some());
+    assert!(app.find(r#"role:treeitem "b.rs""#).is_some());
+    for (row, needle) in [
+        (1, "a.rs"),
+        (2, "fn main()"),
+        (3, "ctx"),
+        (4, "old"),
+        (5, "new"),
+        (6, "added"),
+        (7, "b.rs"),
+        (9, "one"),
+        (10, "two"),
+    ] {
+        let target = format!(r#"#diff-list row {row} >> "{needle}""#);
+        assert!(
+            app.find(&target).is_some(),
+            "diff row {row} did not show {needle:?}: {}",
+            app.tree()
+        );
+    }
+
+    app.fill("filter", "b");
+    let filtered = app.wait_until(|app| {
+        app.find(r#"role:treeitem "b.rs""#).is_some()
+            && app.find(r#"role:treeitem "a.rs""#).is_none()
+    });
+    assert!(filtered, "tree filter did not hide a.rs: {}", app.tree());
+    assert!(app.find(r#"#diff-list row 4 >> "old""#).is_some());
+    app.fill("filter", "");
+    assert!(app.wait_until(|app| { app.find(r#"role:treeitem "a.rs""#).is_some() }));
+
+    app.click(r#"role:treeitem "b.rs""#);
+    app.frames(1);
+    assert_eq!(app.error(), None);
+    assert!(app.find("code-ready").is_some());
+
+    app.click(r#"role:treeitem "a.rs" >> role:checkbox"#);
+    assert!(app.wait_until(|app| app.find("#diff-list row 6").is_none()));
+    assert_eq!(app.error(), None);
+
+    app.click("inicio");
+    let home = app.wait_until(|app| {
+        app.error().is_none() && app.find("home").is_some() && app.find("workspace").is_none()
+    });
+    assert!(home, "real shell did not return home: {:?}", app.error());
+
+    app.click("workspace-default");
+    let default_ready = app.wait_until(|app| {
+        app.error().is_none()
+            && app.find("code-ready").is_some()
+            && app.text("workspace").contains("default")
+            && app.find(r#"#diff-list row 1 >> "other.rs""#).is_some()
+    });
+    assert!(
+        default_ready,
+        "real shell did not show the default workspace diff: {:?}",
+        app.error()
+    );
+}
+
+fn code_version(app: &mut TestApp) -> u64 {
+    app.text("code_version")
+        .parse()
+        .expect("code version is a number")
+}
+
+fn wait_scroll_row(app: &mut TestApp, row: u32) {
+    let suffix = format!(":{row}");
+    let ok = app.wait_until(|app| app.text("code_scroll").ends_with(&suffix));
+    assert!(ok, "code scroll was {:?}", app.text("code_scroll"));
+}
+
+fn open_code_workspace(diff: Diff) -> (Harness, TestApp) {
+    let mut harness = harness();
+    Arc::get_mut(&mut harness.vcs).expect("unique vcs").diff =
+        Box::new(move |_, _| Ok(diff.clone()));
+    let mut app = mount_fixture(harness.ports(), true, CODE_FIXTURE);
+    wait_text(&mut app, "repo_state", "ready");
+    app.click("open-a");
+    wait_text(&mut app, "code_state", "ready");
+    (harness, app)
+}
+
+#[test]
+fn code_snapshot_exposes_model_fields_and_rows_on_demand() {
+    let (_, mut app) = open_code_workspace(code_diff());
+    assert_eq!(app.text("code_workspace"), "a");
+    assert_eq!(app.text("code_error"), "");
+    assert_eq!(app.text("code_layout"), "unified");
+    assert_eq!(app.text("code_count"), "10");
+    assert_eq!(app.text("code_sticky"), "1,7");
+    assert_eq!(app.text("code_scroll"), "");
+    assert_eq!(app.text("code_filter"), "");
+    assert_eq!(app.text("code_selected"), "0");
+    assert_eq!(app.text("code_seen"), "0");
+    assert_eq!(app.text("code_files"), "2");
+    assert_eq!(app.text("code_review_error"), "");
+    assert_eq!(
+        app.text("code_tree"),
+        "0:src:src:true:false:::false:false:false;1:a.rs:src/a.rs:false:false:0:modified:false:false:false;1:b.rs:src/b.rs:false:false:1:added:false:false:false"
+    );
+    assert_eq!(app.error(), None);
+    assert_eq!(
+        app.text("row1"),
+        "file_header::0|src/a.rs||modified|2|1|false|false|false"
+    );
+    assert_eq!(app.text("row2"), "hunk_header::@@ -1,2 +1,3 @@ fn main()");
+    assert_eq!(app.text("row3"), "line::context|1|1|ctx");
+    assert_eq!(app.text("row4"), "line::removed|2||old");
+    assert_eq!(app.text("row5"), "line::added||2|new");
+    assert_eq!(app.text("row6"), "line::added||3|added");
+    assert_eq!(
+        app.text("row7"),
+        "file_header::1|src/b.rs||added|2|0|false|false|false"
+    );
+    assert_eq!(app.text("row8"), "hunk_header::@@ -0,0 +1,2 @@");
+    assert_eq!(app.text("row9"), "line::added||1|one");
+    assert_eq!(app.text("row10"), "line::added||2|two");
+    assert_eq!(app.text("row_invalid"), "||||");
+}
+
+#[test]
+fn code_snapshot_starts_idle_before_a_workspace_is_open() {
+    let mut harness = harness();
+    Arc::get_mut(&mut harness.vcs).expect("unique vcs").diff = Box::new(|_, _| Ok(code_diff()));
+    let mut app = mount_fixture(harness.ports(), true, CODE_FIXTURE);
+    wait_text(&mut app, "repo_state", "ready");
+    assert_eq!(app.text("code_workspace"), "");
+    assert_eq!(app.text("code_state"), "idle");
+    assert_eq!(app.text("code_error"), "");
+    assert_eq!(app.text("code_layout"), "unified");
+    assert_eq!(app.text("code_count"), "0");
+    assert_eq!(app.text("code_sticky"), "");
+    assert_eq!(app.text("code_version"), "0");
+    assert_eq!(app.text("code_scroll"), "");
+    assert_eq!(app.text("code_filter"), "");
+    assert_eq!(app.text("code_tree"), "");
+    assert_eq!(app.text("code_selected"), "0");
+    assert_eq!(app.text("code_seen"), "0");
+    assert_eq!(app.text("code_files"), "0");
+    assert_eq!(app.text("code_review_error"), "");
+    assert_eq!(app.text("row1"), "");
+}
+
+#[test]
+fn code_bridge_actions_update_rows_tree_scroll_and_selection() {
+    let (harness, mut app) = open_code_workspace(code_diff());
+    let base = code_version(&mut app);
+
+    app.click("click-file-1");
+    wait_text(&mut app, "code_scroll", "1:7");
+    assert_eq!(app.text("code_selected"), "1");
+    assert!(
+        app.text("code_tree")
+            .contains("1:b.rs:src/b.rs:false:false:1:added:false:true:false")
+    );
+    let selected_version = code_version(&mut app);
+    assert!(selected_version > base);
+
+    app.click("scroll-applied-wrong");
+    app.frames(1);
+    assert_eq!(app.text("code_scroll"), "1:7");
+    assert_eq!(code_version(&mut app), selected_version);
+    app.click("scroll-applied");
+    wait_text(&mut app, "code_scroll", "");
+    assert_eq!(code_version(&mut app), selected_version);
+
+    app.click("click-file-shift-0");
+    wait_text(&mut app, "code_selected", "2");
+    assert_eq!(app.text("code_scroll"), "");
+    let shifted_version = code_version(&mut app);
+    assert!(shifted_version > selected_version);
+    app.click("click-file-toggle-1");
+    wait_text(&mut app, "code_selected", "1");
+    assert_eq!(app.text("code_scroll"), "");
+    assert!(code_version(&mut app) > shifted_version);
+
+    app.click("mark-selected-seen");
+    wait_text(&mut app, "code_count", "5");
+    wait_text(&mut app, "code_sticky", "1,2");
+    wait_text(&mut app, "code_seen", "1");
+    wait_text(
+        &mut app,
+        "row1",
+        "file_header::0|src/a.rs||modified|2|1|true|true|true",
+    );
+    assert!(
+        app.text("code_tree")
+            .contains("1:a.rs:src/a.rs:false:false:0:modified:true:true:false")
+    );
+    assert!(app.wait_until(|_| harness.log.contains("review.save:a")));
+
+    app.click("toggle-seen-0");
+    wait_text(&mut app, "code_count", "10");
+    wait_text(&mut app, "code_seen", "0");
+    wait_text(&mut app, "code_sticky", "1,7");
+    wait_text(
+        &mut app,
+        "row1",
+        "file_header::0|src/a.rs||modified|2|1|false|false|true",
+    );
+
+    app.click("toggle-collapsed-1");
+    wait_text(&mut app, "code_count", "7");
+    wait_text(&mut app, "code_sticky", "1,7");
+    wait_text(
+        &mut app,
+        "row7",
+        "file_header::1|src/b.rs||added|2|0|false|true|false",
+    );
+    app.click("toggle-collapsed-1");
+    wait_text(&mut app, "code_count", "10");
+
+    app.click("layout-split");
+    wait_text(&mut app, "code_layout", "split");
+    wait_text(&mut app, "code_count", "9");
+    wait_text(&mut app, "code_sticky", "1,6");
+    wait_text(&mut app, "row4", "split_line::removed:2:old|added:2:new");
+    wait_text(&mut app, "row5", "split_line::|added:3:added");
+    let split_version = code_version(&mut app);
+    app.click("layout-unified");
+    wait_text(&mut app, "code_layout", "unified");
+    wait_text(&mut app, "code_count", "10");
+    wait_text(&mut app, "code_sticky", "1,7");
+    wait_text(&mut app, "row4", "line::removed|2||old");
+    assert!(code_version(&mut app) > split_version);
+
+    let before_filter = code_version(&mut app);
+    app.click("set-filter");
+    wait_text(&mut app, "code_filter", "b");
+    assert_eq!(
+        app.text("code_tree"),
+        "0:src:src:true:false:::false:false:false;1:b.rs:src/b.rs:false:false:1:added:false:false:false"
+    );
+    assert_eq!(code_version(&mut app), before_filter);
+    app.click("set-filter-empty");
+    wait_text(&mut app, "code_filter", "");
+    assert_eq!(code_version(&mut app), before_filter);
+    app.click("toggle-dir");
+    assert_eq!(
+        app.text("code_tree"),
+        "0:src:src:true:true:::false:false:false"
+    );
+    assert_eq!(code_version(&mut app), before_filter);
+    app.click("toggle-dir");
+    assert!(app.text("code_tree").contains("1:a.rs:src/a.rs"));
+    assert_eq!(code_version(&mut app), before_filter);
+
+    app.click("next-change-1");
+    wait_scroll_row(&mut app, 4);
+    app.click("next-change-4");
+    wait_scroll_row(&mut app, 9);
+    app.click("prev-change-9");
+    wait_scroll_row(&mut app, 4);
+    app.click("next-file-1");
+    wait_scroll_row(&mut app, 7);
+    app.click("prev-file-7");
+    wait_scroll_row(&mut app, 1);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn code_bridge_rejects_invalid_values_without_changing_state() {
+    let (harness, mut app) = open_code_workspace(code_diff());
+    let snapshot = (
+        app.text("code_layout"),
+        app.text("code_count"),
+        app.text("code_sticky"),
+        app.text("code_version"),
+        app.text("code_scroll"),
+        app.text("code_filter"),
+        app.text("code_tree"),
+        app.text("code_selected"),
+        app.text("code_files"),
+    );
+    for id in [
+        "layout-bad",
+        "scroll-applied-neg",
+        "scroll-applied-frac",
+        "set-filter-number",
+        "toggle-dir-empty",
+        "click-file-oob",
+        "click-file-neg",
+        "click-file-missing",
+        "click-file-badbool",
+        "next-change-0",
+        "next-change-oob",
+        "prev-file-0",
+        "next-file-oob",
+        "toggle-seen-neg",
+        "toggle-seen-oob",
+        "toggle-collapsed-oob",
+        "unknown-kind",
+    ] {
+        app.click(id);
+        app.frames(1);
+    }
+    let after = (
+        app.text("code_layout"),
+        app.text("code_count"),
+        app.text("code_sticky"),
+        app.text("code_version"),
+        app.text("code_scroll"),
+        app.text("code_filter"),
+        app.text("code_tree"),
+        app.text("code_selected"),
+        app.text("code_files"),
+    );
+    assert_eq!(after, snapshot);
+    assert_eq!(app.text("code_state"), "ready");
+    assert!(!harness.log.contains("review.save"));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn code_snapshot_exposes_loading_and_failed_diff_states() {
+    let mut harness = harness();
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let entered = Arc::new(Mutex::new(entered_tx));
+    let release = Arc::new(Mutex::new(release_rx));
+    let refresh_calls = Arc::new(AtomicUsize::new(0));
+    let next_refresh = refresh_calls.clone();
+    let entered_in_diff = entered.clone();
+    let release_in_diff = release.clone();
+    Arc::get_mut(&mut harness.vcs).expect("unique vcs").diff =
+        Box::new(move |_, snapshot| match snapshot {
+            Snapshot::Skip => Err("stats unavailable".to_string()),
+            Snapshot::Refresh => {
+                let call = next_refresh.fetch_add(1, Ordering::SeqCst);
+                if call == 0 {
+                    entered_in_diff
+                        .lock()
+                        .expect("entered lock")
+                        .send(())
+                        .expect("signal entered");
+                    release_in_diff
+                        .lock()
+                        .expect("release lock")
+                        .recv()
+                        .expect("wait release");
+                }
+                Err("boom".to_string())
+            }
+        });
+    let mut app = mount_fixture(harness.ports(), true, CODE_FIXTURE);
+    wait_text(&mut app, "repo_state", "ready");
+    app.click("open-a");
+    wait_text(&mut app, "code_state", "loading");
+    assert_eq!(app.text("code_workspace"), "a");
+    assert_eq!(app.text("code_count"), "0");
+    assert_eq!(app.text("code_files"), "0");
+    entered_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the diff starts");
+    release_tx.send(()).expect("release the diff");
+    wait_text(&mut app, "code_state", "failed");
+    assert_eq!(app.text("code_error"), "boom");
+    assert_eq!(app.text("code_count"), "0");
+    assert_eq!(app.text("code_sticky"), "");
+    assert_eq!(app.text("code_files"), "0");
+    assert_eq!(app.text("row1"), "");
+}
+
+#[test]
+fn code_snapshot_exposes_review_error_and_blocks_review_mutations() {
+    let mut harness = harness();
+    Arc::get_mut(&mut harness.vcs)
+        .expect("unique vcs")
+        .workspaces = Ok(vec![workspace("a", "bbbbbbbbbbbb2222")]);
+    Arc::get_mut(&mut harness.vcs).expect("unique vcs").diff = Box::new(|_, _| Ok(code_diff()));
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Err("unreadable".to_string());
+    let mut app = mount_fixture(harness.ports(), true, CODE_FIXTURE);
+    wait_text(&mut app, "repo_state", "ready");
+    app.click("open-a");
+    wait_text(&mut app, "code_state", "ready");
+    wait_text(&mut app, "code_review_error", "unreadable");
+    assert_eq!(app.text("code_workspace"), "a");
+    assert_eq!(app.text("code_files"), "2");
+    app.click("toggle-seen-0");
+    app.click("mark-selected-seen");
+    app.frames(2);
+    assert_eq!(
+        app.text("row1"),
+        "file_header::0|src/a.rs||modified|2|1|false|false|false"
+    );
+    assert!(!harness.log.contains("review.save"));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn header_geometry_stays_fixed_across_loading_ready_empty_failed_and_long_names() {
+    const LONG: &str = "a-workspace-name-long-enough-to-need-truncation-in-the-header";
+    let mut harness = harness();
+    Arc::get_mut(&mut harness.vcs)
+        .expect("unique vcs")
+        .workspaces = Ok(vec![
+        workspace("pending", "bbbbbbbbbbbb2222"),
+        workspace("empty", "bbbbbbbbbbbb2222"),
+        workspace("fail", "bbbbbbbbbbbb2222"),
+        workspace(LONG, "2222222222222222"),
+    ]);
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let entered = Arc::new(Mutex::new(entered_tx));
+    let release = Arc::new(Mutex::new(release_rx));
+    let entered_in_diff = entered.clone();
+    let release_in_diff = release.clone();
+    Arc::get_mut(&mut harness.vcs).expect("unique vcs").diff =
+        Box::new(move |ws, snapshot| match snapshot {
+            Snapshot::Skip => match ws.name.as_str() {
+                "empty" => Ok(empty_diff()),
+                _ if ws.name == LONG => Ok(diff_of("long.rs", "2222222222222222")),
+                _ => Err("stats unavailable".to_string()),
+            },
+            Snapshot::Refresh => match ws.name.as_str() {
+                "pending" => {
+                    entered_in_diff
+                        .lock()
+                        .expect("entered lock")
+                        .send(())
+                        .expect("signal entered");
+                    release_in_diff
+                        .lock()
+                        .expect("release lock")
+                        .recv()
+                        .expect("wait release");
+                    Ok(code_diff())
+                }
+                "empty" => Ok(empty_diff()),
+                "fail" => Err("boom".to_string()),
+                _ => Ok(diff_of("long.rs", "2222222222222222")),
+            },
+        });
+    let mut app = mount_real_shell(&harness);
+    app.ui.scene.borrow_mut().resize(1100., 720.);
+    app.frames(2);
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.find("workspace-pending").is_some()),
+        "real shell did not render workspaces: {:?}",
+        app.error()
+    );
+
+    app.click("workspace-pending");
+    assert!(app.wait_until(|app| {
+        app.error().is_none()
+            && app.find("code-loading").is_some()
+            && app.text("workspace-title") == "pending"
+    }));
+    entered_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the pending diff starts");
+    let loading = header_boxes(&mut app);
+    release_tx.send(()).expect("release the pending diff");
+    assert!(app.wait_until(|app| {
+        app.error().is_none()
+            && app.find("code-ready").is_some()
+            && app.text("workspace-title") == "pending"
+    }));
+    let ready = header_boxes(&mut app);
+    assert_same_header_line("loading to ready", loading, ready);
+
+    app.click("inicio");
+    assert!(app.wait_until(|app| app.error().is_none() && app.find("home").is_some()));
+    app.click("workspace-empty");
+    assert!(app.wait_until(|app| {
+        app.error().is_none()
+            && app.find("code-empty").is_some()
+            && app.text("workspace-title") == "empty"
+    }));
+    let empty = header_boxes(&mut app);
+    assert_same_header_line("empty", loading, empty);
+
+    app.click("inicio");
+    assert!(app.wait_until(|app| app.error().is_none() && app.find("home").is_some()));
+    app.click("workspace-fail");
+    assert!(app.wait_until(|app| {
+        app.error().is_none()
+            && app.find("code-error").is_some()
+            && app.text("workspace-title") == "fail"
+    }));
+    let failed = header_boxes(&mut app);
+    assert_same_header_line("failed", loading, failed);
+    assert_eq!(app.text("workspace-files"), "Sin datos");
+    assert!(
+        app.texts().iter().all(|text| !text.contains("Cargando")),
+        "the failed header still claimed to be loading: {:?}",
+        app.texts()
+    );
+
+    app.click("inicio");
+    assert!(app.wait_until(|app| app.error().is_none() && app.find("home").is_some()));
+    app.click(&format!("workspace-{LONG}"));
+    assert!(app.wait_until(|app| {
+        app.error().is_none()
+            && app.find("code-ready").is_some()
+            && app.text("workspace-title") == LONG
+    }));
+    let long = header_boxes(&mut app);
+    assert_same_header_line("long name", loading, long);
+    assert!(
+        long.title.x >= long.title_row.x
+            && long.title.x + long.title.width <= long.title_row.x + long.title_row.width + 0.01,
+        "long title {long:?} spills out of its row"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn cold_loading_reserves_the_tree_and_diff_without_previous_contents() {
+    let mut harness = harness();
+    Arc::get_mut(&mut harness.vcs)
+        .expect("unique vcs")
+        .workspaces = Ok(vec![
+        workspace("a", "aaaaaaaaaaaa3333"),
+        workspace("b", "bbbbbbbbbbbb2222"),
+    ]);
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let entered = Arc::new(Mutex::new(entered_tx));
+    let release = Arc::new(Mutex::new(release_rx));
+    let entered_in_diff = entered.clone();
+    let release_in_diff = release.clone();
+    Arc::get_mut(&mut harness.vcs).expect("unique vcs").diff =
+        Box::new(move |ws, snapshot| match snapshot {
+            Snapshot::Skip => match ws.name.as_str() {
+                "a" => Ok(diff_of("a-only.rs", "aaaaaaaaaaaa3333")),
+                _ => Err("stats unavailable".to_string()),
+            },
+            Snapshot::Refresh => match ws.name.as_str() {
+                "b" => {
+                    entered_in_diff
+                        .lock()
+                        .expect("entered lock")
+                        .send(())
+                        .expect("signal entered");
+                    release_in_diff
+                        .lock()
+                        .expect("release lock")
+                        .recv()
+                        .expect("wait release");
+                    Ok(diff_of("b-only.rs", "bbbbbbbbbbbb2222"))
+                }
+                _ => Ok(diff_of("a-only.rs", "aaaaaaaaaaaa3333")),
+            },
+        });
+    let mut app = mount_real_shell(&harness);
+    app.ui.scene.borrow_mut().resize(1100., 720.);
+    app.frames(2);
+    assert!(app.wait_until(|app| app.error().is_none() && app.find("workspace-a").is_some()));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| {
+        app.error().is_none()
+            && app.find("code-ready").is_some()
+            && app.find(r#"role:treeitem "a-only.rs""#).is_some()
+    }));
+
+    app.click("inicio");
+    assert!(app.wait_until(|app| app.error().is_none() && app.find("home").is_some()));
+    app.click("workspace-b");
+    assert!(app.wait_until(|app| {
+        app.error().is_none()
+            && app.find("code-loading").is_some()
+            && app.text("workspace-title") == "b"
+    }));
+    entered_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the pending diff starts");
+    assert!(
+        app.find(r#"role:treeitem "a-only.rs""#).is_none(),
+        "previous tree content stayed while loading"
+    );
+    assert!(
+        app.find("diff-list").is_none(),
+        "previous diff stayed while loading"
+    );
+    assert!(app.find("code-loading-tree").is_some());
+    assert!(app.find("code-loading-diff").is_some());
+    let loading_labels = app
+        .texts()
+        .iter()
+        .filter(|text| text.contains("Cargando"))
+        .count();
+    assert_eq!(
+        loading_labels,
+        1,
+        "expected one loading label, got {:?}",
+        app.texts()
+    );
+    let loading_header = header_boxes(&mut app);
+    let loading_root = app.bounds("code-loading");
+    let loading_tree = app.bounds("code-loading-tree");
+    let loading_diff = app.bounds("code-loading-diff");
+
+    release_tx.send(()).expect("release the pending diff");
+    assert!(app.wait_until(|app| {
+        app.error().is_none()
+            && app.find("code-ready").is_some()
+            && app.find(r#"role:treeitem "b-only.rs""#).is_some()
+    }));
+    let ready_header = header_boxes(&mut app);
+    assert_same_header_line("cold load to ready", loading_header, ready_header);
+    assert_same_rect(
+        "loading root to ready",
+        loading_root,
+        app.bounds("code-ready"),
+    );
+    assert_same_rect(
+        "loading tree to ready",
+        loading_tree,
+        app.bounds("role:tree"),
+    );
+    assert_same_rect(
+        "loading diff to ready",
+        loading_diff,
+        app.bounds("code-ready-diff"),
+    );
+
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| {
+        app.error().is_none()
+            && app.find("code-ready").is_some()
+            && app.find(r#"role:treeitem "a-only.rs""#).is_some()
+    }));
+    let warm_header = header_boxes(&mut app);
+    assert_same_header_line("warm switch", loading_header, warm_header);
+    assert_same_rect("warm root", loading_root, app.bounds("code-ready"));
+    assert_same_rect("warm tree", loading_tree, app.bounds("role:tree"));
+    assert_same_rect("warm diff", loading_diff, app.bounds("code-ready-diff"));
+    assert_eq!(app.error(), None);
+}
+
+#[path = "tests/palette.rs"]
+mod palette;
+
+#[test]
+fn consecutive_keyboard_jumps_keep_the_diff_list_focused_and_advance() {
+    let mut harness = harness();
+    let diff = tall_diff("a", 40);
+    Arc::get_mut(&mut harness.vcs).expect("unique vcs").diff =
+        Box::new(move |_, _| Ok(diff.clone()));
+    let mut app = mount_real_shell(&harness);
+    app.ui.scene.borrow_mut().resize(1000., 360.);
+    app.frames(2);
+    assert!(app.wait_until(|app| app.error().is_none() && app.find("workspace-a").is_some()));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| {
+        app.error().is_none()
+            && app.find("code-ready").is_some()
+            && app.find("diff-list").is_some()
+            && app.find(r#"#diff-list >> "a0""#).is_some()
+    }));
+
+    app.click(r#"#diff-list >> "a0""#);
+    let focused = app
+        .ui
+        .input
+        .focused()
+        .expect("the diff takes keyboard focus");
+    let list = app.find("diff-list").expect("diff list");
+    let list_top = app.bounds("diff-list").y;
+    let a0_before = app.bounds(r#"#diff-list >> "a0""#).y;
+
+    app.frames(3);
+    app.keys("n");
+    app.frames(3);
+    assert_eq!(
+        app.ui.input.focused(),
+        Some(focused),
+        "focus left the diff after n"
+    );
+    assert_eq!(
+        app.find("diff-list"),
+        Some(list),
+        "the diff list remounted after n"
+    );
+    let a0_after = app.bounds(r#"#diff-list >> "a0""#).y;
+    assert!(
+        a0_after < a0_before - 1.0,
+        "first n did not scroll: {a0_before} -> {a0_after}"
+    );
+
+    app.keys("n");
+    app.frames(3);
+    assert_eq!(
+        app.ui.input.focused(),
+        Some(focused),
+        "focus left the diff after the second n"
+    );
+    assert_eq!(
+        app.find("diff-list"),
+        Some(list),
+        "the diff list remounted after the second n"
+    );
+    let a1 = app.bounds(r#"#diff-list >> "a1""#);
+    assert!(
+        a1.y < list_top + 70.0,
+        "second n did not advance the change jump: a1 at {a1:?}, list top {list_top}"
+    );
+
+    app.keys("j");
+    app.frames(3);
+    assert_eq!(
+        app.ui.input.focused(),
+        Some(focused),
+        "focus left the diff after j"
+    );
+    assert_eq!(
+        app.find("diff-list"),
+        Some(list),
+        "the diff list remounted after j"
+    );
+    app.keys("j");
+    app.frames(3);
+    assert_eq!(
+        app.ui.input.focused(),
+        Some(focused),
+        "focus left the diff after the second j"
+    );
+    assert_eq!(
+        app.find("diff-list"),
+        Some(list),
+        "the diff list remounted after the second j"
+    );
+    let f3 = app.bounds(r#"#diff-list >> "f3.rs""#);
+    assert!(
+        f3.y < list_top + 45.0,
+        "second j did not advance the file jump: f3.rs at {f3:?}, list top {list_top}"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn filter_edits_keep_the_diff_and_workspace_switch_restores_scroll_with_filter_focus() {
+    let mut harness = harness();
+    let a_diff = tall_diff("a", 40);
+    let b_diff = tall_diff("b", 40);
+    Arc::get_mut(&mut harness.vcs).expect("unique vcs").diff = Box::new(move |ws, _| {
+        Ok(if ws.name == "a" {
+            a_diff.clone()
+        } else {
+            b_diff.clone()
+        })
+    });
+    let (desktop, mut app) = mount_real_shell_with_desktop(&harness);
+    app.ui.scene.borrow_mut().resize(1000., 360.);
+    app.frames(2);
+    assert!(app.wait_until(|app| app.error().is_none() && app.find("workspace-a").is_some()));
+
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| {
+        app.error().is_none()
+            && app.find("code-ready").is_some()
+            && app.find(r#"#diff-list >> "a0""#).is_some()
+    }));
+    app.click("workspace-default");
+    assert!(app.wait_until(|app| {
+        app.error().is_none()
+            && app.find("code-ready").is_some()
+            && app.find(r#"#diff-list >> "b0""#).is_some()
+    }));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| {
+        app.error().is_none()
+            && app.find("code-ready").is_some()
+            && app.find(r#"#diff-list >> "a0""#).is_some()
+    }));
+
+    let filter = app.find("filter").expect("filter");
+    app.click("filter");
+    assert_eq!(app.ui.input.focused(), Some(filter));
+    let list = app.find("diff-list").expect("diff list");
+
+    app.fill("filter", "f1");
+    assert!(app.wait_until(|app| {
+        app.find(r#"role:treeitem "f1.rs""#).is_some()
+            && app.find(r#"role:treeitem "f0.rs""#).is_none()
+    }));
+    assert_eq!(
+        app.find("diff-list"),
+        Some(list),
+        "filter edit remounted the diff list"
+    );
+    assert_eq!(
+        app.ui.input.focused(),
+        Some(filter),
+        "filter edit moved focus out of the filter"
+    );
+    app.fill("filter", "");
+    assert!(app.wait_until(|app| app.find(r#"role:treeitem "f0.rs""#).is_some()));
+    assert_eq!(
+        app.find("diff-list"),
+        Some(list),
+        "clearing the filter remounted the diff list"
+    );
+    assert_eq!(
+        app.ui.input.focused(),
+        Some(filter),
+        "clearing the filter moved focus out of the filter"
+    );
+
+    app.scroll("diff-list", 600.);
+    app.frames(3);
+    assert!(app.wait_until(|app| app.find(r#"#diff-list >> "a0""#).is_none()));
+    assert_eq!(
+        app.ui.input.focused(),
+        Some(filter),
+        "scrolling moved focus out of the filter"
+    );
+
+    desktop.apply(Msg::OpenWorkspace("default".to_string()));
+    app.frames(3);
+    assert!(app.wait_until(|app| {
+        app.error().is_none()
+            && app.text("workspace-title") == "default"
+            && app.find(r#"#diff-list >> "b0""#).is_some()
+    }));
+    assert_eq!(
+        app.ui.input.focused(),
+        Some(filter),
+        "workspace switch moved focus out of the filter"
+    );
+
+    desktop.apply(Msg::OpenWorkspace("a".to_string()));
+    app.frames(3);
+    assert!(app.wait_until(|app| {
+        app.error().is_none()
+            && app.text("workspace-title") == "a"
+            && app.find(r#"#diff-list >> "a7""#).is_some()
+    }));
+    assert_eq!(
+        app.ui.input.focused(),
+        Some(filter),
+        "returning moved focus out of the filter"
+    );
+    assert!(
+        app.find(r#"#diff-list >> "a0""#).is_none(),
+        "returning to the workspace did not restore its scroll position"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn going_home_and_reopening_a_workspace_keeps_the_visible_diff_row() {
+    let mut harness = harness();
+    let diff = tall_diff("a", 40);
+    Arc::get_mut(&mut harness.vcs).expect("unique vcs").diff =
+        Box::new(move |_, _| Ok(diff.clone()));
+    let mut app = mount_real_shell(&harness);
+    app.ui.scene.borrow_mut().resize(1000., 360.);
+    app.frames(2);
+    assert!(app.wait_until(|app| app.error().is_none() && app.find("workspace-a").is_some()));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| {
+        app.error().is_none()
+            && app.find("code-ready").is_some()
+            && app.find(r#"#diff-list >> "a0""#).is_some()
+    }));
+
+    app.scroll("diff-list", 600.);
+    app.frames(3);
+    assert!(app.wait_until(|app| app.find(r#"#diff-list >> "a0""#).is_none()));
+    assert!(
+        app.find(r#"#diff-list >> "a7""#).is_some(),
+        "tall fixture did not scroll a7 into view"
+    );
+
+    app.click("inicio");
+    assert!(app.wait_until(|app| app.error().is_none() && app.find("home").is_some()));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| {
+        app.error().is_none() && app.find("code-ready").is_some() && app.find("diff-list").is_some()
+    }));
+    app.frames(3);
+    assert!(
+        app.find(r#"#diff-list >> "a7""#).is_some(),
+        "reopening after Home lost the visible diff row"
+    );
+    assert!(app.find(r#"#diff-list >> "a0""#).is_none());
+    assert_eq!(app.error(), None);
+}

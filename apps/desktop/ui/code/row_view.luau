@@ -1,0 +1,134 @@
+--!strict
+-- RowView payloads as serialized by reviu-core's app/view.rs and pure copy helpers.
+
+export type LineKind = "context" | "added" | "removed"
+export type FileStatus = "added" | "modified" | "deleted" | "renamed" | "copied"
+export type FileNote = "binary" | "mode_only" | "renamed_only" | "empty"
+
+export type SideLine = {
+	kind: LineKind,
+	no: number,
+	text: string,
+}
+
+export type FileHeader = {
+	type: "file_header",
+	file: number,
+	path: string,
+	old_path: string?,
+	status: FileStatus,
+	additions: number,
+	deletions: number,
+	seen: boolean,
+	collapsed: boolean,
+	selected: boolean,
+}
+
+export type HunkHeader = {
+	type: "hunk_header",
+	text: string,
+}
+
+export type Line = {
+	type: "line",
+	kind: LineKind,
+	old_no: number?,
+	new_no: number?,
+	text: string,
+}
+
+export type SplitLine = {
+	type: "split_line",
+	left: SideLine?,
+	right: SideLine?,
+}
+
+export type Note = {
+	type: "note",
+	note: FileNote,
+}
+
+export type RowView = FileHeader | HunkHeader | Line | SplitLine | Note
+
+local TAB = 2
+
+local function expand_tabs(text: string): string
+	if not string.find(text, "\t", 1, true) then
+		return text
+	end
+	local out: { string } = {}
+	local col = 0
+	for ch in string.gmatch(text, utf8.charpattern) do
+		if ch == "\t" then
+			local n = TAB - col % TAB
+			table.insert(out, string.rep(" ", n))
+			col += n
+		else
+			table.insert(out, ch)
+			col += 1
+		end
+	end
+	return table.concat(out)
+end
+
+local function status_label(status: FileStatus): string
+	if status == "added" then
+		return "Archivo nuevo"
+	elseif status == "deleted" then
+		return "Archivo eliminado"
+	elseif status == "renamed" then
+		return "Renombrado"
+	elseif status == "copied" then
+		return "Copiado"
+	end
+	return "Modificado"
+end
+
+local function note_label(note: FileNote): string
+	if note == "binary" then
+		return "Archivo binario"
+	elseif note == "mode_only" then
+		return "Solo cambian los permisos"
+	elseif note == "renamed_only" then
+		return "Sin cambios de contenido"
+	end
+	return "Archivo vacío"
+end
+
+local function hunk_parts(text: string): (string, string)
+	local second = string.find(text, "@@", 3, true)
+	local ranges = if second then string.sub(text, 1, second + 1) else text
+	local heading = if second then string.match(string.sub(text, second + 2), "^%s*(.-)%s*$") else ""
+	ranges = string.gsub(ranges, "^@@ %-", "@@ −", 1)
+	return ranges, heading
+end
+
+local function row_text(row: RowView): string
+	if row.type == "file_header" then
+		return row.path
+	elseif row.type == "hunk_header" then
+		return row.text
+	elseif row.type == "line" then
+		return row.text
+	elseif row.type == "split_line" then
+		local left = row.left
+		local right = row.right
+		if left and right then
+			return `{left.text}\t{right.text}`
+		elseif left then
+			return left.text
+		elseif right then
+			return right.text
+		end
+		return ""
+	end
+	return note_label(row.note)
+end
+
+return {
+	expand_tabs = expand_tabs,
+	status_label = status_label,
+	note_label = note_label,
+	hunk_parts = hunk_parts,
+	row_text = row_text,
+}

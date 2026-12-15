@@ -7,13 +7,15 @@ The bar: visually exact against the mockup, and small interactions at the level 
 ## Look
 
 - **Shell.** The sidebar sits on the window background. The content is one rounded panel with a margin around it, as in Linear.
+- **Title bar.** On macOS the window uses the native inset title bar: the system traffic lights sit over the sidebar's single top row, which reserves their width and starts *Reviu* clear of them; no fake window controls are drawn. The whole row drags the window while its buttons keep their clicks. In full screen, when the native controls hide, the row closes up flush.
 - **Themes.** Zeron Dark and GitHub Light, with Zeron's exact values. The app follows the system appearance and can be switched.
-- **Type.** Inter Variable for the interface, with its default letterforms (no `cv11`, no `ss03`). OpenMono Nerd Font for code.
+- **Type.** Inter Variable for the interface, with its default letterforms (no `cv11`, no `ss03`). OpenMono Nerd for code (`OpenMono Nerd Font` is not an installed family).
 - **Icons.** Phosphor, as SVG files drawn with the current text colour. Files carry a language icon tinted from the theme.
 - **Tokens.** Every colour, size, radius, space and duration comes from a named token. The token set is the mockup's `:root` block, whose colours map to Zeron's theme tokens. No literal value in a screen.
 - **Colour meaning.** Amber is what comes from the guide. Blue is the reviewer's own comments.
 - **One border per surface.** A bordered element never sits directly inside another bordered element. No double lines between a header and its content.
 - **Alignment.** Controls in a row share one height and one baseline. An icon sits to the left of its label. A highlighted row never touches or crosses the panel's rounded corner.
+- **Search hover.** Hover and pressed change the search row's border, background and icon, while *Buscar…* stays `$text.tertiary`. Recolouring that label desyncs zgx's incremental accessibility tree and panics on scroll; remove the fixed colour once pinned zgx updates label colour there.
 
 ## Lean
 

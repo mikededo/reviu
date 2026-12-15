@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -9,7 +9,7 @@ use crate::app::file_tree::{TreeRow, file_tree};
 use crate::app::palette::{self, Command, PaletteMsg, PaletteState};
 use crate::domain::diff::Diff;
 use crate::domain::review::{ReviewStatus, WorkspaceReview};
-use crate::domain::workspace::{Repo, RepoPath, Workspace};
+use crate::domain::workspace::{CommitId, Repo, RepoPath, Workspace};
 use crate::ports::{ReviewStore, Snapshot, ThreadInfo, Threads, Vcs};
 
 pub use crate::domain::settings::{DiffLayout, Settings, ThemeChoice};
@@ -81,6 +81,41 @@ pub struct WorkspaceEntry {
     pub stats: Load<DiffStats>,
 }
 
+const READY_CACHE_LIMIT: usize = 8;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum ReviewEdit {
+    Reviewed(Option<CommitId>),
+    Hidden(bool),
+    Seen {
+        path: RepoPath,
+        fingerprint: Option<u64>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct PendingReviewEdit {
+    seq: u64,
+    workspace: String,
+    edit: ReviewEdit,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct CachedView {
+    filter: String,
+    collapsed: BTreeSet<RepoPath>,
+    collapsed_dirs: BTreeSet<RepoPath>,
+    selected: BTreeSet<usize>,
+    select_anchor: Option<usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct CachedWorkspace {
+    name: String,
+    diff: Arc<Diff>,
+    view: Option<CachedView>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OpenWorkspace {
     pub name: String,
@@ -148,6 +183,14 @@ pub struct AppState {
     pub notice: Option<Notice>,
     pub next_request: u64,
     pub next_scroll: u64,
+    cwd: Option<PathBuf>,
+    next_stats: u64,
+    stats_requests: BTreeMap<String, u64>,
+    ready_cache: VecDeque<CachedWorkspace>,
+    repo_root: Option<PathBuf>,
+    next_review_edit: u64,
+    review_edits: Vec<PendingReviewEdit>,
+    review_load_mark: Option<u64>,
 }
 
 impl AppState {
@@ -164,6 +207,14 @@ impl AppState {
             notice: None,
             next_request: 0,
             next_scroll: 0,
+            cwd: None,
+            next_stats: 0,
+            stats_requests: BTreeMap::new(),
+            ready_cache: VecDeque::new(),
+            repo_root: None,
+            next_review_edit: 0,
+            review_edits: Vec::new(),
+            review_load_mark: None,
         }
     }
 }
@@ -183,7 +234,8 @@ pub enum Msg {
     RepoLoaded(Result<(Repo, Vec<WorkspaceEntry>), String>),
     StatsLoaded {
         workspace: String,
-        stats: Result<DiffStats, String>,
+        request: u64,
+        result: Result<Diff, String>,
     },
     GoHome,
     OpenWorkspace(String),
@@ -242,6 +294,7 @@ pub enum Effect {
     LoadStats {
         repo: Repo,
         workspace: Workspace,
+        request: u64,
     },
     LoadDiff {
         request: u64,
@@ -276,15 +329,19 @@ pub fn run_effect(ports: &Ports, effect: Effect) -> Msg {
                 .map_err(|error| error.to_string()),
         ),
         Effect::LoadRepo { cwd } => load_repo(ports, &cwd),
-        Effect::LoadStats { repo, workspace } => {
-            let stats = ports
+        Effect::LoadStats {
+            repo,
+            workspace,
+            request,
+        } => {
+            let result = ports
                 .vcs
                 .diff(&repo, &workspace, Snapshot::Skip)
-                .map(|diff| DiffStats::of(&diff))
                 .map_err(|error| error.to_string());
             Msg::StatsLoaded {
                 workspace: workspace.name,
-                stats,
+                request,
+                result,
             }
         }
         Effect::LoadDiff {
@@ -347,9 +404,15 @@ fn load_repo(ports: &Ports, cwd: &Path) -> Msg {
 pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     match msg {
         Msg::Started { cwd } => {
+            state.cwd = Some(cwd.clone());
+            state.ready_cache.clear();
+            state.stats_requests.clear();
+            state.repo_root = None;
             state.repo = Load::Loading;
             state.settings_load = Load::Loading;
-            vec![Effect::LoadSettings, Effect::LoadRepo { cwd }]
+            let mut effects = vec![Effect::LoadSettings];
+            effects.extend(start_repo_load(state, cwd));
+            effects
         }
         Msg::SettingsLoaded(result) => {
             match result {
@@ -365,49 +428,26 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             }
             Vec::new()
         }
-        Msg::RepoLoaded(Ok((repo, mut workspaces))) => {
-            if let Some(index) = workspaces
-                .iter()
-                .position(|entry| entry.workspace.name == "default")
-            {
-                let default = workspaces.remove(index);
-                workspaces.push(default);
-            }
-            let review_failed = workspaces.iter().any(|entry| entry.review_error.is_some());
-            state.repo = Load::Ready(repo.clone());
-            state.workspaces = workspaces;
-            if review_failed {
-                state.notice = Some(Notice::error("No se pudo cargar la revisión"));
-            }
-            refresh_palette(state);
-            state
-                .workspaces
-                .iter()
-                .map(|entry| Effect::LoadStats {
-                    repo: repo.clone(),
-                    workspace: entry.workspace.clone(),
-                })
-                .collect()
-        }
+        Msg::RepoLoaded(Ok((repo, mut workspaces))) => repo_loaded(state, repo, &mut workspaces),
         Msg::RepoLoaded(Err(text)) => {
+            state.ready_cache.clear();
+            state.stats_requests.clear();
+            state.review_edits.clear();
+            state.review_load_mark = None;
             state.repo = Load::Failed(text);
             state.notice = Some(Notice::error("No se pudo abrir el repositorio"));
             Vec::new()
         }
-        Msg::StatsLoaded { workspace, stats } => {
-            if let Some(entry) = state
-                .workspaces
-                .iter_mut()
-                .find(|entry| entry.workspace.name == workspace)
-            {
-                entry.stats = match stats {
-                    Ok(stats) => Load::Ready(stats),
-                    Err(text) => Load::Failed(text),
-                };
-            }
+        Msg::StatsLoaded {
+            workspace,
+            request,
+            result,
+        } => {
+            stats_loaded(state, workspace, request, result);
             Vec::new()
         }
         Msg::GoHome => {
+            leave_open(state);
             state.route = Route::Home;
             Vec::new()
         }
@@ -531,6 +571,144 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     }
 }
 
+fn start_repo_load(state: &mut AppState, cwd: PathBuf) -> Vec<Effect> {
+    state.review_load_mark = Some(state.next_review_edit);
+    state.review_edits.clear();
+    vec![Effect::LoadRepo { cwd }]
+}
+
+fn apply_review_edits(workspaces: &mut [WorkspaceEntry], edits: &[PendingReviewEdit]) {
+    for pending in edits {
+        let Some(entry) = workspaces
+            .iter_mut()
+            .find(|entry| entry.workspace.name == pending.workspace)
+        else {
+            continue;
+        };
+        match &pending.edit {
+            ReviewEdit::Reviewed(value) => entry.review.reviewed_at = value.clone(),
+            ReviewEdit::Hidden(hidden) => entry.review.hidden = *hidden,
+            ReviewEdit::Seen { path, fingerprint } => match fingerprint {
+                Some(fingerprint) => {
+                    entry.review.seen.insert(path.clone(), *fingerprint);
+                }
+                None => {
+                    entry.review.seen.remove(path);
+                }
+            },
+        }
+    }
+}
+
+fn repo_loaded(
+    state: &mut AppState,
+    repo: Repo,
+    workspaces: &mut Vec<WorkspaceEntry>,
+) -> Vec<Effect> {
+    if let Some(index) = workspaces
+        .iter()
+        .position(|entry| entry.workspace.name == "default")
+    {
+        let default = workspaces.remove(index);
+        workspaces.push(default);
+    }
+    let previous_root = state
+        .repo
+        .ready()
+        .map(|repo| repo.root.clone())
+        .or_else(|| state.repo_root.clone());
+    let same_repo = previous_root.as_ref() == Some(&repo.root);
+    let review_failed = workspaces.iter().any(|entry| entry.review_error.is_some());
+    state.ready_cache.clear();
+    state.stats_requests.clear();
+    let mark = state.review_load_mark.take();
+    let pending_edits = std::mem::take(&mut state.review_edits);
+    if same_repo && let Some(mark) = mark {
+        let edits: Vec<PendingReviewEdit> = pending_edits
+            .into_iter()
+            .filter(|edit| edit.seq > mark)
+            .collect();
+        apply_review_edits(workspaces, &edits);
+    }
+    state.repo = Load::Ready(repo.clone());
+    state.repo_root = Some(repo.root.clone());
+    state.workspaces = std::mem::take(workspaces);
+
+    let mut refresh = None;
+    if same_repo {
+        let open_name = state.open.as_ref().map(|open| open.name.clone());
+        if let Some(name) = open_name {
+            let loaded_workspace = state
+                .workspaces
+                .iter()
+                .find(|entry| entry.workspace.name == name)
+                .map(|entry| entry.workspace.clone());
+            if let Some(workspace) = loaded_workspace {
+                state.next_request += 1;
+                let request = state.next_request;
+                let active = matches!(&state.route, Route::Workspace { name: route_name, .. } if route_name == &name);
+                if let Some(open) = state.open.as_mut() {
+                    open.request = request;
+                    if active && !matches!(open.diff, Load::Ready(_)) {
+                        open.diff = Load::Loading;
+                    }
+                }
+                sync_open_displayed_head(state);
+                rebuild_tree(state);
+                if active {
+                    refresh = Some((request, workspace));
+                }
+            } else {
+                state.open = None;
+            }
+        }
+    } else {
+        state.open = None;
+        if matches!(state.route, Route::Workspace { .. }) {
+            state.route = Route::Home;
+        }
+    }
+    if same_repo
+        && let Route::Workspace { name, .. } = &state.route
+        && !state
+            .workspaces
+            .iter()
+            .any(|entry| entry.workspace.name == *name)
+    {
+        state.route = Route::Home;
+    }
+    sync_open_displayed_head(state);
+    if review_failed {
+        state.notice = Some(Notice::error("No se pudo cargar la revisión"));
+    }
+    refresh_palette(state);
+    let mut effects = Vec::new();
+    for workspace in state
+        .workspaces
+        .iter()
+        .map(|entry| entry.workspace.clone())
+        .collect::<Vec<_>>()
+    {
+        state.next_stats += 1;
+        let request = state.next_stats;
+        state.stats_requests.insert(workspace.name.clone(), request);
+        effects.push(Effect::LoadStats {
+            repo: repo.clone(),
+            workspace,
+            request,
+        });
+    }
+    if let Some((request, workspace)) = refresh {
+        effects.push(Effect::LoadDiff {
+            request,
+            repo,
+            workspace,
+            snapshot: Snapshot::Refresh,
+        });
+    }
+    effects
+}
+
 fn open_workspace(state: &mut AppState, name: String) -> Vec<Effect> {
     let Some(workspace) = state
         .workspaces
@@ -543,24 +721,37 @@ fn open_workspace(state: &mut AppState, name: String) -> Vec<Effect> {
     let Some(repo) = state.repo.ready().cloned() else {
         return Vec::new();
     };
-    let already_open = matches!(
-        &state.open,
-        Some(open) if open.name == name && matches!(open.diff, Load::Ready(_) | Load::Loading)
-    );
-    if already_open {
-        state.route = Route::Workspace {
-            name,
-            tab: Tab::Code,
-        };
-        return Vec::new();
+    let current_name = state.open.as_ref().map(|open| open.name.clone());
+    if current_name.as_deref() != Some(name.as_str()) && state.open.is_some() {
+        leave_open(state);
     }
     state.next_request += 1;
     let request = state.next_request;
-    state.open = Some(OpenWorkspace::new(name.clone(), request));
+    let same_ready = current_name.as_deref() == Some(name.as_str())
+        && state
+            .open
+            .as_ref()
+            .is_some_and(|open| matches!(open.diff, Load::Ready(_)));
+    if same_ready {
+        if let Some(cached) = take_cached(state, &name) {
+            adopt_cached_open(state, cached, request);
+        } else {
+            if let Some(open) = state.open.as_mut() {
+                open.request = request;
+            }
+            rebuild_rows(state);
+            rebuild_tree(state);
+        }
+    } else if let Some(cached) = take_cached(state, &name) {
+        restore_cached_open(state, cached, request);
+    } else {
+        state.open = Some(OpenWorkspace::new(name.clone(), request));
+    }
     state.route = Route::Workspace {
         name,
         tab: Tab::Code,
     };
+    sync_open_displayed_head(state);
     vec![Effect::LoadDiff {
         request,
         repo,
@@ -570,11 +761,15 @@ fn open_workspace(state: &mut AppState, name: String) -> Vec<Effect> {
 }
 
 fn reload(state: &mut AppState) -> Vec<Effect> {
+    if !matches!(state.repo, Load::Ready(_)) {
+        if let Some(cwd) = state.cwd.clone().or_else(|| state.repo_root.clone()) {
+            return start_repo_load(state, cwd);
+        }
+        return Vec::new();
+    }
     let Route::Workspace { name, .. } = &state.route else {
         if let Some(repo) = state.repo.ready() {
-            return vec![Effect::LoadRepo {
-                cwd: repo.root.clone(),
-            }];
+            return start_repo_load(state, repo.root.clone());
         }
         return Vec::new();
     };
@@ -590,16 +785,34 @@ fn reload(state: &mut AppState) -> Vec<Effect> {
     let Some(repo) = state.repo.ready().cloned() else {
         return Vec::new();
     };
+    let current_name = state.open.as_ref().map(|open| open.name.clone());
+    if current_name.as_deref() != Some(name.as_str()) && state.open.is_some() {
+        leave_open(state);
+    }
     state.next_request += 1;
     let request = state.next_request;
-    if !matches!(&state.open, Some(open) if open.name == name) {
-        state.open = Some(OpenWorkspace::new(name, request));
-    }
-    if let Some(open) = state.open.as_mut() {
-        open.request = request;
-        if !matches!(open.diff, Load::Ready(_)) {
-            open.diff = Load::Loading;
+    let same_ready = current_name.as_deref() == Some(name.as_str())
+        && state
+            .open
+            .as_ref()
+            .is_some_and(|open| matches!(open.diff, Load::Ready(_)));
+    if same_ready {
+        if let Some(cached) = take_cached(state, &name) {
+            adopt_cached_open(state, cached, request);
+        } else if let Some(open) = state.open.as_mut() {
+            open.request = request;
         }
+    } else if let Some(cached) = take_cached(state, &name) {
+        restore_cached_open(state, cached, request);
+    } else if current_name.as_deref() == Some(name.as_str()) {
+        if let Some(open) = state.open.as_mut() {
+            open.request = request;
+            if !matches!(open.diff, Load::Ready(_)) {
+                open.diff = Load::Loading;
+            }
+        }
+    } else {
+        state.open = Some(OpenWorkspace::new(name, request));
     }
     vec![Effect::LoadDiff {
         request,
@@ -609,65 +822,390 @@ fn reload(state: &mut AppState) -> Vec<Effect> {
     }]
 }
 
-fn diff_loaded(state: &mut AppState, request: u64, result: Result<Diff, String>) {
-    let AppState {
-        open,
-        workspaces,
-        settings,
-        notice,
-        ..
-    } = state;
-    let Some(open) = open.as_mut() else {
+fn displayed_open_head(state: &AppState, workspace: &str) -> Option<CommitId> {
+    if !matches!(&state.route, Route::Workspace { name, .. } if name == workspace) {
+        return None;
+    }
+    let open = state.open.as_ref()?;
+    if open.name != workspace {
+        return None;
+    }
+    match &open.diff {
+        Load::Ready(diff) => Some(diff.range.head.clone()),
+        _ => None,
+    }
+}
+
+fn sync_open_displayed_head(state: &mut AppState) {
+    let Some(name) = state.open.as_ref().map(|open| open.name.clone()) else {
         return;
     };
-    if open.request != request {
+    let Some(head) = displayed_open_head(state, &name) else {
+        return;
+    };
+    if let Some(entry) = state
+        .workspaces
+        .iter_mut()
+        .find(|entry| entry.workspace.name == name)
+    {
+        entry.workspace.head.commit = head;
+    }
+}
+
+fn stats_loaded(
+    state: &mut AppState,
+    workspace: String,
+    request: u64,
+    result: Result<Diff, String>,
+) {
+    if state.stats_requests.get(&workspace) != Some(&request) {
         return;
     }
+    state.stats_requests.remove(&workspace);
     match result {
         Ok(diff) => {
-            let first = !matches!(open.diff, Load::Ready(_));
-            if let Some(entry) = workspaces
+            let displayed_head = displayed_open_head(state, &workspace);
+            let Some(entry) = state
+                .workspaces
                 .iter_mut()
-                .find(|entry| entry.workspace.name == open.name)
-            {
-                entry.workspace.head.commit = diff.range.head.clone();
-                entry.stats = Load::Ready(DiffStats::of(&diff));
-                if first {
-                    open.collapsed = diff
-                        .files
-                        .iter()
-                        .filter(|file| entry.review.is_seen(file))
-                        .map(|file| file.path.clone())
-                        .collect();
-                }
-            }
-            let file_count = diff.files.len();
-            open.selected.retain(|&index| index < file_count);
-            open.select_anchor = open.select_anchor.filter(|&index| index < file_count);
-            open.diff = Load::Ready(Arc::new(diff));
-            let layout = settings.layout;
-            if let Load::Ready(diff) = &open.diff {
-                open.rows = Arc::new(DiffRows::build(diff, layout, &open.collapsed));
-                if let Some(entry) = workspaces
-                    .iter()
-                    .find(|entry| entry.workspace.name == open.name)
-                {
-                    open.tree = Arc::new(file_tree(
-                        diff,
-                        &entry.review,
-                        &open.filter,
-                        &open.collapsed_dirs,
-                    ));
-                }
+                .find(|entry| entry.workspace.name == workspace)
+            else {
+                return;
+            };
+            entry.workspace.head.commit = displayed_head
+                .clone()
+                .unwrap_or_else(|| diff.range.head.clone());
+            entry.stats = Load::Ready(DiffStats::of(&diff));
+            let diff = Arc::new(diff);
+            if let Some(existing) = take_cached(state, &workspace) {
+                let view = if existing.diff.as_ref() == diff.as_ref() {
+                    existing.view
+                } else {
+                    existing
+                        .view
+                        .map(|view| remap_view(existing.diff.as_ref(), diff.as_ref(), view))
+                };
+                upsert_cache(state, &workspace, diff, view);
+            } else {
+                upsert_cache(state, &workspace, diff, None);
             }
         }
         Err(text) => {
-            if !matches!(open.diff, Load::Ready(_)) {
-                open.diff = Load::Failed(text);
+            if let Some(entry) = state
+                .workspaces
+                .iter_mut()
+                .find(|entry| entry.workspace.name == workspace)
+            {
+                entry.stats = Load::Failed(text);
             }
-            *notice = Some(Notice::error("No se pudo cargar el diff"));
         }
     }
+}
+
+fn diff_loaded(state: &mut AppState, request: u64, result: Result<Diff, String>) {
+    let Some(open_request) = state.open.as_ref().map(|open| open.request) else {
+        return;
+    };
+    if open_request != request {
+        return;
+    }
+    match result {
+        Ok(diff) => accept_diff_for_open(state, diff),
+        Err(text) => {
+            if let Some(open) = state.open.as_mut()
+                && !matches!(open.diff, Load::Ready(_))
+            {
+                open.diff = Load::Failed(text);
+            }
+            state.notice = Some(Notice::error("No se pudo cargar el diff"));
+        }
+    }
+}
+
+fn accept_diff_for_open(state: &mut AppState, diff: Diff) {
+    let Some(name) = state.open.as_ref().map(|open| open.name.clone()) else {
+        return;
+    };
+    let _ = take_cached(state, &name);
+    state.stats_requests.remove(&name);
+    let old_diff = match state.open.as_ref().map(|open| &open.diff) {
+        Some(Load::Ready(old)) => Some(Arc::clone(old)),
+        _ => None,
+    };
+    if let Some(entry) = state
+        .workspaces
+        .iter_mut()
+        .find(|entry| entry.workspace.name == name)
+    {
+        entry.workspace.head.commit = diff.range.head.clone();
+        entry.stats = Load::Ready(DiffStats::of(&diff));
+    }
+    let layout = state.settings.layout;
+    if let Some(old) = &old_diff
+        && old.files.eq(&diff.files)
+    {
+        if old.as_ref() != &diff
+            && let Some(open) = state.open.as_mut()
+        {
+            open.diff = Load::Ready(Arc::new(diff));
+        }
+        return;
+    }
+    let first = old_diff.is_none();
+    let file_count = diff.files.len();
+    if let Some(old) = &old_diff {
+        let new_indices: BTreeMap<&str, usize> = diff
+            .files
+            .iter()
+            .enumerate()
+            .map(|(index, file)| (file.path.as_str(), index))
+            .collect();
+        if let Some(open) = state.open.as_mut() {
+            open.selected = open
+                .selected
+                .iter()
+                .filter_map(|&index| {
+                    let path = old.files.get(index)?.path.as_str();
+                    new_indices.get(path).copied()
+                })
+                .collect();
+            open.select_anchor = open.select_anchor.and_then(|index| {
+                let path = old.files.get(index)?.path.as_str();
+                new_indices.get(path).copied()
+            });
+        }
+    } else if let Some(open) = state.open.as_mut() {
+        open.selected.retain(|&index| index < file_count);
+        open.select_anchor = open.select_anchor.filter(|&index| index < file_count);
+    }
+    if first {
+        let collapsed: BTreeSet<RepoPath> = state
+            .workspaces
+            .iter()
+            .find(|entry| entry.workspace.name == name)
+            .map(|entry| {
+                diff.files
+                    .iter()
+                    .filter(|file| entry.review.is_seen(file))
+                    .map(|file| file.path.clone())
+                    .collect()
+            })
+            .unwrap_or_default();
+        if let Some(open) = state.open.as_mut() {
+            open.collapsed = collapsed;
+        }
+    }
+    let diff_arc = Arc::new(diff);
+    let rows = {
+        let open = state.open.as_ref().expect("open workspace");
+        Arc::new(DiffRows::build(&diff_arc, layout, &open.collapsed))
+    };
+    let tree = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == name)
+        .map(|entry| {
+            let open = state.open.as_ref().expect("open workspace");
+            Arc::new(file_tree(
+                &diff_arc,
+                &entry.review,
+                &open.filter,
+                &open.collapsed_dirs,
+            ))
+        });
+    let open = state.open.as_mut().expect("open workspace");
+    open.diff = Load::Ready(Arc::clone(&diff_arc));
+    open.rows = rows;
+    if let Some(tree) = tree {
+        open.tree = tree;
+    }
+}
+
+fn leave_open(state: &mut AppState) {
+    if let Some(open) = state.open.as_mut() {
+        open.scroll_to = None;
+    }
+    remember_open(state);
+}
+
+fn remember_open(state: &mut AppState) {
+    let Some((name, diff, view)) = state.open.as_ref().and_then(|open| {
+        let Load::Ready(diff) = &open.diff else {
+            return None;
+        };
+        Some((
+            open.name.clone(),
+            Arc::clone(diff),
+            CachedView {
+                filter: open.filter.clone(),
+                collapsed: open.collapsed.clone(),
+                collapsed_dirs: open.collapsed_dirs.clone(),
+                selected: open.selected.clone(),
+                select_anchor: open.select_anchor,
+            },
+        ))
+    }) else {
+        return;
+    };
+    let (diff, view) = match take_cached(state, &name) {
+        Some(cached) if cached.diff.as_ref() != diff.as_ref() => {
+            let view = remap_view(diff.as_ref(), cached.diff.as_ref(), view);
+            (cached.diff, view)
+        }
+        _ => (diff, view),
+    };
+    if let Some(entry) = state
+        .workspaces
+        .iter_mut()
+        .find(|entry| entry.workspace.name == name)
+    {
+        entry.workspace.head.commit = diff.range.head.clone();
+        entry.stats = Load::Ready(DiffStats::of(&diff));
+    }
+    upsert_cache(state, &name, diff, Some(view));
+}
+
+fn upsert_cache(state: &mut AppState, name: &str, diff: Arc<Diff>, view: Option<CachedView>) {
+    if let Some(position) = state
+        .ready_cache
+        .iter()
+        .position(|entry| entry.name == name)
+    {
+        state.ready_cache.remove(position);
+    }
+    state.ready_cache.push_back(CachedWorkspace {
+        name: name.to_string(),
+        diff,
+        view,
+    });
+    let active = match &state.route {
+        Route::Workspace { name, .. } => Some(name.as_str()),
+        _ => None,
+    };
+    while state.ready_cache.len() > READY_CACHE_LIMIT {
+        let Some(position) = state
+            .ready_cache
+            .iter()
+            .position(|entry| Some(entry.name.as_str()) != active)
+        else {
+            break;
+        };
+        state.ready_cache.remove(position);
+    }
+}
+
+fn take_cached(state: &mut AppState, name: &str) -> Option<CachedWorkspace> {
+    let position = state
+        .ready_cache
+        .iter()
+        .position(|entry| entry.name == name)?;
+    state.ready_cache.remove(position)
+}
+
+fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64) {
+    let name = cached.name;
+    if let Some(open) = state.open.as_mut()
+        && let Load::Ready(old) = &open.diff
+        && old.as_ref() != cached.diff.as_ref()
+    {
+        let view = remap_view(
+            old.as_ref(),
+            cached.diff.as_ref(),
+            CachedView {
+                filter: open.filter.clone(),
+                collapsed: open.collapsed.clone(),
+                collapsed_dirs: open.collapsed_dirs.clone(),
+                selected: open.selected.clone(),
+                select_anchor: open.select_anchor,
+            },
+        );
+        open.filter = view.filter;
+        open.collapsed = view.collapsed;
+        open.collapsed_dirs = view.collapsed_dirs;
+        open.selected = view.selected;
+        open.select_anchor = view.select_anchor;
+    }
+    if let Some(open) = state.open.as_mut() {
+        open.request = request;
+        open.diff = Load::Ready(Arc::clone(&cached.diff));
+    }
+    if let Some(entry) = state
+        .workspaces
+        .iter_mut()
+        .find(|entry| entry.workspace.name == name)
+    {
+        entry.workspace.head.commit = cached.diff.range.head.clone();
+        entry.stats = Load::Ready(DiffStats::of(&cached.diff));
+    }
+    rebuild_rows(state);
+    rebuild_tree(state);
+}
+
+fn restore_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64) {
+    let fresh = cached.view.is_none();
+    let view = cached.view.unwrap_or_default();
+    let file_count = cached.diff.files.len();
+    let mut open = OpenWorkspace::new(cached.name, request);
+    open.diff = Load::Ready(Arc::clone(&cached.diff));
+    open.filter = view.filter;
+    open.collapsed = view.collapsed;
+    open.collapsed_dirs = view.collapsed_dirs;
+    open.selected = view
+        .selected
+        .into_iter()
+        .filter(|&index| index < file_count)
+        .collect();
+    open.select_anchor = view.select_anchor.filter(|&index| index < file_count);
+    let name = open.name.clone();
+    state.open = Some(open);
+    if fresh {
+        let diff = state
+            .open
+            .as_ref()
+            .and_then(|open| open.diff.ready().cloned());
+        let collapsed = match (
+            diff,
+            state
+                .workspaces
+                .iter()
+                .find(|entry| entry.workspace.name == name),
+        ) {
+            (Some(diff), Some(entry)) => diff
+                .files
+                .iter()
+                .filter(|file| entry.review.is_seen(file))
+                .map(|file| file.path.clone())
+                .collect(),
+            _ => BTreeSet::new(),
+        };
+        if let Some(open) = state.open.as_mut() {
+            open.collapsed = collapsed;
+        }
+    }
+    rebuild_rows(state);
+    rebuild_tree(state);
+}
+
+fn remap_view(old: &Diff, new: &Diff, mut view: CachedView) -> CachedView {
+    let new_indices: BTreeMap<&str, usize> = new
+        .files
+        .iter()
+        .enumerate()
+        .map(|(index, file)| (file.path.as_str(), index))
+        .collect();
+    view.selected = view
+        .selected
+        .into_iter()
+        .filter_map(|index| {
+            let path = old.files.get(index)?.path.as_str();
+            new_indices.get(path).copied()
+        })
+        .collect();
+    view.select_anchor = view.select_anchor.and_then(|index| {
+        let path = old.files.get(index)?.path.as_str();
+        new_indices.get(path).copied()
+    });
+    view
 }
 
 fn click_file(state: &mut AppState, file: usize, shift: bool, toggle: bool) {
@@ -732,13 +1270,22 @@ fn toggle_collapsed(state: &mut AppState, file_index: usize) {
     rebuild_rows(state);
 }
 
+fn record_review_edit(state: &mut AppState, workspace: &str, edit: ReviewEdit) {
+    state.next_review_edit += 1;
+    state.review_edits.push(PendingReviewEdit {
+        seq: state.next_review_edit,
+        workspace: workspace.to_string(),
+        edit,
+    });
+}
+
 fn toggle_seen(state: &mut AppState, file_index: usize) -> Vec<Effect> {
-    let effect = {
+    let Some(repo) = state.repo.ready().cloned() else {
+        return Vec::new();
+    };
+    let (workspace, review, edit) = {
         let AppState {
-            open,
-            workspaces,
-            repo,
-            ..
+            open, workspaces, ..
         } = state;
         let Some(open) = open.as_mut() else {
             return Vec::new();
@@ -750,6 +1297,7 @@ fn toggle_seen(state: &mut AppState, file_index: usize) -> Vec<Effect> {
             return Vec::new();
         };
         let path = file.path.clone();
+        let fingerprint = file.fingerprint;
         let Some(entry) = workspaces
             .iter_mut()
             .find(|entry| entry.workspace.name == open.name)
@@ -759,31 +1307,40 @@ fn toggle_seen(state: &mut AppState, file_index: usize) -> Vec<Effect> {
         if entry.review_error.is_some() {
             return Vec::new();
         }
-        if entry.review.is_seen(file) {
+        let edit = if entry.review.is_seen(file) {
             entry.review.unmark_seen(&path);
             open.collapsed.remove(&path);
+            ReviewEdit::Seen {
+                path,
+                fingerprint: None,
+            }
         } else {
             entry.review.mark_seen(file);
-            open.collapsed.insert(path);
-        }
-        repo.ready().cloned().map(|repo| Effect::SaveReview {
-            repo,
-            workspace: open.name.clone(),
-            review: entry.review.clone(),
-        })
+            open.collapsed.insert(path.clone());
+            ReviewEdit::Seen {
+                path,
+                fingerprint: Some(fingerprint),
+            }
+        };
+        (open.name.clone(), entry.review.clone(), edit)
     };
+    record_review_edit(state, &workspace, edit);
     rebuild_rows(state);
     rebuild_tree(state);
-    effect.into_iter().collect()
+    vec![Effect::SaveReview {
+        repo,
+        workspace,
+        review,
+    }]
 }
 
 fn mark_selected_seen(state: &mut AppState) -> Vec<Effect> {
-    let effect = {
+    let Some(repo) = state.repo.ready().cloned() else {
+        return Vec::new();
+    };
+    let (workspace, review, edits) = {
         let AppState {
-            open,
-            workspaces,
-            repo,
-            ..
+            open, workspaces, ..
         } = state;
         let Some(open) = open.as_mut() else {
             return Vec::new();
@@ -804,25 +1361,33 @@ fn mark_selected_seen(state: &mut AppState) -> Vec<Effect> {
             return Vec::new();
         }
         let mut marked = false;
+        let mut edits = Vec::new();
         for &index in &open.selected {
             if let Some(file) = diff.files.get(index) {
                 entry.review.mark_seen(file);
                 open.collapsed.insert(file.path.clone());
+                edits.push(ReviewEdit::Seen {
+                    path: file.path.clone(),
+                    fingerprint: Some(file.fingerprint),
+                });
                 marked = true;
             }
         }
         if !marked {
             return Vec::new();
         }
-        repo.ready().cloned().map(|repo| Effect::SaveReview {
-            repo,
-            workspace: open.name.clone(),
-            review: entry.review.clone(),
-        })
+        (open.name.clone(), entry.review.clone(), edits)
     };
+    for edit in edits {
+        record_review_edit(state, &workspace, edit);
+    }
     rebuild_rows(state);
     rebuild_tree(state);
-    effect.into_iter().collect()
+    vec![Effect::SaveReview {
+        repo,
+        workspace,
+        review,
+    }]
 }
 
 fn set_scroll(state: &mut AppState, row: Option<usize>) {
@@ -852,61 +1417,67 @@ fn scroll_applied(state: &mut AppState, id: u64) {
 }
 
 fn set_reviewed(state: &mut AppState, workspace: String, reviewed: bool) -> Vec<Effect> {
-    let AppState {
-        workspaces, repo, ..
-    } = state;
-    let Some(entry) = workspaces
-        .iter_mut()
-        .find(|entry| entry.workspace.name == workspace)
-    else {
+    let Some(repo) = state.repo.ready().cloned() else {
         return Vec::new();
     };
-    if entry.review_error.is_some() {
-        return Vec::new();
-    }
-    if reviewed {
-        let head = entry.workspace.head.commit.clone();
-        entry.review.mark_reviewed(&head);
-    } else {
-        entry.review.unmark_reviewed();
-    }
-    let Some(repo) = repo.ready().cloned() else {
-        return Vec::new();
+    let (review, edit) = {
+        let AppState { workspaces, .. } = state;
+        let Some(entry) = workspaces
+            .iter_mut()
+            .find(|entry| entry.workspace.name == workspace)
+        else {
+            return Vec::new();
+        };
+        if entry.review_error.is_some() {
+            return Vec::new();
+        }
+        let edit = if reviewed {
+            let head = entry.workspace.head.commit.clone();
+            entry.review.mark_reviewed(&head);
+            ReviewEdit::Reviewed(Some(head))
+        } else {
+            entry.review.unmark_reviewed();
+            ReviewEdit::Reviewed(None)
+        };
+        (entry.review.clone(), edit)
     };
+    record_review_edit(state, &workspace, edit);
     vec![Effect::SaveReview {
         repo,
         workspace,
-        review: entry.review.clone(),
+        review,
     }]
 }
 
 fn set_hidden(state: &mut AppState, workspace: String, hidden: bool) -> Vec<Effect> {
-    let AppState {
-        workspaces,
-        repo,
-        route,
-        ..
-    } = state;
-    let Some(entry) = workspaces
-        .iter_mut()
-        .find(|entry| entry.workspace.name == workspace)
-    else {
+    let Some(repo) = state.repo.ready().cloned() else {
         return Vec::new();
     };
-    if entry.review_error.is_some() {
-        return Vec::new();
-    }
-    entry.review.hidden = hidden;
-    if hidden
-        && let Route::Workspace { name, .. } = &*route
-        && name == &workspace
-    {
-        *route = Route::Home;
-    }
-    let Some(repo) = repo.ready().cloned() else {
-        return Vec::new();
+    let (leaving, review) = {
+        let AppState {
+            workspaces, route, ..
+        } = state;
+        let Some(entry) = workspaces
+            .iter_mut()
+            .find(|entry| entry.workspace.name == workspace)
+        else {
+            return Vec::new();
+        };
+        if entry.review_error.is_some() {
+            return Vec::new();
+        }
+        entry.review.hidden = hidden;
+        let leaving =
+            hidden && matches!(route, Route::Workspace { name, .. } if name == &workspace);
+        if leaving {
+            *route = Route::Home;
+        }
+        (leaving, entry.review.clone())
     };
-    let review = entry.review.clone();
+    record_review_edit(state, &workspace, ReviewEdit::Hidden(hidden));
+    if leaving {
+        leave_open(state);
+    }
     vec![Effect::SaveReview {
         repo,
         workspace,

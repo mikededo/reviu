@@ -1,0 +1,742 @@
+--!strict
+-- Changed-files tree pane, mapped from reviu-core's TreeRowView snapshot.
+
+require("../ds/theme")
+
+local Icon = require("../ds/icon")
+local FileIcon = require("./file_icon")
+
+local ROW: number = (ui.theme.get("reviu.size.row") :: number?) or 26
+
+export type Dispatch = (kind: string, value: unknown) -> ()
+
+export type TreeRowView = {
+	depth: number,
+	name: string,
+	path: string,
+	dir: boolean,
+	collapsed: boolean,
+	file: number?,
+	status: string?,
+	seen: boolean,
+	selected: boolean,
+	current: boolean,
+}
+
+export type Model = {
+	workspace: string,
+	filter: string,
+	tree: { TreeRowView },
+	selected_count: number,
+	files: number,
+	seen_count: number,
+	review_error: string?,
+}
+
+local EMPTY_MODEL: Model = {
+	workspace = "",
+	filter = "",
+	tree = {},
+	selected_count = 0,
+	files = 0,
+	seen_count = 0,
+	review_error = nil,
+}
+
+local LETTER: { [string]: string } = {
+	added = "A",
+	modified = "M",
+	deleted = "D",
+	renamed = "R",
+	copied = "C",
+}
+
+local function is_state(value: unknown): boolean
+	if type(value) == "userdata" then
+		local ok, getter = pcall(function()
+			return (value :: any).get
+		end)
+		return ok and type(getter) == "function"
+	end
+	if type(value) == "table" then
+		local mt = getmetatable(value)
+		return mt ~= nil and type((value :: any).get) == "function"
+	end
+	return false
+end
+
+local function model_reader(source: any): () -> Model
+	if type(source) == "function" then
+		return function(): Model
+			local model = (source :: () -> any)()
+			return if type(model) == "table" then model else EMPTY_MODEL
+		end
+	end
+	if is_state(source) then
+		return function(): Model
+			local model = (source :: any):get()
+			return if type(model) == "table" then model else EMPTY_MODEL
+		end
+	end
+	local fixed: Model = if type(source) == "table" then source else EMPTY_MODEL
+	return function(): Model
+		return fixed
+	end
+end
+
+local function rows_of(model: Model): { TreeRowView }
+	local tree: any = model.tree
+	return if type(tree) == "table" then tree else EMPTY_MODEL.tree
+end
+
+local function status_letter(status: string?): string
+	if status == nil then
+		return ""
+	end
+	return LETTER[status] or ""
+end
+
+local function status_color(status: string?): string
+	if status == "added" then
+		return "$success"
+	elseif status == "deleted" then
+		return "$danger"
+	end
+	return "$text.tertiary"
+end
+
+local function indent(depth: number): number
+	return ui.raw(5 + depth * 12, "the mockup's tree indent: 5px plus 12px per level")
+end
+
+local Tree = ui.component(function(props: { model: any, dispatch: Dispatch }): Node
+	local get_model = model_reader(props.model)
+	local dispatch = props.dispatch
+	local cursor = ui.use_state("")
+	local list_ref = ui.ref()
+	local filter_ref = ui.ref()
+	local row_refs: { [string]: any } = {}
+
+	local rows = ui.computed(function(): { TreeRowView }
+		return rows_of(get_model())
+	end)
+
+	local seen_count = ui.computed(function(): number
+		local value: any = get_model().seen_count
+		return if type(value) == "number" then value else 0
+	end)
+
+	local file_count = ui.computed(function(): number
+		local model = get_model()
+		local total: any = model.files
+		if type(total) == "number" and total > 0 then
+			return total
+		end
+		local count = 0
+		for _, row in rows_of(model) do
+			if not row.dir then
+				count += 1
+			end
+		end
+		return count
+	end)
+
+	local selected_count = ui.computed(function(): number
+		local value: any = get_model().selected_count
+		return if type(value) == "number" then value else 0
+	end)
+
+	local function has_review_error(): boolean
+		local error_text: any = get_model().review_error
+		return type(error_text) == "string" and error_text ~= ""
+	end
+
+	local function row_count(): number
+		local count = 0
+		for _ in rows:get() do
+			count += 1
+		end
+		return count
+	end
+
+	local function focus_row(path: string, tries: number?)
+		ui.after(0, function()
+			local ref = row_refs[path]
+			local el = if ref then ref:peek() else nil
+			if el then
+				el:focus()
+			elseif (tries or 0) < 4 then
+				focus_row(path, (tries or 0) + 1)
+			end
+		end)
+	end
+
+	local function focus_index(target: number)
+		local list = rows:peek()
+		local count = 0
+		for _ in list do
+			count += 1
+		end
+		if count == 0 then
+			return
+		end
+		local index = math.clamp(target, 1, count)
+		local chosen = list[index]
+		if not chosen then
+			return
+		end
+		cursor:set(chosen.path)
+		local list_el = list_ref:peek()
+		if list_el then
+			list_el:scroll_to_row(index, { align = "nearest" })
+		end
+		focus_row(chosen.path)
+	end
+
+	local function move(delta: number)
+		local list = rows:peek()
+		local count = 0
+		for _ in list do
+			count += 1
+		end
+		if count == 0 then
+			return
+		end
+		local current_path = cursor:peek()
+		local at = 0
+		for i, row in list do
+			if row.path == current_path then
+				at = i
+				break
+			end
+		end
+		if at == 0 then
+			for i, row in list do
+				if row.current then
+					at = i
+					break
+				end
+			end
+		end
+		if at == 0 then
+			for i, row in list do
+				if row.file ~= nil and row.selected then
+					at = i
+					break
+				end
+			end
+		end
+		if at == 0 then
+			focus_index(if delta > 0 then 1 else count)
+			return
+		end
+		focus_index(at + delta)
+	end
+
+	local function focused_row(): TreeRowView?
+		local path = cursor:peek()
+		for _, row in rows:peek() do
+			if row.path == path then
+				return row
+			end
+		end
+		return nil
+	end
+
+	local function toggle_focused_dir(expand: boolean)
+		local row = focused_row()
+		if not row or not row.dir then
+			return false
+		end
+		local want_open = not row.collapsed
+		if want_open == expand then
+			return false
+		end
+		dispatch("toggle_dir", row.path)
+		return true
+	end
+
+	local function on_tree_key(e: any): boolean?
+		if e.editing then
+			return nil
+		end
+		local key = e.key
+		if key == "ArrowDown" or key == "j" then
+			move(1)
+			return true
+		elseif key == "ArrowUp" or key == "k" then
+			move(-1)
+			return true
+		elseif key == "Home" then
+			focus_index(1)
+			return true
+		elseif key == "End" then
+			local count = row_count()
+			if count > 0 then
+				focus_index(count)
+			end
+			return true
+		elseif key == "ArrowRight" then
+			return toggle_focused_dir(true)
+		elseif key == "ArrowLeft" then
+			return toggle_focused_dir(false)
+		elseif key == "Escape" then
+			local filter: any = get_model().filter
+			if type(filter) == "string" and filter ~= "" then
+				dispatch("set_filter", "")
+				return true
+			end
+		elseif key == "/" or (e.cmd and key == "f") then
+			local field = filter_ref:peek()
+			if field then
+				field:focus()
+				return true
+			end
+		end
+		return nil
+	end
+
+	local function on_filter_key(e: any): boolean?
+		if e.key == "Escape" then
+			local filter: any = get_model().filter
+			if type(filter) == "string" and filter ~= "" then
+				dispatch("set_filter", "")
+				return true
+			end
+		elseif e.key == "Enter" or e.key == "ArrowDown" then
+			if row_count() > 0 then
+				focus_index(1)
+				return true
+			end
+		end
+		return false
+	end
+
+	local function toggle_seen(file: number?)
+		if file == nil or has_review_error() then
+			return
+		end
+		dispatch("toggle_seen", file)
+	end
+
+	local function build_row(item: TreeRowView, index: State<number>, row_state: State<TreeRowView>): Node
+		local row_hovered = ui.use_state(false)
+		local check_hovered = ui.use_state(false)
+		local focus_ref = ui.ref()
+		row_refs[item.path] = focus_ref
+
+		if item.dir then
+			return ui.div {
+				w_full = true,
+				h = ROW,
+				px = "$space.3",
+				ui.row {
+					ref = focus_ref,
+					w_full = true,
+					h_full = true,
+					items = "center",
+					pl = function(): any
+						return indent(row_state:get().depth)
+					end,
+					pr = "$space.3",
+					gap = ui.raw(5, "the mockup's tree row gap is 5px"),
+					rounded = "$radius.md",
+					focusable = true,
+					role = "treeitem",
+					label = function(): string
+						return row_state:get().name
+					end,
+					expanded = function(): boolean
+						return not row_state:get().collapsed
+					end,
+					color = "$text.secondary",
+					cursor = "pointer",
+					overflow = "hidden",
+					bg = function(): string
+						return if row_hovered:get() then "$hover" else "#00000000"
+					end,
+					focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2 },
+					on_hover = function(inside: boolean)
+						row_hovered:set(inside)
+					end,
+					on_focus = function()
+						cursor:set(item.path)
+					end,
+					on_click = function()
+						dispatch("toggle_dir", item.path)
+					end,
+					ui.show(function(): boolean
+						return row_state:get().collapsed
+					end, Icon.view("chevR", 10), Icon.view("chevD", 10)),
+					ui.show(function(): boolean
+						return row_state:get().collapsed
+					end, Icon.view("folder", 14), Icon.view("folderOpen", 14)),
+					ui.text {
+						function(): string
+							return row_state:get().name
+						end,
+						literal = true,
+						grow = 1,
+						min_w = 0,
+						truncate = true,
+						text_size = "$reviu.font.size.12",
+						color = "$text.secondary",
+					},
+				},
+			}
+		end
+
+		return ui.div {
+			w_full = true,
+			h = ROW,
+			px = "$space.3",
+			ui.row {
+				ref = focus_ref,
+				w_full = true,
+				h_full = true,
+				items = "center",
+				pl = function(): any
+					return indent(row_state:get().depth)
+				end,
+				pr = "$space.3",
+				gap = ui.raw(5, "the mockup's tree row gap is 5px"),
+				rounded = "$radius.md",
+				focusable = true,
+				role = "treeitem",
+				label = function(): string
+					return row_state:get().name
+				end,
+				selected = function(): boolean
+					local row = row_state:get()
+					return row.selected or row.current
+				end,
+				cursor = "default",
+				relative = true,
+				overflow = "hidden",
+				tooltip = item.path,
+				bg = function(): string
+					local row = row_state:get()
+					if row.selected or row.current then
+						return "$selection.item"
+					end
+					return if row_hovered:get() then "$hover" else "#00000000"
+				end,
+				focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2 },
+				on_hover = function(inside: boolean)
+					row_hovered:set(inside)
+				end,
+				on_focus = function()
+					cursor:set(item.path)
+				end,
+				on_click = function(e: any)
+					local row = row_state:peek()
+					if row.file == nil then
+						return
+					end
+					dispatch("click_file", {
+						file = row.file,
+						shift = e ~= nil and e.shift == true,
+						toggle = e ~= nil and e.cmd == true,
+					})
+				end,
+				ui.div {
+					absolute = true,
+					left = 0,
+					top = 0,
+					bottom = 0,
+					w = 2,
+					bg = "$info",
+					pointer_events = "none",
+					aria_hidden = true,
+					opacity = function(): number
+						return if row_state:get().selected then 1 else 0
+					end,
+				},
+				ui.div {
+					w = 14,
+					h = 14,
+					shrink = 0,
+					items = "center",
+					justify = "center",
+					rounded = "$radius.sm",
+					border = 1,
+					role = "checkbox",
+					label = "Marcar como visto",
+					checked = function(): boolean
+						return row_state:get().seen
+					end,
+					focusable = true,
+					cursor = "pointer",
+					opacity = function(): number
+						return if has_review_error() then 0.45 else 1
+					end,
+					focus = { outline = 1, outline_color = "$focus.ring", outline_offset = -1 },
+					bg = function(): string
+						return if row_state:get().seen then "$reviu.add.gut" else "#00000000"
+					end,
+					border_color = function(): string
+						if row_state:get().seen then
+							return "$reviu.add.line"
+						end
+						return if check_hovered:get() then "$text.tertiary" else "$border.strong"
+					end,
+					color = "$success",
+					on_hover = function(inside: boolean)
+						check_hovered:set(inside)
+					end,
+					on_click = function()
+						toggle_seen(row_state:peek().file)
+					end,
+					on_key = function(e: any): boolean?
+						if e.key == " " then
+							toggle_seen(row_state:peek().file)
+							return true
+						end
+						return nil
+					end,
+					ui.div {
+						opacity = function(): number
+							return if row_state:get().seen then 1 else 0
+						end,
+						Icon.view("check", 10),
+					},
+				},
+				ui.div {
+					w = 14,
+					h = 14,
+					shrink = 0,
+					mr = ui.raw(-1, "the mockup pulls the file icon 1px closer to its name"),
+					items = "center",
+					justify = "center",
+					opacity = function(): number
+						return if row_state:get().seen then 0.6 else 1
+					end,
+					FileIcon.view(item.name, 14),
+				},
+				ui.rich {
+					grow = 1,
+					min_w = 0,
+					truncate = true,
+					text_size = "$reviu.font.size.12",
+					color = function(): string
+						return if row_state:get().seen then "$text.tertiary" else "$text.primary"
+					end,
+					ui.span {
+						function(): string
+							return row_state:get().name
+						end,
+						literal = true,
+						strike = function(): boolean
+							return row_state:get().status == "deleted"
+						end,
+					},
+				},
+				ui.text {
+					function(): string
+						return status_letter(row_state:get().status)
+					end,
+					literal = true,
+					w = 10,
+					shrink = 0,
+					align = "center",
+					font = "$font.mono",
+					text_size = "$font.size.xs",
+					color = function(): string
+						return status_color(row_state:get().status)
+					end,
+					tabular = true,
+				},
+			},
+		}
+	end
+
+	local batch_button = ui.button {
+		h = 24,
+		px = "$space.4",
+		py = 0,
+		shrink = 0,
+		rounded = "$radius.md",
+		border = 1,
+		border_color = "$border.strong",
+		bg = "$surface.raised",
+		color = "$text.primary",
+		font = "$font.sans",
+		text_size = "$font.size.sm",
+		weight = "$font.weight.medium",
+		hover = { bg = "$pressed" },
+		focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2 },
+		disabled = function(): boolean
+			return has_review_error()
+		end,
+		on_click = function()
+			if not has_review_error() then
+				dispatch("mark_selected_seen")
+			end
+		end,
+		"Marcar vistos",
+	}
+
+	local footer = ui.column {
+		w_full = true,
+		shrink = 0,
+		px = ui.raw(10, "the mockup's footer padding is 10px horizontally"),
+		py = "$space.4",
+		border_sides = { 1, 0, 0, 0 },
+		border_color = "$border",
+		ui.show(function(): boolean
+			return selected_count:get() > 1
+		end, ui.row {
+			w_full = true,
+			items = "center",
+			justify = "between",
+			gap = "$space.4",
+			ui.text {
+				function(): string
+					return `{selected_count:get()} seleccionados`
+				end,
+				text_size = "$font.size.sm",
+				color = "$text.tertiary",
+				line_height = "$font.line.sm",
+			},
+			batch_button,
+		}, ui.column {
+			w_full = true,
+			ui.row {
+				w_full = true,
+				items = "center",
+				justify = "between",
+				gap = "$space.4",
+				ui.text {
+					"Archivos cambiados",
+					text_size = "$font.size.sm",
+					color = "$text.tertiary",
+					line_height = "$font.line.sm",
+				},
+				ui.text {
+					function(): string
+						return `{seen_count:get()}/{file_count:get()} vistos`
+					end,
+					text_size = "$font.size.sm",
+					color = "$text.tertiary",
+					line_height = "$font.line.sm",
+				},
+			},
+			ui.div {
+				w_full = true,
+				h = 3,
+				mt = ui.raw(7, "the mockup's progress bar sits 7px under the label"),
+				rounded = ui.raw(2, "the mockup's progress bar radius is 2px"),
+				bg = "$pressed",
+				overflow = "hidden",
+				ui.div {
+					h_full = true,
+					rounded = ui.raw(2, "the mockup's progress bar radius is 2px"),
+					bg = "$success",
+					opacity = 0.8,
+					w = function(): string
+						local total = file_count:get()
+						local ratio = if total > 0 then math.clamp(seen_count:get() / total, 0, 1) else 0
+						return string.format("%.2f%%", ratio * 100)
+					end,
+				},
+			},
+		}),
+	}
+
+	return ui.column {
+		w = "$reviu.size.files",
+		shrink = 0,
+		h_full = true,
+		min_h = 0,
+		bg = "$background",
+		color = "$text.primary",
+		font = "$font.sans",
+		border_sides = { 0, 1, 0, 0 },
+		border_color = "$border",
+		role = "tree",
+		label = function(): string
+			local name: any = get_model().workspace
+			return if type(name) == "string" then name else ""
+		end,
+		on_key = on_tree_key,
+		ui.row {
+			w_full = true,
+			shrink = 0,
+			px = ui.raw(10, "the mockup's filter padding is 10px horizontally"),
+			py = "$space.4",
+			items = "center",
+			border_sides = { 0, 0, 1, 0 },
+			border_color = "$border",
+			ui.input {
+				id = "filter",
+				ref = filter_ref,
+				value = function(): string
+					local filter: any = get_model().filter
+					return if type(filter) == "string" then filter else ""
+				end,
+				on_change = function(text: string)
+					dispatch("set_filter", text)
+				end,
+				label = "Filtrar archivos",
+				placeholder = "Filtrar archivos…",
+				placeholder_color = "$text.tertiary",
+				grow = 1,
+				min_w = 0,
+				h = "$control.height",
+				px = 0,
+				py = 0,
+				bg = "#00000000",
+				border = 0,
+				rounded = "$radius.sm",
+				color = "$text.primary",
+				font = "$font.sans",
+				text_size = "$font.size.md",
+				focus = { border = 0, outline = 1, outline_color = "$focus.ring", outline_offset = -1 },
+				on_key = on_filter_key,
+			},
+		},
+		ui.div {
+			w_full = true,
+			grow = 1,
+			min_h = 0,
+			relative = true,
+			mt = "$space.2",
+			mb = "$space.8",
+			ui.list {
+				ref = list_ref,
+				w_full = true,
+				h_full = true,
+				height = ROW,
+				overscan = 4,
+				data = rows,
+				key = function(row: TreeRowView): string
+					return row.path
+				end,
+				row = build_row,
+			},
+			ui.show(function(): boolean
+				return row_count() == 0
+			end, ui.div {
+				absolute = true,
+				left = 0,
+				right = 0,
+				top = 0,
+				px = "$space.3",
+				ui.text {
+					"Sin resultados",
+					text_size = "$font.size.md",
+					color = "$text.tertiary",
+				},
+			}),
+		},
+		footer,
+	}
+end)
+
+local M = {}
+
+function M.view(model: any, dispatch: Dispatch): Node
+	return Tree { model = model, dispatch = dispatch }
+end
+
+return M

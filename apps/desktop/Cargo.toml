@@ -14,6 +14,9 @@ workspace = true
 
 [dependencies]
 reviu-core = { path = "../../crates/core" }
+reviu-git = { path = "../../crates/git" }
+reviu-jj = { path = "../../crates/jj" }
+reviu-store = { path = "../../crates/store" }
 zgx = { git = "https://github.com/zeronsh/zgx", rev = "c968d019a086c375b345ebcec71b0d2d85b5cc93" }
 zgx-desktop = { git = "https://github.com/zeronsh/zgx", rev = "c968d019a086c375b345ebcec71b0d2d85b5cc93" }
-zgx-components = { git = "https://github.com/zeronsh/zgx", rev = "c968d019a086c375b345ebcec71b0d2d85b5cc93" }
+zgx-script = { git = "https://github.com/zeronsh/zgx", rev = "c968d019a086c375b345ebcec71b0d2d85b5cc93" }

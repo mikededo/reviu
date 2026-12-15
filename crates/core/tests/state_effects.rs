@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use reviu_core::app::state::{DiffStats, Effect, Load, Msg, Ports, WorkspaceEntry, run_effect};
+use reviu_core::app::state::{Effect, Load, Msg, Ports, WorkspaceEntry, run_effect};
 use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::guide::Guide;
 use reviu_core::domain::review::WorkspaceReview;
@@ -502,7 +502,7 @@ fn load_repo_returns_error_when_vcs_workspaces_fails() {
 }
 
 #[test]
-fn load_stats_returns_stats_and_uses_skip_snapshot() {
+fn load_stats_returns_full_diff_uses_skip_and_carries_request() {
     let mut harness = new_harness();
     let diff = diff_of(&["a.rs", "b.rs"], "head");
     Arc::get_mut(&mut harness.vcs)
@@ -514,13 +514,15 @@ fn load_stats_returns_stats_and_uses_skip_snapshot() {
         Effect::LoadStats {
             repo: repo(),
             workspace: workspace("a"),
+            request: 7,
         },
     );
     assert_eq!(
         msg,
         Msg::StatsLoaded {
             workspace: "a".to_string(),
-            stats: Ok(DiffStats::of(&diff)),
+            request: 7,
+            result: Ok(diff),
         }
     );
     assert_eq!(harness.calls(), vec!["diff:reviu:a:Skip"]);
@@ -535,13 +537,15 @@ fn load_stats_returns_stats_and_uses_skip_snapshot() {
         Effect::LoadStats {
             repo: repo(),
             workspace: workspace("a"),
+            request: 8,
         },
     );
     assert_eq!(
         msg,
         Msg::StatsLoaded {
             workspace: "a".to_string(),
-            stats: Err("bad diff".to_string()),
+            request: 8,
+            result: Err("bad diff".to_string()),
         }
     );
     assert_eq!(failing.calls(), vec!["diff:reviu:a:Skip"]);

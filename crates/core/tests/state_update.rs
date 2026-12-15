@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -154,14 +154,17 @@ fn repo_loaded_puts_default_last_and_loads_stats_for_each_workspace() {
             Effect::LoadStats {
                 repo: repo(),
                 workspace: ws("alpha", "alpha-head"),
+                request: 1,
             },
             Effect::LoadStats {
                 repo: repo(),
                 workspace: ws("beta", "beta-head"),
+                request: 2,
             },
             Effect::LoadStats {
                 repo: repo(),
                 workspace: ws("default", "default-head"),
+                request: 3,
             },
         ]
     );
@@ -186,28 +189,31 @@ fn repo_loaded_error_sets_failed_repo_and_notice() {
 }
 
 #[test]
-fn stats_loaded_updates_only_the_named_workspace() {
+fn stats_loaded_updates_only_the_named_workspace_counts_and_snapshot_head() {
     let mut state = state_with_workspaces(&["a", "b"]);
-    let stats = DiffStats {
-        files: 2,
-        additions: 5,
-        deletions: 1,
-    };
+    let diff = diff_of(&["a.rs", "b.rs"], "snapshot-head");
     let effects = update(
         &mut state,
         Msg::StatsLoaded {
             workspace: "a".to_string(),
-            stats: Ok(stats),
+            request: 1,
+            result: Ok(diff.clone()),
         },
     );
     assert!(effects.is_empty());
-    assert_eq!(state.workspaces[0].stats, Load::Ready(stats));
+    assert_eq!(state.workspaces[0].stats, Load::Ready(DiffStats::of(&diff)));
+    assert_eq!(
+        state.workspaces[0].workspace.head.commit,
+        CommitId::new("snapshot-head")
+    );
+    assert_eq!(state.workspaces[1].stats, Load::Idle);
 
     update(
         &mut state,
         Msg::StatsLoaded {
             workspace: "b".to_string(),
-            stats: Err("nope".to_string()),
+            request: 2,
+            result: Err("nope".to_string()),
         },
     );
     assert_eq!(state.workspaces[1].stats, Load::Failed("nope".to_string()));
@@ -216,10 +222,11 @@ fn stats_loaded_updates_only_the_named_workspace() {
         &mut state,
         Msg::StatsLoaded {
             workspace: "missing".to_string(),
-            stats: Ok(stats),
+            request: 99,
+            result: Ok(diff.clone()),
         },
     );
-    assert_eq!(state.workspaces[0].stats, Load::Ready(stats));
+    assert_eq!(state.workspaces[0].stats, Load::Ready(DiffStats::of(&diff)));
     assert_eq!(state.workspaces[1].stats, Load::Failed("nope".to_string()));
 }
 
@@ -311,37 +318,32 @@ fn open_workspace_creates_loading_state_and_requests_refresh() {
 }
 
 #[test]
-fn reopening_open_workspace_only_switches_route_and_tab() {
+fn reopening_workspace_restores_view_and_requests_background_refresh() {
     let mut state = state_with_workspaces(&["a"]);
     update(&mut state, Msg::OpenWorkspace("a".to_string()));
-    update(&mut state, Msg::SetTab(Tab::Guide));
-    update(&mut state, Msg::GoHome);
-
-    let before_loading = open(&state).clone();
-    let effects = update(&mut state, Msg::OpenWorkspace("a".to_string()));
-    assert!(effects.is_empty());
-    assert_eq!(
-        state.route,
-        Route::Workspace {
-            name: "a".to_string(),
-            tab: Tab::Code,
-        }
-    );
-    assert_eq!(state.open.as_ref(), Some(&before_loading));
-
-    let request = open(&state).request;
+    let first_request = open(&state).request;
     update(
         &mut state,
         Msg::DiffLoaded {
-            request,
+            request: first_request,
             result: Ok(diff_of(&["a.rs"], "a-head")),
         },
     );
     state.open.as_mut().expect("open").filter = "keep".to_string();
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 0,
+            shift: false,
+            toggle: false,
+        },
+    );
+    update(&mut state, Msg::SetTab(Tab::Guide));
     update(&mut state, Msg::GoHome);
-    let before_ready = open(&state).clone();
+    assert_eq!(open(&state).scroll_to, None);
+    let before = open(&state).clone();
+
     let effects = update(&mut state, Msg::OpenWorkspace("a".to_string()));
-    assert!(effects.is_empty());
     assert_eq!(
         state.route,
         Route::Workspace {
@@ -349,7 +351,48 @@ fn reopening_open_workspace_only_switches_route_and_tab() {
             tab: Tab::Code,
         }
     );
-    assert_eq!(state.open.as_ref(), Some(&before_ready));
+    let workspace = open(&state);
+    assert_eq!(workspace.request, before.request + 1);
+    assert_eq!(state.next_request, workspace.request);
+    assert!(Arc::ptr_eq(
+        workspace.diff.ready().expect("ready diff"),
+        before.diff.ready().expect("ready diff")
+    ));
+    assert_eq!(workspace.filter, before.filter);
+    assert_eq!(workspace.selected, before.selected);
+    assert_eq!(workspace.select_anchor, before.select_anchor);
+    assert_eq!(workspace.collapsed, before.collapsed);
+    assert_eq!(workspace.scroll_to, None);
+    assert_eq!(
+        effects,
+        vec![Effect::LoadDiff {
+            request: workspace.request,
+            repo: repo(),
+            workspace: ws("a", "a-head"),
+            snapshot: Snapshot::Refresh,
+        }]
+    );
+
+    let mut state = state_with_workspaces(&["a"]);
+    update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    let stale_request = open(&state).request;
+    update(&mut state, Msg::GoHome);
+    let effects = update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    assert_eq!(open(&state).request, stale_request + 1);
+    assert!(open(&state).diff.is_loading());
+    assert_eq!(effects.len(), 1);
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request: stale_request,
+            result: Ok(diff_of(&["stale.rs"], "stale-head")),
+        },
+    );
+    assert!(open(&state).diff.is_loading());
+    assert_eq!(
+        state.workspaces[0].workspace.head.commit,
+        CommitId::new("a-head")
+    );
 }
 
 #[test]
@@ -1626,19 +1669,32 @@ fn full_flow_leaves_no_loading_after_results_arrive() {
     assert_eq!(state.repo, Load::Ready(repo()));
     assert_eq!(effects.len(), 2);
     for effect in effects {
-        let Effect::LoadStats { workspace, .. } = effect else {
+        let Effect::LoadStats {
+            workspace, request, ..
+        } = effect
+        else {
             panic!("expected LoadStats");
         };
+        let workspace_name = workspace.name;
+        let result = Ok(diff_of(&["a.rs"], workspace.head.commit.as_str()));
         update(
             &mut state,
             Msg::StatsLoaded {
-                workspace: workspace.name,
-                stats: Ok(DiffStats::of(&diff_of(&["a.rs"], "a-head"))),
+                workspace: workspace_name,
+                request,
+                result,
             },
         );
     }
-    update(&mut state, Msg::OpenWorkspace("a".to_string()));
-    assert!(open(&state).diff.is_loading());
+    let effects = update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    assert!(!open(&state).diff.is_loading());
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::LoadDiff {
+            snapshot: Snapshot::Refresh,
+            ..
+        }]
+    ));
     let request = open(&state).request;
     update(
         &mut state,
@@ -1661,4 +1717,1560 @@ fn full_flow_leaves_no_loading_after_results_arrive() {
             .iter()
             .all(|entry| entry.stats.ready().is_some())
     );
+}
+
+fn stats_requests(effects: &[Effect]) -> Vec<(String, u64)> {
+    effects
+        .iter()
+        .map(|effect| {
+            let Effect::LoadStats {
+                workspace, request, ..
+            } = effect
+            else {
+                panic!("expected LoadStats");
+            };
+            (workspace.name.clone(), *request)
+        })
+        .collect()
+}
+
+#[test]
+fn home_stats_diff_is_reused_for_ready_open_and_background_refresh() {
+    let mut state = AppState::new();
+    update(&mut state, Msg::SettingsLoaded(Ok(Settings::default())));
+    let effects = update(
+        &mut state,
+        Msg::RepoLoaded(Ok((repo(), vec![entry("a"), entry("b")]))),
+    );
+    let requests = stats_requests(&effects);
+    let (_, request) = requests
+        .iter()
+        .find(|(name, _)| name == "a")
+        .expect("stats request for a");
+    let diff = diff_of(&["a.rs", "b.rs"], "snapshot-head");
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace: "a".to_string(),
+            request: *request,
+            result: Ok(diff.clone()),
+        },
+    );
+    assert_eq!(state.workspaces[0].stats, Load::Ready(DiffStats::of(&diff)));
+    assert_eq!(
+        state.workspaces[0].workspace.head.commit,
+        CommitId::new("snapshot-head")
+    );
+
+    let workspace_entry = state.workspaces[0].workspace.clone();
+    let effects = update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    let workspace = open(&state);
+    assert_eq!(workspace.name, "a");
+    assert_eq!(
+        workspace.diff.ready().map(|diff| diff.as_ref()),
+        Some(&diff)
+    );
+    assert!(!workspace.rows.rows.is_empty());
+    assert!(!workspace.tree.is_empty());
+    assert_eq!(
+        effects,
+        vec![Effect::LoadDiff {
+            request: workspace.request,
+            repo: repo(),
+            workspace: workspace_entry,
+            snapshot: Snapshot::Refresh,
+        }]
+    );
+    let diff_arc = workspace.diff.ready().expect("ready diff").clone();
+
+    update(&mut state, Msg::OpenWorkspace("b".to_string()));
+    assert_eq!(open(&state).name, "b");
+    assert!(open(&state).diff.is_loading());
+
+    let workspace_entry = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == "a")
+        .expect("a")
+        .workspace
+        .clone();
+    let effects = update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    let workspace = open(&state);
+    assert!(workspace.diff.ready().is_some());
+    assert!(Arc::ptr_eq(
+        workspace.diff.ready().expect("ready diff"),
+        &diff_arc
+    ));
+    assert_eq!(
+        effects,
+        vec![Effect::LoadDiff {
+            request: workspace.request,
+            repo: repo(),
+            workspace: workspace_entry,
+            snapshot: Snapshot::Refresh,
+        }]
+    );
+}
+
+#[test]
+fn home_stats_empty_diff_restores_ready_open() {
+    let mut state = AppState::new();
+    update(&mut state, Msg::SettingsLoaded(Ok(Settings::default())));
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![entry("a")]))));
+    let (_, request) = stats_requests(&effects)[0].clone();
+    let diff = Diff {
+        range: DiffRange {
+            base: CommitId::new("base"),
+            head: CommitId::new("snapshot-head"),
+        },
+        files: Vec::new(),
+    };
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace: "a".to_string(),
+            request,
+            result: Ok(diff.clone()),
+        },
+    );
+
+    let effects = update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    let workspace = open(&state);
+    assert_eq!(
+        workspace.diff.ready().map(|diff| diff.as_ref()),
+        Some(&diff)
+    );
+    assert!(workspace.rows.rows.is_empty());
+    assert!(workspace.rows.file_starts.is_empty());
+    assert!(workspace.tree.is_empty());
+    assert_eq!(
+        effects,
+        vec![Effect::LoadDiff {
+            request: workspace.request,
+            repo: repo(),
+            workspace: state.workspaces[0].workspace.clone(),
+            snapshot: Snapshot::Refresh,
+        }]
+    );
+}
+
+#[test]
+fn switching_workspaces_restores_view_state_and_discards_pending_scroll() {
+    let mut state = state_with_workspaces(&["a", "b"]);
+    open_diff(
+        &mut state,
+        "a",
+        diff_of(&["a.rs", "b.rs", "c.rs"], "a-head"),
+    );
+    update(&mut state, Msg::SetFilter("a.rs".to_string()));
+    update(&mut state, Msg::ToggleCollapsed(1));
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 0,
+            shift: false,
+            toggle: false,
+        },
+    );
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 2,
+            shift: false,
+            toggle: true,
+        },
+    );
+    let before = open(&state).clone();
+    assert_eq!(before.selected, BTreeSet::from([0, 2]));
+    assert_eq!(before.select_anchor, Some(2));
+    assert!(before.scroll_to.is_some());
+    let diff_arc = before.diff.ready().expect("ready diff").clone();
+
+    let effects = update(&mut state, Msg::OpenWorkspace("b".to_string()));
+    let opened_b = open(&state);
+    assert_eq!(opened_b.name, "b");
+    assert!(opened_b.diff.is_loading());
+    assert_eq!(
+        effects,
+        vec![Effect::LoadDiff {
+            request: opened_b.request,
+            repo: repo(),
+            workspace: ws("b", "b-head"),
+            snapshot: Snapshot::Refresh,
+        }]
+    );
+
+    let effects = update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    let workspace = open(&state);
+    assert_eq!(workspace.name, "a");
+    assert!(workspace.diff.ready().is_some());
+    assert!(Arc::ptr_eq(
+        workspace.diff.ready().expect("ready diff"),
+        &diff_arc
+    ));
+    assert_eq!(workspace.filter, before.filter);
+    assert_eq!(workspace.selected, before.selected);
+    assert_eq!(workspace.select_anchor, before.select_anchor);
+    assert_eq!(workspace.collapsed, before.collapsed);
+    assert_eq!(workspace.collapsed_dirs, before.collapsed_dirs);
+    assert_eq!(workspace.scroll_to, None);
+    assert_eq!(
+        effects,
+        vec![Effect::LoadDiff {
+            request: workspace.request,
+            repo: repo(),
+            workspace: ws("a", "a-head"),
+            snapshot: Snapshot::Refresh,
+        }]
+    );
+}
+
+#[test]
+fn recent_ready_cache_is_bounded() {
+    let entries: Vec<WorkspaceEntry> = (1..=9).map(|index| entry(&format!("w{index}"))).collect();
+    let mut state = AppState::new();
+    update(&mut state, Msg::SettingsLoaded(Ok(Settings::default())));
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
+    for (name, request) in stats_requests(&effects) {
+        update(
+            &mut state,
+            Msg::StatsLoaded {
+                workspace: name.clone(),
+                request,
+                result: Ok(diff_of(&["f.rs"], &format!("{name}-head"))),
+            },
+        );
+    }
+
+    update(&mut state, Msg::OpenWorkspace("w1".to_string()));
+    assert_eq!(open(&state).name, "w1");
+    assert!(open(&state).diff.is_loading());
+
+    update(&mut state, Msg::OpenWorkspace("w9".to_string()));
+    assert_eq!(open(&state).name, "w9");
+    assert!(open(&state).diff.ready().is_some());
+}
+
+#[test]
+fn identical_refresh_preserves_rows_tree_and_view_state() {
+    let mut state = state_with_workspaces(&["a"]);
+    let diff = diff_of(&["src/a.rs", "src/b.rs"], "a-head");
+    open_diff(&mut state, "a", diff.clone());
+    update(&mut state, Msg::SetLayout(DiffLayout::Split));
+    update(&mut state, Msg::ToggleSeen(0));
+    update(&mut state, Msg::SetFilter("src".to_string()));
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 1,
+            shift: false,
+            toggle: false,
+        },
+    );
+    let before = open(&state).clone();
+    assert!(before.scroll_to.is_some());
+    assert!(
+        before
+            .rows
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::SplitLine { .. }))
+    );
+
+    update(&mut state, Msg::Reload);
+    let request = open(&state).request;
+    assert_eq!(request, before.request + 1);
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(diff.clone()),
+        },
+    );
+    let workspace = open(&state);
+    assert!(Arc::ptr_eq(
+        workspace.diff.ready().expect("ready diff"),
+        before.diff.ready().expect("ready diff")
+    ));
+    assert!(Arc::ptr_eq(&workspace.rows, &before.rows));
+    assert!(Arc::ptr_eq(&workspace.tree, &before.tree));
+    assert_eq!(workspace.filter, before.filter);
+    assert_eq!(workspace.collapsed, before.collapsed);
+    assert_eq!(workspace.collapsed_dirs, before.collapsed_dirs);
+    assert_eq!(workspace.selected, before.selected);
+    assert_eq!(workspace.select_anchor, before.select_anchor);
+    assert_eq!(workspace.scroll_to, before.scroll_to);
+    assert!(
+        workspace
+            .rows
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::SplitLine { .. }))
+    );
+    assert!(workspace.tree.iter().any(|row| {
+        row.path == RepoPath::new("src/a.rs")
+            && matches!(row.kind, TreeKind::File { seen: true, .. })
+    }));
+}
+
+#[test]
+fn cached_restore_uses_current_layout_and_review_state() {
+    let mut state = AppState::new();
+    update(&mut state, Msg::SettingsLoaded(Ok(Settings::default())));
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![entry("a")]))));
+    let (_, request) = stats_requests(&effects)[0].clone();
+    let diff = diff_of(&["src/a.rs", "src/b.rs"], "snapshot-head");
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace: "a".to_string(),
+            request,
+            result: Ok(diff.clone()),
+        },
+    );
+    state.workspaces[0].review.mark_seen(&diff.files[0]);
+    update(&mut state, Msg::SetLayout(DiffLayout::Split));
+
+    update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    let workspace = open(&state);
+    assert!(workspace.diff.ready().is_some());
+    assert!(
+        workspace
+            .rows
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::SplitLine { .. }))
+    );
+    assert!(workspace.collapsed.contains(&RepoPath::new("src/a.rs")));
+    assert!(workspace.tree.iter().any(|row| {
+        row.path == RepoPath::new("src/a.rs")
+            && matches!(row.kind, TreeKind::File { seen: true, .. })
+    }));
+    assert_eq!(
+        state.workspaces[0].workspace.head.commit,
+        CommitId::new("snapshot-head")
+    );
+}
+
+#[test]
+fn changed_diff_remaps_selection_and_anchor_by_path_and_drops_removed_paths() {
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(
+        &mut state,
+        "a",
+        diff_of(&["a.rs", "b.rs", "c.rs"], "a-head"),
+    );
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 0,
+            shift: false,
+            toggle: false,
+        },
+    );
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 2,
+            shift: false,
+            toggle: true,
+        },
+    );
+    assert_eq!(open(&state).selected, BTreeSet::from([0, 2]));
+    assert_eq!(open(&state).select_anchor, Some(2));
+
+    update(&mut state, Msg::Reload);
+    let request = open(&state).request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(diff_of(&["c.rs", "x.rs", "a.rs"], "a-head")),
+        },
+    );
+    let workspace = open(&state);
+    assert_eq!(workspace.selected, BTreeSet::from([0, 2]));
+    assert_eq!(workspace.select_anchor, Some(0));
+
+    update(&mut state, Msg::Reload);
+    let request = open(&state).request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(diff_of(&["b.rs"], "a-head")),
+        },
+    );
+    let workspace = open(&state);
+    assert!(workspace.selected.is_empty());
+    assert_eq!(workspace.select_anchor, None);
+}
+
+#[test]
+fn pending_stats_stay_live_until_newer_diff_is_accepted_then_late_replies_are_ignored() {
+    let mut state = AppState::new();
+    update(&mut state, Msg::SettingsLoaded(Ok(Settings::default())));
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![entry("a")]))));
+    let (_, stats_request) = stats_requests(&effects)[0].clone();
+
+    update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    let open_request = open(&state).request;
+    assert!(open(&state).diff.is_loading());
+    let old = diff_of(&["old.rs"], "old-head");
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace: "a".to_string(),
+            request: stats_request,
+            result: Ok(old.clone()),
+        },
+    );
+    assert_eq!(state.workspaces[0].stats, Load::Ready(DiffStats::of(&old)));
+    assert_eq!(
+        state.workspaces[0].workspace.head.commit,
+        CommitId::new("old-head")
+    );
+    assert!(open(&state).diff.is_loading());
+
+    let newer = diff_of(&["new1.rs", "new2.rs"], "new-head");
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request: open_request,
+            result: Ok(newer.clone()),
+        },
+    );
+    assert_eq!(
+        state.workspaces[0].stats,
+        Load::Ready(DiffStats::of(&newer))
+    );
+    assert_eq!(
+        state.workspaces[0].workspace.head.commit,
+        CommitId::new("new-head")
+    );
+
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace: "a".to_string(),
+            request: stats_request,
+            result: Ok(diff_of(&["stale.rs"], "stale-head")),
+        },
+    );
+    assert_eq!(
+        state.workspaces[0].stats,
+        Load::Ready(DiffStats::of(&newer))
+    );
+    assert_eq!(
+        state.workspaces[0].workspace.head.commit,
+        CommitId::new("new-head")
+    );
+    assert_eq!(
+        open(&state).diff.ready().map(|diff| diff.as_ref()),
+        Some(&newer)
+    );
+
+    update(&mut state, Msg::Reload);
+    let reload_request = open(&state).request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request: open_request,
+            result: Ok(diff_of(&["stale.rs"], "stale-head")),
+        },
+    );
+    assert_eq!(
+        open(&state).diff.ready().map(|diff| diff.as_ref()),
+        Some(&newer)
+    );
+    assert_eq!(
+        state.workspaces[0].stats,
+        Load::Ready(DiffStats::of(&newer))
+    );
+    assert_eq!(reload_request, open_request + 1);
+}
+
+#[test]
+fn repo_reload_clears_cache_and_rejects_old_stats_and_diff_requests() {
+    let mut state = AppState::new();
+    update(&mut state, Msg::SettingsLoaded(Ok(Settings::default())));
+    let effects = update(
+        &mut state,
+        Msg::RepoLoaded(Ok((repo(), vec![entry("a"), entry("b")]))),
+    );
+    let requests = stats_requests(&effects);
+    let (_, old_request_a) = requests
+        .iter()
+        .find(|(name, _)| name == "a")
+        .expect("stats request for a")
+        .clone();
+    let (_, old_request_b) = requests
+        .iter()
+        .find(|(name, _)| name == "b")
+        .expect("stats request for b")
+        .clone();
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace: "a".to_string(),
+            request: old_request_a,
+            result: Ok(diff_of(&["a.rs"], "a-head")),
+        },
+    );
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace: "b".to_string(),
+            request: old_request_b,
+            result: Ok(diff_of(&["b.rs"], "b-head")),
+        },
+    );
+    update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    let old_open_request = open(&state).request;
+    assert!(open(&state).diff.ready().is_some());
+    update(&mut state, Msg::GoHome);
+
+    let effects = update(
+        &mut state,
+        Msg::RepoLoaded(Ok((repo(), vec![entry("a"), entry("b")]))),
+    );
+    let new_requests = stats_requests(&effects);
+    let (_, new_request_a) = new_requests
+        .iter()
+        .find(|(name, _)| name == "a")
+        .expect("new stats request for a")
+        .clone();
+    assert_ne!(new_request_a, old_request_a);
+
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace: "a".to_string(),
+            request: old_request_a,
+            result: Ok(diff_of(&["old.rs"], "old-head")),
+        },
+    );
+    assert_eq!(state.workspaces[0].stats, Load::Idle);
+
+    let before_open = open(&state).diff.clone();
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request: old_open_request,
+            result: Ok(diff_of(&["stale.rs"], "stale-head")),
+        },
+    );
+    assert_eq!(open(&state).diff, before_open);
+
+    let fresh = diff_of(&["fresh.rs"], "fresh-head");
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace: "a".to_string(),
+            request: new_request_a,
+            result: Ok(fresh.clone()),
+        },
+    );
+    assert_eq!(
+        state.workspaces[0].stats,
+        Load::Ready(DiffStats::of(&fresh))
+    );
+    assert_eq!(
+        state.workspaces[0].workspace.head.commit,
+        CommitId::new("fresh-head")
+    );
+
+    update(&mut state, Msg::OpenWorkspace("b".to_string()));
+    assert_eq!(open(&state).name, "b");
+    assert!(open(&state).diff.is_loading());
+}
+
+#[test]
+fn repo_change_drops_open_and_cached_workspace_data() {
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", diff_of(&["a.rs"], "a-head"));
+    let other_repo = Repo {
+        root: PathBuf::from("/other"),
+        name: "reviu".to_string(),
+    };
+    let effects = update(
+        &mut state,
+        Msg::RepoLoaded(Ok((other_repo.clone(), vec![entry("a")]))),
+    );
+    assert!(state.open.is_none());
+    assert_eq!(state.repo, Load::Ready(other_repo));
+    let (_, request) = stats_requests(&effects)[0].clone();
+    let fresh = diff_of(&["fresh.rs"], "snapshot-head");
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace: "a".to_string(),
+            request,
+            result: Ok(fresh.clone()),
+        },
+    );
+    update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    assert_eq!(
+        open(&state).diff.ready().map(|diff| diff.as_ref()),
+        Some(&fresh)
+    );
+}
+
+#[test]
+fn reload_at_home_after_failed_repo_load_uses_original_cwd() {
+    let mut state = AppState::new();
+    let cwd = PathBuf::from("/work/project");
+    update(&mut state, Msg::Started { cwd: cwd.clone() });
+    update(&mut state, Msg::RepoLoaded(Err("missing".to_string())));
+    let effects = update(&mut state, Msg::Reload);
+    assert_eq!(effects, vec![Effect::LoadRepo { cwd }]);
+}
+
+fn diff_effects(effects: &[Effect]) -> Vec<(u64, String, Snapshot)> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::LoadDiff {
+                request,
+                workspace,
+                snapshot,
+                ..
+            } => Some((*request, workspace.name.clone(), *snapshot)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn repo_loaded_preserves_review_edits_made_during_reload_by_identity() {
+    let mut state = state_with_entries(vec![entry("a"), entry("b")]);
+    let displayed = diff_of(&["a.rs"], "displayed-head");
+    open_diff(&mut state, "a", displayed.clone());
+    update(&mut state, Msg::GoHome);
+    let effects = update(&mut state, Msg::Reload);
+    assert_eq!(
+        effects,
+        vec![Effect::LoadRepo {
+            cwd: PathBuf::from("/repo"),
+        }]
+    );
+    update(&mut state, Msg::OpenWorkspace("a".to_string()));
+
+    update(&mut state, Msg::ToggleSeen(0));
+    update(
+        &mut state,
+        Msg::SetReviewed {
+            workspace: "a".to_string(),
+            reviewed: true,
+        },
+    );
+    update(
+        &mut state,
+        Msg::SetHidden {
+            workspace: "b".to_string(),
+            hidden: true,
+        },
+    );
+
+    let external_a = WorkspaceReview {
+        seen: BTreeMap::from([(RepoPath::new("other.rs"), 7)]),
+        ..WorkspaceReview::default()
+    };
+    let external_b = WorkspaceReview {
+        reviewed_at: Some(CommitId::new("b-external-head")),
+        hidden: false,
+        ..WorkspaceReview::default()
+    };
+    let loaded = vec![
+        WorkspaceEntry {
+            workspace: ws("a", "external-list-head"),
+            review: external_a,
+            review_error: None,
+            threads: Vec::new(),
+            stats: Load::Idle,
+        },
+        WorkspaceEntry {
+            workspace: ws("b", "b-external-head"),
+            review: external_b,
+            review_error: None,
+            threads: Vec::new(),
+            stats: Load::Idle,
+        },
+        entry("c"),
+    ];
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), loaded))));
+    let workspace = open(&state);
+    assert_eq!(workspace.name, "a");
+    assert_eq!(
+        workspace.diff.ready().map(|diff| diff.as_ref()),
+        Some(&displayed)
+    );
+    assert_eq!(
+        diff_effects(&effects),
+        vec![(workspace.request, "a".to_string(), Snapshot::Refresh)]
+    );
+
+    let entry_a = &state.workspaces[0];
+    assert_eq!(
+        entry_a.workspace.head.commit,
+        CommitId::new("displayed-head")
+    );
+    assert_eq!(
+        entry_a.review.reviewed_at,
+        Some(CommitId::new("displayed-head"))
+    );
+    assert_eq!(
+        entry_a.review.seen.get(&RepoPath::new("other.rs")),
+        Some(&7)
+    );
+    assert_eq!(
+        entry_a.review.seen.get(&RepoPath::new("a.rs")),
+        Some(&displayed.files[0].fingerprint)
+    );
+
+    let entry_b = &state.workspaces[1];
+    assert!(entry_b.review.hidden);
+    assert_eq!(
+        entry_b.review.reviewed_at,
+        Some(CommitId::new("b-external-head"))
+    );
+    assert_eq!(
+        entry_b.workspace.head.commit,
+        CommitId::new("b-external-head")
+    );
+    assert_eq!(state.workspaces[2].workspace.name, "c");
+}
+
+#[test]
+fn repo_loaded_accepts_external_review_changes_made_before_the_load() {
+    let mut state = state_with_entries(vec![entry("a")]);
+    update(
+        &mut state,
+        Msg::SetReviewed {
+            workspace: "a".to_string(),
+            reviewed: true,
+        },
+    );
+    let effects = update(&mut state, Msg::Reload);
+    assert!(matches!(effects.as_slice(), [Effect::LoadRepo { .. }]));
+    let loaded = WorkspaceEntry {
+        workspace: ws("a", "external-head"),
+        review: WorkspaceReview {
+            reviewed_at: Some(CommitId::new("external-head")),
+            hidden: true,
+            ..WorkspaceReview::default()
+        },
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    };
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![loaded]))));
+    let entry = &state.workspaces[0];
+    assert_eq!(
+        entry.review.reviewed_at,
+        Some(CommitId::new("external-head"))
+    );
+    assert!(entry.review.hidden);
+    assert_eq!(entry.workspace.head.commit, CommitId::new("external-head"));
+}
+
+#[test]
+fn repo_loaded_error_keeps_pending_optimistic_edits_and_reports_failure() {
+    let mut state = state_with_entries(vec![entry("a")]);
+    update(&mut state, Msg::Reload);
+    update(
+        &mut state,
+        Msg::SetReviewed {
+            workspace: "a".to_string(),
+            reviewed: true,
+        },
+    );
+    update(
+        &mut state,
+        Msg::SetHidden {
+            workspace: "a".to_string(),
+            hidden: true,
+        },
+    );
+    update(&mut state, Msg::RepoLoaded(Err("broken".to_string())));
+    assert_eq!(state.repo, Load::Failed("broken".to_string()));
+    assert_eq!(
+        state.notice,
+        Some(Notice {
+            text: "No se pudo abrir el repositorio".to_string(),
+            error: true,
+        })
+    );
+    assert_eq!(
+        state.workspaces[0].review.reviewed_at,
+        Some(CommitId::new("a-head"))
+    );
+    assert!(state.workspaces[0].review.hidden);
+}
+
+#[test]
+fn repo_loaded_warm_open_refreshes_and_keeps_displayed_head_until_diff_arrives() {
+    let displayed = diff_of(&["a.rs"], "displayed-head");
+    let review = WorkspaceReview {
+        reviewed_at: Some(CommitId::new("displayed-head")),
+        ..WorkspaceReview::default()
+    };
+    let mut state = state_with_entries(vec![WorkspaceEntry {
+        workspace: ws("a", "old-list-head"),
+        review,
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    }]);
+    open_diff(&mut state, "a", displayed.clone());
+    update(&mut state, Msg::SetFilter("a".to_string()));
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 0,
+            shift: false,
+            toggle: false,
+        },
+    );
+    let before = open(&state).clone();
+    let old_request = before.request;
+
+    let loaded = WorkspaceEntry {
+        workspace: ws("a", "new-list-head"),
+        review: WorkspaceReview {
+            reviewed_at: Some(CommitId::new("displayed-head")),
+            ..WorkspaceReview::default()
+        },
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    };
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![loaded]))));
+    let refresh_request = {
+        let workspace = open(&state);
+        assert_eq!(workspace.request, old_request + 1);
+        assert!(Arc::ptr_eq(
+            workspace.diff.ready().expect("ready diff"),
+            before.diff.ready().expect("ready diff")
+        ));
+        assert_eq!(workspace.filter, before.filter);
+        assert_eq!(workspace.selected, before.selected);
+        workspace.request
+    };
+    assert_eq!(
+        diff_effects(&effects),
+        vec![(refresh_request, "a".to_string(), Snapshot::Refresh)]
+    );
+    let Effect::LoadDiff {
+        workspace: requested,
+        ..
+    } = effects
+        .iter()
+        .find(|effect| matches!(effect, Effect::LoadDiff { .. }))
+        .expect("refresh request")
+    else {
+        unreachable!();
+    };
+    assert_eq!(requested.head.commit, CommitId::new("new-list-head"));
+
+    let entry = &state.workspaces[0];
+    assert_eq!(entry.workspace.head.commit, CommitId::new("displayed-head"));
+    assert_eq!(
+        entry.review.status(&entry.workspace.head.commit),
+        ReviewStatus::Reviewed
+    );
+
+    let stats_request = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::LoadStats {
+                workspace, request, ..
+            } if workspace.name == "a" => Some(*request),
+            _ => None,
+        })
+        .expect("stats request");
+    let newer = diff_of(&["new.rs"], "new-head");
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace: "a".to_string(),
+            request: stats_request,
+            result: Ok(newer.clone()),
+        },
+    );
+    let entry = &state.workspaces[0];
+    assert_eq!(entry.workspace.head.commit, CommitId::new("displayed-head"));
+    assert_eq!(
+        entry.review.status(&entry.workspace.head.commit),
+        ReviewStatus::Reviewed
+    );
+    assert_eq!(entry.stats, Load::Ready(DiffStats::of(&newer)));
+
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request: refresh_request,
+            result: Ok(newer),
+        },
+    );
+    let entry = &state.workspaces[0];
+    assert_eq!(entry.workspace.head.commit, CommitId::new("new-head"));
+    assert_eq!(
+        entry.review.status(&entry.workspace.head.commit),
+        ReviewStatus::NewChanges
+    );
+}
+
+#[test]
+fn repo_loaded_cold_open_keeps_request_and_refreshes_matching_workspace() {
+    let mut state = state_with_workspaces(&["a"]);
+    update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    let stale_request = open(&state).request;
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![entry("a")]))));
+    let refresh_request = {
+        let workspace = open(&state);
+        assert_eq!(workspace.name, "a");
+        assert!(workspace.diff.is_loading());
+        assert_eq!(workspace.request, stale_request + 1);
+        workspace.request
+    };
+    assert_eq!(
+        state.route,
+        Route::Workspace {
+            name: "a".to_string(),
+            tab: Tab::Code,
+        }
+    );
+    assert_eq!(
+        diff_effects(&effects),
+        vec![(refresh_request, "a".to_string(), Snapshot::Refresh)]
+    );
+
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request: stale_request,
+            result: Ok(diff_of(&["stale.rs"], "stale-head")),
+        },
+    );
+    assert!(open(&state).diff.is_loading());
+    let fresh = diff_of(&["fresh.rs"], "fresh-head");
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request: refresh_request,
+            result: Ok(fresh.clone()),
+        },
+    );
+    assert_eq!(
+        open(&state).diff.ready().map(|diff| diff.as_ref()),
+        Some(&fresh)
+    );
+}
+
+#[test]
+fn repo_loaded_removed_active_workspace_goes_home_without_refresh() {
+    let mut state = state_with_workspaces(&["a", "b"]);
+    open_diff(&mut state, "a", diff_of(&["a.rs"], "a-head"));
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![entry("b")]))));
+    assert!(state.open.is_none());
+    assert_eq!(state.route, Route::Home);
+    assert!(diff_effects(&effects).is_empty());
+    assert_eq!(state.workspaces.len(), 1);
+    assert_eq!(state.workspaces[0].workspace.name, "b");
+}
+
+#[test]
+fn reload_retries_failed_repo_from_workspace_route() {
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", diff_of(&["a.rs"], "a-head"));
+    update(&mut state, Msg::RepoLoaded(Err("gone".to_string())));
+    assert_eq!(state.repo, Load::Failed("gone".to_string()));
+    assert_eq!(
+        state.route,
+        Route::Workspace {
+            name: "a".to_string(),
+            tab: Tab::Code,
+        }
+    );
+    let effects = update(&mut state, Msg::Reload);
+    assert_eq!(
+        effects,
+        vec![Effect::LoadRepo {
+            cwd: PathBuf::from("/repo"),
+        }]
+    );
+}
+
+#[test]
+fn rapid_switch_preserves_pending_home_stats_and_restores_cached_workspace() {
+    let mut state = AppState::new();
+    update(&mut state, Msg::SettingsLoaded(Ok(Settings::default())));
+    let names = ["a", "b", "w1", "w2", "w3", "w4", "w5", "w6", "w7", "w8"];
+    let entries: Vec<WorkspaceEntry> = names.iter().map(|name| entry(name)).collect();
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
+    let requests = stats_requests(&effects);
+    let (_, stats_a) = requests
+        .iter()
+        .find(|(name, _)| name == "a")
+        .expect("stats request for a")
+        .clone();
+
+    update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    assert!(open(&state).diff.is_loading());
+    update(&mut state, Msg::OpenWorkspace("b".to_string()));
+    assert_eq!(open(&state).name, "b");
+    assert!(open(&state).diff.is_loading());
+
+    let diff_a = diff_of(&["a.rs", "b.rs"], "a-head");
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace: "a".to_string(),
+            request: stats_a,
+            result: Ok(diff_a.clone()),
+        },
+    );
+    assert_eq!(
+        state.workspaces[0].stats,
+        Load::Ready(DiffStats::of(&diff_a))
+    );
+    assert_eq!(
+        state.workspaces[0].workspace.head.commit,
+        CommitId::new("a-head")
+    );
+
+    let effects = update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    let workspace = open(&state);
+    assert_eq!(workspace.name, "a");
+    assert_eq!(
+        workspace.diff.ready().map(|diff| diff.as_ref()),
+        Some(&diff_a)
+    );
+    assert_eq!(
+        diff_effects(&effects),
+        vec![(workspace.request, "a".to_string(), Snapshot::Refresh)]
+    );
+
+    let review = WorkspaceReview {
+        reviewed_at: Some(CommitId::new("a-head")),
+        ..WorkspaceReview::default()
+    };
+    let loaded: Vec<WorkspaceEntry> = names
+        .iter()
+        .map(|name| WorkspaceEntry {
+            workspace: ws(name, &format!("{name}-head")),
+            review: if *name == "a" {
+                review.clone()
+            } else {
+                WorkspaceReview::default()
+            },
+            review_error: None,
+            threads: Vec::new(),
+            stats: Load::Idle,
+        })
+        .collect();
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), loaded))));
+    let requests: Vec<(String, u64)> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::LoadStats {
+                workspace, request, ..
+            } => Some((workspace.name.clone(), *request)),
+            _ => None,
+        })
+        .collect();
+    let (_, stats_a) = requests
+        .iter()
+        .find(|(name, _)| name == "a")
+        .expect("refreshed stats request for a")
+        .clone();
+    let newer = diff_of(&["c.rs", "d.rs"], "new-head");
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace: "a".to_string(),
+            request: stats_a,
+            result: Ok(newer.clone()),
+        },
+    );
+    for (name, request) in requests.iter().filter(|(name, _)| name != "a").take(8) {
+        update(
+            &mut state,
+            Msg::StatsLoaded {
+                workspace: name.clone(),
+                request: *request,
+                result: Ok(diff_of(&["other.rs"], &format!("{name}-head"))),
+            },
+        );
+    }
+
+    update(&mut state, Msg::GoHome);
+    let entry = &state.workspaces[0];
+    assert_eq!(entry.workspace.head.commit, CommitId::new("new-head"));
+    assert_eq!(entry.stats, Load::Ready(DiffStats::of(&newer)));
+    assert_eq!(
+        entry.review.status(&entry.workspace.head.commit),
+        ReviewStatus::NewChanges
+    );
+}
+
+#[test]
+fn repo_loaded_into_parent_root_drops_review_journal_from_nested_repo() {
+    let nested = Repo {
+        root: PathBuf::from("/work/app/nested"),
+        name: "app".to_string(),
+    };
+    let parent = Repo {
+        root: PathBuf::from("/work/app"),
+        name: "app".to_string(),
+    };
+    let mut state = AppState::new();
+    update(&mut state, Msg::SettingsLoaded(Ok(Settings::default())));
+    update(&mut state, Msg::RepoLoaded(Ok((nested, vec![entry("a")]))));
+    assert_eq!(
+        update(&mut state, Msg::Reload),
+        vec![Effect::LoadRepo {
+            cwd: PathBuf::from("/work/app/nested"),
+        }]
+    );
+    update(
+        &mut state,
+        Msg::SetReviewed {
+            workspace: "a".to_string(),
+            reviewed: true,
+        },
+    );
+    update(
+        &mut state,
+        Msg::SetHidden {
+            workspace: "a".to_string(),
+            hidden: true,
+        },
+    );
+
+    let external_review = WorkspaceReview {
+        reviewed_at: Some(CommitId::new("external-head")),
+        ..WorkspaceReview::default()
+    };
+    let loaded = WorkspaceEntry {
+        workspace: ws("a", "parent-head"),
+        review: external_review,
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    };
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((parent.clone(), vec![loaded]))),
+    );
+    let entry = &state.workspaces[0];
+    assert_eq!(
+        entry.review.reviewed_at,
+        Some(CommitId::new("external-head"))
+    );
+    assert!(!entry.review.hidden);
+
+    let reloaded = WorkspaceEntry {
+        workspace: ws("a", "parent-head"),
+        review: WorkspaceReview::default(),
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    };
+    update(&mut state, Msg::RepoLoaded(Ok((parent, vec![reloaded]))));
+    let entry = &state.workspaces[0];
+    assert_eq!(entry.review.reviewed_at, None);
+    assert!(!entry.review.hidden);
+}
+
+#[test]
+fn review_mutations_are_rejected_while_repo_is_failed() {
+    let mut state = state_with_workspaces(&["a"]);
+    let diff = diff_of(&["a.rs", "b.rs"], "a-head");
+    open_diff(&mut state, "a", diff);
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 1,
+            shift: false,
+            toggle: false,
+        },
+    );
+    update(&mut state, Msg::ToggleCollapsed(0));
+    let before_review = state.workspaces[0].review.clone();
+    let before_route = state.route.clone();
+    let before_collapsed = open(&state).collapsed.clone();
+    let before_selected = open(&state).selected.clone();
+
+    update(&mut state, Msg::RepoLoaded(Err("gone".to_string())));
+    assert_eq!(state.repo, Load::Failed("gone".to_string()));
+    assert!(update(&mut state, Msg::ToggleSeen(0)).is_empty());
+    assert!(update(&mut state, Msg::MarkSelectedSeen).is_empty());
+    assert!(
+        update(
+            &mut state,
+            Msg::SetReviewed {
+                workspace: "a".to_string(),
+                reviewed: true,
+            },
+        )
+        .is_empty()
+    );
+    assert!(
+        update(
+            &mut state,
+            Msg::SetHidden {
+                workspace: "a".to_string(),
+                hidden: true,
+            },
+        )
+        .is_empty()
+    );
+    assert_eq!(state.workspaces[0].review, before_review);
+    assert_eq!(state.route, before_route);
+    assert_eq!(open(&state).collapsed, before_collapsed);
+    assert_eq!(open(&state).selected, before_selected);
+
+    assert_eq!(
+        update(&mut state, Msg::Reload),
+        vec![Effect::LoadRepo {
+            cwd: PathBuf::from("/repo"),
+        }]
+    );
+    assert!(
+        update(
+            &mut state,
+            Msg::SetHidden {
+                workspace: "a".to_string(),
+                hidden: true,
+            },
+        )
+        .is_empty()
+    );
+    assert_eq!(state.workspaces[0].review, before_review);
+    assert_eq!(state.route, before_route);
+}
+
+#[test]
+fn stats_loaded_during_reload_keeps_displayed_head_and_newer_head_after_going_home() {
+    let displayed = diff_of(&["a.rs", "b.rs"], "displayed-head");
+    let review = WorkspaceReview {
+        reviewed_at: Some(CommitId::new("displayed-head")),
+        ..WorkspaceReview::default()
+    };
+    let mut state = state_with_entries(vec![WorkspaceEntry {
+        workspace: ws("a", "old-list-head"),
+        review,
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    }]);
+    open_diff(&mut state, "a", displayed);
+    update(&mut state, Msg::SetFilter("b.rs".to_string()));
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 1,
+            shift: false,
+            toggle: false,
+        },
+    );
+    let before = open(&state).clone();
+
+    let loaded = WorkspaceEntry {
+        workspace: ws("a", "new-list-head"),
+        review: WorkspaceReview {
+            reviewed_at: Some(CommitId::new("displayed-head")),
+            ..WorkspaceReview::default()
+        },
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    };
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![loaded]))));
+    let refresh_request = diff_effects(&effects)
+        .into_iter()
+        .find(|(_, name, _)| name == "a")
+        .map(|(request, _, _)| request)
+        .expect("workspace refresh");
+    let stats_request = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::LoadStats {
+                workspace, request, ..
+            } if workspace.name == "a" => Some(*request),
+            _ => None,
+        })
+        .expect("stats request");
+    let newer = diff_of(&["b.rs", "new.rs"], "new-head");
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace: "a".to_string(),
+            request: stats_request,
+            result: Ok(newer.clone()),
+        },
+    );
+    let entry = &state.workspaces[0];
+    assert_eq!(entry.workspace.head.commit, CommitId::new("displayed-head"));
+    assert_eq!(
+        entry.review.status(&entry.workspace.head.commit),
+        ReviewStatus::Reviewed
+    );
+    assert_eq!(entry.stats, Load::Ready(DiffStats::of(&newer)));
+
+    update(&mut state, Msg::GoHome);
+    let entry = &state.workspaces[0];
+    assert_eq!(entry.workspace.head.commit, CommitId::new("new-head"));
+    assert_eq!(
+        entry.review.status(&entry.workspace.head.commit),
+        ReviewStatus::NewChanges
+    );
+    assert_eq!(entry.stats, Load::Ready(DiffStats::of(&newer)));
+
+    let effects = update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    let workspace = open(&state);
+    assert_eq!(
+        workspace.diff.ready().map(|diff| diff.as_ref()),
+        Some(&newer)
+    );
+    assert_eq!(workspace.filter, before.filter);
+    assert_eq!(workspace.selected, BTreeSet::from([0]));
+    assert_eq!(workspace.select_anchor, Some(0));
+    let reopened_request = workspace.request;
+    assert_eq!(
+        diff_effects(&effects),
+        vec![(reopened_request, "a".to_string(), Snapshot::Refresh)]
+    );
+
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request: refresh_request,
+            result: Ok(diff_of(&["stale.rs"], "stale-head")),
+        },
+    );
+    assert_eq!(
+        open(&state).diff.ready().map(|diff| diff.as_ref()),
+        Some(&newer)
+    );
+    let entry = &state.workspaces[0];
+    assert_eq!(entry.workspace.head.commit, CommitId::new("new-head"));
+    assert_eq!(entry.stats, Load::Ready(DiffStats::of(&newer)));
+}
+
+#[test]
+fn stats_loaded_during_reload_keeps_newer_head_and_view_when_switching_to_b() {
+    let displayed = diff_of(&["a.rs", "b.rs"], "displayed-head");
+    let review = WorkspaceReview {
+        reviewed_at: Some(CommitId::new("displayed-head")),
+        ..WorkspaceReview::default()
+    };
+    let mut state = state_with_entries(vec![
+        WorkspaceEntry {
+            workspace: ws("a", "old-list-head"),
+            review,
+            review_error: None,
+            threads: Vec::new(),
+            stats: Load::Idle,
+        },
+        entry("b"),
+    ]);
+    open_diff(&mut state, "a", displayed);
+    update(&mut state, Msg::SetFilter("b.rs".to_string()));
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 1,
+            shift: false,
+            toggle: false,
+        },
+    );
+    let before = open(&state).clone();
+
+    let loaded = vec![
+        WorkspaceEntry {
+            workspace: ws("a", "new-list-head"),
+            review: WorkspaceReview {
+                reviewed_at: Some(CommitId::new("displayed-head")),
+                ..WorkspaceReview::default()
+            },
+            review_error: None,
+            threads: Vec::new(),
+            stats: Load::Idle,
+        },
+        entry("b"),
+    ];
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), loaded))));
+    let refresh_request = diff_effects(&effects)
+        .into_iter()
+        .find(|(_, name, _)| name == "a")
+        .map(|(request, _, _)| request)
+        .expect("workspace refresh");
+    let stats_request = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::LoadStats {
+                workspace, request, ..
+            } if workspace.name == "a" => Some(*request),
+            _ => None,
+        })
+        .expect("stats request");
+    let newer = diff_of(&["b.rs", "new.rs"], "new-head");
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace: "a".to_string(),
+            request: stats_request,
+            result: Ok(newer.clone()),
+        },
+    );
+
+    update(&mut state, Msg::OpenWorkspace("b".to_string()));
+    let entry = &state.workspaces[0];
+    assert_eq!(entry.workspace.head.commit, CommitId::new("new-head"));
+    assert_eq!(
+        entry.review.status(&entry.workspace.head.commit),
+        ReviewStatus::NewChanges
+    );
+    assert_eq!(entry.stats, Load::Ready(DiffStats::of(&newer)));
+    assert_eq!(open(&state).name, "b");
+    assert!(open(&state).diff.is_loading());
+
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request: refresh_request,
+            result: Ok(diff_of(&["stale.rs"], "stale-head")),
+        },
+    );
+    assert!(open(&state).diff.is_loading());
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace: "a".to_string(),
+            request: stats_request,
+            result: Ok(diff_of(&["stale.rs"], "stale-head")),
+        },
+    );
+    let entry = &state.workspaces[0];
+    assert_eq!(entry.workspace.head.commit, CommitId::new("new-head"));
+    assert_eq!(entry.stats, Load::Ready(DiffStats::of(&newer)));
+
+    let effects = update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    let workspace = open(&state);
+    assert_eq!(workspace.name, "a");
+    assert_eq!(
+        workspace.diff.ready().map(|diff| diff.as_ref()),
+        Some(&newer)
+    );
+    assert_eq!(workspace.filter, before.filter);
+    assert_eq!(workspace.selected, BTreeSet::from([0]));
+    assert_eq!(workspace.select_anchor, Some(0));
+    assert_eq!(
+        diff_effects(&effects),
+        vec![(workspace.request, "a".to_string(), Snapshot::Refresh)]
+    );
+}
+
+#[test]
+fn home_reload_stats_are_reused_when_reopening_open_workspace() {
+    let displayed = diff_of(&["a.rs", "b.rs"], "displayed-head");
+    let review = WorkspaceReview {
+        reviewed_at: Some(CommitId::new("displayed-head")),
+        ..WorkspaceReview::default()
+    };
+    let mut state = state_with_entries(vec![WorkspaceEntry {
+        workspace: ws("a", "old-list-head"),
+        review,
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    }]);
+    open_diff(&mut state, "a", displayed);
+    update(&mut state, Msg::SetFilter("b.rs".to_string()));
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 1,
+            shift: false,
+            toggle: false,
+        },
+    );
+    let before = open(&state).clone();
+
+    update(&mut state, Msg::GoHome);
+    assert_eq!(
+        update(&mut state, Msg::Reload),
+        vec![Effect::LoadRepo {
+            cwd: PathBuf::from("/repo"),
+        }]
+    );
+    let loaded = WorkspaceEntry {
+        workspace: ws("a", "new-list-head"),
+        review: WorkspaceReview {
+            reviewed_at: Some(CommitId::new("displayed-head")),
+            ..WorkspaceReview::default()
+        },
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    };
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![loaded]))));
+    assert!(diff_effects(&effects).is_empty());
+    let stats_request = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::LoadStats {
+                workspace, request, ..
+            } if workspace.name == "a" => Some(*request),
+            _ => None,
+        })
+        .expect("stats request");
+    let newer = diff_of(&["b.rs", "new.rs"], "new-head");
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace: "a".to_string(),
+            request: stats_request,
+            result: Ok(newer.clone()),
+        },
+    );
+    let entry = &state.workspaces[0];
+    assert_eq!(entry.workspace.head.commit, CommitId::new("new-head"));
+    assert_eq!(
+        entry.review.status(&entry.workspace.head.commit),
+        ReviewStatus::NewChanges
+    );
+    assert_eq!(entry.stats, Load::Ready(DiffStats::of(&newer)));
+
+    let effects = update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    let workspace = open(&state);
+    assert_eq!(
+        workspace.diff.ready().map(|diff| diff.as_ref()),
+        Some(&newer)
+    );
+    assert_eq!(workspace.filter, before.filter);
+    assert_eq!(workspace.selected, BTreeSet::from([0]));
+    assert_eq!(workspace.select_anchor, Some(0));
+    assert_eq!(
+        diff_effects(&effects),
+        vec![(workspace.request, "a".to_string(), Snapshot::Refresh)]
+    );
+    let entry = &state.workspaces[0];
+    assert_eq!(entry.workspace.head.commit, CommitId::new("new-head"));
+    assert_eq!(
+        entry.review.status(&entry.workspace.head.commit),
+        ReviewStatus::NewChanges
+    );
+
+    update(&mut state, Msg::GoHome);
+    let entry = &state.workspaces[0];
+    assert_eq!(entry.workspace.head.commit, CommitId::new("new-head"));
+    assert_eq!(
+        entry.review.status(&entry.workspace.head.commit),
+        ReviewStatus::NewChanges
+    );
+    assert_eq!(entry.stats, Load::Ready(DiffStats::of(&newer)));
 }

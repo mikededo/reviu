@@ -1,0 +1,1102 @@
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+use std::time::{Duration, SystemTime};
+
+use reviu_core::domain::diff::{Diff, FileStatus, LineKind, fnv1a_64};
+use reviu_core::domain::workspace::Workspace;
+use reviu_core::ports::{PortError, Snapshot, Vcs};
+use reviu_git::GitCli;
+use tempfile::TempDir;
+
+fn git_available() -> bool {
+    Command::new("git")
+        .arg("--version")
+        .output()
+        .is_ok_and(|output| output.status.success())
+}
+
+fn run_git(cwd: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(cwd)
+        .env("GIT_AUTHOR_NAME", "Reviu Test")
+        .env("GIT_AUTHOR_EMAIL", "reviu@example.test")
+        .env("GIT_COMMITTER_NAME", "Reviu Test")
+        .env("GIT_COMMITTER_EMAIL", "reviu@example.test")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .stdin(Stdio::null())
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("git stdout is utf-8")
+}
+
+fn run_git_like_cli(cwd: &Path, args: &[&str]) -> String {
+    let output = Command::new("git")
+        .current_dir(cwd)
+        .arg("--no-optional-locks")
+        .args(args)
+        .env("GIT_OPTIONAL_LOCKS", "0")
+        .env_remove("GIT_EXTERNAL_DIFF")
+        .stdin(Stdio::null())
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).expect("git stdout is utf-8")
+}
+
+fn init_repo(temp: &TempDir, name: &str, branch: &str) -> PathBuf {
+    run_git(temp.path(), &["init", "-q", "-b", branch, name]);
+    temp.path().join(name)
+}
+
+fn write_file(root: &Path, relative: &str, content: &str) {
+    let path = root.join(relative);
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).expect("create parent");
+    }
+    fs::write(path, content).expect("write file");
+}
+
+fn commit_all(root: &Path, message: &str) -> String {
+    run_git(root, &["add", "-A"]);
+    run_git(root, &["commit", "-q", "-m", message]);
+    run_git(root, &["rev-parse", "HEAD"]).trim().to_string()
+}
+
+fn find_workspace<'a>(workspaces: &'a [Workspace], path: &Path) -> &'a Workspace {
+    let canonical = fs::canonicalize(path).expect("canonical path");
+    workspaces
+        .iter()
+        .find(|workspace| workspace.path == canonical)
+        .unwrap_or_else(|| panic!("missing workspace at {}", canonical.display()))
+}
+
+fn paths(diff: &Diff) -> Vec<&str> {
+    diff.files.iter().map(|file| file.path.as_str()).collect()
+}
+
+fn snapshot_tree(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn visit(base: &Path, dir: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in fs::read_dir(dir).expect("read snapshot dir") {
+            let entry = entry.expect("snapshot entry");
+            let path = entry.path();
+            let file_type = entry.file_type().expect("snapshot file type");
+            if file_type.is_dir() {
+                visit(base, &path, files);
+            } else {
+                let relative = path
+                    .strip_prefix(base)
+                    .expect("relative path")
+                    .to_path_buf();
+                files.insert(relative, fs::read(&path).expect("read snapshot file"));
+            }
+        }
+    }
+    let mut files = BTreeMap::new();
+    visit(root, root, &mut files);
+    files
+}
+
+fn snapshot_mtimes(root: &Path) -> BTreeMap<PathBuf, SystemTime> {
+    fn visit(base: &Path, dir: &Path, files: &mut BTreeMap<PathBuf, SystemTime>) {
+        for entry in fs::read_dir(dir).expect("read mtime dir") {
+            let entry = entry.expect("mtime entry");
+            let path = entry.path();
+            let file_type = entry.file_type().expect("mtime file type");
+            if file_type.is_dir() {
+                visit(base, &path, files);
+            } else {
+                let relative = path
+                    .strip_prefix(base)
+                    .expect("relative path")
+                    .to_path_buf();
+                let modified = fs::metadata(&path)
+                    .expect("mtime metadata")
+                    .modified()
+                    .expect("mtime modified");
+                files.insert(relative, modified);
+            }
+        }
+    }
+    let mut files = BTreeMap::new();
+    visit(root, root, &mut files);
+    files
+}
+
+fn is_worktree_key(value: &str, head: &str) -> bool {
+    let Some(rest) = value.strip_prefix(&format!("worktree:{head}:")) else {
+        return false;
+    };
+    rest.len() == 16 && rest.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn is_unborn_worktree_key(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix("worktree:unborn:") else {
+        return false;
+    };
+    rest.len() == 16 && rest.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+#[test]
+fn plain_directory_is_not_a_repo() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let cli = GitCli::new();
+    let error = cli.repo(temp.path()).expect_err("directory is not a repo");
+    match error {
+        PortError::NotARepo(path) => assert_eq!(path, temp.path()),
+        other => panic!("expected NotARepo, got {other:?}"),
+    }
+}
+
+#[test]
+fn linked_worktrees_share_repo_identity_and_have_stable_names() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, "base.txt", "base\n");
+    let base_sha = commit_all(&root, "base");
+
+    let a_dir = temp.path().join("a");
+    let b_dir = temp.path().join("b");
+    fs::create_dir_all(&a_dir).expect("create a");
+    fs::create_dir_all(&b_dir).expect("create b");
+    let first = a_dir.join("same");
+    let second = b_dir.join("same");
+    run_git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "one",
+            first.to_str().expect("path"),
+        ],
+    );
+    run_git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "two",
+            second.to_str().expect("path"),
+        ],
+    );
+    let detached = temp.path().join("detached");
+    run_git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            detached.to_str().expect("path"),
+        ],
+    );
+    let pruned = temp.path().join("pruned");
+    run_git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "pruned-branch",
+            pruned.to_str().expect("path"),
+        ],
+    );
+    run_git(&root, &["worktree", "lock", first.to_str().expect("path")]);
+    fs::remove_dir_all(&pruned).expect("remove pruned worktree");
+
+    let nested = first.join("nested").join("deeper");
+    fs::create_dir_all(&nested).expect("create nested");
+
+    let cli = GitCli::new();
+    let from_main = cli.repo(&root).expect("repo from main");
+    let from_linked = cli.repo(&first).expect("repo from linked");
+    let from_nested = cli.repo(&nested).expect("repo from linked subdir");
+    let from_detached = cli.repo(&detached).expect("repo from detached");
+
+    assert_eq!(from_main, from_linked);
+    assert_eq!(from_main, from_nested);
+    assert_eq!(from_main, from_detached);
+    assert_eq!(
+        from_main.root,
+        fs::canonicalize(&root).expect("canonical root")
+    );
+    assert_eq!(from_main.name, "repo");
+
+    let workspaces = cli.workspaces(&from_main).expect("workspaces");
+    assert_eq!(workspaces.len(), 4);
+    assert_eq!(
+        workspaces,
+        cli.workspaces(&from_main).expect("workspaces again")
+    );
+
+    let default = find_workspace(&workspaces, &root);
+    assert_eq!(default.name, "default");
+    assert!(default.is_default);
+    assert_eq!(default.head.commit.as_str(), base_sha);
+    assert_eq!(default.head.change.as_str(), base_sha);
+    assert_eq!(default.head.description, "main");
+
+    let first_ws = find_workspace(&workspaces, &first);
+    let second_ws = find_workspace(&workspaces, &second);
+    let detached_ws = find_workspace(&workspaces, &detached);
+    assert!(!first_ws.is_default);
+    assert!(!second_ws.is_default);
+    assert!(!detached_ws.is_default);
+    assert_ne!(first_ws.name, second_ws.name);
+    assert_ne!(first_ws.name, "default");
+    assert_ne!(second_ws.name, "default");
+    assert_ne!(detached_ws.name, "default");
+    assert!(root.join(".git/worktrees").join(&first_ws.name).is_dir());
+    assert!(root.join(".git/worktrees").join(&second_ws.name).is_dir());
+    assert!(root.join(".git/worktrees").join(&detached_ws.name).is_dir());
+    assert_eq!(first_ws.head.description, "one");
+    assert_eq!(second_ws.head.description, "two");
+    assert_eq!(detached_ws.head.description, "detached");
+    assert_eq!(detached_ws.head.commit.as_str(), base_sha);
+    assert_eq!(detached_ws.head.change.as_str(), base_sha);
+
+    let canonical_pruned = fs::canonicalize(temp.path())
+        .expect("canonical temp")
+        .join("pruned");
+    assert!(workspaces.iter().all(|ws| ws.path != canonical_pruned));
+
+    write_file(&detached, "detached.txt", "later\n");
+    let detached_diff = cli
+        .diff(&from_main, detached_ws, Snapshot::Skip)
+        .expect("diff detached");
+    assert_eq!(detached_diff.range.base.as_str(), base_sha);
+    assert!(is_worktree_key(
+        detached_diff.range.head.as_str(),
+        &base_sha
+    ));
+    assert_eq!(paths(&detached_diff), vec!["detached.txt"]);
+}
+
+#[test]
+fn workspaces_skip_bare_entries() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, "base.txt", "base\n");
+    commit_all(&root, "base");
+
+    run_git(
+        temp.path(),
+        &[
+            "clone",
+            "-q",
+            "--bare",
+            root.to_str().expect("root"),
+            "bare.git",
+        ],
+    );
+    let bare = temp.path().join("bare.git");
+    let cli = GitCli::new();
+    let error = cli
+        .repo(&bare)
+        .expect_err("bare repository without linked worktrees is not a checkout");
+    match error {
+        PortError::NotARepo(path) => assert_eq!(path, bare),
+        other => panic!("expected NotARepo, got {other:?}"),
+    }
+
+    let linked = temp.path().join("linked");
+    run_git(
+        temp.path(),
+        &[
+            "--git-dir",
+            "bare.git",
+            "worktree",
+            "add",
+            "-q",
+            linked.to_str().expect("linked"),
+            "main",
+        ],
+    );
+    let bare_root = fs::canonicalize(&bare).expect("canonical bare");
+    let repo = cli
+        .repo(&bare)
+        .expect("repo from bare root with linked worktree");
+    let from_linked = cli.repo(&linked).expect("repo from linked worktree");
+    assert_eq!(repo, from_linked);
+    assert_eq!(repo.root, bare_root);
+    assert_eq!(repo.name, "bare.git");
+    assert_eq!(
+        cli.repo(&repo.root).expect("repo reload from stored root"),
+        repo
+    );
+
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    assert_eq!(workspaces.len(), 1);
+    assert_eq!(
+        workspaces[0].path,
+        fs::canonicalize(&linked).expect("canonical linked")
+    );
+    assert!(workspaces.iter().all(|ws| ws.path != bare_root));
+}
+
+#[test]
+fn linked_worktree_named_default_does_not_collide_with_primary() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, "base.txt", "base\n");
+    commit_all(&root, "base");
+
+    let parent = temp.path().join("nested");
+    fs::create_dir_all(&parent).expect("create parent");
+    let linked = parent.join("default");
+    run_git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "other",
+            linked.to_str().expect("path"),
+        ],
+    );
+    assert!(root.join(".git/worktrees/default").is_dir());
+
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    assert_eq!(workspaces.len(), 2);
+    let primary = find_workspace(&workspaces, &root);
+    assert_eq!(primary.name, "default");
+    assert!(primary.is_default);
+    let default_named = find_workspace(&workspaces, &linked);
+    assert_eq!(default_named.name, "worktree/default");
+    assert!(!default_named.is_default);
+    assert_ne!(default_named.name, primary.name);
+    assert_eq!(
+        workspaces,
+        cli.workspaces(&repo).expect("stable workspaces")
+    );
+}
+
+#[test]
+fn diff_combines_committed_staged_unstaged_and_untracked_without_writes() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, ".gitignore", "ignored.log\n");
+    write_file(&root, "base.txt", "base\n");
+    let base_sha = commit_all(&root, "base");
+
+    run_git(&root, &["switch", "-q", "-c", "feature"]);
+    write_file(&root, "committed.txt", "committed\n");
+    let head_sha = commit_all(&root, "task");
+
+    write_file(&root, "base.txt", "staged\n");
+    run_git(&root, &["add", "base.txt"]);
+    write_file(&root, "base.txt", "staged\nunstaged\n");
+    write_file(&root, "staged.txt", "staged new\n");
+    run_git(&root, &["add", "staged.txt"]);
+    write_file(&root, "nested/new.txt", "untracked\n");
+    write_file(&root, "untracked.txt", "untracked\n");
+    write_file(&root, "ignored.log", "ignored\n");
+
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    assert_eq!(workspaces.len(), 1);
+    let ws = find_workspace(&workspaces, &root);
+    assert_eq!(ws.head.commit.as_str(), head_sha);
+    assert_eq!(ws.head.change.as_str(), head_sha);
+    assert_eq!(ws.head.description, "feature");
+
+    let index_path = root.join(".git/index");
+    let index_before = fs::read(&index_path).expect("read index");
+    let index_mtime_before = fs::metadata(&index_path)
+        .expect("index metadata")
+        .modified()
+        .expect("index mtime");
+    let base_content_before = fs::read(root.join("base.txt")).expect("read base");
+    let head_before = fs::read(root.join(".git/HEAD")).expect("read HEAD");
+
+    let refresh = cli.diff(&repo, ws, Snapshot::Refresh).expect("refresh");
+    let skip = cli.diff(&repo, ws, Snapshot::Skip).expect("skip");
+    assert_eq!(refresh, skip);
+
+    assert_eq!(
+        fs::read(&index_path).expect("read index after"),
+        index_before
+    );
+    assert_eq!(
+        fs::metadata(&index_path)
+            .expect("index metadata after")
+            .modified()
+            .expect("index mtime after"),
+        index_mtime_before
+    );
+    assert_eq!(
+        fs::read(root.join("base.txt")).expect("read base after"),
+        base_content_before
+    );
+    assert_eq!(
+        fs::read(root.join(".git/HEAD")).expect("read HEAD after"),
+        head_before
+    );
+
+    assert_eq!(refresh.range.base.as_str(), base_sha);
+    assert!(
+        is_worktree_key(refresh.range.head.as_str(), &head_sha),
+        "unexpected head identity {}",
+        refresh.range.head
+    );
+    assert_ne!(refresh.range.head.as_str(), head_sha);
+
+    let mut actual = paths(&refresh);
+    actual.sort_unstable();
+    let expected = vec![
+        "base.txt",
+        "committed.txt",
+        "nested/new.txt",
+        "staged.txt",
+        "untracked.txt",
+    ];
+    assert_eq!(actual, expected);
+    assert!(!actual.contains(&"ignored.log"));
+
+    let base_file = refresh
+        .files
+        .iter()
+        .find(|file| file.path.as_str() == "base.txt")
+        .expect("base diff");
+    let changed: Vec<&str> = base_file
+        .hunks
+        .iter()
+        .flat_map(|hunk| &hunk.lines)
+        .filter(|line| line.kind == LineKind::Added)
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(changed, vec!["staged", "unstaged"]);
+    let removed: Vec<&str> = base_file
+        .hunks
+        .iter()
+        .flat_map(|hunk| &hunk.lines)
+        .filter(|line| line.kind == LineKind::Removed)
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(removed, vec!["base"]);
+
+    run_git(&root, &["add", "-A"]);
+    run_git(&root, &["commit", "-q", "-m", "all"]);
+    let clean_sha = run_git(&root, &["rev-parse", "HEAD"]).trim().to_string();
+    let clean = cli.diff(&repo, ws, Snapshot::Refresh).expect("clean diff");
+    assert_eq!(clean.range.base.as_str(), base_sha);
+    assert_eq!(clean.range.head.as_str(), clean_sha);
+    assert!(
+        clean
+            .files
+            .iter()
+            .all(|file| file.path.as_str() != "ignored.log")
+    );
+}
+
+#[test]
+fn configured_filters_and_fsmonitor_are_disabled_and_do_not_write() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    write_file(
+        &root,
+        ".gitattributes",
+        "*.clean filter=cleantrap\n*.proc filter=proctrap\n*.eq filter=a=b\n",
+    );
+    write_file(&root, "base.clean", "base\n");
+    write_file(&root, "base.proc", "base\n");
+    write_file(&root, "base.eq", "base\n");
+    commit_all(&root, "base");
+
+    let clean_marker = temp.path().join("clean-marker");
+    let process_marker = temp.path().join("process-marker");
+    let eq_marker = temp.path().join("eq-marker");
+    let fsmonitor_marker = temp.path().join("fsmonitor-marker");
+    let hook = temp.path().join("fsmonitor-hook");
+    fs::write(
+        &hook,
+        format!(
+            "#!/bin/sh\ntouch '{}'\nexit 0\n",
+            fsmonitor_marker.display()
+        ),
+    )
+    .expect("write hook");
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("chmod hook");
+    let clean_command = format!("touch '{}'; cat", clean_marker.display());
+    let process_command = format!("touch '{}'; cat", process_marker.display());
+    run_git(
+        &root,
+        &["config", "filter.cleantrap.clean", clean_command.as_str()],
+    );
+    run_git(&root, &["config", "filter.cleantrap.required", "true"]);
+    run_git(
+        &root,
+        &[
+            "config",
+            "filter.proctrap.process",
+            process_command.as_str(),
+        ],
+    );
+    run_git(&root, &["config", "filter.proctrap.required", "true"]);
+    let eq_command = format!("touch '{}'; cat", eq_marker.display());
+    run_git(&root, &["config", "filter.a=b.clean", eq_command.as_str()]);
+    run_git(&root, &["config", "filter.a=b.required", "true"]);
+    run_git(
+        &root,
+        &[
+            "config",
+            "core.fsmonitor",
+            hook.to_str().expect("hook path"),
+        ],
+    );
+
+    write_file(&root, "base.clean", "modified\n");
+    write_file(&root, "base.proc", "modified\n");
+    write_file(&root, "base.eq", "modified\n");
+    write_file(&root, "new.clean", "new\n");
+    write_file(&root, "new.proc", "new\n");
+    write_file(&root, "new.eq", "new\n");
+    let git_snapshot = snapshot_tree(&root.join(".git"));
+
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let ws = find_workspace(&workspaces, &root);
+    let refresh = cli.diff(&repo, ws, Snapshot::Refresh).expect("refresh");
+    let skip = cli.diff(&repo, ws, Snapshot::Skip).expect("skip");
+    assert_eq!(refresh, skip);
+
+    assert!(!clean_marker.exists());
+    assert!(!process_marker.exists());
+    assert!(!eq_marker.exists());
+    assert!(!fsmonitor_marker.exists());
+    assert_eq!(snapshot_tree(&root.join(".git")), git_snapshot);
+
+    let mut actual = paths(&refresh);
+    actual.sort_unstable();
+    assert_eq!(
+        actual,
+        vec![
+            "base.clean",
+            "base.eq",
+            "base.proc",
+            "new.clean",
+            "new.eq",
+            "new.proc",
+        ]
+    );
+}
+
+#[test]
+fn hooks_split_index_and_sparse_checkout_settings_are_disabled() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, "base.txt", "base\n");
+    write_file(&root, "keep/inside.txt", "inside\n");
+    let base_sha = commit_all(&root, "base");
+
+    run_git(&root, &["switch", "-q", "-c", "feature"]);
+    write_file(&root, "base.txt", "base\nfeature\n");
+    let head_sha = commit_all(&root, "feature");
+
+    run_git(&root, &["sparse-checkout", "init", "--cone"]);
+    run_git(&root, &["sparse-checkout", "set", "keep"]);
+    write_file(&root, "base.txt", "worktree\n");
+    write_file(&root, "keep/inside.txt", "worktree\n");
+    write_file(&root, "keep/untracked.txt", "untracked\n");
+    write_file(&root, "outside/new.txt", "outside\n");
+
+    run_git(&root, &["config", "core.splitIndex", "true"]);
+    run_git(&root, &["update-index", "--split-index"]);
+
+    let hook_marker = temp.path().join("hook-marker");
+    let hooks_dir = temp.path().join("hooks");
+    fs::create_dir_all(&hooks_dir).expect("create hooks dir");
+    let hook = hooks_dir.join("post-index-change");
+    fs::write(
+        &hook,
+        format!("#!/bin/sh\ntouch '{}'\nexit 0\n", hook_marker.display()),
+    )
+    .expect("write hook");
+    fs::set_permissions(&hook, fs::Permissions::from_mode(0o755)).expect("chmod hook");
+    run_git(
+        &root,
+        &[
+            "config",
+            "core.hooksPath",
+            hooks_dir.to_str().expect("hooks path"),
+        ],
+    );
+
+    let git_snapshot = snapshot_tree(&root.join(".git"));
+    let git_mtimes = snapshot_mtimes(&root.join(".git"));
+    let index_before = fs::read(root.join(".git/index")).expect("read index");
+    std::thread::sleep(Duration::from_millis(20));
+
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let ws = find_workspace(&workspaces, &root);
+    let refresh = cli.diff(&repo, ws, Snapshot::Refresh).expect("refresh");
+    let skip = cli.diff(&repo, ws, Snapshot::Skip).expect("skip");
+    assert_eq!(refresh, skip);
+
+    assert!(!hook_marker.exists());
+    assert_eq!(snapshot_tree(&root.join(".git")), git_snapshot);
+    assert_eq!(snapshot_mtimes(&root.join(".git")), git_mtimes);
+    assert_eq!(
+        fs::read(root.join(".git/index")).expect("read index after"),
+        index_before
+    );
+    assert_eq!(refresh.range.base.as_str(), base_sha);
+    assert!(is_worktree_key(refresh.range.head.as_str(), &head_sha));
+
+    let mut actual = paths(&refresh);
+    actual.sort_unstable();
+    assert_eq!(
+        actual,
+        vec![
+            "base.txt",
+            "keep/inside.txt",
+            "keep/untracked.txt",
+            "outside/new.txt",
+        ]
+    );
+}
+
+#[test]
+fn sparse_checkout_outside_cone_tracked_files_are_not_deleted() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, "keep/inside.txt", "inside\n");
+    write_file(&root, "outside/unchanged.txt", "unchanged\n");
+    write_file(&root, "outside/changed.txt", "base\n");
+    let base_sha = commit_all(&root, "base");
+
+    run_git(&root, &["switch", "-q", "-c", "feature"]);
+    write_file(&root, "outside/changed.txt", "feature\n");
+    let head_sha = commit_all(&root, "feature");
+
+    run_git(&root, &["sparse-checkout", "init", "--cone"]);
+    run_git(&root, &["sparse-checkout", "set", "keep"]);
+    let git_snapshot = snapshot_tree(&root.join(".git"));
+
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let ws = find_workspace(&workspaces, &root);
+    let clean = cli.diff(&repo, ws, Snapshot::Skip).expect("clean diff");
+
+    assert_eq!(snapshot_tree(&root.join(".git")), git_snapshot);
+    assert_eq!(clean.range.base.as_str(), base_sha);
+    assert_eq!(clean.range.head.as_str(), head_sha);
+    assert_eq!(paths(&clean), vec!["outside/changed.txt"]);
+    let changed = &clean.files[0];
+    assert_eq!(changed.status, FileStatus::Modified);
+    let added: Vec<&str> = changed
+        .hunks
+        .iter()
+        .flat_map(|hunk| &hunk.lines)
+        .filter(|line| line.kind == LineKind::Added)
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(added, vec!["feature"]);
+    let removed: Vec<&str> = changed
+        .hunks
+        .iter()
+        .flat_map(|hunk| &hunk.lines)
+        .filter(|line| line.kind == LineKind::Removed)
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(removed, vec!["base"]);
+
+    write_file(&root, "outside/unchanged.txt", "local\n");
+    let materialized = cli
+        .diff(&repo, ws, Snapshot::Refresh)
+        .expect("materialized diff");
+    assert_eq!(snapshot_tree(&root.join(".git")), git_snapshot);
+    assert!(is_worktree_key(materialized.range.head.as_str(), &head_sha));
+    let mut actual = paths(&materialized);
+    actual.sort_unstable();
+    assert_eq!(actual, vec!["outside/changed.txt", "outside/unchanged.txt"]);
+    let local = materialized
+        .files
+        .iter()
+        .find(|file| file.path.as_str() == "outside/unchanged.txt")
+        .expect("materialized file");
+    let local_added: Vec<&str> = local
+        .hunks
+        .iter()
+        .flat_map(|hunk| &hunk.lines)
+        .filter(|line| line.kind == LineKind::Added)
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(local_added, vec!["local"]);
+}
+
+#[test]
+fn file_removed_from_index_is_compared_once_against_base() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, "base.txt", "base\n");
+    let base_sha = commit_all(&root, "base");
+
+    run_git(&root, &["rm", "--cached", "-q", "base.txt"]);
+    write_file(&root, "base.txt", "modified\n");
+    let git_snapshot = snapshot_tree(&root.join(".git"));
+    let file_before = fs::read(root.join("base.txt")).expect("read file");
+
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let ws = find_workspace(&workspaces, &root);
+    let refresh = cli.diff(&repo, ws, Snapshot::Refresh).expect("refresh");
+    let skip = cli.diff(&repo, ws, Snapshot::Skip).expect("skip");
+    assert_eq!(refresh, skip);
+
+    assert_eq!(snapshot_tree(&root.join(".git")), git_snapshot);
+    assert_eq!(
+        fs::read(root.join("base.txt")).expect("read file"),
+        file_before
+    );
+    assert_eq!(paths(&refresh), vec!["base.txt"]);
+    let file = &refresh.files[0];
+    assert_eq!(file.status, FileStatus::Modified);
+    assert_eq!(file.old_path, None);
+    let added: Vec<&str> = file
+        .hunks
+        .iter()
+        .flat_map(|hunk| &hunk.lines)
+        .filter(|line| line.kind == LineKind::Added)
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(added, vec!["modified"]);
+    let removed: Vec<&str> = file
+        .hunks
+        .iter()
+        .flat_map(|hunk| &hunk.lines)
+        .filter(|line| line.kind == LineKind::Removed)
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(removed, vec!["base"]);
+
+    write_file(&root, "base.txt", "base\n");
+    let clean = cli.diff(&repo, ws, Snapshot::Refresh).expect("clean diff");
+    assert!(clean.files.is_empty());
+    assert_eq!(clean.range.base.as_str(), base_sha);
+    assert_eq!(clean.range.head.as_str(), base_sha);
+}
+
+#[test]
+fn tracked_ignored_file_removed_from_index_is_reported_as_deleted_once() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, "base.log", "base\n");
+    write_file(&root, "keep.txt", "keep\n");
+    commit_all(&root, "base");
+    write_file(&root, ".gitignore", "*.log\n");
+    run_git(&root, &["add", ".gitignore"]);
+    run_git(&root, &["commit", "-q", "-m", "ignore"]);
+    let head_sha = run_git(&root, &["rev-parse", "HEAD"]).trim().to_string();
+
+    run_git(&root, &["rm", "--cached", "-q", "base.log"]);
+    write_file(&root, "base.log", "ignored local\n");
+    let git_snapshot = snapshot_tree(&root.join(".git"));
+    let file_before = fs::read(root.join("base.log")).expect("read ignored file");
+
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let ws = find_workspace(&workspaces, &root);
+    let refresh = cli.diff(&repo, ws, Snapshot::Refresh).expect("refresh");
+    let skip = cli.diff(&repo, ws, Snapshot::Skip).expect("skip");
+    assert_eq!(refresh, skip);
+
+    assert_eq!(snapshot_tree(&root.join(".git")), git_snapshot);
+    assert_eq!(
+        fs::read(root.join("base.log")).expect("read ignored file after"),
+        file_before
+    );
+    assert_eq!(refresh.range.base.as_str(), head_sha);
+    assert!(is_worktree_key(refresh.range.head.as_str(), &head_sha));
+    assert_eq!(paths(&refresh), vec!["base.log"]);
+    let file = &refresh.files[0];
+    assert_eq!(file.status, FileStatus::Deleted);
+    let lines: Vec<_> = file.hunks.iter().flat_map(|hunk| &hunk.lines).collect();
+    let removed: Vec<&str> = lines
+        .iter()
+        .filter(|line| line.kind == LineKind::Removed)
+        .map(|line| line.text.as_str())
+        .collect();
+    let added: Vec<&str> = lines
+        .iter()
+        .filter(|line| line.kind == LineKind::Added)
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(removed, vec!["base"]);
+    assert!(added.is_empty());
+}
+
+#[test]
+fn untracked_file_named_dash_is_reported_by_exact_path() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, "base.txt", "base\n");
+    commit_all(&root, "base");
+    write_file(&root, "-", "dash\n");
+
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let ws = find_workspace(&workspaces, &root);
+    let diff = cli.diff(&repo, ws, Snapshot::Skip).expect("diff");
+
+    assert_eq!(paths(&diff), vec!["-"]);
+    let file = &diff.files[0];
+    assert_eq!(file.status, FileStatus::Added);
+    let added: Vec<&str> = file
+        .hunks
+        .iter()
+        .flat_map(|hunk| &hunk.lines)
+        .filter(|line| line.kind == LineKind::Added)
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(added, vec!["dash"]);
+}
+
+#[test]
+fn dirty_identity_hashes_the_patch_and_returns_to_head_when_clean() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, "base.txt", "base\n");
+    let base_sha = commit_all(&root, "base");
+
+    run_git(&root, &["switch", "-q", "-c", "feature"]);
+    write_file(&root, "feature.txt", "feature\n");
+    let head_sha = commit_all(&root, "feature");
+    write_file(&root, "base.txt", "changed\n");
+
+    let raw_patch = run_git_like_cli(
+        &root,
+        &[
+            "-c",
+            "core.quotepath=true",
+            "-c",
+            "diff.noprefix=false",
+            "-c",
+            "diff.mnemonicPrefix=false",
+            "-c",
+            "diff.renames=true",
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--src-prefix=a/",
+            "--dst-prefix=b/",
+            "--find-renames",
+            base_sha.as_str(),
+            "--",
+        ],
+    );
+    let expected_key = format!(
+        "worktree:{head_sha}:{:016x}",
+        fnv1a_64(raw_patch.as_bytes())
+    );
+
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let ws = find_workspace(&workspaces, &root);
+
+    let dirty = cli.diff(&repo, ws, Snapshot::Skip).expect("dirty diff");
+    assert_eq!(dirty.range.base.as_str(), base_sha);
+    assert_eq!(dirty.range.head.as_str(), expected_key);
+
+    write_file(&root, "base.txt", "changed again\n");
+    let changed = cli
+        .diff(&repo, ws, Snapshot::Refresh)
+        .expect("changed diff");
+    assert!(is_worktree_key(changed.range.head.as_str(), &head_sha));
+    assert_ne!(changed.range.head.as_str(), expected_key);
+
+    write_file(&root, "base.txt", "base\n");
+    let clean = cli.diff(&repo, ws, Snapshot::Refresh).expect("clean diff");
+    assert_eq!(clean.range.base.as_str(), base_sha);
+    assert_eq!(clean.range.head.as_str(), head_sha);
+}
+
+#[test]
+fn unborn_branch_uses_empty_tree_and_synthetic_identity() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, "staged.txt", "staged\n");
+    run_git(&root, &["add", "staged.txt"]);
+    write_file(&root, "untracked.txt", "untracked\n");
+
+    let empty_tree = run_git(&root, &["hash-object", "-t", "tree", "--stdin"])
+        .trim()
+        .to_string();
+
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    assert_eq!(workspaces.len(), 1);
+    let ws = &workspaces[0];
+    assert_eq!(ws.name, "default");
+    assert!(ws.is_default);
+    assert_eq!(ws.head.commit.as_str(), "unborn");
+    assert_eq!(ws.head.change.as_str(), "unborn");
+    assert_eq!(ws.head.description, "main");
+
+    let refresh = cli.diff(&repo, ws, Snapshot::Refresh).expect("refresh");
+    let skip = cli.diff(&repo, ws, Snapshot::Skip).expect("skip");
+    assert_eq!(refresh, skip);
+    assert_eq!(refresh.range.base.as_str(), empty_tree);
+    assert!(
+        is_unborn_worktree_key(refresh.range.head.as_str()),
+        "unexpected head identity {}",
+        refresh.range.head
+    );
+    let actual: BTreeSet<&str> = paths(&refresh).into_iter().collect();
+    assert_eq!(actual, BTreeSet::from(["staged.txt", "untracked.txt"]));
+    assert_eq!(refresh.files.len(), 2);
+}
+
+#[test]
+fn trunk_follows_remote_head_then_main_then_master_then_head() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, "base.txt", "c0\n");
+    let c0 = commit_all(&root, "c0");
+    write_file(&root, "c1.txt", "c1\n");
+    let c1 = commit_all(&root, "c1");
+
+    run_git(&root, &["switch", "-q", "-c", "feature"]);
+    write_file(&root, "feature.txt", "feature\n");
+    let feature_sha = commit_all(&root, "feature");
+    run_git(&root, &["switch", "-q", "main"]);
+    let feature_path = temp.path().join("feature");
+    run_git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            feature_path.to_str().expect("path"),
+            "feature",
+        ],
+    );
+
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let ws = find_workspace(&workspaces, &feature_path);
+
+    run_git(
+        &root,
+        &["update-ref", "refs/remotes/origin/main", c0.as_str()],
+    );
+    run_git(
+        &root,
+        &["update-ref", "refs/remotes/origin/other", c1.as_str()],
+    );
+    run_git(&root, &["update-ref", "refs/heads/master", c0.as_str()]);
+
+    let from_origin_main = cli.diff(&repo, ws, Snapshot::Skip).expect("origin main");
+    assert_eq!(from_origin_main.range.base.as_str(), c0);
+
+    run_git(
+        &root,
+        &[
+            "symbolic-ref",
+            "refs/remotes/origin/HEAD",
+            "refs/remotes/origin/other",
+        ],
+    );
+    let from_origin_head = cli.diff(&repo, ws, Snapshot::Skip).expect("origin head");
+    assert_eq!(from_origin_head.range.base.as_str(), c1);
+
+    run_git(&root, &["symbolic-ref", "-d", "refs/remotes/origin/HEAD"]);
+    run_git(&root, &["update-ref", "-d", "refs/remotes/origin/main"]);
+    let from_local_main = cli.diff(&repo, ws, Snapshot::Skip).expect("local main");
+    assert_eq!(from_local_main.range.base.as_str(), c1);
+
+    run_git(&root, &["checkout", "-q", "--detach", c1.as_str()]);
+    run_git(&root, &["update-ref", "-d", "refs/heads/main"]);
+    let from_local_master = cli.diff(&repo, ws, Snapshot::Skip).expect("local master");
+    assert_eq!(from_local_master.range.base.as_str(), c0);
+
+    run_git(
+        &root,
+        &["update-ref", "refs/remotes/origin/master", c1.as_str()],
+    );
+    let from_origin_master = cli.diff(&repo, ws, Snapshot::Skip).expect("origin master");
+    assert_eq!(from_origin_master.range.base.as_str(), c1);
+
+    run_git(&root, &["update-ref", "-d", "refs/remotes/origin/master"]);
+    run_git(&root, &["update-ref", "-d", "refs/heads/master"]);
+    let without_trunk = cli.diff(&repo, ws, Snapshot::Skip).expect("no trunk");
+    assert_eq!(without_trunk.range.base.as_str(), feature_sha);
+    assert!(without_trunk.files.is_empty());
+}

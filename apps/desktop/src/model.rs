@@ -1,0 +1,373 @@
+use reviu_core::app::diff_rows::FileNote;
+use reviu_core::app::palette::{Command, PaletteGroup, PaletteItem};
+use reviu_core::app::state::{AppState, DiffLayout, DiffStats, Load, Route, ThemeChoice};
+use reviu_core::app::view::{self, HomeCard, RowView, SideLine, SidebarItem, TreeRowView};
+use reviu_core::domain::diff::{FileStatus, LineKind};
+use reviu_core::domain::review::ReviewStatus;
+use zgx_script::Value;
+
+pub(crate) const MODEL_KEY: &str = "app.model";
+
+pub(crate) fn value(state: &AppState, system_dark: bool, code_version: u64) -> Value {
+    let route = match &state.route {
+        Route::Home => "home",
+        Route::Workspace { .. } => "workspace",
+    };
+    let (repo_state, error) = match &state.repo {
+        Load::Idle => ("idle", None),
+        Load::Loading => ("loading", None),
+        Load::Ready(_) => ("ready", None),
+        Load::Failed(text) => ("failed", Some(text.as_str())),
+    };
+    let notice = state.notice.as_ref().map(|notice| notice.text.as_str());
+    let sidebar: Vec<Value> = view::sidebar(state).iter().map(sidebar_value).collect();
+    Value::record([
+        (
+            "theme",
+            Value::from(theme_name(state.settings.theme, system_dark)),
+        ),
+        (
+            "theme_choice",
+            Value::from(theme_choice_name(state.settings.theme)),
+        ),
+        ("route", Value::from(route)),
+        ("repo_state", Value::from(repo_state)),
+        ("error", optional_text(error)),
+        ("notice", optional_text(notice)),
+        ("show_hidden", Value::Bool(state.show_hidden)),
+        ("sidebar", Value::List(sidebar.into())),
+        ("home", home_value(state)),
+        ("header", header_value(state)),
+        ("code", code_value(state, code_version)),
+        ("palette", palette_value(state)),
+    ])
+}
+
+fn palette_value(state: &AppState) -> Value {
+    let Some(palette) = &state.palette else {
+        return Value::Nil;
+    };
+    let items: Vec<Value> = palette.items.iter().map(palette_item_value).collect();
+    Value::record([
+        ("query", Value::from(palette.query.as_str())),
+        ("selected", count(palette.selected)),
+        ("items", Value::List(items.into())),
+    ])
+}
+
+fn palette_item_value(item: &PaletteItem) -> Value {
+    Value::record([
+        ("group", Value::from(palette_group_name(item.group))),
+        ("title", Value::from(item.title.as_str())),
+        ("detail", Value::from(item.detail.as_str())),
+        ("command", Value::from(command_name(&item.command))),
+    ])
+}
+
+fn palette_group_name(group: PaletteGroup) -> &'static str {
+    match group {
+        PaletteGroup::Workspaces => "workspaces",
+        PaletteGroup::Files => "files",
+        PaletteGroup::Guide => "guide",
+        PaletteGroup::Actions => "actions",
+    }
+}
+
+fn command_name(command: &Command) -> &'static str {
+    match command {
+        Command::OpenWorkspace(_) => "open_workspace",
+        Command::JumpToFile(_) => "jump_to_file",
+        Command::GoHome => "go_home",
+        Command::Reload => "reload",
+        Command::SetTab(_) => "set_tab",
+        Command::SetLayout(_) => "set_layout",
+        Command::SetTheme(_) => "set_theme",
+        Command::ToggleReviewed => "toggle_reviewed",
+        Command::MarkSelectedSeen => "mark_selected_seen",
+        Command::ShowHidden(_) => "show_hidden",
+    }
+}
+
+fn code_value(state: &AppState, version: u64) -> Value {
+    let open = state.open.as_ref();
+    let workspace = open.map_or("", |open| open.name.as_str());
+    let (load_state, error) = match open.map(|open| &open.diff) {
+        None | Some(Load::Idle) => ("idle", None),
+        Some(Load::Loading) => ("loading", None),
+        Some(Load::Ready(_)) => ("ready", None),
+        Some(Load::Failed(text)) => ("failed", Some(text.as_str())),
+    };
+    let layout = match state.settings.layout {
+        DiffLayout::Unified => "unified",
+        DiffLayout::Split => "split",
+    };
+    let sticky: Vec<Value> = open
+        .map(|open| {
+            open.rows
+                .file_starts
+                .iter()
+                .map(|&row| Value::Num((row + 1) as f64))
+                .collect()
+        })
+        .unwrap_or_default();
+    let scroll_to = open
+        .and_then(|open| open.scroll_to)
+        .map_or(Value::Nil, |scroll| {
+            Value::record([
+                ("id", Value::Num(scroll.id as f64)),
+                ("row", Value::Num((scroll.row + 1) as f64)),
+            ])
+        });
+    let filter = open.map_or("", |open| open.filter.as_str());
+    let tree: Vec<Value> = view::tree(state).iter().map(tree_value).collect();
+    let selected_count = open.map_or(0, |open| open.selected.len());
+    let files = open
+        .and_then(|open| open.diff.ready())
+        .map_or(0, |diff| diff.files.len());
+    let review_error = open
+        .and_then(|open| {
+            state
+                .workspaces
+                .iter()
+                .find(|entry| entry.workspace.name == open.name)
+        })
+        .and_then(|entry| entry.review_error.as_deref());
+    Value::record([
+        ("workspace", Value::from(workspace)),
+        ("state", Value::from(load_state)),
+        ("error", optional_text(error)),
+        ("layout", Value::from(layout)),
+        ("count", count(view::row_count(state))),
+        ("sticky", Value::List(sticky.into())),
+        ("version", Value::Num(version as f64)),
+        ("scroll_to", scroll_to),
+        ("filter", Value::from(filter)),
+        ("tree", Value::List(tree.into())),
+        ("selected_count", count(selected_count)),
+        ("seen_count", count(view::seen_count(state))),
+        ("files", count(files)),
+        ("review_error", optional_text(review_error)),
+    ])
+}
+
+fn tree_value(row: &TreeRowView) -> Value {
+    Value::record([
+        ("depth", Value::Num(f64::from(row.depth))),
+        ("name", Value::from(row.name.as_str())),
+        ("path", Value::from(row.path.as_str())),
+        ("dir", Value::Bool(row.dir)),
+        ("collapsed", Value::Bool(row.collapsed)),
+        ("file", row.file.map_or(Value::Nil, count)),
+        (
+            "status",
+            row.status
+                .map_or(Value::Nil, |status| Value::from(file_status_name(status))),
+        ),
+        ("seen", Value::Bool(row.seen)),
+        ("selected", Value::Bool(row.selected)),
+        ("current", Value::Bool(row.current)),
+    ])
+}
+
+pub(crate) fn row_view_value(row: &RowView) -> Value {
+    match row {
+        RowView::FileHeader {
+            file,
+            path,
+            old_path,
+            status,
+            additions,
+            deletions,
+            seen,
+            collapsed,
+            selected,
+        } => Value::record([
+            ("type", Value::from("file_header")),
+            ("file", count(*file)),
+            ("path", Value::from(path.as_str())),
+            ("old_path", optional_text(old_path.as_deref())),
+            ("status", Value::from(file_status_name(*status))),
+            ("additions", number(*additions)),
+            ("deletions", number(*deletions)),
+            ("seen", Value::Bool(*seen)),
+            ("collapsed", Value::Bool(*collapsed)),
+            ("selected", Value::Bool(*selected)),
+        ]),
+        RowView::HunkHeader { text } => Value::record([
+            ("type", Value::from("hunk_header")),
+            ("text", Value::from(text.as_str())),
+        ]),
+        RowView::Line {
+            kind,
+            old_no,
+            new_no,
+            text,
+        } => Value::record([
+            ("type", Value::from("line")),
+            ("kind", Value::from(line_kind_name(*kind))),
+            ("old_no", old_no.map_or(Value::Nil, number)),
+            ("new_no", new_no.map_or(Value::Nil, number)),
+            ("text", Value::from(text.as_str())),
+        ]),
+        RowView::SplitLine { left, right } => Value::record([
+            ("type", Value::from("split_line")),
+            ("left", left.as_ref().map_or(Value::Nil, side_line_value)),
+            ("right", right.as_ref().map_or(Value::Nil, side_line_value)),
+        ]),
+        RowView::Note { note } => Value::record([
+            ("type", Value::from("note")),
+            ("note", Value::from(file_note_name(*note))),
+        ]),
+    }
+}
+
+fn side_line_value(line: &SideLine) -> Value {
+    Value::record([
+        ("kind", Value::from(line_kind_name(line.kind))),
+        ("no", number(line.no)),
+        ("text", Value::from(line.text.as_str())),
+    ])
+}
+
+fn file_status_name(status: FileStatus) -> &'static str {
+    match status {
+        FileStatus::Added => "added",
+        FileStatus::Modified => "modified",
+        FileStatus::Deleted => "deleted",
+        FileStatus::Renamed => "renamed",
+        FileStatus::Copied => "copied",
+    }
+}
+
+fn line_kind_name(kind: LineKind) -> &'static str {
+    match kind {
+        LineKind::Context => "context",
+        LineKind::Added => "added",
+        LineKind::Removed => "removed",
+    }
+}
+
+fn file_note_name(note: FileNote) -> &'static str {
+    match note {
+        FileNote::Binary => "binary",
+        FileNote::ModeOnly => "mode_only",
+        FileNote::RenamedOnly => "renamed_only",
+        FileNote::Empty => "empty",
+    }
+}
+
+fn sidebar_value(item: &SidebarItem) -> Value {
+    Value::record([
+        ("name", Value::from(item.name.as_str())),
+        ("status", Value::from(status_name(item.status))),
+        ("working", Value::Bool(item.working)),
+        ("active", Value::Bool(item.active)),
+        ("hidden", Value::Bool(item.hidden)),
+    ])
+}
+
+fn home_value(state: &AppState) -> Value {
+    let model = view::home(state);
+    let cards: Vec<Value> = model.cards.iter().map(card_value).collect();
+    Value::record([
+        ("reviewed", number(model.reviewed)),
+        ("total", number(model.total)),
+        ("additions", number(model.additions)),
+        ("deletions", number(model.deletions)),
+        ("drafts", number(model.drafts)),
+        ("has_hidden", Value::Bool(model.has_hidden)),
+        (
+            "next",
+            model.next.as_deref().map_or(Value::Nil, Value::from),
+        ),
+        ("cards", Value::List(cards.into())),
+    ])
+}
+
+fn card_value(card: &HomeCard) -> Value {
+    Value::record([
+        ("name", Value::from(card.name.as_str())),
+        ("repo", Value::from(card.repo.as_str())),
+        ("title", Value::from(card.title.as_str())),
+        ("status", Value::from(status_name(card.status))),
+        ("working", Value::Bool(card.working)),
+        ("drafts", number(card.drafts)),
+        ("stats", stats_value(&card.stats)),
+    ])
+}
+
+fn stats_value(stats: &Load<DiffStats>) -> Value {
+    let (state, files, additions, deletions) = match stats {
+        Load::Idle => ("idle", 0, 0, 0),
+        Load::Loading => ("loading", 0, 0, 0),
+        Load::Ready(stats) => ("ready", stats.files, stats.additions, stats.deletions),
+        Load::Failed(_) => ("failed", 0, 0, 0),
+    };
+    Value::record([
+        ("state", Value::from(state)),
+        ("files", number(files)),
+        ("additions", number(additions)),
+        ("deletions", number(deletions)),
+    ])
+}
+
+fn header_value(state: &AppState) -> Value {
+    let Some(header) = view::header(state) else {
+        return Value::Nil;
+    };
+    Value::record([
+        ("name", Value::from(header.name.as_str())),
+        ("repo", Value::from(header.repo.as_str())),
+        ("status", Value::from(status_name(header.status))),
+        ("working", Value::Bool(header.working)),
+        ("base", Value::from(header.base.as_str())),
+        ("head", Value::from(header.head.as_str())),
+        ("files", number(header.files)),
+        ("additions", number(header.additions)),
+        ("deletions", number(header.deletions)),
+        ("drafts", number(header.drafts)),
+    ])
+}
+
+fn theme_choice_name(choice: ThemeChoice) -> &'static str {
+    match choice {
+        ThemeChoice::System => "system",
+        ThemeChoice::Dark => "dark",
+        ThemeChoice::Light => "light",
+    }
+}
+
+fn theme_name(choice: ThemeChoice, system_dark: bool) -> &'static str {
+    match choice {
+        ThemeChoice::Dark => "dark",
+        ThemeChoice::Light => "light",
+        ThemeChoice::System => {
+            if system_dark {
+                "dark"
+            } else {
+                "light"
+            }
+        }
+    }
+}
+
+fn status_name(status: ReviewStatus) -> &'static str {
+    match status {
+        ReviewStatus::Unreviewed => "unreviewed",
+        ReviewStatus::NewChanges => "new_changes",
+        ReviewStatus::FeedbackSent => "feedback_sent",
+        ReviewStatus::Reviewed => "reviewed",
+    }
+}
+
+fn optional_text(value: Option<&str>) -> Value {
+    value.map_or(Value::Nil, Value::from)
+}
+
+fn number(value: u32) -> Value {
+    Value::Num(f64::from(value))
+}
+
+fn count(value: usize) -> Value {
+    Value::Num(value as f64)
+}

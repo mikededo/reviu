@@ -630,7 +630,8 @@ fn unquote_path(input: &str, line_no: usize) -> Result<String, PatchError> {
 }
 
 fn header_path(rest: &str, prefix: &str, line_no: usize) -> Result<String, PatchError> {
-    let unquoted = unquote_path(rest, line_no)?;
+    let path = rest.strip_suffix('\t').unwrap_or(rest);
+    let unquoted = unquote_path(path, line_no)?;
     Ok(strip_prefix(&unquoted, prefix))
 }
 

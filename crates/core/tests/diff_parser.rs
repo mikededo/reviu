@@ -329,6 +329,54 @@ index 1111111111..2222222222 100644
 }
 
 #[test]
+fn strips_git_header_tab_delimiters_around_path_content() {
+    let patch = "\
+diff --git a/has space b/has space
+--- a/has space\t
++++ b/has space\t
+@@ -1 +1 @@
+-a
++b
+diff --git a/trail  b/trail\x20
+--- a/trail \t
++++ b/trail \t
+@@ -1 +1 @@
+-a
++b
+diff --git \"a/space and\\ttab\" \"b/space and\\ttab\"
+--- \"a/space and\\ttab\"\t
++++ \"b/space and\\ttab\"\t
+@@ -1 +1 @@
+-a
++b
+diff --git \"a/only\\t\" \"b/only\\t\"
+--- \"a/only\\t\"
++++ \"b/only\\t\"
+@@ -1 +1 @@
+-a
++b
+diff --git \"a/caf\\303\\251 space\" \"b/caf\\303\\251 space\"
+--- \"a/caf\\303\\251 space\"\t
++++ \"b/caf\\303\\251 space\"\t
+@@ -1 +1 @@
+-a
++b
+";
+    let files = parse_git_patch(patch).unwrap();
+    let paths: Vec<&str> = files.iter().map(|file| file.path.as_str()).collect();
+    assert_eq!(
+        paths,
+        vec![
+            "has space",
+            "trail ",
+            "space and\ttab",
+            "only\t",
+            "café space",
+        ]
+    );
+}
+
+#[test]
 fn fingerprints_depend_only_on_their_own_section() {
     let first = "\
 diff --git a/a.txt b/a.txt

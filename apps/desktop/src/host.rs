@@ -1,0 +1,518 @@
+use std::cell::{Cell, RefCell};
+use std::collections::{BTreeSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+use std::sync::mpsc;
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::task::{Poll, Waker};
+use std::thread::JoinHandle;
+
+use reviu_core::app::diff_rows::DiffRows;
+use reviu_core::app::palette::PaletteMsg;
+use reviu_core::app::state::{
+    AppState, DiffLayout, Effect, Msg, Ports, ThemeChoice, run_effect, update,
+};
+use reviu_core::app::view;
+use reviu_core::domain::workspace::RepoPath;
+use reviu_core::ports::{PortError, ThreadInfo, Threads};
+use zgx_script::{ScriptHost, Shared, Value};
+
+use crate::model;
+
+const DISPATCH_ACTION: &str = "app.dispatch";
+
+pub(crate) struct NoThreads;
+
+impl Threads for NoThreads {
+    fn for_workspace(&self, _workspace_path: &Path) -> Result<Vec<ThreadInfo>, PortError> {
+        Ok(Vec::new())
+    }
+}
+
+pub(crate) fn install(
+    host: &ScriptHost,
+    ports: Ports,
+    cwd: PathBuf,
+    system_dark: impl Fn() -> bool + 'static,
+) -> Rc<Desktop> {
+    let desktop = Rc::new(Desktop {
+        state: RefCell::new(AppState::new()),
+        ports: Arc::new(ports),
+        model: host.shared(model::MODEL_KEY, Value::Nil),
+        cwd,
+        system_dark: Box::new(system_dark),
+        results: Queue::new(),
+        repo_generation: Cell::new(0),
+        saver: RefCell::new(None),
+        shutting_down: Cell::new(false),
+        started: Cell::new(false),
+        code_version: Cell::new(0),
+        code_presentation: RefCell::new(None),
+    });
+    desktop.publish();
+    let dispatch = desktop.clone();
+    host.action(DISPATCH_ACTION, move |arg| dispatch.dispatch(arg));
+    let rows = desktop.clone();
+    host.function("diff.row", move |arg| rows.row(arg));
+    desktop
+}
+
+pub(crate) struct Desktop {
+    state: RefCell<AppState>,
+    ports: Arc<Ports>,
+    model: Shared,
+    cwd: PathBuf,
+    system_dark: Box<dyn Fn() -> bool>,
+    results: Arc<Queue<Reply>>,
+    repo_generation: Cell<u64>,
+    saver: RefCell<Option<SaveWorker>>,
+    shutting_down: Cell<bool>,
+    started: Cell<bool>,
+    code_version: Cell<u64>,
+    code_presentation: RefCell<Option<CodePresentation>>,
+}
+
+struct CodePresentation {
+    workspace: String,
+    rows: Arc<DiffRows>,
+    selected: BTreeSet<usize>,
+}
+
+enum WorkerJob {
+    Effect(Effect),
+    Barrier(mpsc::Sender<()>),
+}
+
+struct SaveWorker {
+    sender: mpsc::Sender<WorkerJob>,
+    thread: JoinHandle<()>,
+}
+
+impl Desktop {
+    pub(crate) fn start(&self) {
+        if self.started.replace(true) {
+            return;
+        }
+        self.apply(Msg::Started {
+            cwd: self.cwd.clone(),
+        });
+    }
+
+    pub(crate) async fn run(self: Rc<Self>) {
+        loop {
+            let reply = self.results.recv().await;
+            self.apply_reply(reply);
+        }
+    }
+
+    fn apply_reply(&self, reply: Reply) {
+        match reply {
+            Reply::Msg(msg) => self.apply(msg),
+            Reply::Repo { generation, msg } => {
+                if generation == self.repo_generation.get() {
+                    self.apply(msg);
+                }
+            }
+        }
+    }
+
+    fn dispatch(&self, arg: Value) {
+        if arg.field("kind").and_then(as_text) == Some("palette_click") {
+            self.click_palette_item(&arg);
+            return;
+        }
+        let msg = {
+            let state = self.state.borrow();
+            parse_dispatch(&arg, &state)
+        };
+        if let Some(msg) = msg {
+            self.apply(msg);
+        }
+    }
+
+    fn click_palette_item(&self, arg: &Value) {
+        let delta = {
+            let state = self.state.borrow();
+            parse_palette_click(&state, arg)
+        };
+        let Some(delta) = delta else {
+            return;
+        };
+        self.apply(Msg::Palette(PaletteMsg::Move(delta)));
+        self.apply(Msg::Palette(PaletteMsg::Confirm));
+    }
+
+    fn row(&self, arg: Value) -> Value {
+        let Some(row) = one_based_index(&arg) else {
+            return Value::Nil;
+        };
+        let state = self.state.borrow();
+        if row >= view::row_count(&state) {
+            return Value::Nil;
+        }
+        view::row_view(&state, row).map_or(Value::Nil, |row| model::row_view_value(&row))
+    }
+
+    fn sync_code_version(&self, state: &AppState) -> u64 {
+        let current = state.open.as_ref().map(|open| CodePresentation {
+            workspace: open.name.clone(),
+            rows: open.rows.clone(),
+            selected: open.selected.clone(),
+        });
+        let changed = {
+            let previous = self.code_presentation.borrow();
+            match (previous.as_ref(), current.as_ref()) {
+                (None, None) => false,
+                (Some(previous), Some(current)) => {
+                    previous.workspace != current.workspace
+                        || !Arc::ptr_eq(&previous.rows, &current.rows)
+                        || previous.selected != current.selected
+                }
+                _ => true,
+            }
+        };
+        if changed {
+            self.code_version
+                .set(self.code_version.get().saturating_add(1));
+            *self.code_presentation.borrow_mut() = current;
+        }
+        self.code_version.get()
+    }
+
+    fn apply(&self, msg: Msg) {
+        let effects = {
+            let mut state = self.state.borrow_mut();
+            update(&mut state, msg)
+        };
+        self.publish();
+        self.spawn_effects(effects);
+    }
+
+    fn publish(&self) {
+        let system_dark = (self.system_dark)();
+        let value = {
+            let state = self.state.borrow();
+            let version = self.sync_code_version(&state);
+            model::value(&state, system_dark, version)
+        };
+        let _ = self.model.set(value);
+    }
+
+    fn spawn_effects(&self, effects: Vec<Effect>) {
+        for effect in effects {
+            if is_save(&effect) {
+                if !self.enqueue_save(effect) {
+                    self.results.push(Reply::Msg(Msg::Saved(Err(
+                        "the save worker is not running".to_string(),
+                    ))));
+                }
+                continue;
+            }
+            let ports = self.ports.clone();
+            let results = self.results.clone();
+            if matches!(&effect, Effect::LoadRepo { .. }) {
+                let generation = self.repo_generation.get() + 1;
+                self.repo_generation.set(generation);
+                let barrier = self.save_barrier();
+                std::thread::spawn(move || {
+                    if let Some(done) = barrier {
+                        let _ = done.recv();
+                    }
+                    let msg = run_effect(&ports, effect);
+                    results.push(Reply::Repo { generation, msg });
+                });
+                continue;
+            }
+            std::thread::spawn(move || {
+                let msg = run_effect(&ports, effect);
+                results.push(Reply::Msg(msg));
+            });
+        }
+    }
+
+    fn enqueue_save(&self, effect: Effect) -> bool {
+        if self.shutting_down.get() {
+            return false;
+        }
+        let mut slot = self.saver.borrow_mut();
+        let worker = slot.get_or_insert_with(|| self.start_saver());
+        worker.sender.send(WorkerJob::Effect(effect)).is_ok()
+    }
+
+    fn save_barrier(&self) -> Option<mpsc::Receiver<()>> {
+        let slot = self.saver.borrow();
+        let worker = slot.as_ref()?;
+        let (done_tx, done_rx) = mpsc::channel();
+        worker
+            .sender
+            .send(WorkerJob::Barrier(done_tx))
+            .is_ok()
+            .then_some(done_rx)
+    }
+
+    fn start_saver(&self) -> SaveWorker {
+        let (sender, receiver) = mpsc::channel::<WorkerJob>();
+        let ports = self.ports.clone();
+        let results = self.results.clone();
+        let thread = std::thread::spawn(move || {
+            for job in receiver {
+                match job {
+                    WorkerJob::Effect(effect) => {
+                        let msg = run_effect(&ports, effect);
+                        results.push(Reply::Msg(msg));
+                    }
+                    WorkerJob::Barrier(done) => {
+                        let _ = done.send(());
+                    }
+                }
+            }
+        });
+        SaveWorker { sender, thread }
+    }
+
+    pub(crate) fn shutdown(&self) {
+        if self.shutting_down.replace(true) {
+            return;
+        }
+        let worker = self.saver.borrow_mut().take();
+        if let Some(SaveWorker { sender, thread }) = worker {
+            drop(sender);
+            let _ = thread.join();
+        }
+    }
+}
+
+enum Reply {
+    Msg(Msg),
+    Repo { generation: u64, msg: Msg },
+}
+
+fn is_save(effect: &Effect) -> bool {
+    matches!(effect, Effect::SaveSettings(_) | Effect::SaveReview { .. })
+}
+
+fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
+    let kind = as_text(arg.field("kind")?)?;
+    let value = arg.field("value");
+    match kind {
+        "open_workspace" => Some(Msg::OpenWorkspace(as_text(value?)?.to_string())),
+        "go_home" => Some(Msg::GoHome),
+        "reload" => Some(Msg::Reload),
+        "set_theme" => Some(Msg::SetTheme(parse_theme(as_text(value?)?)?)),
+        "set_reviewed" => {
+            let value = value?;
+            Some(Msg::SetReviewed {
+                workspace: as_text(value.field("workspace")?)?.to_string(),
+                reviewed: as_bool(value.field("reviewed")?)?,
+            })
+        }
+        "set_hidden" => {
+            let value = value?;
+            Some(Msg::SetHidden {
+                workspace: as_text(value.field("workspace")?)?.to_string(),
+                hidden: as_bool(value.field("hidden")?)?,
+            })
+        }
+        "show_hidden" => Some(Msg::ShowHidden(as_bool(value?)?)),
+        "dismiss_notice" => Some(Msg::DismissNotice),
+        "palette_open" => Some(Msg::Palette(PaletteMsg::Open)),
+        "palette_close" => Some(Msg::Palette(PaletteMsg::Close)),
+        "palette_query" => Some(Msg::Palette(PaletteMsg::Query(
+            as_text(value?)?.to_string(),
+        ))),
+        "palette_move" => Some(Msg::Palette(PaletteMsg::Move(as_i32(value?)?))),
+        "palette_confirm" => Some(Msg::Palette(PaletteMsg::Confirm)),
+        "toggle_seen" => Some(Msg::ToggleSeen(file_arg(state, value?)?)),
+        "toggle_collapsed" => Some(Msg::ToggleCollapsed(file_arg(state, value?)?)),
+        "set_layout" => Some(Msg::SetLayout(parse_layout(as_text(value?)?)?)),
+        "scroll_applied" => Some(Msg::ScrollApplied(as_u64(value?)?)),
+        "next_change" => Some(Msg::NextChange {
+            from_row: row_arg(state, value?)?,
+        }),
+        "prev_change" => Some(Msg::PrevChange {
+            from_row: row_arg(state, value?)?,
+        }),
+        "next_file" => Some(Msg::NextFile {
+            from_row: row_arg(state, value?)?,
+        }),
+        "prev_file" => Some(Msg::PrevFile {
+            from_row: row_arg(state, value?)?,
+        }),
+        "set_filter" => Some(Msg::SetFilter(as_text(value?)?.to_string())),
+        "toggle_dir" => {
+            let path = as_text(value?)?;
+            if path.is_empty() {
+                return None;
+            }
+            Some(Msg::ToggleDir(RepoPath::new(path)))
+        }
+        "click_file" => Some(parse_click_file(state, value?)?),
+        "mark_selected_seen" => Some(Msg::MarkSelectedSeen),
+        _ => None,
+    }
+}
+
+fn parse_palette_click(state: &AppState, arg: &Value) -> Option<i32> {
+    let index = as_index(arg.field("value")?)?;
+    let palette = state.palette.as_ref()?;
+    if index >= palette.items.len() {
+        return None;
+    }
+    let delta = index as i64 - palette.selected as i64;
+    i32::try_from(delta).ok()
+}
+
+fn parse_click_file(state: &AppState, value: &Value) -> Option<Msg> {
+    Some(Msg::ClickFile {
+        file: file_arg(state, value.field("file")?)?,
+        shift: as_bool(value.field("shift")?)?,
+        toggle: as_bool(value.field("toggle")?)?,
+    })
+}
+
+fn file_arg(state: &AppState, value: &Value) -> Option<usize> {
+    let file = as_index(value)?;
+    let count = state.open.as_ref()?.diff.ready()?.files.len();
+    (file < count).then_some(file)
+}
+
+fn row_arg(state: &AppState, value: &Value) -> Option<usize> {
+    let row = as_index(value)?;
+    if row == 0 || row > view::row_count(state) {
+        return None;
+    }
+    Some(row - 1)
+}
+
+fn parse_layout(value: &str) -> Option<DiffLayout> {
+    match value {
+        "split" => Some(DiffLayout::Split),
+        "unified" => Some(DiffLayout::Unified),
+        _ => None,
+    }
+}
+
+fn parse_theme(value: &str) -> Option<ThemeChoice> {
+    match value {
+        "light" => Some(ThemeChoice::Light),
+        "dark" => Some(ThemeChoice::Dark),
+        "system" => Some(ThemeChoice::System),
+        _ => None,
+    }
+}
+
+fn as_text(value: &Value) -> Option<&str> {
+    match value {
+        Value::Str(text) => Some(text.as_ref()),
+        _ => None,
+    }
+}
+
+fn as_bool(value: &Value) -> Option<bool> {
+    match value {
+        Value::Bool(flag) => Some(*flag),
+        _ => None,
+    }
+}
+
+fn as_index(value: &Value) -> Option<usize> {
+    match value {
+        Value::Num(number)
+            if number.is_finite()
+                && number.fract() == 0.0
+                && *number >= 0.0
+                && *number <= usize::MAX as f64 =>
+        {
+            Some(*number as usize)
+        }
+        _ => None,
+    }
+}
+
+fn as_i32(value: &Value) -> Option<i32> {
+    match value {
+        Value::Num(number)
+            if number.is_finite()
+                && number.fract() == 0.0
+                && *number >= f64::from(i32::MIN)
+                && *number <= f64::from(i32::MAX) =>
+        {
+            Some(*number as i32)
+        }
+        _ => None,
+    }
+}
+
+fn as_u64(value: &Value) -> Option<u64> {
+    match value {
+        Value::Num(number)
+            if number.is_finite()
+                && number.fract() == 0.0
+                && *number >= 0.0
+                && *number <= u64::MAX as f64 =>
+        {
+            Some(*number as u64)
+        }
+        _ => None,
+    }
+}
+
+fn one_based_index(value: &Value) -> Option<usize> {
+    as_index(value)?.checked_sub(1)
+}
+
+struct QueueState<T> {
+    items: VecDeque<T>,
+    waker: Option<Waker>,
+}
+
+struct Queue<T> {
+    state: Mutex<QueueState<T>>,
+}
+
+impl<T> Queue<T> {
+    fn new() -> Arc<Self> {
+        Arc::new(Self {
+            state: Mutex::new(QueueState {
+                items: VecDeque::new(),
+                waker: None,
+            }),
+        })
+    }
+
+    fn lock(&self) -> MutexGuard<'_, QueueState<T>> {
+        self.state
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn push(&self, item: T) {
+        let waker = {
+            let mut state = self.lock();
+            state.items.push_back(item);
+            state.waker.take()
+        };
+        if let Some(waker) = waker {
+            waker.wake();
+        }
+    }
+
+    async fn recv(&self) -> T {
+        std::future::poll_fn(|cx| {
+            let mut state = self.lock();
+            if let Some(item) = state.items.pop_front() {
+                return Poll::Ready(item);
+            }
+            state.waker = Some(cx.waker().clone());
+            Poll::Pending
+        })
+        .await
+    }
+}
+
+#[cfg(test)]
+mod reload_tests;
+#[cfg(test)]
+mod shutdown_tests;
+#[cfg(test)]
+mod tests;
