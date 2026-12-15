@@ -666,6 +666,349 @@ Languages: `LanguageId` covers Rust, JavaScript, Jsx, TypeScript, Tsx, Python, G
 
 Turning the output into coloured spans: for each line, walk `span.range`, fill gaps with the default text colour, and map `span.kind` to a colour. Zeron's Rust receiver does exactly this (`syntax_color` maps each `HighlightKind` to a `ColorRole`, gaps to `CodeText`; `.refs/zeron/crates/mobile/src/layout/markdown.rs:549-605`), while Zeron's desktop Luau UI maps the same kind names to theme tokens `zeron.syntax.<kind>` (`.refs/zeron/apps/zgx/ui/ds/syntax/lex.luau:5-34`) and builds runs (`.refs/zeron/apps/zgx/ui/ds/git.luau:362-406`), then emits a `ui.rich` paragraph of `ui.span { text, color }` (`.refs/zeron/apps/zgx/ui/ds/git.luau:449-469`). In zgx Rust, emit the same segments with `rich_text()` + `text_span(..).text_color(..)` (`.refs/zgx/docs/rich-text.md:6-20`). Theme tokens for syntax in Zeron Dark are under `zeron.syntax.*` (`.refs/zeron/apps/zgx/ui/ds/themes/zeron-dark.json:125-136`).
 
+## 13. Luau UI with a Rust host
+
+The spike in `apps/desktop` implements the bridge described here: `apps/desktop/src/main.rs` is the Rust host, `apps/desktop/ui/app.luau` only draws, and `apps/desktop/src/main.rs:102-120` tests it headlessly. `apps/desktop/Cargo.toml:15-18` pins `zgx`, `zgx-desktop` and `zgx-script` to the same rev.
+
+### 1. How a Rust binary hosts a Luau UI
+
+Add `zgx-script` at the same git `rev` as the other zgx crates; its default features include `components`, `svg`, `png`, `jpeg`, `gif`, `webp` and `cjk-thai-words` (`.refs/zgx/crates/zgx-script/Cargo.toml:16-17`), and `inspect` is opt-in (`.refs/zgx/crates/zgx-script/Cargo.toml:77-81`). Create `ScriptHost::new(&cx.ui.runtime, path)`, register actions/shared state on it, call `host.reload()`, spawn `host.watch(Duration::from_millis(250))` on `cx.tasks` in debug builds, and render `host.view()` (`.refs/zgx/crates/zgx-script/examples/hot_reload.rs:26-46`, `.refs/zeron/apps/zgx/src/main.rs:809-813`, `apps/desktop/src/main.rs:87-92`). Scripts live in `ui/` beside the host (`apps/desktop/ui/app.luau`, strict `.luaurc`; Zeron's layout in `.refs/zeron/apps/zgx/README.md:111-125`, resolved by `ui_dir()`/`fallback_ui_dir()` at `.refs/zeron/apps/zgx/src/main.rs:1071-1110`). A release build compiles scripts to bytecode in a `build.rs` with `zgx_script::build::bundle("ui", "app")`, includes them with `include_bundle!("app")` and starts from `ScriptHost::bundled` (`.refs/zgx/docs/scripting.md:497-511`, `.refs/zgx/crates/zgx-script/src/bundle.rs:1-16`, `.refs/zgx/crates/zgx-desktop/examples/terminal.rs:289-290`). Zeron's host does not use `ScriptHost::bundled`; it ships the `ui/` folder as resources and locates it with `bundled_ui()` (`.refs/zeron/apps/zgx/src/main.rs:1290-1315`); its own "Not yet" list names release bundling as not done (`.refs/zeron/apps/zgx/ui/demos/files_snapshot.luau:6853`).
+
+`.refs/zgx/crates/zgx-script/examples/hot_reload.rs:39-46`:
+```rust
+            // A failed first load shows its error; fixing the file recovers.
+            let _ = host.reload();
+            let watch = host.watch(Duration::from_millis(250));
+            cx.tasks.spawn(async move {
+                let _publish = publish;
+                watch.await
+            });
+            cx.render(host.view());
+```
+
+`.refs/zgx/docs/scripting.md:500-506`:
+```rust
+// build.rs (zgx-script as a build-dependency)
+fn main() {
+    zgx_script::build::bundle("ui", "app").unwrap();
+}
+// the app
+static UI: zgx_script::Bundle = zgx_script::include_bundle!("app");
+let host = ScriptHost::bundled(&cx.ui.runtime, &UI, "app.luau");
+```
+
+### 2. Rust to Luau: shared values and lists
+
+`ScriptHost::shared(key, initial)` returns a `Shared` signal; `Shared::set` publishes a whole value and reconciles equal parts (tables with an `id` field match by id, others by position), so a rebuilt model only notifies the parts that changed (`.refs/zgx/docs/reference/state.md:60-72`, `.refs/zgx/crates/zgx-script/src/value.rs:3238-3249`). Scripts read it with `ui.shared(key, initial)` as a read-only `State<T>`; a text template `"{key}"` or a function `state:get()` follows writes without rebuilding the script (`.refs/zgx/docs/reference/state.md:61-64,72-78`, `.refs/zgx/docs/reference/text.md:29-34`). For one list entry without republishing the list, Rust uses `Shared::upsert`, `Shared::upsert_at` or `Shared::remove_rows` by a string row key (`.refs/zgx/crates/zgx-script/src/value.rs:3250-3274`); from Luau, `state:set_key(path, value)` copies only the changed path and shares the rest (`.refs/zgx/docs/reference/state.md:89,101`). Zeron publishes shared state from `src/themes.rs` (`themes.rs:33-42,61-63`), `src/chat.rs` (`chat.rs:913-920,3726-3727`), `src/sessions.rs` (`sessions.rs:601,885-893`), and its scripts read it in `ui/screens/chat/shared.luau:19-27`; Zeron did not call `Shared::upsert` (its rebuilds rely on `set`'s reconciliation).
+
+`.refs/zgx/crates/zgx-script/src/value.rs:3244-3261`:
+```rust
+impl Shared {
+    /// Sets the value, keeping the current one's parts where they are
+    /// equal; whether anything changed.
+    pub fn set(&self, value: Value) -> bool {
+        set_reconciled(&self.0, value)
+    }
+    /// `rows` written into the list it holds by their `key` field (a
+    /// string), one pass over the list: a row whose key the list has
+    /// replaces the first row of that key where it is (its equal parts
+    /// kept), the others are added at the end in the order given, and of
+    /// two rows given with one key the last is written. What a model
+    /// diffed elsewhere publishes: only the rows that changed. Whether
+    /// anything changed. Holding nothing (`nil`) yet, it becomes a list of
+    /// them; an error, writing nothing, if it holds something else or a row
+    /// has no string at `key`.
+    pub fn upsert(&self, key: &str, rows: Vec<Value>) -> Result<bool, String> {
+        upsert_rows(&self.0, key, rows)
+    }
+```
+
+`.refs/zeron/apps/zgx/src/chat.rs:917-920`:
+```rust
+        session: host.shared("chat.session", Value::Nil),
+        messages: host.shared("chat.messages", Value::List(Rc::from([]))),
+        subagents: host.shared("chat.subagents", Value::List(Rc::from([]))),
+        draft: host.shared("chat.draft", draft_value("", "")),
+```
+
+### 3. Luau to Rust: host calls
+
+Synchronous, value-returning calls use `ScriptHost::function(name, |arg| Value)` and `ui.call_sync(name, arg)`; they run on the UI thread and return plain data, so they are for quick reads of host-owned data (`.refs/zgx/crates/zgx-script/src/lib.rs:3315-3333`, `.refs/zgx/crates/zgx-script/types/zgx.d.luau:25547`, `.refs/zgx/docs/benchmarking.md:245-250`). Fire-and-forget calls use `ScriptHost::action(name, |arg| ...)` with `ui.action(name, arg)` bound to a handler or `ui.invoke(name, arg)` from any function (`.refs/zgx/crates/zgx-script/src/lib.rs:3280-3295`, `.refs/zgx/docs/reference/state.md:103-114`). Calls that return a result later use `ScriptHost::async_action(name, |arg| async { Ok(value) })` and `ui.call(name, arg)`; the promise is read with `p:after(on_value, on_error)`, tracked `p.done`/`p.value`/`p.error`, or `p:await()` inside `ui.task` (`.refs/zgx/crates/zgx-script/src/lib.rs:3358-3381`, `.refs/zgx/docs/reference/state.md:115-144`). Zeron uses all three: `host.function("chat.reply_blocks", ...)` called by `ui.call_sync("chat.reply_blocks", id)` (`src/chat.rs:391-393`, `ui/ds/transcript.luau:669-676`), `host.async_action("themes.import", ...)` (`src/themes.rs:69-78`), and `ui.call("account.sign_in", kind):after(...)` (`ui/account/auth.luau:32-40`).
+
+`apps/desktop/ui/app.luau:5,32,52,77`:
+```luau
+local ROW_COUNT = ui.call_sync("rows.count") :: number
+...
+		on_click = ui.action("workspace.select", props.name),
+...
+	ui.call("slow.echo", "ping"):after(function(value: unknown)
+...
+	local line = ui.call_sync("rows.text", i) :: string
+```
+
+`apps/desktop/src/main.rs:29-36,44-54,57-70`:
+```rust
+    host.function("rows.count", move |_| Value::Num(count as f64));
+    {
+        let rows = rows.clone();
+        host.function("rows.text", move |arg| {
+            let index = arg.as_f64().map_or(0, |n| n.max(1.) as usize - 1);
+            rows.get(index)
+                .map_or(Value::Nil, |text| Value::from(text.as_str()))
+        });
+    }
+...
+        host.action("workspace.select", move |arg| {
+            let Value::Str(name) = arg else {
+                return;
+            };
+            if !WORKSPACES.iter().any(|known| *known == name.as_ref()) {
+                return;
+            }
+            workspace.set(Value::from(name.as_ref()));
+            let next = counter.with_untracked(|value| value.as_f64().unwrap_or(0.)) + 1.;
+            counter.set(Value::Num(next));
+        });
+...
+    host.async_action("slow.echo", move |arg| async move {
+        let label = match arg {
+            Value::Str(text) => text.to_string(),
+            Value::Num(number) => number.to_string(),
+            _ => "?".to_string(),
+        };
+        let answer = off_thread(move || {
+            std::thread::sleep(Duration::from_millis(300));
+            format!("{label} done")
+        })
+        .await
+        .unwrap_or_else(|| "stopped".to_string());
+        Ok(Value::from(answer.as_str()))
+    });
+```
+
+### 4. A Rust background-thread result reaching the script
+
+`ScriptHost::async_action`'s future runs on the window's tasks (main thread, so it need not be `Send`), and its docs say to hand blocking work to a thread and await its answer with `zgx::task::latest` (`.refs/zgx/crates/zgx-script/src/lib.rs:3358-3363`). The helper spawns `std::thread`, sends the result into `zgx::task::latest::<T>()`, awaits `recv()`, and the async action resolves with that `Value`; the script's `ui.call(...)` promise then settles through `:after`/`:await()` (`.refs/zeron/apps/zgx/src/themes.rs:15-21,69-78`, `.refs/zeron/apps/zgx/src/chat.rs:4697-4705`, `.refs/zeron/apps/zgx/src/auth.rs:938-946`). Our host and script do the same (`apps/desktop/src/main.rs:10-16,57-70`, `apps/desktop/ui/app.luau:51-55`); `apps/desktop/src/main.rs:104-119` waits for `"slow: ping done"`, proving the 300 ms sleep ran off the UI thread. Convert `Value` arguments to owned `String` before moving them into the thread: `Value` holds `Rc`s and is not `Send` (`apps/desktop/src/main.rs:58-65`).
+
+`.refs/zeron/apps/zgx/src/themes.rs:15-21`:
+```rust
+async fn off_thread<T: Send + 'static>(work: impl FnOnce() -> T + Send + 'static) -> Option<T> {
+    let (tell, mut heard) = zgx::task::latest::<T>();
+    std::thread::spawn(move || {
+        tell.send(work());
+    });
+    heard.recv().await
+}
+```
+
+### 5. `ui.list`: rows, keys, sticky, scrolling, selection, colours
+
+Give `ui.list` `count` and `row` (or `data` + `key`); `heights` supplies each row's height and is required for `sticky`; `measured = true` measures wrapped rows as they mount, with `height` as the estimate and optional `estimate` for the offscreen scrollbar (`.refs/zgx/docs/reference/scrolling.md:37-65`, `.refs/zgx/crates/zgx-script/src/node.rs:7260-7290`). `key` keeps a row with its item across inserts/removals (not with `sticky`) (`.refs/zgx/docs/reference/scrolling.md:40`). `sticky` takes 1-based row indices that pin to the top, each pushed up by the next; it is built as an overlay row over the virtualized list by `sticky_in_charge`/`sticky_list` (`.refs/zgx/docs/reference/scrolling.md:47-48`, `.refs/zgx/crates/zgx-script/src/lower.rs:10245-10301`). A row is scrolled into view through a `ref` element: `el:scroll_to_row(i, { align = "start" | "center" | "end" | "nearest" })` (`.refs/zgx/docs/reference/scrolling.md:94-115`). Reading the top: `el:scroll_info()` returns `{ offset, range, at_start, at_end }`; no direct first-visible-row getter was found, so compute it from `offset` and your `heights` (`.refs/zgx/docs/reference/scrolling.md:92`). Text selection across rows: put `selectable = true` on the list/ancestor; selection survives recycled rows, `row_text` supplies plain text for copy/select-all over unmounted rows, and `on_copy` receives `{ text, html, leaves, rows }` (`.refs/zgx/docs/reference/text.md:253-259`, `.refs/zgx/docs/reference/scrolling.md:19,306`). A row with several text colours is `ui.rich` with `ui.span { "text", color = ... }` (`.refs/zgx/docs/reference/text.md:56-75`, `.refs/zeron/apps/zgx/ui/ds/git.luau:465-468`). Our `apps/desktop/ui/app.luau:10-17,57-89,126-138` builds 20 000 rows with `heights`, `sticky`, fixed `ROW_HEIGHT`, and a hover tween; Zeron's `ds/git_changes.luau:377-389,698-714` computes sticky file rows and feeds them to its list.
+
+`apps/desktop/ui/app.luau:57-89`:
+```luau
+local function row(i: number): Node
+	local hovered = ui.use_state(false)
+	local header = (i - 1) % HEADER_EVERY == 0
+	local base = if header then "#1f2937" else "#0d1117"
+	local hot = if header then "#2d3b4f" else "#1c2430"
+	local background = ui.tween(hovered, { from = base, to = hot, duration = 120 })
+	if header then
+		local n = math.floor((i - 1) / HEADER_EVERY) + 1
+		return ui.row {
+			w_full = true,
+			h = ROW_HEIGHT,
+			px = 12,
+			items = "center",
+			bg = background,
+			on_hover = function(inside: boolean)
+				hovered:set(inside)
+			end,
+			ui.text { `file {n}`, font = "mono", text_size = 13, weight = 700, color = "#e6edf3" },
+		}
+	end
+	local line = ui.call_sync("rows.text", i) :: string
+	return ui.row {
+		w_full = true,
+		h = ROW_HEIGHT,
+		px = 12,
+		items = "center",
+		bg = background,
+		on_hover = function(inside: boolean)
+			hovered:set(inside)
+		end,
+		ui.text { id = `row-{i}`, line, literal = true, font = "mono", text_size = 13, color = "#c9d1d9" },
+	}
+end
+```
+
+`.refs/zeron/apps/zgx/ui/ds/git.luau:465-468`:
+```lua
+	for k, r in runs_of do
+		base[k] = ui.span { r.text, color = r.color, literal = true }
+	end
+	return ui.rich(base)
+```
+
+### 6. Animation: tween, spring, anime
+
+`ui.tween(state, opts)` and `ui.spring(state, opts)` are declarative bindings that ease any property in Rust as the state changes, with `duration` in ms (tween default 250), `ease` (default `"out(3)"`), and optional `from`/`to`; `ui.loop(opts)` cycles; `anime.animate(targets, params)` handles keyframes/timelines/animations with `duration`, `ease`, `delay`, `stagger` and callbacks, and runs in the Rust engine (`.refs/zgx/docs/reference/anime.md:1-22,129-136,138-174`). For an element that appears/leaves, `ui.presence(value, build, { enter, exit, mode, initial, layout })` plays anime.js enter/exit parameters, and `ui.each(..., { animate, enter, exit, initial })` does the same for rows (`.refs/zgx/docs/scripting.md:170,343-366`). Zeron wraps tween/spring for reduced motion in `ui/ds/motion.luau:47-53`, uses `ui.tween(..., { duration = 120 })` and `motion.spring` in `ui/ds/checkbox.luau:48-53`, and `anime.animate` in `ui/ds/file_viewer.luau:215`.
+
+`.refs/zgx/docs/reference/anime.md:147-153`:
+```lua
+anime.animate(".row", {
+	opacity = { 0, 1 },
+	x = { -12, 0 },
+	delay = anime.stagger(60),
+	duration = 400,
+	ease = "outQuint",
+})
+```
+
+`.refs/zgx/docs/reference/anime.md:165-170`:
+```lua
+	ui.div {
+		h = 40,
+		rounded = 8,
+		bg = ui.tween(open, { from = "#232e40", to = "#5b8def", duration = 300 }),
+		x = ui.spring(open, { from = 0, to = 24 }),
+	},
+```
+
+`.refs/zeron/apps/zgx/ui/ds/checkbox.luau:48-53`:
+```lua
+			opacity = ui.tween(ui.computed(function(): number
+				return if on() and not mixed() then 1 else 0
+			end), { duration = 120 }),
+			scale = motion.spring(ui.computed(function(): number
+				return if on() and not mixed() then 1 else 0.5
+			end), { stiffness = 520, damping = 26 }),
+```
+
+### 7. Design tokens and themes in Luau
+
+Declare app tokens with `ui.theme.tokens { app = { card = "{surface.raised}" } }` in terms of standard tokens; elements use token strings like `bg = "$surface.raised"`, which Rust interns and follows across theme switches without calling the script (`.refs/zgx/docs/scripting.md:515-540,548-551`). Themes come from JSON (`ui.theme.load("brand.json")`), Luau (`ui.theme.register`), or a typed path table (`ui.tokens`); switch with `ui.theme.set(name)` / `ui.theme.current:set(name)` / `ui.theme.default(name)`, and follow the system with `ui.theme.follow_system({ dark = ..., light = ... })` (`ui.theme.follow_system(false)` stops) (`.refs/zgx/docs/scripting.md:538-550`). `ui.variants { base, variants, compound, defaults }` is the shadcn-style recipe (axes are names, states or functions); `ui.theme.strict("warn" | "error" | "off")` enables the design lint, which reports hard-coded colours/spacing/radii/type/shadows with the nearest token and accepts deliberate exceptions through `ui.raw(value, "why")` (`.refs/zgx/docs/reference/design.md:14-25,72-95`). Worked example: Zeron's `ui/ds/button.luau:1-61,88-100` defines and applies a `ui.variants` recipe; `ui/ds/tokens.luau:3-15,415-426` declares `zeron.*` tokens, loads `zeron-dark.json`/`zeron-light.json` and calls `ui.theme.follow_system`; `ui/app.luau:6` turns on `ui.theme.strict("warn")`; theme switching in `ui/screens/onboarding/actions.luau:224-233` calls `follow_system` or `ui.theme.current:set`.
+
+`.refs/zeron/apps/zgx/ui/ds/button.luau:1-10`:
+```lua
+local recipe = ui.variants {
+	base = {
+		items = "center",
+		justify = "center",
+		gap = "$space.2",
+		font = "$font.sans",
+		weight = "$font.weight.medium",
+		cursor = "pointer",
+		disabled = { opacity = 0.4 },
+	},
+```
+
+`.refs/zeron/apps/zgx/ui/ds/button.luau:88-100`:
+```lua
+return function(props: Props): Node
+	local p = table.clone(props) :: any
+	p.variants = recipe { tone = props.tone, size = props.size, shape = props.shape, icon = props.icon }
+	p.tone, p.size, p.shape, p.icon, p.busy, p.tooltip_side = nil, nil, nil, nil, nil, nil
+	if props.tooltip ~= nil then
+		p.tooltip = Tooltip.of(props.tooltip)
+	end
+	if p.tooltip and (props :: any).tooltip_side ~= nil and p.tooltip_placement == nil then
+		p.tooltip_placement = icon_button.placement((props :: any).tooltip_side)
+	end
+	local given = props.busy
+	if given == nil then
+		return ui.button(p)
+	end
+```
+
+`.refs/zeron/apps/zgx/ui/ds/tokens.luau:415-426`:
+```lua
+	ui.theme.load("ds/themes/zeron-dark.json")
+	ui.theme.load("ds/themes/zeron-light.json")
+	local palettes = require("@self/palettes")
+	local ok, own = pcall(require, "@app/theme")
+	if ok then
+		ui.effect(function()
+			palettes.wear(palettes.slots(own))
+		end)
+	else
+		palettes.wear(nil)
+	end
+	ui.theme.follow_system(palettes.scheme)
+```
+
+### 8. Keyboard shortcuts and focus in Luau
+
+Declare app-level shortcuts as `ui.command { id, title, menu, key, run, reserved }`; each becomes a menu item and shortcut (menu shortcuts work wherever focus is, except a focused page/terminal until `reserved = true`), keys can be states/functions, and `ui.shortcut_owner(key)` reports conflicts (`.refs/zgx/docs/scripting.md:242`). Inside a node, `on_key` receives `{ key, code, shift, ctrl, alt, meta, cmd, repeat, editing }`; return `true` to consume it, and check `e.editing` so a bare single-letter shortcut yields while a text field has focus (`.refs/zgx/docs/reference/events.md:55,315`). Keys go to the focused node and its ancestors, or to the app root when nothing is focused; `on_focus`/`on_blur` observe focus, plain nodes take focus with `focusable = true`, and `el:focus()`/`el:blur()` (through a `ref`) move it (`.refs/zgx/docs/reference/events.md:57,228-236,315`). Zeron declares its shell shortcuts with `ui.command` (`ui/screens/shell/init.luau:239-255`), handles root shortcuts in `on_key` and guards bare `"i"` with `not (e.editing or ...)` (`ui/screens/shell/init.luau:365-381`).
+
+`.refs/zeron/apps/zgx/ui/screens/shell/init.luau:239-252`:
+```lua
+			ui.command {
+				id = k.id,
+				title = keys.title(k),
+				menu = k.menu,
+				key = keys.key(k.id),
+				reserved = k.reserved,
+				run = function()
+					local sidebar: any = boundary.load("@app/screens/shell/sidebar")
+					if sidebar and sidebar.key_pressed then
+						sidebar.key_pressed(jump)
+					end
+					run()
+				end,
+			}
+```
+
+`.refs/zeron/apps/zgx/ui/screens/shell/init.luau:374-381`:
+```lua
+			if e.key == "i" and not (e.editing or e.shift or e.cmd or e.alt or e.ctrl or e.meta or e["repeat"]) then
+				local name = route.current:peek().name
+				if name == "session" or name == "home" then
+					local shared: any = boundary.load("@app/screens/chat/shared")
+					if shared and shared.focus then
+						shared.focus:add(1)
+						return true
+					end
+```
+
+### 9. Tooling
+
+- `zgx lint <file-or-dir>...` (also `--rules`, `--format json`): reads source only, needs no `luau-lsp`, prints `file:line:col: warning[rule]: ...`, exits 1 on findings (`scripting.md:82-90,131`, `.refs/zgx/crates/zgx-script/src/bin/zgx.rs:698-770`). Install the CLI from the pinned checkout with `cargo install --path crates/zgx-script --bin zgx` or run it with `cargo run -p zgx-script --bin zgx --` (`.refs/zgx/docs/scripting.md:63-68`, `.refs/zgx/AGENTS.md:23`); Zeron installs from git with `--features inspect` for devtools (`.refs/zeron/apps/zgx/README.md:265-268`).
+- `zgx check <file-or-dir>...`: runs `luau-lsp analyze` with zgx's bundled definitions, strict mode/new solver, and exits 3 when `luau-lsp` is missing; `luau-lsp` must be on `PATH` or set via `LUAU_LSP` (`.refs/zgx/docs/scripting.md:63-80`, `.refs/zgx/crates/zgx-script/src/check.rs:26-30,100-107`). It also supports `--nonstrict` (`.refs/zgx/crates/zgx-script/src/bin/zgx.rs:640-681`).
+- `zgx test [<app-dir>] [<filter>]`: runs `*.test.luau` files headless, each in its own VM, and exits 1 on failure; test files get `test`, `mount`, `expect`, and an app object with `click`, `type`, `key`, `frames`, `wait`, `state`, `error` and the rest (`.refs/zgx/docs/scripting.md:439-470`, `.refs/zgx/crates/zgx-script/src/bin/zgx.rs:248-283`). Zeron tests its Luau UI in `ui/tests/*.test.luau`, mounting fixtures with `mount()` and driving them with `app:resize`, `app:frames`, `app:click`, `app:tree` and `expect` (`.refs/zeron/apps/zgx/ui/tests/shell_in_place.test.luau:38-60`, `.refs/zeron/apps/zgx/ui/tests/shell_keyboard.test.luau:1-27`); its CI runs `zgx test ui` (`.refs/zeron/scripts/ci/test-zgx.sh:21-32`). Zeron's Rust host tests use `zgx_script::testing::TestApp` (`.refs/zeron/apps/zgx/src/shell_tests.rs:12-18`).
+- `zgx inspect <command>`: needs a running app serving devtools (`zgx-run --inspect ...`, or a host that sets `ZGX_INSPECT_SOCKET=1` and calls `zgx_script::inspect::prepare()`/`serve`, with the CLI built with `--features inspect`); commands include `list`, `tree`, `node`, `state`, `errors`, `frames`, `snapshot`, `click`, `type`, `key`, `scroll`, `wait` (`.refs/zgx/docs/agents/inspect.md:1-13,35-55,128-145`, `.refs/zeron/apps/zgx/README.md:263-266`, `.refs/zeron/apps/zgx/src/main.rs:814-816,836-845`).
+
+`.refs/zgx/docs/scripting.md:63-68`:
+```sh
+cargo install --path crates/zgx-script --bin zgx   # or: cargo run -p zgx-script --bin zgx --
+zgx check app.luau          # a file
+zgx check examples/notes    # every .luau file under a directory
+```
+
+`.refs/zeron/scripts/ci/test-zgx.sh:24-26`:
+```sh
+    cd "$root/apps/zgx"
+    status=0
+    "$zgx" test ui 2>&1 | tee "$log" | grep -vE '^warning: Luau was built with its asserts' || status=$?
+```
+
+### 10. Zeron design-system files closest to Reviu
+
+- File tree: `.refs/zeron/apps/zgx/ui/ds/file_tree.luau` — virtualized project tree, file icons, status marks, context menus, drag/drop and sticky overlay (`.refs/zeron/apps/zgx/ui/ds/file_tree.luau:2415-2432`).
+- File icons: `.refs/zeron/apps/zgx/ui/ds/file_icons.luau` — name/extension/folder to SVG icon lookup, with `.refs/zeron/apps/zgx/ui/ds/file_icons_map.luau:1`.
+- Changed files: `.refs/zeron/apps/zgx/ui/ds/git_changes.luau` — changed-file/diff row model, additions/deletions, fold/filter/search and sticky file headers (`:370-395,698-714`).
+- Code or diff view: `.refs/zeron/apps/zgx/ui/ds/git.luau` — diff line runs, syntax colour spans and comments; `.refs/zeron/apps/zgx/ui/ds/code_view.luau` — line/wrap/fold/window model; `.refs/zeron/apps/zgx/ui/ds/file_viewer.luau` — file viewer and modes.
+- Command palette: `.refs/zeron/apps/zgx/ui/ds/command_palette.luau` — command/session picker with sections, icons, shortcuts and keyboard handling.
+- Context menu: `.refs/zeron/apps/zgx/ui/ds/context_menu.luau` — right-click/submenu/confirm entries; item rendering in `.refs/zeron/apps/zgx/ui/ds/menu.luau`.
+- Tabs: `.refs/zeron/apps/zgx/ui/ds/tabs.luau` — underline/pill tab component with spring selection and counts, plus `tab_strip.luau`.
+- Tooltip: `.refs/zeron/apps/zgx/ui/ds/tooltip.luau` — text tooltip wrapper over `hover_card.luau`.
+- Toast: `.refs/zeron/apps/zgx/ui/ds/toast.luau` — toast stack with tones, durations, actions and keyboard/stacking behaviour.
+- Button: `.refs/zeron/apps/zgx/ui/ds/button.luau` — `ui.variants` tone/size/shape/icon recipe with busy state and tooltip.
+- Checkbox: `.refs/zeron/apps/zgx/ui/ds/checkbox.luau` — 16-point checkbox with mixed state, tween/spring animation and label/description.
+- Sidebar: `.refs/zeron/apps/zgx/ui/ds/sidebar.luau` — grouped session/project sidebar, virtualized lists, menus, drag/drop, rail and title bar.
+- Empty state: `.refs/zeron/apps/zgx/ui/ds/empty_state.luau` — icon/art, title, body, primary/secondary actions.
+- Comment: `.refs/zeron/apps/zgx/ui/ds/comment.luau` — comment card/thread, actions, inline reply composer and selection menu.
+
 ## Not found and pitfalls
 
 - **Sticky rows in Rust `virtual_list`**: not found. Searched `sticky` in `.refs/zgx/crates/zgx/src/compose.rs` and `compose_variable.rs` (none); only `.sticky_top` for vertical `scroll` views (`.refs/zgx/crates/zgx/src/style.rs:1748`, `.refs/zgx/docs/layout.md:63`) and Luau `ui.list` sticky rows (`.refs/zgx/CHANGELOG.md:1542`) exist. Compute the header from the offset signal instead.
@@ -675,8 +1018,8 @@ Turning the output into coloured spans: for each line, walk `span.range`, fill g
 - **`on_scroll` callback on `virtual_list`**: not found; only `.on_start`, `.on_end`, `.on_at_end` (`.refs/zgx/crates/zgx/src/compose.rs:1315-1341`) and the offset signal.
 - **Syntax highlighting/tokenizer API**: not found; use `rich_text` spans with colours.
 - **Documented headless Rust run for `Application::run`**: not found. Headless examples use `Ui::new` + `prepare_frame` (`.refs/zgx/docs/composition.md:440-454`); `TestApp` is `zgx-script`/Luau (seen in Zeron tests). We checked the spike by launching `target/debug/reviu`.
-- **Pitfall from deliverable A**: no `[patch.crates-io]` block was needed. With plain git deps pinned by `rev` (`apps/desktop/Cargo.toml:17-19`), cold `cargo build -p reviu-desktop` took **52.31 s real** on Rust 1.100.0 / macOS arm64; `./check.sh` passed after `Cargo.lock` was updated. `.refs/zgx/docs/getting-started.md:28` says the base git build works as-is and the patches are optional platform fixes.
-- **Pitfall**: `./check.sh` runs clippy/tests with `--locked` (`check.sh:7-8`), so after any manifest change run an unlocked `cargo build`/`cargo test` once or `--locked` fails. Cargo also warns `unused dependency` for `reviu-core` and `zgx-components` in the throwaway spike because it references neither (`apps/desktop/Cargo.toml:16,19`); harmless, but do not add unused deps to the real app.
+- **Pitfall from deliverable A**: no `[patch.crates-io]` block was needed. With plain git deps pinned by `rev` (`apps/desktop/Cargo.toml:15-18`), cold `cargo build -p reviu-desktop` took **52.31 s real** on Rust 1.100.0 / macOS arm64; `./check.sh` passed after `Cargo.lock` was updated. Adding `zgx-script` later took 38.83 s cold and 2.54 s incremental on the same machine. `.refs/zgx/docs/getting-started.md:28` says the base git build works as-is and the patches are optional platform fixes.
+- **Pitfall**: `./check.sh` runs clippy/tests with `--locked` (`check.sh:7-8`), so after any manifest change run an unlocked `cargo build`/`cargo test` once or `--locked` fails. The Luau bridge spike removed the unused `reviu-core` and `zgx-components` dependencies from `apps/desktop/Cargo.toml`; `zgx`, `zgx-desktop` and `zgx-script` are the only ones left.
 - **Pitfall**: `ViewHandle::find` returns `Option<NodeId>`, not a `NodeHandle` (`.refs/zgx/crates/zgx/src/compose.rs:12676-12677`); use `.on_mount(|handle| ...)` to keep a `NodeHandle` for `scroll_to_row`.
 - **Rust tween/spring/easing API**: not found. Searched `tween`, `spring`, `animate`, `ease` in `.refs/zgx/crates/zgx/src`; `ui.tween`/`ui.spring`/`anime` are Luau-only (`.refs/zgx/docs/reference/anime.md:1-12`), and Rust only has the motion tokens (`.refs/zgx/docs/styling.md:419`) plus `FrameClock` (`.refs/zgx/docs/application.md:203-219`).
 - **`.selected(..)` style variant**: not found in `style.rs` or `compose.rs`; use `reactive_style`/`reactive_interaction` with `selection.item` (`.refs/zgx/docs/styling.md:278-290,413`).
@@ -686,3 +1029,8 @@ Turning the output into coloured spans: for each line, walk `span.range`, fill g
 - **`read_pixels` or built-in headless PNG export**: not found under that name. `.refs/zgx/crates/zgx-gpu` exposes `GpuRenderer::readback()` (used at `.refs/zeron/apps/zgx/src/audit_shots.rs:160`), and PNG encoding needs the `png` crate (`.refs/zeron/apps/zgx/Cargo.toml:28`); `Ui::snapshot` needs a host-installed snapshotter (`.refs/zgx/crates/zgx/src/widgets.rs:5550-5586`), which `TestApp` does not provide (`.refs/zgx/docs/agents/inspect.md:96`).
 - **Headless view renderer in Zeron's `appshots`**: not found. Searched `TestApp|GpuRenderer|readback|png|screenshot|capture` in `.refs/zeron/apps/zgx/src/appshots/*.rs`; it is the product's screen-capture decode/trim/stage code (`.refs/zeron/apps/zgx/src/appshots/mod.rs:109-179`). The offscreen test renderer is `.refs/zeron/apps/zgx/src/audit_shots.rs:78-193`.
 - **Headless `Application::run` / built-in offscreen screenshot command**: still not found; use `Ui::new` + `GpuRenderer` + `readback` as above.
+- **Zeron compiling scripts into its binary (`ScriptHost::bundled`)**: not found in Zeron's host; searched `include_bundle|ScriptHost::bundled|build::bundle` in `.refs/zeron` (only the "Not yet" note at `.refs/zeron/apps/zgx/ui/demos/files_snapshot.luau:6853`). Zeron ships the `ui/` folder as resources and locates it with `bundled_ui()` (`.refs/zeron/apps/zgx/src/main.rs:1290-1315`). For a single-binary release use `zgx_script::build::bundle` + `include_bundle!` + `ScriptHost::bundled` (`.refs/zgx/docs/scripting.md:497-511`).
+- **Direct "row at the top" getter for Luau `ui.list`**: not found; `el:scroll_info()` returns `{ offset, range, at_start, at_end }` (`.refs/zgx/docs/reference/scrolling.md:92`), and with `heights` you can compute the top row from `offset`. `ui.list` `sticky` requires `heights` (`ui.list sticky needs heights`, `.refs/zgx/crates/zgx-script/src/node.rs:7260-7262`); `count` plus `heights` is accepted, but `heights` is the row count (`.refs/zgx/crates/zgx-script/src/node.rs:7287-7290`, `.refs/zgx/crates/zgx-script/src/lower.rs:9766-9781`).
+- **Trap from A (`zgx-script` values across threads)**: `Value` is not `Send` (it holds `Rc`-backed strings/lists); convert arguments to owned `String` before moving a closure to `std::thread::spawn` for `zgx::task::latest` (`.refs/zeron/apps/zgx/src/themes.rs:15-21`, `apps/desktop/src/main.rs:57-70`). `Value::from(String)` is not implemented; use `Value::from(text.as_str())` or `Value::Str(text.into())` (`.refs/zgx/crates/zgx-script/src/value.rs:941-957`).
+- **Trap from A (`ui.use_state` ownership)**: `ui.use_state` is only valid inside a component, an `each` row or a `list` row (`.refs/zgx/docs/reference/state.md:64`); the five sidebar rows use `ui.component` (`apps/desktop/ui/app.luau:19-35`), while list rows call it directly (`apps/desktop/ui/app.luau:58`). The list `sticky` row is built as an overlay in addition to the row in the list (verified in the headless tree: list rows plus a separate `file 1` sticky node); keep the row builder stable so both copies match.
+- **Tooling hit in A**: built `zgx` from the pinned checkout with `CARGO_PROFILE_DEV_DEBUG=0 cargo install --path crates/zgx-script --bin zgx --root /path/to/reviu/.refs/tools --debug --locked` in `.refs/zgx` (51.87 s real; binary `.refs/tools/bin/zgx`). `zgx lint apps/desktop/ui` printed `0 errors, 0 warnings in 1 file`; `zgx check apps/desktop/ui` exited 3 because `luau-lsp` is not installed (message in `.refs/zgx/crates/zgx-script/src/check.rs:26-30`). `zgx inspect` was not verified for the spike host: `apps/desktop` does not enable `inspect` or call `zgx_script::inspect::prepare()`/`serve`.

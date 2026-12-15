@@ -9,7 +9,8 @@ The bar: visually exact against the mockup, and small interactions at the level 
 - **Shell.** The sidebar sits on the window background. The content is one rounded panel with a margin around it, as in Linear.
 - **Themes.** Zeron Dark and GitHub Light, with Zeron's exact values. The app follows the system appearance and can be switched.
 - **Type.** Inter Variable for the interface, with its default letterforms (no `cv11`, no `ss03`). OpenMono Nerd Font for code.
-- **Icons.** Phosphor. Files carry a language icon tinted from the theme.
+- **Icons.** Phosphor, as SVG files drawn with the current text colour. Files carry a language icon tinted from the theme.
+- **Tokens.** Every colour, size, radius, space and duration comes from a named token. The token set is the mockup's `:root` block, whose colours map to Zeron's theme tokens. No literal value in a screen.
 - **Colour meaning.** Amber is what comes from the guide. Blue is the reviewer's own comments.
 - **One border per surface.** A bordered element never sits directly inside another bordered element. No double lines between a header and its content.
 - **Alignment.** Controls in a row share one height and one baseline. An icon sits to the left of its label. A highlighted row never touches or crosses the panel's rounded corner.
@@ -35,7 +36,7 @@ The bar: visually exact against the mockup, and small interactions at the level 
 ## Interaction
 
 - **Immediate.** Hover and pressed states show on the same frame as the pointer. Nothing waits for IO: a click changes the UI first, and the work follows off the UI thread.
-- **Motion is short and has a reason.** 100–150 ms, ease-out, for things that appear or move. No motion on hover colour. Nothing bounces.
+- **Motion is short and has a reason.** 120 ms (`--t-fast`) for state changes, 180 ms (`--t-med`) for things that appear or move, ease-out. No motion on hover colour. Nothing bounces.
 - **No layout shift.** Content that loads later takes the space it was given. A scrollbar, a badge or a status never moves its neighbours.
 - **The keyboard does everything.** Vim-style movement (`j`/`k` rows, `n`/`p` changes), `1`/`2` for tabs, `⌘K`. Shortcuts are off while a text field has focus. Focus is always visible and never lost after an action.
 - **Position is kept.** Reloading, switching tabs or coming back to a workspace restores the scroll position and the selection.
