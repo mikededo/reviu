@@ -1,0 +1,40 @@
+# Product
+
+Reviu is where I read what an agent changed and decide what feedback to give, before or without a pull request. T3 is where the conversation lives. Reviu does not replace it, and it does not edit code.
+
+The test for every feature: does it help me find the change, understand it, or return feedback with less friction? If not, it stays out.
+
+## First cut
+
+1. Launch `reviu` in a repository and see its jj workspaces, with or without a thread.
+2. Open one workspace and read its diff: changed-files tree, all files in one scroll, unified or split.
+3. Mark files as seen and a workspace as reviewed. Hide a workspace. The state survives a restart.
+4. Home, command palette, both themes.
+
+## Next
+
+- The Guide tab, and requesting a guide from T3.
+- Comments on lines, ranges and files, collected into a review and sent to a T3 thread.
+- Thread state in the header: whether the agent is working, links to the issue and the pull request.
+
+## Out
+
+- Editing code, moving commits, removing workspaces.
+- Managing issues or pull requests. Links only.
+- Following the agent live. Review happens when the agent has finished; reload is manual.
+- Generating guides automatically.
+- A day view across workspaces, a pull-request panel, GitLens-style history.
+
+## Decided
+
+- Feedback goes to the agent's T3 thread, never to GitHub.
+- The guide is optional and requested per workspace ([ADR 0003](adr/0003-guide-is-json-written-on-demand.md)).
+- When a workspace has several threads, I choose the target when sending.
+- State and guides live outside the reviewed repos.
+
+## Open
+
+- Whether sending is blocked when the target thread is waiting for my answer, or only warns. Proposal: block.
+- Whether `Ok` on a guide decision is sent as feedback. Proposal: yes.
+- What Reviu does when a workspace has no thread and I want to send feedback.
+- The guide's sections, after comparing with the guides my teammates use.

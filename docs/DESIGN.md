@@ -1,0 +1,48 @@
+# Design
+
+How Reviu looks and behaves. The mockup (`mockups/reviu-mockup.html`) is the visual contract; this page holds the rules behind it. **Update this page on every design correction**, in the same change that applies it.
+
+The bar: visually exact against the mockup, and small interactions at the level of Linear. A screen that works but is a few pixels off, flickers, or answers a click late is not done.
+
+## Look
+
+- **Shell.** The sidebar sits on the window background. The content is one rounded panel with a margin around it, as in Linear.
+- **Themes.** Zeron Dark and GitHub Light, with Zeron's exact values. The app follows the system appearance and can be switched.
+- **Type.** Inter Variable for the interface, with its default letterforms (no `cv11`, no `ss03`). OpenMono Nerd Font for code.
+- **Icons.** Phosphor. Files carry a language icon tinted from the theme.
+- **Colour meaning.** Amber is what comes from the guide. Blue is the reviewer's own comments.
+- **One border per surface.** A bordered element never sits directly inside another bordered element. No double lines between a header and its content.
+- **Alignment.** Controls in a row share one height and one baseline. An icon sits to the left of its label. A highlighted row never touches or crosses the panel's rounded corner.
+
+## Lean
+
+- No visible shortcut hints, except `⌘K`.
+- No explanatory paragraphs, no tutorials, no filler sentences. A label or a number, not a sentence about it.
+- Lean does not mean empty: removing copy never removes content or function.
+- Empty states are left-aligned: a title, the size of the change, one action. No icon.
+- Long names stay left-aligned and truncate; they never centre or wrap a row.
+
+## Screens
+
+- **Sidebar.** A flat list of workspaces: a branch icon coloured by status, and the name. Nothing else. *Inicio* is a row like the others, same radius.
+  - Unreviewed: blue. New changes: amber. Feedback sent: the text's blue. Reviewed: green. Agent working: grey, and the row is dimmed.
+  - Right click: mark reviewed, unmark, hide.
+- **Home.** The session header with its actions, then every workspace as a card, two columns. Behind, a faint ghost diff that fades toward the content. Decoration never competes with text.
+- **Code.** A tree of the changed files only, as on GitHub, with a filter on top. All files in one scroll; the header of the file being read stays pinned and is replaced by the next one as it arrives. Unified or split. Seen is a check, with no label. Shift-click selects a range of files.
+- **Guide.** Uses the full width. Sections in the order the guide gives.
+- **Command palette.** `⌘K` from anywhere: workspaces, files, guide, actions.
+
+## Interaction
+
+- **Immediate.** Hover and pressed states show on the same frame as the pointer. Nothing waits for IO: a click changes the UI first, and the work follows off the UI thread.
+- **Motion is short and has a reason.** 100–150 ms, ease-out, for things that appear or move. No motion on hover colour. Nothing bounces.
+- **No layout shift.** Content that loads later takes the space it was given. A scrollbar, a badge or a status never moves its neighbours.
+- **The keyboard does everything.** Vim-style movement (`j`/`k` rows, `n`/`p` changes), `1`/`2` for tabs, `⌘K`. Shortcuts are off while a text field has focus. Focus is always visible and never lost after an action.
+- **Position is kept.** Reloading, switching tabs or coming back to a workspace restores the scroll position and the selection.
+- **Selection reads as one object.** Selecting a range of lines highlights the gutter and the lines together, with no gaps between rows.
+- **Feedback is quiet.** Success shows in place (a check, a changed status). Toasts are for what happened elsewhere or failed.
+
+## Open
+
+- The look of a comment in the diff. The mockup's version is not accepted.
+- How to browse and compare revisions.
