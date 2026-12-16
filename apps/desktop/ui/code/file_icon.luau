@@ -7,10 +7,6 @@ export type IconName = Icon.Name
 
 local M = {}
 
-local function ends(text: string, suffix: string): boolean
-	return #text >= #suffix and string.sub(text, -#suffix) == suffix
-end
-
 local function is_lock(name: string): boolean
 	if name == "lock" or string.sub(name, 1, 5) == "lock." then
 		return true

@@ -33,6 +33,7 @@ export type Model = {
 
 local HEADER_H = 39
 local LINE_ESTIMATE = 19
+local LIST_PADDING: ScrollPadding = { top = HEADER_H }
 
 -- View state survives tab switches, workspace switches and model rebuilds.
 local scroll_offset = ui.state("diff.scroll", 0)
@@ -436,7 +437,7 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		return rv.row_text(payload)
 	end
 
-	local header_cases: { [string]: () -> Node } = {}
+	local header_cases: { [CaseKey]: Node | (() -> Node) } = {}
 	for _, row_index in sticky_rows do
 		local index = row_index
 		header_cases[`{version}:{index}`] = function(): Node
@@ -576,7 +577,7 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		offset = scroll_offset,
 		scrollbar = false,
 		overscroll = "contain",
-		scroll_padding = { top = HEADER_H },
+		scroll_padding = LIST_PADDING,
 		row = build_row,
 		row_text = row_text,
 	}

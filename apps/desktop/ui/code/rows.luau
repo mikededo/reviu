@@ -18,7 +18,7 @@ export type Env = {
 	layout: Layout,
 	attach_top: boolean,
 	on_expand: (() -> ())?,
-	on_visible: ((boolean) -> ())?,
+	on_visible: ((boolean, Element) -> ())?,
 	on_gutter: ((row: number?, side: string, shift: boolean) -> ())?,
 	gutter_selected: ((side: string, line: number) -> (() -> boolean))?,
 }
@@ -385,7 +385,7 @@ local function side_gutter(
 		}
 	end
 	local _, _, gutter_ink = kind_colors(side.kind)
-	local selected = if env.gutter_selected ~= nil then env.gutter_selected(side_name, side.no) else nil
+	local selected: (() -> boolean)? = if env.gutter_selected ~= nil then env.gutter_selected(side_name, side.no) else nil
 	local function is_selected(): boolean
 		return selected ~= nil and selected()
 	end

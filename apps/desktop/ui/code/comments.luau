@@ -554,7 +554,7 @@ local function close_button(): Node
 	}
 end
 
-local function inline_card(draft: any, indent: string, read: () -> any, dispatch: Dispatch): Node
+local function inline_card(draft: any, indent: number | string, read: () -> any, dispatch: Dispatch): Node
 	local id = draft.id
 	local body = draft_body(draft)
 	return ui.column {
@@ -733,7 +733,7 @@ local function panel_body(read: () -> any, dispatch: Dispatch): Node
 		hidden = function(): boolean
 			return panel_progress:get() <= 0
 		end,
-		pointer_events = function(): string
+		pointer_events = function(): "auto" | "none"
 			return if list_open:get() then "auto" else "none"
 		end,
 		ui.row {
@@ -850,7 +850,7 @@ local function composer_body(read: () -> any, dispatch: Dispatch): Node
 		hidden = function(): boolean
 			return composer_progress:get() <= 0
 		end,
-		pointer_events = function(): string
+		pointer_events = function(): "auto" | "none"
 			return if composer_progress:get() > 0 and target_state:get() ~= nil then "auto" else "none"
 		end,
 		bg = "$surface.raised",

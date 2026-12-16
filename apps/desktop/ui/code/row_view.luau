@@ -114,7 +114,7 @@ end
 local function hunk_parts(text: string): (string, string)
 	local second = string.find(text, "@@", 3, true)
 	local ranges = if second then string.sub(text, 1, second + 1) else text
-	local heading = if second then string.match(string.sub(text, second + 2), "^%s*(.-)%s*$") else ""
+	local heading = if second then (string.match(string.sub(text, second + 2), "^%s*(.-)%s*$") or "") else ""
 	ranges = string.gsub(ranges, "^@@ %-", "@@ −", 1)
 	return ranges, heading
 end

@@ -336,7 +336,7 @@ local Header = ui.component(function(props: { payload: FileHeader, env: Env }): 
 	local title = if payload.old_path and payload.old_path ~= payload.path
 		then `{payload.old_path} → {payload.path}`
 		else payload.path
-	local props: { [any]: any } = {
+	local row_props: { [any]: any } = {
 		w_full = true,
 		min_h = "$reviu.size.bar",
 		pl = ui.raw(14, "mockup .dtb padding-left 14px"),
@@ -352,14 +352,14 @@ local Header = ui.component(function(props: { payload: FileHeader, env: Env }): 
 			hovered:set(inside)
 		end,
 	}
-	table.insert(props, ui.show(function(): boolean
+	table.insert(row_props, ui.show(function(): boolean
 		return compact()
 	end, function(): Node
 		return static_file_icon(payload)
 	end, function(): Node
 		return file_collapse_button(payload, dispatch)
 	end))
-	table.insert(props, ui.row {
+	table.insert(row_props, ui.row {
 		shrink = 1,
 		min_w = 0,
 		items = "center",
@@ -367,7 +367,7 @@ local Header = ui.component(function(props: { payload: FileHeader, env: Env }): 
 		tooltip = title,
 		path_nodes(payload),
 	})
-	table.insert(props, ui.text {
+	table.insert(row_props, ui.text {
 		rv.status_label(status),
 		literal = true,
 		shrink = 0,
@@ -375,16 +375,16 @@ local Header = ui.component(function(props: { payload: FileHeader, env: Env }): 
 		text_size = "$font.size.sm",
 		color = status_color,
 	})
-	table.insert(props, counts(payload.additions, payload.deletions))
-	table.insert(props, ui.div { grow = 1, min_w = "$space.4" })
-	table.insert(props, ui.show(function(): boolean
+	table.insert(row_props, counts(payload.additions, payload.deletions))
+	table.insert(row_props, ui.div { grow = 1, min_w = "$space.4" })
+	table.insert(row_props, ui.show(function(): boolean
 		return compact()
 	end, function(): Node
 		return compact_controls()
 	end, function(): Node
 		return seen_button(payload, dispatch)
 	end))
-	return ui.row(props)
+	return ui.row(row_props)
 end)
 
 local function view(payload: FileHeader, env: Env): Node
