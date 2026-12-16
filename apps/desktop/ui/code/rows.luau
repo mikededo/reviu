@@ -29,6 +29,8 @@ local syntax_version = ui.shared("app.syntax.version", 0)
 
 local LINE_H = "$reviu.font.line.code"
 local SYNTAX_MARGIN = 4 * (ui.theme.get("reviu.font.line.code") :: number)
+-- JetBrains Mono sits one point high in the 19 pt line box. Keep fills on stationary cells.
+local INK_Y = 1
 local CODE_SIZE = "$reviu.font.size.12"
 local GUTTER_W = "$reviu.size.gutter"
 local CODE_PAD_R = "$space.6"
@@ -69,7 +71,7 @@ local function token_color(token: string?): string
 	return TEXT_COLOR
 end
 
-local function code_props(bg: string?, pl: number?): { [any]: any }
+local function code_props(pl: number?): { [any]: any }
 	return {
 		literal = true,
 		grow = 1,
@@ -78,7 +80,7 @@ local function code_props(bg: string?, pl: number?): { [any]: any }
 		min_w = 0,
 		pl = pl,
 		pr = CODE_PAD_R,
-		bg = bg,
+		y = INK_Y,
 		font = "$font.mono",
 		text_size = CODE_SIZE,
 		line_height = LINE_H,
@@ -90,16 +92,15 @@ end
 local function render_code(
 	text: string,
 	spans: { rv.SyntaxSpan }?,
-	bg: string?,
 	pl: number?
 ): Node
 	local display = rv.expand_tabs(text)
 	if not spans or #spans == 0 or #display == 0 then
-		local props = code_props(bg, pl)
+		local props = code_props(pl)
 		props[1] = display
 		return ui.text(props)
 	end
-	local props = code_props(bg, pl)
+	local props = code_props(pl)
 	local at = 1
 	for _, span in spans do
 		local token = span.token or ""
@@ -138,14 +139,13 @@ end
 local function code_text(
 	text: string,
 	spans: { rv.SyntaxSpan }?,
-	bg: string?,
 	pl: number?,
 	row: rv.RowView?,
 	side: string?
 ): Node
 	local row_number = if row then row.row else nil
 	if row_number == nil or spans ~= nil or text == "" then
-		return render_code(text, spans, bg, pl)
+		return render_code(text, spans, pl)
 	end
 	local built_version = syntax_version:peek()
 	local near = ui.use_state(false)
@@ -171,9 +171,9 @@ local function code_text(
 		return if resolved ~= nil and #resolved > 0 then "colored" else "plain"
 	end, function(mode: string): Node
 		if mode == "colored" then
-			return render_code(text, resolved, bg, pl)
+			return render_code(text, resolved, pl)
 		end
-		local props = code_props(bg, pl)
+		local props = code_props(pl)
 		props[1] = rv.expand_tabs(text)
 		props.visible_margin = SYNTAX_MARGIN
 		props.on_visible = function(visible: boolean)
@@ -310,6 +310,7 @@ local function number_cell(no: number?): Node
 		w = GUTTER_W,
 		shrink = 0,
 		align = "right",
+		y = INK_Y,
 		pr = if no and no >= 10000 then "$space.1" else "$space.3",
 		font = "$font.mono",
 		text_size = "$font.size.sm",
@@ -400,7 +401,7 @@ local function line(row: Line, env: Env): Node
 		on_drop = function(payload) Comments.range_end(payload, row.row, env.generation, true) end,
 		on_visible = env.on_visible,
 		margin,
-		code_text(row.text, row.spans, nil, Metrics.icon_gap, row, nil),
+		code_text(row.text, row.spans, Metrics.icon_gap, row, nil),
 		selection_overlay(`range-unified-{row.row}`, function(): boolean
 			return (old ~= nil and old()) or (new ~= nil and new())
 		end),
@@ -431,12 +432,10 @@ local function side_code(side: SideLine?, row: SplitLine, side_name: string, env
 		}
 	end
 	local bg = kind_colors(side.kind)
-	local code = code_text(side.text, side.spans, bg, Metrics.compact, row, side_name)
+	local code = code_text(side.text, side.spans, Metrics.compact, row, side_name)
 	local selected = if side_name == "left" then env.old_selected else env.new_selected
-	if not selected then
-		return code
-	end
 	return ui.row {
+		bg = bg,
 		relative = true,
 		id = `split-{side_name}-{row.row}`,
 		grow = 1,
@@ -445,7 +444,7 @@ local function side_code(side: SideLine?, row: SplitLine, side_name: string, env
 		min_w = 0,
 		items = "stretch",
 		code,
-		selection_overlay(`range-{side_name}-{row.row}`, selected),
+		if selected then selection_overlay(`range-{side_name}-{row.row}`, selected) else nil,
 	}
 end
 

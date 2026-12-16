@@ -19,7 +19,7 @@ Start with zero spacing where surfaces meet. Keep separators, list edges and row
 | 16, 20, 24 | `$space.6` through `$space.8` | Card interiors, panels and empty states |
 | 32, 48 | `Metrics.section`, `Metrics.page` | Sections and page margins |
 
-Use a 14 pt icon slot followed by 6 pt in file headers and context actions. Keep the path, status and counts 8 pt apart. Balance the context divider with 12 pt on each side. Below 340 pt of strip width, keep the expand action and line count, omit the adjacent range and shorten the count label. Keep the action inside its strip. Leave 6 pt of breathing room after a unified sign and 10 pt after a split line number. Align notes and inline cards to those code origins. Preserve the 36 pt file bars and 28 pt context strips.
+Use a 14 pt icon slot followed by 6 pt in file headers and context actions. Keep the path, status and counts 8 pt apart. Balance the context divider with 12 pt on each side. Below 340 pt of strip width, keep the expand action and line count, omit the adjacent range and shorten the count label. Keep the action inside its strip. Leave 6 pt of breathing room after a unified sign and 10 pt after a split line number. Align notes and inline cards to those code origins. In each 19 pt line box, shift JetBrains Mono code and line numbers down 1 pt to center the visible ink. Keep gutter targets, cell backgrounds and selection overlays at the original row edges. Preserve the 36 pt file bars and 28 pt context strips.
 
 ## Look
 
