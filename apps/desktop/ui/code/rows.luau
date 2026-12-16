@@ -26,6 +26,7 @@ export type Env = {
 local syntax_version = ui.shared("app.syntax.version", 0)
 
 local LINE_H = "$reviu.font.line.code"
+local SYNTAX_MARGIN = 4 * (ui.theme.get("reviu.font.line.code") :: number)
 local CODE_SIZE = "$reviu.font.size.12"
 local GUTTER_W = "$reviu.size.gutter"
 local CODE_PAD_R = "$space.6"
@@ -141,10 +142,11 @@ local function code_text(
 	side: string?
 ): Node
 	local row_number = if row then row.row else nil
-	if row_number == nil or (spans ~= nil and #spans > 0) then
+	if row_number == nil or spans ~= nil or text == "" then
 		return render_code(text, spans, bg, pl)
 	end
 	local built_version = syntax_version:peek()
+	local near = ui.use_state(false)
 	local function spans_of(payload: any): { rv.SyntaxSpan }?
 		if type(payload) ~= "table" then
 			return nil
@@ -158,15 +160,24 @@ local function code_text(
 		end
 		return nil
 	end
-	return ui.presence(function(): number
-		return syntax_version:get()
-	end, function(version: number): Node
-		if version == built_version then
-			return render_code(text, spans, bg, pl)
+	-- A missing list is pending. An empty list is a finished plain line.
+	local resolved: { rv.SyntaxSpan }? = nil
+	return ui.presence(function(): string
+		if resolved == nil and near:get() and syntax_version:get() ~= built_version then
+			resolved = spans_of(ui.call_sync("diff.row", row_number))
 		end
-		local fresh = ui.call_sync("diff.row", row_number)
-		local updated = spans_of(fresh)
-		return render_code(text, updated or spans, bg, pl)
+		return if resolved ~= nil and #resolved > 0 then "colored" else "plain"
+	end, function(mode: string): Node
+		if mode == "colored" then
+			return render_code(text, resolved, bg, pl)
+		end
+		local props = code_props(bg, pl)
+		props[1] = rv.expand_tabs(text)
+		props.visible_margin = SYNTAX_MARGIN
+		props.on_visible = function(visible: boolean)
+			near:set(visible)
+		end
+		return ui.text(props)
 	end)
 end
 

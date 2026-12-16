@@ -263,7 +263,7 @@ fn tree_value(row: &TreeRowView) -> Value {
 
 pub(crate) fn row_view_value(
     row: &RowView,
-    syntax: &crate::syntax::RowSyntax,
+    syntax: Option<&crate::syntax::RowSyntax>,
     row_number: usize,
 ) -> Value {
     let row_field = ("row", count(row_number));
@@ -314,21 +314,22 @@ pub(crate) fn row_view_value(
             ("old_no", old_no.map_or(Value::Nil, number)),
             ("new_no", new_no.map_or(Value::Nil, number)),
             ("text", Value::from(text.as_str())),
-            ("spans", spans_value(&syntax.line)),
+            ("spans", spans_value(syntax.map(|s| s.line.as_slice()))),
         ]),
         RowView::SplitLine { left, right } => Value::record([
             ("type", Value::from("split_line")),
             row_field,
             (
                 "left",
-                left.as_ref()
-                    .map_or(Value::Nil, |line| side_line_value(line, &syntax.left)),
+                left.as_ref().map_or(Value::Nil, |line| {
+                    side_line_value(line, syntax.map(|s| s.left.as_slice()))
+                }),
             ),
             (
                 "right",
-                right
-                    .as_ref()
-                    .map_or(Value::Nil, |line| side_line_value(line, &syntax.right)),
+                right.as_ref().map_or(Value::Nil, |line| {
+                    side_line_value(line, syntax.map(|s| s.right.as_slice()))
+                }),
             ),
         ]),
         RowView::Note { note } => Value::record([
@@ -339,7 +340,7 @@ pub(crate) fn row_view_value(
     }
 }
 
-fn side_line_value(line: &SideLine, spans: &[crate::syntax::SyntaxSpan]) -> Value {
+fn side_line_value(line: &SideLine, spans: Option<&[crate::syntax::SyntaxSpan]>) -> Value {
     Value::record([
         ("kind", Value::from(line_kind_name(line.kind))),
         ("no", number(line.no)),
@@ -348,7 +349,10 @@ fn side_line_value(line: &SideLine, spans: &[crate::syntax::SyntaxSpan]) -> Valu
     ])
 }
 
-fn spans_value(spans: &[crate::syntax::SyntaxSpan]) -> Value {
+fn spans_value(spans: Option<&[crate::syntax::SyntaxSpan]>) -> Value {
+    let Some(spans) = spans else {
+        return Value::Nil;
+    };
     let items: Vec<Value> = spans
         .iter()
         .map(|span| {

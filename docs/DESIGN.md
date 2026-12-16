@@ -13,7 +13,7 @@ The bar: visually exact against the mockup, and small interactions at the level 
 - **Icons.** Phosphor, as SVG files drawn with the current text colour. Files carry a language icon tinted from the theme.
 - **Tokens.** Every colour, size, radius, space and duration comes from a named token. The token set is the mockup's `:root` block, whose colours map to Zeron's theme tokens. No literal value in a screen.
 - **Colour meaning.** Amber is what comes from the guide. Blue is the reviewer's own comments.
-- **Scrolling.** Keep mouse, trackpad and keyboard scrolling. Never draw scrollbar tracks or thumbs. A panel divider has no shadow.
+- **Scrolling.** Keep mouse, trackpad and keyboard scrolling. Follow the native gesture and its momentum. As highlighting finishes, keep resolved lines mounted so scrolling and selection stay continuous. Never draw scrollbar tracks or thumbs. A panel divider has no shadow.
 - **One border per surface.** A bordered element never sits directly inside another bordered element. No double lines between a header and its content.
 - **Alignment.** Controls in a row share one height and one baseline. An icon sits to the left of its label. A highlighted row never touches or crosses the panel's rounded corner.
 - **Search hover.** Hover and pressed change the search row's border, background and icon, while *Buscar…* stays `$text.tertiary`. Recolouring that label desyncs zgx's incremental accessibility tree and panics on scroll; remove the fixed colour once pinned zgx updates label colour there.

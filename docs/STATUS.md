@@ -20,7 +20,7 @@ Updated 2026-12-16. This page records what each check established, where it ran 
 
 ## Automated checks
 
-`./check.sh` passed formatting, Clippy with warnings denied and 338 tests. Both `zgx lint` and `zgx check` with luau-lsp 1.70.1 reported zero errors and zero warnings across all 23 UI files. The previous type check had 22 errors and 6 warnings.
+`./check.sh` passed formatting, Clippy with warnings denied and 340 tests. Both `zgx lint` and `zgx check` with luau-lsp 1.70.1 reported zero errors and zero warnings across all 23 UI files. The previous type check had 22 errors and 6 warnings.
 
 | Interaction | What to check | Regression tests |
 | --- | --- | --- |
@@ -29,7 +29,7 @@ Updated 2026-12-16. This page records what each check established, where it ran 
 | Home button hover | The shared raised button uses a premultiplied color tween. Check composited intermediate frames on entry, exit and reversal in both themes and immediate feedback with reduced motion. | [Hover regression](../apps/desktop/src/host/tests/palette.rs) |
 | Home backdrop | A wide scene paints the diff with radial brushes fading to transparent. The full canvas needs no mask layer. | [Wide canvas](../apps/desktop/src/host/tests.rs) |
 | Typography | Home title and summary prose request Inter Variable. Project names, signed totals and highlighted Rust spans in both layouts request OpenMono Nerd. | [Home](../apps/desktop/src/host/tests.rs), [diff](../apps/desktop/src/host/tests/syntax.rs) |
-| Syntax highlighting | Rust tokens have distinct colors in unified and split views. Unsupported, binary and oversized inputs fall back to plain text. | [Rendered colors](../apps/desktop/src/host/tests/syntax.rs), [fallbacks](../apps/desktop/src/syntax.rs) |
+| Syntax highlighting | Rust tokens have distinct colors in unified and split views. Unsupported, binary and oversized inputs fall back to plain text. Resolved lines keep their text nodes when another highlight finishes. | [Rendered colors](../apps/desktop/src/host/tests/syntax.rs), [fallbacks](../apps/desktop/src/syntax.rs) |
 | File context | Expand before a hunk, between hunks or to EOF. Read the base version even after new local edits. Keep anchors, numbering, navigation and seen state. Read literal jj paths containing fileset operators, quotes and backslashes. When the tail control disappears, the first revealed line takes its place in both layouts. | [Core](../crates/core/tests/drafts.rs), [Git](../crates/git/tests/vcs.rs), [jj](../crates/jj/tests/vcs.rs), [both layouts](../apps/desktop/src/host/tests/comments.rs) |
 | Local comments | Click a line number or drag up or down within the same side and hunk. Shift-click also extends a selection. Save, edit and delete drafts. Keep active compositions when another edit is requested. Trim Unicode spaces consistently on save. | [Comments](../apps/desktop/src/host/tests/comments.rs), [anchors](../crates/core/tests/drafts.rs) |
 | Workspace continuity | Switch back with the filter and scroll position intact. A late expansion revealing 80 lines above the viewport keeps the same file visible. Reject Home reloads before reading stale data after a failed draft write. Keep the current project until a recovery save succeeds. Drain queued writes at shutdown. | [Navigation](../apps/desktop/src/host/tests.rs), [reload](../apps/desktop/src/host/reload_tests.rs), [projects](../apps/desktop/src/host/project_tests.rs), [shutdown](../apps/desktop/src/host/shutdown_tests.rs) |
@@ -44,3 +44,12 @@ Updated 2026-12-16. This page records what each check established, where it ran 
 ## Installed builds
 
 Release executables include the UI from the same build. The previous installation could load new views from disk while running an older Rust host. Check the executable returned by `command -v reviu` when the installed app differs from development. Reopen Reviu after replacing the executable.
+
+## Diff scrolling (DI-10)
+
+A temporary release-mode zgx test scrolled 14,000 added Rust lines in an 1800 × 1000 point viewport. Each run used 180 steps at +8, +76 and −65 points in each layout, with spare work enabled. We alternated three runs of the previous and updated builds. The measurements below exclude spare work, GPU presentation and input latency.
+
+- In a single file, peak row requests during a unified frame fell from 256 to 54–58. The slowest frame in each run took 5.88–6.53 ms before and 1.50–2.33 ms after. Some work moved to later frames as rows approached the viewport. The median of the three 95th percentiles at +76 points rose from 0.064 to 0.178 ms.
+- Across 350 files at +76 points, the median of those 95th percentiles fell from 0.816 to 0.269 ms in unified view. Split view was similar at 0.205 and 0.208 ms. Its peak row requests fell from 17 to 5.
+
+These results measure CPU work in a headless test. Trackpad feel and displayed frame rate remain open.

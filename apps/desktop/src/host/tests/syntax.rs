@@ -270,3 +270,101 @@ fn bundled_home_opens_a_diff_with_visible_syntax_colors_in_both_layouts() {
     app.click("inicio");
     assert!(app.wait_until(|app| app.shown("home") && app.shown("home-open-project")));
 }
+
+fn mounted_line(app: &mut TestApp, line: &str) -> Option<(zgx::scene::NodeId, bool)> {
+    use zgx::scene::NodeKind;
+    let mut nodes = vec![app.find("diff-list")?];
+    let scene = app.ui.scene.borrow();
+    while let Some(node) = nodes.pop() {
+        match scene.kind(node) {
+            NodeKind::Text { text, .. } if &**text == line => return Some((node, false)),
+            NodeKind::RichText { text } if text.text() == line => {
+                let colored = text
+                    .runs()
+                    .windows(2)
+                    .any(|pair| pair[0].color != pair[1].color);
+                return Some((node, colored));
+            }
+            _ => nodes.extend_from_slice(scene.children(node)),
+        }
+    }
+    None
+}
+
+#[test]
+fn pending_highlights_follow_the_viewport_and_keep_resolved_text_mounted() {
+    let mut patch = String::from(
+        "diff --git a/a.rs b/a.rs\nnew file mode 100644\n--- /dev/null\n+++ b/a.rs\n@@ -0,0 +1,96 @@\n",
+    );
+    for i in 1..=96 {
+        patch.push_str(&format!("+const VALUE_{i}: u32 = {i};\n"));
+    }
+    let diff = diff_with(&[("a.rs", patch)], "bbbbbbbbbbbb2222");
+    let key = FileKey::from_file(&diff.files[0]);
+    let highlighted = crate::syntax::highlight_file(&diff.files[0]);
+    let harness = harness_with_diff(diff);
+    let (desktop, mut app) = super::mount_real_shell_with_desktop(&harness);
+    app.ui.host_spare_time();
+    app.ui.scene.borrow_mut().resize(1300., 720.);
+    open_workspace(&desktop, &mut app);
+    assert!(app.wait_until(|app| app.shown("diff-list") && desktop.syntax_in_flight.borrow().is_empty()));
+
+    // Hold the split view's completion until the list has built its offscreen rows.
+    desktop
+        .syntax
+        .replace(crate::syntax::SyntaxCache::default());
+    desktop.apply(Msg::SetLayout(DiffLayout::Split));
+    let generation = desktop.syntax_generation.get();
+    let job = desktop.syntax_jobs.get() + 1;
+    desktop
+        .syntax_in_flight
+        .borrow_mut()
+        .insert(key.clone(), (job, generation));
+    app.frames(3);
+    app.scroll("diff-list", 30.);
+    app.frames(2);
+    app.spend_spare_time();
+    let first = "const VALUE_1: u32 = 1;";
+    let later = "const VALUE_40: u32 = 40;";
+    let plain = mounted_line(&mut app, later).expect("prefetched row");
+    assert!(!plain.1);
+    desktop.complete_syntax(SyntaxCompletion {
+        key,
+        generation,
+        job,
+        highlighted,
+    });
+    assert!(app.wait_until(|app| matches!(mounted_line(app, first), Some((_, true)))));
+    assert_eq!(mounted_line(&mut app, later), Some(plain));
+
+    app.scroll("diff-list", 480.);
+    assert!(app.wait_until(|app| matches!(mounted_line(app, later), Some((_, true)))));
+    let mounted = mounted_line(&mut app, later).expect("highlighted line");
+    desktop
+        .syntax_signal
+        .set(Value::Num((desktop.syntax_version.get() + 1) as f64));
+    app.frames(3);
+    assert_eq!(mounted_line(&mut app, later), Some(mounted));
+}
+
+#[test]
+fn plain_lines_stop_waiting_for_highlights_in_both_layouts() {
+    let patch = "diff --git a/a.unknown b/a.unknown\n--- a/a.unknown\n+++ b/a.unknown\n@@ -1 +1 @@\n-before\n+after\n";
+    let harness = harness_with_diff(diff_with(
+        &[("a.unknown", patch.into())],
+        "bbbbbbbbbbbb2222",
+    ));
+    let (desktop, mut app) = mount(&harness);
+    open_workspace(&desktop, &mut app);
+    let pending = desktop.row(Value::Num(3.));
+    assert!(matches!(pending.field("spans"), Some(Value::Nil) | None));
+    assert!(app.wait_until(|_| desktop.syntax_in_flight.borrow().is_empty()));
+    let plain = desktop.row(Value::Num(3.));
+    assert!(matches!(plain.field("spans"), Some(Value::List(list)) if list.is_empty()));
+    desktop.apply(Msg::SetLayout(DiffLayout::Split));
+    let split = desktop.row(Value::Num(3.));
+    for side in ["left", "right"] {
+        let spans = split.field(side).and_then(|line| line.field("spans"));
+        assert!(matches!(spans, Some(Value::List(list)) if list.is_empty()));
+    }
+}

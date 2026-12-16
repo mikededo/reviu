@@ -22,7 +22,7 @@ use zgx::task::{LatestReceiver, LatestSender};
 use zgx_script::{PathKey, ScriptHost, Shared, Value};
 
 use crate::model;
-use crate::syntax::{self, FileHighlight, FileKey, HighlightedFile, RowSyntax, SyntaxCache};
+use crate::syntax::{self, FileKey, HighlightedFile, RowSyntax, SyntaxCache};
 
 pub(crate) const UNSAVED_DRAFTS: &str = "unsaved drafts";
 const DISPATCH_ACTION: &str = "app.dispatch";
@@ -281,29 +281,26 @@ impl Desktop {
         let state = self.state.borrow();
         let syntax = self.row_syntax(&state, row);
         view::row_view(&state, row).map_or(Value::Nil, |view| {
-            model::row_view_value(&view, &syntax, row + 1)
+            model::row_view_value(&view, syntax.as_ref(), row + 1)
         })
     }
 
-    fn row_syntax(&self, state: &AppState, row: usize) -> RowSyntax {
-        let Some(open) = state.open.as_ref() else {
-            return RowSyntax::default();
+    fn row_syntax(&self, state: &AppState, row: usize) -> Option<RowSyntax> {
+        let open = state.open.as_ref()?;
+        let diff = open.diff.ready()?;
+        let row = *open.rows.rows.get(row)?;
+        let file = match row {
+            Row::Line { file, .. } | Row::SplitLine { file, .. } => file,
+            _ => return None,
         };
-        let Some(diff) = open.diff.ready() else {
-            return RowSyntax::default();
-        };
-        let Some(row) = open.rows.rows.get(row).copied() else {
-            return RowSyntax::default();
+        let HighlightedFile::Highlighted(highlight) =
+            self.highlight_for(diff, file, open.rows.expanded.get(&file))?
+        else {
+            return Some(RowSyntax::default());
         };
         match row {
             Row::Line { file, hunk, line } => {
-                let Some(highlight) = self.highlight_for(diff, file, open.rows.expanded.get(&file))
-                else {
-                    return RowSyntax::default();
-                };
-                let Some(file) = open.rows.file(diff, file) else {
-                    return RowSyntax::default();
-                };
+                let file = open.rows.file(diff, file)?;
                 let removed = file
                     .hunks
                     .get(hunk)
@@ -314,33 +311,22 @@ impl Desktop {
                 } else {
                     highlight.new_spans(hunk, line)
                 };
-                RowSyntax {
+                Some(RowSyntax {
                     line: spans.to_vec(),
                     ..RowSyntax::default()
-                }
+                })
             }
             Row::SplitLine {
-                file,
-                hunk,
-                left,
-                right,
-            } => {
-                let Some(highlight) = self.highlight_for(diff, file, open.rows.expanded.get(&file))
-                else {
-                    return RowSyntax::default();
-                };
-                RowSyntax {
-                    left: left
-                        .map_or_else(Vec::new, |line| highlight.old_spans(hunk, line).to_vec()),
-                    right: right
-                        .map_or_else(Vec::new, |line| highlight.new_spans(hunk, line).to_vec()),
-                    ..RowSyntax::default()
-                }
-            }
+                hunk, left, right, ..
+            } => Some(RowSyntax {
+                left: left.map_or_else(Vec::new, |line| highlight.old_spans(hunk, line).to_vec()),
+                right: right.map_or_else(Vec::new, |line| highlight.new_spans(hunk, line).to_vec()),
+                ..RowSyntax::default()
+            }),
             Row::Tail { .. }
             | Row::FileHeader { .. }
             | Row::HunkHeader { .. }
-            | Row::Note { .. } => RowSyntax::default(),
+            | Row::Note { .. } => None,
         }
     }
 
@@ -349,7 +335,7 @@ impl Desktop {
         diff: &Arc<Diff>,
         file_index: usize,
         expanded: Option<&ExpandedFile>,
-    ) -> Option<Arc<FileHighlight>> {
+    ) -> Option<HighlightedFile> {
         let file = diff.files.get(file_index)?;
         if file.binary {
             return None;
@@ -360,10 +346,7 @@ impl Desktop {
         }
         let cached = self.syntax.borrow_mut().get(&key);
         if let Some(entry) = cached {
-            return match entry {
-                HighlightedFile::Highlighted(highlight) => Some(highlight),
-                HighlightedFile::Plain => None,
-            };
+            return Some(entry);
         }
         self.schedule_highlight(key, Arc::clone(diff), file_index, expanded.cloned());
         None
