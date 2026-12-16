@@ -171,8 +171,6 @@ local function loading_tree(): Node
 			w_full = true,
 			grow = 1,
 			min_h = 0,
-			mt = "$space.2",
-			mb = "$space.8",
 			gap = 0,
 			overflow = "hidden",
 			rows,

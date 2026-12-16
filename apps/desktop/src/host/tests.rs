@@ -2297,6 +2297,13 @@ fn reading_follows_the_pinned_file_without_changing_selection_or_focus() {
     assert!(app.wait_until(|app| app.shown("workspace-a")));
     app.click("workspace-a");
     assert!(app.wait_until(|app| app.shown("diff-list")));
+    let first = app.bounds(r#"role:treeitem "f0.rs""#);
+    let filter_bounds = app.bounds("filter");
+    assert_eq!(first.y, bottom_edge(filter_bounds));
+    assert_eq!(
+        (first.x, first.width),
+        (filter_bounds.x, filter_bounds.width)
+    );
     for file in [0, 1] {
         desktop.apply(Msg::ClickFile {
             file,

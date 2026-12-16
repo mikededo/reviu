@@ -723,8 +723,6 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 			grow = 1,
 			min_h = 0,
 			relative = true,
-			mt = "$space.2",
-			mb = "$space.8",
 			ui.list {
 				ref = list_ref,
 				w_full = true,
