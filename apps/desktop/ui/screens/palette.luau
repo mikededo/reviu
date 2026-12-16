@@ -3,6 +3,7 @@
 -- interaction back as a palette message through app.dispatch.
 
 require("../ds/theme")
+local Dialog = require("../ds/dialog")
 local Hover = require("../ds/hover")
 
 local Icon = require("../ds/icon")
@@ -52,8 +53,6 @@ local GROUP_GAP = 12
 local TOP_PAD = 4
 local BOTTOM_PAD = 6
 local EMPTY_PAD_Y = ui.raw(28, "mockup palette empty state vertical padding is 28px")
-local MOTION_NORMAL = (ui.theme.get("motion.duration.normal") :: number?) or 180
-local MOTION_EASE = (ui.theme.get("motion.ease.enter") :: string?) or "out(3)"
 
 local GROUP_LABEL: { [string]: string } = {
 	workspaces = "WORKSPACES",
@@ -241,11 +240,11 @@ local function is_shortcut(e: KeyEvent): boolean
 	return e.cmd and not e.shift and not e.alt and string.lower(e.key) == "k"
 end
 
-local function key_pressed(e: KeyEvent, dispatch: Dispatch): boolean
+local function key_pressed(e: KeyEvent, dispatch: Dispatch, active: boolean): boolean
 	local key = e.key
 	if is_shortcut(e) then
 		if not e["repeat"] then
-			dispatch("palette_close")
+			dispatch(if active then "palette_close" else "palette_open")
 		end
 		return true
 	end
@@ -271,30 +270,21 @@ local function key_pressed(e: KeyEvent, dispatch: Dispatch): boolean
 end
 
 type BodyProps = {
+	scale: () -> number,
+	opacity: () -> number,
 	read: Reader,
 	dispatch: Dispatch,
 }
 
 local Body = ui.component(function(props: BodyProps): Node
-	local read = props.read
+	-- Core clears the palette on confirmation. Keep its final rows through the exit.
+	local last = props.read().palette
+	local function read(): Model
+		last = props.read().palette or last
+		return { palette = last }
+	end
 	local dispatch = props.dispatch
 	local list_ref = ui.ref()
-	local opening: any = nil
-
-	local function stop_opening()
-		if opening ~= nil then
-			opening:revert()
-			opening = nil
-		end
-	end
-
-	ui.effect(function()
-		if ui.prefers.reduced_motion:get() then
-			stop_opening()
-		end
-	end)
-	ui.on_cleanup(stop_opening)
-
 	local rows = ui.computed(function(): { Row }
 		return build_rows(read().palette)
 	end)
@@ -351,7 +341,7 @@ local Body = ui.component(function(props: BodyProps): Node
 	end)
 
 	local function on_key(e: KeyEvent): boolean
-		return key_pressed(e, dispatch)
+		return key_pressed(e, dispatch, props.read().palette ~= nil)
 	end
 
 	local function header_row(row: Row): Node
@@ -586,7 +576,8 @@ local Body = ui.component(function(props: BodyProps): Node
 
 	return ui.column {
 		id = "palette-panel",
-		w_full = true,
+		w = 640,
+		max_h = max_panel_height,
 		gap = 0,
 		bg = "$surface.overlay",
 		rounded = PANEL_RADIUS,
@@ -598,31 +589,23 @@ local Body = ui.component(function(props: BodyProps): Node
 		font = "$font.sans",
 		text_size = "$font.size.md",
 		on_key = on_key,
-		on_mount = function(el: any)
-			if ui.prefers.reduced_motion:peek() then
-				return
-			end
-			opening = anime.animate(el, {
-				opacity = { 0.7, 1 },
-				scale = { 0.97, 1 },
-				duration = MOTION_NORMAL,
-				ease = MOTION_EASE,
-			})
-		end,
+		opacity = props.opacity,
+		scale = props.scale,
+		origin = { 0.5, 0.5 },
 		header,
 		ui.show(has_items, list, empty),
 	}
 end)
 
-local function view(model: any, dispatch: Dispatch): Node
+local function view(model: any, dispatch: Dispatch, settings_open: State<boolean>): Node
 	local read = reader(model)
 	local function on_key(e: KeyEvent): boolean
 		if not is_shortcut(e) then
 			return false
 		end
-		return key_pressed(e, dispatch)
+		return key_pressed(e, dispatch, read().palette ~= nil)
 	end
-	return ui.modal {
+	return Dialog {
 		id = "command-palette",
 		label = "Paleta de comandos",
 		on_key = on_key,
@@ -630,26 +613,16 @@ local function view(model: any, dispatch: Dispatch): Node
 			local snapshot = read()
 			return snapshot ~= nil and snapshot.palette ~= nil
 		end,
-		on_close = function()
+		replaced = function(): boolean
+			return settings_open:get()
+		end,
+		close = function()
 			dispatch("palette_close")
 		end,
-		placement = { x = "center", y = "start" },
-		w = 640,
-		mt = function(): number
-			return top_inset()
-		end,
-		max_h = function(): number
-			return max_panel_height()
-		end,
-		p = 0,
-		gap = 0,
-		bg = "transparent",
-		border = 0,
-		color = "$text.primary",
-		font = "$font.sans",
-		text_size = "$font.size.md",
-		build = function(): Node
-			return Body { read = read, dispatch = dispatch }
+		after_close = Sidebar.restore_focus,
+		top = top_inset,
+		body = function(opacity, scale): Node
+			return Body { read = read, dispatch = dispatch, opacity = opacity, scale = scale }
 		end,
 	}
 end

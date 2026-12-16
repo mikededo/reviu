@@ -228,6 +228,7 @@ fn mount_real_shell_with(harness: &Harness, reduced_motion: bool) -> (Rc<Desktop
     let app = TestApp::new(move |runtime| {
         Themes::of(runtime).set_system_preferences(preferences);
         let host = ScriptHost::new(runtime, entry.clone());
+        host.window_size(runtime.signal((1100., 720.)));
         let desktop = install(&host, ports, PathBuf::from("/work/repo"), || true);
         *set.borrow_mut() = Some(desktop);
         host
@@ -861,7 +862,7 @@ fn sidebar_search_fits_between_gutters_and_collapsed_controls_leave_tab_order() 
     let sidebar = app.bounds("sidebar");
     let search = app.bounds("sidebar-search");
     let gutter = 8.;
-    assert_eq!(sidebar.width, 288.);
+    assert_eq!(sidebar.width, 232.);
     assert_eq!(search.x, sidebar.x + gutter);
     assert_eq!(search.width, sidebar.width - gutter * 2.);
     assert_eq!(search.x + search.width, sidebar.x + sidebar.width - gutter);
@@ -920,7 +921,7 @@ fn sidebar_search_fits_between_gutters_and_collapsed_controls_leave_tab_order() 
     app.click("sidebar-reopen");
     let reopened = app.wait_until(|app| {
         app.error().is_none()
-            && app.bounds("sidebar").width == 288.
+            && app.bounds("sidebar").width == sidebar.width
             && app.find("sidebar-reopen").is_none()
     });
     assert!(reopened, "sidebar did not reopen: {}", app.tree());
@@ -1008,7 +1009,7 @@ fn reduced_motion_toggled_after_mount_stops_existing_shell_and_settings_motion()
         app.clock.wants_frame(),
         "settings entrance did not animate after reduced motion turned off"
     );
-    app.frames(10);
+    app.frames(12);
     assert!(
         !app.clock.wants_frame(),
         "settings entrance did not settle: {}",
@@ -1067,4 +1068,131 @@ fn reduced_motion_compact_file_actions_reveal_without_animation_frames() {
         "reduced-motion compact file actions requested animation frames"
     );
     assert_eq!(app.error(), None);
+}
+
+#[test]
+fn settings_fade_in_as_one_surface() {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let harness = harness_with(Settings {
+            theme,
+            ..Settings::default()
+        });
+        let (_, mut app) = ready_shell(&harness);
+        app.keys("cmd+,");
+        wait_settings_open(&mut app);
+        let bounds = app.bounds("settings-panel");
+        let panel = app.find("settings-panel").expect("settings surface");
+        let scene = app.ui.scene.borrow();
+        let NodeKind::Panel { quad, .. } = scene.kind(panel) else {
+            panic!("settings surface must paint its own container");
+        };
+        assert_ne!(quad.fill.3, 0);
+        assert_eq!(quad.border_width, 1.);
+        assert!(!quad.shadows().is_empty());
+        drop(scene);
+        let mut previous = app.opacity("settings-panel");
+        assert!(previous < 0.5, "opening opacity {previous}");
+        for frame in 0..12 {
+            app.frame();
+            let opacity = app.opacity("settings-panel");
+            assert_eq!(opacity, app.opacity("dialog-scrim"));
+            assert!(opacity >= previous);
+            if frame == 2 {
+                assert!(opacity > previous && opacity < 1.);
+            }
+            assert_eq!(bounds, app.bounds("settings-panel"));
+            previous = opacity;
+        }
+        assert_eq!(previous, 1.);
+    }
+}
+
+#[test]
+fn switch_knob_stays_centered_and_travels_between_equal_insets() {
+    for theme in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let harness = harness_with(Settings {
+            theme,
+            ..Settings::default()
+        });
+        let (_, mut app) = ready_shell(&harness);
+        app.keys("cmd+,");
+        wait_settings_open(&mut app);
+        app.frames(12);
+        let track = app.bounds("settings-hide-lockfiles-track");
+        let knob = app
+            .find("settings-hide-lockfiles-knob")
+            .expect("switch knob");
+        let position = |app: &TestApp| {
+            let rect = app.ui.scene.borrow().transformed_bounds(knob);
+            assert_eq!(rect.y - track.y, 2.);
+            assert_eq!(track.height - rect.height, 4.);
+            rect.x - track.x
+        };
+        assert_eq!(position(&app), 2.);
+        for target in [16., 2.] {
+            app.click("settings-hide-lockfiles");
+            app.frames(2);
+            let x = position(&app);
+            assert!(x > 2. && x < 16., "intermediate position {x}");
+            app.frames(10);
+            assert_eq!(position(&app), target);
+        }
+    }
+}
+
+#[test]
+fn both_dialogs_zoom_and_fade_out_before_unmounting() {
+    use zgx::input::{InputEvent, PointerButton};
+    for (shortcut, panel, dismissal) in [
+        ("cmd+,", "settings-panel", "Escape"),
+        ("cmd+,", "settings-panel", "settings-close"),
+        ("cmd+,", "settings-panel", "backdrop"),
+        ("cmd+k", "palette-panel", "Escape"),
+        ("cmd+k", "palette-panel", "cmd+k"),
+        ("cmd+k", "palette-panel", "backdrop"),
+    ] {
+        let harness = harness();
+        let (_, mut app) = ready_shell(&harness);
+        app.keys(shortcut);
+        assert!(app.wait_until(|app| app.shown(panel)));
+        let node = app.find(panel).expect("dialog panel");
+        let bounds = app.bounds(panel);
+        let width = |app: &TestApp| app.ui.scene.borrow().transformed_bounds(node).width;
+        app.frames(2);
+        assert!(width(&app) > bounds.width * 0.95 && width(&app) < bounds.width);
+        app.frames(6);
+        assert_eq!(app.opacity(panel), 1.);
+        assert_eq!(app.bounds("dialog-scrim").width, 1100.);
+        assert_eq!(app.bounds("dialog-scrim").height, 720.);
+        match dismissal {
+            "settings-close" => app.click(dismissal),
+            "backdrop" => {
+                let button = PointerButton::Primary;
+                app.ui.dispatch(InputEvent::PointerDown {
+                    x: 50.,
+                    y: 50.,
+                    button,
+                });
+                app.ui.dispatch(InputEvent::PointerUp {
+                    x: 50.,
+                    y: 50.,
+                    button,
+                });
+            }
+            _ => app.keys(dismissal),
+        }
+        app.frames(3);
+        assert!(app.shown(panel), "{panel} unmounted on {dismissal}");
+        let opacity = app.opacity(panel);
+        assert!(
+            opacity > 0. && opacity < 1.,
+            "{panel} on {dismissal}: {opacity}"
+        );
+        assert_eq!(opacity, app.opacity("dialog-scrim"));
+        assert!((width(&app) / bounds.width - (0.95 + 0.05 * opacity)).abs() < 0.001);
+        assert_eq!(app.bounds(panel), bounds);
+        app.frames(6);
+        assert!(!app.shown(panel), "{panel} stayed open on {dismissal}");
+        assert_eq!(app.error(), None);
+    }
 }

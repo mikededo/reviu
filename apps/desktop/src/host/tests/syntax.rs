@@ -223,3 +223,47 @@ diff --git a/src/s.rs b/src/s.rs
     assert!(spans_len(split.field("right").and_then(|line| line.field("spans"))) > 0);
     assert_eq!(desktop.syntax_jobs.get(), 1);
 }
+
+#[test]
+fn bundled_home_opens_a_diff_with_visible_syntax_colors_in_both_layouts() {
+    let patch = "diff --git a/src/s.rs b/src/s.rs\n--- a/src/s.rs\n+++ b/src/s.rs\n@@ -1 +1 @@\n-let value = 1;\n+let value = 2;\n";
+    let harness = harness_with_diff(diff_with(&[("src/s.rs", patch.into())], "bbbbbbbbbbbb2222"));
+    let mut app = super::mount_real_shell(&harness);
+    app.ui.scene.borrow_mut().resize(1100., 720.);
+    assert!(app.wait_until(|app| app.shown("home")
+        && app.shown("home-open-project")
+        && app.shown("workspace-a")));
+    app.click("workspace-a");
+    for layout in ["view-unified", "view-split"] {
+        assert!(app.wait_until(|app| app.shown(layout)));
+        app.click(layout);
+        let colored = app.wait_until(|app| {
+            let Some(list) = app.find("diff-list") else {
+                return false;
+            };
+            let scene = app.ui.scene.borrow();
+            let mut nodes = vec![list];
+            while let Some(node) = nodes.pop() {
+                if let zgx::scene::NodeKind::RichText { text } = scene.kind(node)
+                    && text.text() == "let value = 2;"
+                    && scene.layout_visible(node)
+                    && text
+                        .runs()
+                        .windows(2)
+                        .any(|pair| pair[0].color != pair[1].color)
+                {
+                    return true;
+                }
+                nodes.extend_from_slice(scene.children(node));
+            }
+            false
+        });
+        assert!(
+            colored,
+            "{layout} did not paint syntax colors: {:?}",
+            app.error()
+        );
+    }
+    app.click("inicio");
+    assert!(app.wait_until(|app| app.shown("home") && app.shown("home-open-project")));
+}

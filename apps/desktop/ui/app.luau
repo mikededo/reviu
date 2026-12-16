@@ -189,6 +189,6 @@ return ui.overlay {
 	text_size = "$font.size.md",
 	on_key = on_key,
 	shell.view(model, dispatch, project_error),
-	palette.view(model, dispatch),
+	palette.view(model, dispatch, settings_open),
 	settings.view(model, dispatch, settings_open, close_settings),
 }

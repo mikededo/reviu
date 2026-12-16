@@ -1,3 +1,4 @@
+#[cfg(debug_assertions)]
 use std::path::Path;
 use std::sync::Arc;
 #[cfg(debug_assertions)]
@@ -18,6 +19,10 @@ mod syntax;
 
 use host::{NoThreads, install};
 
+#[cfg(any(test, not(debug_assertions)))]
+static UI: zgx_script::Bundle = zgx_script::include_bundle!("reviu");
+
+#[cfg(debug_assertions)]
 fn entry() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/app.luau")
 }
@@ -44,7 +49,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             ..Default::default()
         })
         .run(move |cx| {
+            #[cfg(debug_assertions)]
             let host = ScriptHost::new(&cx.ui.runtime, entry());
+            #[cfg(not(debug_assertions))]
+            let host = ScriptHost::bundled(&cx.ui.runtime, &UI, "app.luau");
             host.window_chrome(
                 cx.window_info.titlebar_area.clone(),
                 cx.window_info.controls.clone(),

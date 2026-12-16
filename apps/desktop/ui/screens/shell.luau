@@ -78,6 +78,7 @@ export type Model = {
 	route: "home" | "workspace",
 	tab: string?,
 	repo_state: "idle" | "loading" | "ready" | "failed",
+	needs_project: boolean,
 	error: string?,
 	notice: string?,
 	show_hidden: boolean,
@@ -757,69 +758,6 @@ local function loading_view(): Node
 	}
 end
 
-local NOT_A_REPOSITORY_PREFIX = "not a repository:"
-
-local function not_a_repository(read: () -> Model): boolean
-	if read().repo_state ~= "failed" then
-		return false
-	end
-	local message = read().error
-	return type(message) == "string"
-		and string.sub(message, 1, #NOT_A_REPOSITORY_PREFIX) == NOT_A_REPOSITORY_PREFIX
-end
-
-local function open_project_button(dispatch: (kind: string, value: any?) -> ()): Node
-	return Button {
-		id = "repo-open-project",
-		h = "$control.height",
-		px = ui.raw(10, "mockup button inset"),
-		py = 0,
-		gap = "$space.3",
-		shrink = 0,
-		items = "center",
-		justify = "center",
-		border = 1,
-		border_color = TRANSPARENT,
-		bg = "$text.primary",
-		color = "$surface.base",
-		cursor = "pointer",
-		hover = { opacity = 0.9 },
-		active = { opacity = 0.82 },
-		focus = Sidebar.RING,
-		label = "Abrir proyecto…",
-		on_click = function()
-			dispatch("open_project")
-		end,
-		ui.text {
-			"Abrir proyecto…",
-			text_size = BODY_SIZE,
-			weight = "$font.weight.medium",
-		},
-	}
-end
-
-local function non_repo_view(dispatch: (kind: string, value: any?) -> ()): Node
-	return ui.column {
-		id = "repo-nonrepo",
-		w_full = true,
-		grow = 1,
-		basis = 0,
-		min_h = 0,
-		items = "start",
-		gap = "$space.4",
-		px = SPACE_9,
-		pt = SPACE_10,
-		ui.text {
-			"La carpeta actual no es un repositorio",
-			heading = 2,
-			text_size = "$font.size.xl",
-			weight = "$font.weight.semibold",
-			color = "$text.primary",
-		},
-		open_project_button(dispatch),
-	}
-end
-
 local function notice_text(read: () -> Model, project_error: any): string
 	if project_error ~= nil then
 		local own = project_error:get()
@@ -831,7 +769,7 @@ local function notice_text(read: () -> Model, project_error: any): string
 	if type(n) ~= "string" or n == "" then
 		return ""
 	end
-	if not_a_repository(read) and n == "No se pudo abrir el repositorio" then
+	if read().needs_project and n == "No se pudo abrir el repositorio" then
 		return ""
 	end
 	return n
@@ -923,7 +861,7 @@ local Shell = ui.component(function(props: ShellProps): Node
 		return read().repo_state == "failed"
 	end
 	local non_repo = function(): boolean
-		return not_a_repository(read)
+		return read().needs_project
 	end
 	local ready = function(): boolean
 		return read().repo_state == "ready"
@@ -1049,7 +987,7 @@ local Shell = ui.component(function(props: ShellProps): Node
 						overflow = "hidden",
 						ui.show(failed, function(): Node
 							return ui.show(non_repo, function(): Node
-								return non_repo_view(dispatch)
+								return Home.view(model, dispatch, true)
 							end, function(): Node
 								return error_view(read, dispatch)
 							end)

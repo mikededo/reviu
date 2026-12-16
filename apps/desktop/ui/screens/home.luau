@@ -540,7 +540,7 @@ local function card_node(card: Card, dispatch: (kind: string, value: any?) -> ()
 	}
 end
 
-local function view(model: any, dispatch: (kind: string, value: any?) -> ()): Node
+local function view(model: any, dispatch: (kind: string, value: any?) -> (), needs_project: boolean?): Node
 	local read, peek = reader(model)
 	local cards = ui.computed(function(): { Card }
 		local m = read()
@@ -600,7 +600,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> ()): No
 
 	local title = ui.text {
 		function(): string
-			return hero_title(read().home)
+			return if needs_project then "Inicio" else hero_title(read().home)
 		end,
 		heading = 1,
 		text_size = ui.raw(28, "the mockup's 28-point home headline has no token in ds/theme.luau"),
@@ -692,7 +692,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> ()): No
 	}
 
 	local empty_sub = ui.text {
-		"Restaura los workspaces ocultos o abre uno desde la paleta de comandos.",
+		if needs_project then "La carpeta actual no es un repositorio" else "Restaura los workspaces ocultos o abre uno desde la paleta de comandos.",
 		align = "center",
 		wrap = true,
 		max_w = 420,
@@ -833,7 +833,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> ()): No
 			return read().home.next ~= nil
 		end, primary),
 		open_project,
-		search,
+		ui.show(not needs_project, search),
 		ui.show(function(): boolean
 			return read().home.has_hidden
 		end, show_hidden),
@@ -844,7 +844,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> ()): No
 		items = "center",
 		gap = 0,
 		mb = SPACE_9,
-		hero_pill,
+		ui.show(not needs_project, hero_pill),
 		title,
 		sub,
 		cta,
@@ -914,14 +914,14 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> ()): No
 			rounded = "$radius.sm",
 			bg = "$surface.raised",
 			ui.text {
-				"⌘K",
+				if needs_project then "⌘O" else "⌘K",
 				font = "$font.mono",
 				text_size = "$font.size.xs",
 				color = "$text.tertiary",
 			},
 		},
 		ui.text {
-			"Buscar workspace",
+			if needs_project then "Abrir proyecto…" else "Buscar workspace",
 			text_size = "$font.size.sm",
 			color = "$text.tertiary",
 		},

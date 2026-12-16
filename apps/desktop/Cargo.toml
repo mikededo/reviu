@@ -21,3 +21,6 @@ zgx = { git = "https://github.com/zeronsh/zgx", rev = "c968d019a086c375b345ebcec
 zgx-desktop = { git = "https://github.com/zeronsh/zgx", rev = "c968d019a086c375b345ebcec71b0d2d85b5cc93" }
 zgx-script = { git = "https://github.com/zeronsh/zgx", rev = "c968d019a086c375b345ebcec71b0d2d85b5cc93" }
 zeron-syntax = { git = "https://github.com/zeronsh/zeron", rev = "83e151355fd61f063cc3ab758b50d16f6ae5eb08" }
+
+[build-dependencies]
+zgx-script = { git = "https://github.com/zeronsh/zgx", rev = "c968d019a086c375b345ebcec71b0d2d85b5cc93" }

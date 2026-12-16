@@ -1248,12 +1248,11 @@ fn assert_single_borders(app: &mut TestApp) {
 }
 
 fn mount_real_shell_with_desktop(harness: &Harness) -> (Rc<Desktop>, TestApp) {
-    let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/app.luau");
     let slot: Rc<RefCell<Option<Rc<Desktop>>>> = Rc::new(RefCell::new(None));
     let set = slot.clone();
     let ports = harness.ports();
     let app = TestApp::new(move |runtime| {
-        let host = ScriptHost::new(runtime, entry.clone());
+        let host = ScriptHost::bundled(runtime, &crate::UI, "app.luau");
         let desktop = install(&host, ports, PathBuf::from("/work/repo"), || true);
         *set.borrow_mut() = Some(desktop);
         host
@@ -2249,3 +2248,14 @@ mod comments;
 mod settings;
 #[path = "tests/syntax.rs"]
 mod syntax;
+
+#[test]
+fn launching_outside_a_repository_keeps_home_and_the_project_picker() {
+    let mut harness = harness();
+    Arc::get_mut(&mut harness.vcs).expect("unique vcs").repo =
+        Err(PortError::NotARepo("/tmp".into()).to_string());
+    let mut app = mount_real_shell(&harness);
+    assert!(app.wait_until(|app| app.shown("home") && app.shown("home-open-project")));
+    assert!(!app.shown("home-search"));
+    assert_eq!(app.error(), None);
+}

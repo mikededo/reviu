@@ -295,6 +295,21 @@ local function collapsed_titlebar(collapse: State<number>, on_reopen: () -> ()):
 	}
 end
 
+local search_ref = ui.ref()
+local inicio_ref = ui.ref()
+
+-- A command can remove the control the modal would normally return focus to.
+local function restore_focus()
+	ui.after(0, function()
+		if ui.focus_snapshot() == nil then
+			local target = inicio_ref:peek() or search_ref:peek()
+			if target ~= nil then
+				target:focus()
+			end
+		end
+	end)
+end
+
 local function view(model: any, dispatch: (kind: string, value: any?) -> (), opts: Options): Node
 	local read, peek = reader(model)
 	local on_collapse = opts.on_collapse
@@ -311,29 +326,6 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 	local function row(item: Item): Node
 		return workspace_row(item, dispatch)
 	end
-
-	local search_ref = ui.ref()
-	local inicio_ref = ui.ref()
-	local palette_open = ui.computed(function(): boolean
-		local snapshot = read()
-		return snapshot ~= nil and snapshot.palette ~= nil
-	end)
-	local was_open = false
-	ui.effect(function()
-		local open = palette_open:get()
-		if was_open and not open then
-			ui.after(0, function()
-				if ui.focus_snapshot() ~= nil then
-					return
-				end
-				local target = inicio_ref:peek() or search_ref:peek()
-				if target ~= nil then
-					target:focus()
-				end
-			end)
-		end
-		was_open = open
-	end)
 
 	local theme_button = icon_button(
 		"theme-btn",
@@ -544,5 +536,6 @@ return {
 	status_mark = status_mark,
 	context_items = context_items,
 	collapsed_titlebar = collapsed_titlebar,
+	restore_focus = restore_focus,
 	view = view,
 }

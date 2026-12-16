@@ -234,7 +234,7 @@ fn palette_panel_fits_minimum_and_standard_viewports() {
         viewport.set((width, height));
         app.ui.scene.borrow_mut().resize(width, height);
         app.frames(2);
-        let panel = app.bounds("command-palette");
+        let panel = app.bounds("palette-panel");
         assert!(
             panel.x >= 0.
                 && panel.y >= 0.
@@ -666,7 +666,7 @@ fn palette_entrance_motion_is_short_and_skipped_for_reduced_motion() {
         entering > 0. && entering < 1.,
         "palette entrance started at opacity {entering}"
     );
-    let modal = app.bounds("command-palette");
+    let modal = app.bounds("palette-panel");
     wait_palette_motion(&mut app);
     let settled = app.opacity("palette-panel");
     assert!(
@@ -674,14 +674,9 @@ fn palette_entrance_motion_is_short_and_skipped_for_reduced_motion() {
         "palette entrance did not settle at full opacity: {settled}"
     );
     assert_eq!(
-        app.bounds("command-palette"),
-        modal,
-        "palette entrance moved the modal geometry"
-    );
-    assert_eq!(
         app.bounds("palette-panel"),
         modal,
-        "palette panel did not fill the modal geometry"
+        "palette entrance moved the modal geometry"
     );
     assert_eq!(
         app.ui.input.focused(),
@@ -771,5 +766,27 @@ fn system_theme_follows_appearance_changes_and_explicit_choices_override() {
         dark,
         "a system appearance change overrode the explicit dark choice"
     );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn palette_keeps_the_query_during_exit_and_reverses_on_reopen() {
+    let mut app = ready_shell(&harness());
+    app.keys("cmd+k");
+    wait_palette_open(&mut app);
+    app.fill("palette-input", "def");
+    wait_item(&mut app, 0, "default");
+    wait_palette_motion(&mut app);
+    app.keys("Escape");
+    app.frames(3);
+    let leaving = app.opacity("palette-panel");
+    assert!(leaving > 0. && leaving < 1.);
+    assert_eq!(app.text("palette-input"), "def");
+    app.keys("cmd+k");
+    assert_eq!(app.opacity("palette-panel"), leaving);
+    app.frames(3);
+    assert!(app.opacity("palette-panel") > leaving);
+    wait_palette_motion(&mut app);
+    assert_eq!(app.opacity("palette-panel"), 1.);
     assert_eq!(app.error(), None);
 }

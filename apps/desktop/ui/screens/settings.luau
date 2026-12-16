@@ -4,6 +4,7 @@
 -- real core action through dispatch.
 
 require("../ds/theme")
+local Dialog = require("../ds/dialog")
 local Button = require("../ds/button")
 
 local Icon = require("../ds/icon")
@@ -29,7 +30,8 @@ local ROW_H = 36
 local SWITCH_W = 32
 local SWITCH_H = 18
 local SWITCH_KNOB = 14
-local SWITCH_INSET = 2
+local SWITCH_BORDER = 1
+local SWITCH_INSET = (SWITCH_H - SWITCH_KNOB) / 2
 local SWITCH_TRAVEL = SWITCH_W - SWITCH_KNOB - SWITCH_INSET * 2
 
 local MOTION_FAST = (ui.theme.get("motion.duration.fast") :: number?) or 120
@@ -308,22 +310,24 @@ local function switch_row(props: SwitchProps): Node
 			color = "$text.primary",
 		},
 		ui.row {
+			id = props.id .. "-track",
 			ref = track_ref,
 			w = SWITCH_W,
 			h = SWITCH_H,
 			shrink = 0,
 			relative = true,
 			rounded = "$radius.full",
-			border = 1,
+			border = SWITCH_BORDER,
 			border_color = function(): string
 				return if on_state:get() then "$accent" else "$border.strong"
 			end,
 			bg = track_bg,
 			ui.div {
+				id = props.id .. "-knob",
 				ref = knob_ref,
 				absolute = true,
-				top = SWITCH_INSET,
-				left = SWITCH_INSET,
+				top = SWITCH_INSET - SWITCH_BORDER,
+				left = SWITCH_INSET - SWITCH_BORDER,
 				w = SWITCH_KNOB,
 				h = SWITCH_KNOB,
 				rounded = "$radius.full",
@@ -337,6 +341,8 @@ local function switch_row(props: SwitchProps): Node
 end
 
 type BodyProps = {
+	scale: () -> number,
+	opacity: () -> number,
 	read: () -> any,
 	dispatch: Dispatch,
 	close: () -> (),
@@ -345,51 +351,6 @@ type BodyProps = {
 local SettingsBody = ui.component(function(props: BodyProps): Node
 	local read = props.read
 	local dispatch = props.dispatch
-	local panel_ref = ui.ref()
-	local entrance: any = nil
-	local entered = false
-	local function stop_entrance()
-		if entrance ~= nil then
-			anime.utils.cleanInlineStyles(entrance)
-			entrance:cancel()
-			entrance = nil
-		end
-	end
-	ui.effect(function()
-		local reduced = ui.prefers.reduced_motion:get()
-		if reduced then
-			stop_entrance()
-			entered = true
-			return
-		end
-		if entered then
-			return
-		end
-		local el = panel_ref:get()
-		if el == nil then
-			return
-		end
-		entered = true
-		local clip: any
-		clip = anime.animate(el, {
-			y = { from = 6, to = 0, duration = MOTION_FAST, ease = MOTION_EASE },
-			opacity = { from = 0.7, to = 1, duration = MOTION_FAST, ease = MOTION_EASE },
-			onComplete = function()
-				if entrance == clip then
-					anime.utils.cleanInlineStyles(clip)
-					entrance = nil
-				end
-			end,
-		})
-		entrance = clip
-	end)
-	ui.on_cleanup(function()
-		if entrance ~= nil then
-			entrance:cancel()
-			entrance = nil
-		end
-	end)
-
 	local header = ui.row {
 		w_full = true,
 		shrink = 0,
@@ -528,12 +489,18 @@ local SettingsBody = ui.component(function(props: BodyProps): Node
 
 	return ui.column {
 		id = "settings-panel",
-		ref = panel_ref,
-		w_full = true,
+		bg = "$surface.overlay",
+		rounded = PANEL_RADIUS,
+		border = 1,
+		border_color = "$border.strong",
+		shadow = "$shadow.lg",
+		overflow = "hidden",
+		w = PANEL_W,
 		gap = 0,
 		items = "stretch",
-		y = 0,
-		opacity = 1,
+		opacity = props.opacity,
+		scale = props.scale,
+		origin = { 0.5, 0.5 },
 		header,
 		body,
 	}
@@ -560,29 +527,25 @@ local function view(
 		end
 		return false
 	end
-	return ui.modal {
+	return Dialog {
 		id = "settings-modal",
 		label = "Ajustes",
 		open = function(): boolean
 			return open:get()
 		end,
-		on_close = close,
-		placement = { x = "center", y = "center" },
-		w = PANEL_W,
-		p = 0,
-		gap = 0,
-		bg = "$surface.overlay",
-		rounded = PANEL_RADIUS,
-		border = 1,
-		border_color = "$border.strong",
-		shadow = "$shadow.lg",
-		overflow = "hidden",
-		color = "$text.primary",
-		font = "$font.sans",
-		text_size = "$font.size.md",
+		replaced = function(): boolean
+			local snapshot = read()
+			return snapshot ~= nil and snapshot.palette ~= nil
+		end,
+		close = close,
 		on_key = on_key,
-		build = function(): Node
-			return SettingsBody { read = read, dispatch = dispatch, close = close }
+		body = function(opacity, scale): Node
+			local function update(kind: string, value: any?)
+				if open:peek() then
+					dispatch(kind, value)
+				end
+			end
+			return SettingsBody { read = read, dispatch = update, close = close, opacity = opacity, scale = scale }
 		end,
 	}
 end
