@@ -2157,3 +2157,70 @@ fn an_unreadable_review_blocks_both_seen_checkboxes() {
     assert!(harness.reviews.saved.lock().expect("saved").is_empty());
     assert_eq!(app.error(), None);
 }
+
+fn refresh_tick(desktop: &Rc<Desktop>, app: &mut TestApp) {
+    let desktop = desktop.clone();
+    let done = Rc::new(std::cell::Cell::new(false));
+    let finished = done.clone();
+    app.executor.borrow_mut().spawn(async move {
+        desktop.refresh_once(0).await;
+        finished.set(true);
+    });
+    assert!(app.wait_until(|_| done.get()));
+}
+#[test]
+fn refresh_keeps_unsubmitted_text_accessible_after_workspace_removal_until_cancel() {
+    let harness = code_harness(Settings::default());
+    let (desktop, mut app) = open_shell(&harness);
+    assert!(app.wait_until(
+        |app| app.find("line-gutter-new-5").is_some() && desktop.diff_started.get().is_none()
+    ));
+    app.click("line-gutter-new-5");
+    wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2");
+    app.fill("comment-composer-input", "Todavía estoy escribiendo");
+    let mut removed = code_harness(Settings::default());
+    Arc::get_mut(&mut removed.vcs)
+        .expect("unique vcs")
+        .workspaces = Ok(vec![]);
+    desktop.ports.replace(Arc::new(removed.ports()));
+    refresh_tick(&desktop, &mut app);
+    assert_eq!(
+        composer_value(&mut app).as_deref(),
+        Some("Todavía estoy escribiendo")
+    );
+    app.click("comment-composer-cancel");
+    wait_composer_closed(&mut app);
+    refresh_tick(&desktop, &mut app);
+    assert_eq!(
+        desktop.state.borrow().route,
+        reviu_core::app::state::Route::Home
+    );
+}
+
+#[test]
+fn refresh_waits_until_save_before_changing_a_composers_revision() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let harness = base_harness(Settings::default(), move |_, snapshot| {
+        let mut diff = super::code_diff();
+        if snapshot == Snapshot::Refresh && count.fetch_add(1, Ordering::SeqCst) > 0 {
+            diff.range.head = CommitId::new("cccccccccccc3333");
+        }
+        Ok(diff)
+    });
+    let (desktop, mut app) = open_shell(&harness);
+    assert!(app.wait_until(
+        |app| app.find("line-gutter-new-5").is_some() && desktop.diff_started.get().is_none()
+    ));
+    app.click("line-gutter-new-5");
+    wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2");
+    app.fill("comment-composer-input", "Mi comentario");
+    refresh_tick(&desktop, &mut app);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    app.click("comment-composer-save");
+    wait_draft_count(&desktop, &mut app, 1);
+    wait_composer_closed(&mut app);
+    refresh_tick(&desktop, &mut app);
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert_eq!(drafts_of(&desktop)[0].body, "Mi comentario");
+}

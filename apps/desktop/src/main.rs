@@ -71,6 +71,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             cx.tasks.spawn(async move {
                 sampling.performance.sample().await;
             });
+            cx.tasks.spawn(desktop.clone().watch_project());
             desktop.start();
             let _ = host.reload();
             #[cfg(debug_assertions)]

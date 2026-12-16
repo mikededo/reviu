@@ -68,6 +68,14 @@ local function snapshot_key(snapshot: any): string
 end
 
 local parked: any = nil
+-- Keep a removed workspace reachable until its editor closes. Text stays in Luau.
+local composing = ui.shared("comments.composing", {} :: { [string]: boolean })
+ui.effect(function()
+	local key = scope_key:get()
+	if key ~= "" then
+		composing:set_key(key, target_state:get() ~= nil or parked ~= nil)
+	end
+end)
 
 local function capture_composer(): any
 	return {

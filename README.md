@@ -8,6 +8,8 @@ Run `reviu` from any terminal directory. Home shows the current project inside a
 
 Each window shows one project. Choose another from Home with **Abrir proyecto…** or **⌘O**; it switches in the same window. Cancelling or choosing a folder that is not a repository leaves the current project open. Only local repositories are opened; Reviu keeps no recent-project list and does not scan folders for repositories.
 
+Reviu checks for new and removed workspaces in the open project every few seconds. Comparisons against the working copy update as files change. While you write a comment, automatic diff updates pause until you save or cancel. To keep the patch fixed while you read, choose two commits. Inactive jj workspaces show the last recorded snapshot until you open them.
+
 Each workspace opens on **Tarea completa**. If the header shows a stack position such as **2 de 3**, click it and choose a level. Reviu suggests the previous level as **Desde** and the selected one as **Hasta**. The active level includes local edits. Adjust either endpoint and press **Comparar**. To return to the whole task, click the revision IDs and choose **Tarea completa**.
 
 Use **Expandir contexto** above a change to reveal unchanged lines before it. **Expandir contexto hasta el final** shows the rest of the file. Both use the revision on screen.

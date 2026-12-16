@@ -1,3 +1,6 @@
+#[path = "state_update/refresh.rs"]
+mod background_refresh;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -7,15 +10,15 @@ use reviu_core::app::file_tree::{TreeKind, file_tree};
 use reviu_core::app::palette::{Command as PaletteCommand, items as palette_items};
 use reviu_core::app::state::{
     AppState, DiffLayout, DiffStats, Effect, Load, Msg, Notice, Route, ScrollRequest, Settings,
-    Tab, ThemeChoice, WorkspaceEntry, update,
+    Tab, ThemeChoice, WorkspaceEntry, refresh_workspaces, update,
 };
 use reviu_core::app::view::hidden_files;
 use reviu_core::domain::diff::{Diff, parse_git_patch};
-use reviu_core::domain::review::{ReviewStatus, WorkspaceReview};
+use reviu_core::domain::review::{Comment, ReviewStatus, Target, WorkspaceReview};
 use reviu_core::domain::workspace::{
     ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace,
 };
-use reviu_core::ports::Snapshot;
+use reviu_core::ports::{Snapshot, ThreadInfo};
 
 fn added_patch(path: &str) -> String {
     format!(
@@ -4182,4 +4185,342 @@ fn refreshing_a_task_preserves_picker_history_requested_during_the_refresh() {
         },
     );
     assert_eq!(open(&state).revisions, Load::Ready(revisions));
+}
+
+#[test]
+fn refresh_workspaces_does_not_churn_dirty_git_synthetic_head() {
+    let mut state = state_with_entries(vec![entry("a")]);
+    let synthetic = CommitId::new("worktree:abc123:0123456789abcdef");
+    state.workspaces[0].workspace.head.commit = synthetic.clone();
+    let diff = diff_of(&["a.rs"], synthetic.as_str());
+    state.workspaces[0].stats = Load::Ready(DiffStats::of(&diff));
+    let before = state.clone();
+
+    let listed = vec![WorkspaceEntry {
+        workspace: ws("a", "abc123"),
+        review: WorkspaceReview {
+            hidden: true,
+            ..WorkspaceReview::default()
+        },
+        review_error: Some("stale load".to_string()),
+        threads: Vec::new(),
+        stats: Load::Failed("stale".to_string()),
+    }];
+    assert_eq!(refresh_workspaces(&mut state, &repo(), listed), None);
+    assert_eq!(state, before);
+    assert_eq!(
+        state.workspaces[0].workspace.head.commit,
+        CommitId::new("worktree:abc123:0123456789abcdef")
+    );
+}
+
+#[test]
+fn refresh_workspaces_loads_stats_only_for_new_entries_and_prunes_removed_ones() {
+    let mut state = state_with_entries(vec![entry("a"), entry("b")]);
+    let effects = refresh_workspaces(
+        &mut state,
+        &repo(),
+        vec![entry("default"), entry("a"), entry("c")],
+    )
+    .expect("listing change");
+    let names: Vec<&str> = state
+        .workspaces
+        .iter()
+        .map(|entry| entry.workspace.name.as_str())
+        .collect();
+    assert_eq!(names, vec!["a", "c", "default"]);
+    assert_eq!(
+        stats_requests(&effects),
+        vec![("c".to_string(), 3), ("default".to_string(), 4)]
+    );
+
+    let diff_a = diff_of(&["a.rs"], "a-new");
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace: "a".to_string(),
+            request: 1,
+            result: Ok(diff_a.clone()),
+        },
+    );
+    assert_eq!(
+        state.workspaces[0].stats,
+        Load::Ready(DiffStats::of(&diff_a))
+    );
+
+    let before = state.clone();
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace: "b".to_string(),
+            request: 2,
+            result: Ok(diff_of(&["b.rs"], "b-new")),
+        },
+    );
+    assert_eq!(state, before);
+}
+
+#[test]
+fn refresh_workspaces_ignores_listing_during_pending_manual_reload() {
+    let mut state = state_with_entries(vec![entry("a")]);
+    update(&mut state, Msg::Reload);
+    let before = state.clone();
+    assert_eq!(
+        refresh_workspaces(&mut state, &repo(), vec![entry("a"), entry("b")]),
+        None
+    );
+    assert_eq!(state, before);
+}
+
+#[test]
+fn refresh_workspaces_ignores_listing_for_another_repo() {
+    let mut state = state_with_entries(vec![entry("a")]);
+    let before = state.clone();
+    let other = Repo {
+        root: PathBuf::from("/other"),
+        name: "other".to_string(),
+    };
+    assert_eq!(
+        refresh_workspaces(&mut state, &other, vec![entry("b")]),
+        None
+    );
+    assert_eq!(state, before);
+}
+
+#[test]
+fn refresh_workspaces_preserves_in_memory_review_errors_threads_and_stats() {
+    let mut state = state_with_entries(vec![entry("a"), entry("b")]);
+    let review = WorkspaceReview {
+        reviewed_at: Some(CommitId::new("reviewed")),
+        hidden: true,
+        seen: BTreeMap::from([(RepoPath::new("a.rs"), 11)]),
+        drafts: vec![Comment {
+            id: "draft-1".to_string(),
+            target: Target::File(RepoPath::new("a.rs")),
+            body: "pending note".to_string(),
+            made_at: CommitId::new("reviewed"),
+        }],
+        ..WorkspaceReview::default()
+    };
+    let threads = vec![ThreadInfo {
+        id: "thread-1".to_string(),
+        title: "Agent".to_string(),
+        working: true,
+        awaiting_user: false,
+        url: "https://example.test/thread-1".to_string(),
+    }];
+    let old_stats = Load::Ready(DiffStats {
+        files: 1,
+        additions: 2,
+        deletions: 3,
+    });
+    state.workspaces[0].review = review.clone();
+    state.workspaces[0].review_error = Some("review read failed".to_string());
+    state.workspaces[0].threads = threads.clone();
+    state.workspaces[0].stats = old_stats.clone();
+    let old_b_review = state.workspaces[1].review.clone();
+
+    let listed = vec![
+        WorkspaceEntry {
+            workspace: ws("a", "new-head"),
+            review: WorkspaceReview::default(),
+            review_error: Some("listed error".to_string()),
+            threads: Vec::new(),
+            stats: Load::Failed("listed stats".to_string()),
+        },
+        WorkspaceEntry {
+            workspace: ws("b", "b-head"),
+            review: WorkspaceReview {
+                hidden: true,
+                ..WorkspaceReview::default()
+            },
+            review_error: None,
+            threads: Vec::new(),
+            stats: Load::Idle,
+        },
+    ];
+    let effects = refresh_workspaces(&mut state, &repo(), listed).expect("listing change");
+    assert_eq!(stats_requests(&effects), vec![("a".to_string(), 3)]);
+    assert!(
+        effects
+            .iter()
+            .all(|effect| !matches!(effect, Effect::SaveReview { .. }))
+    );
+    let entry_a = &state.workspaces[0];
+    assert_eq!(entry_a.workspace.head.commit, CommitId::new("new-head"));
+    assert_eq!(entry_a.review, review);
+    assert_eq!(entry_a.review_error.as_deref(), Some("review read failed"));
+    assert_eq!(entry_a.threads, threads);
+    assert_eq!(entry_a.stats, old_stats);
+    assert_eq!(state.workspaces[1].review, old_b_review);
+}
+
+#[test]
+fn refresh_workspaces_preserves_open_view_filter_selection_and_displayed_head() {
+    let mut state = state_with_entries(vec![entry("a")]);
+    let displayed = diff_of(&["src/a.rs", "src/b.rs"], "displayed-head");
+    open_diff(&mut state, "a", displayed);
+    update(&mut state, Msg::SetFilter("b.rs".to_string()));
+    update(&mut state, Msg::ToggleCollapsed(0));
+    update(&mut state, Msg::ToggleDir(RepoPath::new("src".to_string())));
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 1,
+            shift: false,
+            toggle: false,
+        },
+    );
+    let open_before = open(&state).clone();
+    let listed = vec![
+        WorkspaceEntry {
+            workspace: ws("a", "new-head"),
+            review: WorkspaceReview {
+                hidden: true,
+                ..WorkspaceReview::default()
+            },
+            review_error: None,
+            threads: Vec::new(),
+            stats: Load::Idle,
+        },
+        entry("b"),
+    ];
+    let effects = refresh_workspaces(&mut state, &repo(), listed).expect("listing change");
+    assert_eq!(open(&state), &open_before);
+    assert_eq!(
+        state.route,
+        Route::Workspace {
+            name: "a".to_string(),
+            tab: Tab::Code,
+        }
+    );
+    let entry_a = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == "a")
+        .expect("a");
+    assert_eq!(
+        entry_a.workspace.head.commit,
+        CommitId::new("displayed-head")
+    );
+    assert!(!entry_a.review.hidden);
+    assert_eq!(stats_requests(&effects), vec![("b".to_string(), 2)]);
+}
+
+#[test]
+fn refresh_workspaces_schedules_stats_for_changed_active_historical_view() {
+    use reviu_core::app::state::Comparison;
+    let mut state = state_with_entries(vec![entry("a")]);
+    open_diff(&mut state, "a", diff_of(&["a.rs"], "head-1"));
+    let comparison = Comparison::Range {
+        base: CommitId::new("base"),
+        head: Some(CommitId::new("head-1")),
+    };
+    state.open.as_mut().expect("open").comparison = comparison.clone();
+    let listed = vec![WorkspaceEntry {
+        workspace: ws("a", "head-2"),
+        ..entry("a")
+    }];
+    let effects = refresh_workspaces(&mut state, &repo(), listed).expect("listing change");
+    assert_eq!(stats_requests(&effects), vec![("a".to_string(), 2)]);
+    assert_eq!(
+        state.workspaces[0].workspace.head.commit,
+        CommitId::new("head-2")
+    );
+    assert_eq!(open(&state).comparison, comparison);
+}
+
+#[test]
+fn refresh_workspaces_path_replacement_returns_home_and_evicts_cached_view() {
+    use reviu_core::app::state::Comparison;
+    let mut state = state_with_entries(vec![entry("a")]);
+    open_diff(&mut state, "a", diff_of(&["a.rs"], "head-1"));
+    state.open.as_mut().expect("open").comparison = Comparison::Range {
+        base: CommitId::new("base"),
+        head: Some(CommitId::new("head-1")),
+    };
+    let first = refresh_workspaces(
+        &mut state,
+        &repo(),
+        vec![WorkspaceEntry {
+            workspace: ws("a", "head-2"),
+            ..entry("a")
+        }],
+    )
+    .expect("head change");
+    let (_, request) = stats_requests(&first)[0].clone();
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace: "a".to_string(),
+            request,
+            result: Ok(diff_of(&["cached.rs"], "head-2")),
+        },
+    );
+    state.open.as_mut().expect("open").comparison = Comparison::Task;
+
+    let mut replaced = entry("a");
+    replaced.workspace.path = PathBuf::from("/repo/a-renamed");
+    let effects = refresh_workspaces(&mut state, &repo(), vec![replaced]).expect("replacement");
+    assert_eq!(state.route, Route::Home);
+    assert!(state.open.is_none());
+    assert_eq!(
+        state.workspaces[0].workspace.path,
+        PathBuf::from("/repo/a-renamed")
+    );
+    assert_eq!(stats_requests(&effects), vec![("a".to_string(), 3)]);
+    update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    assert!(open(&state).diff.is_loading());
+}
+
+#[test]
+fn refresh_workspaces_discards_stale_stats_and_preserves_unchanged_requests() {
+    let mut state = state_with_entries(vec![entry("a"), entry("b")]);
+    let listed = vec![
+        WorkspaceEntry {
+            workspace: ws("a", "a-new"),
+            ..entry("a")
+        },
+        entry("b"),
+    ];
+    let effects = refresh_workspaces(&mut state, &repo(), listed).expect("changed a");
+    assert_eq!(stats_requests(&effects), vec![("a".to_string(), 3)]);
+
+    let before = state.clone();
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace: "a".to_string(),
+            request: 1,
+            result: Ok(diff_of(&["old.rs"], "old-head")),
+        },
+    );
+    assert_eq!(state, before);
+
+    let newer = diff_of(&["new.rs"], "a-new");
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace: "a".to_string(),
+            request: 3,
+            result: Ok(newer.clone()),
+        },
+    );
+    assert_eq!(
+        state.workspaces[0].stats,
+        Load::Ready(DiffStats::of(&newer))
+    );
+    let diff_b = diff_of(&["b.rs"], "b-new");
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace: "b".to_string(),
+            request: 2,
+            result: Ok(diff_b.clone()),
+        },
+    );
+    assert_eq!(
+        state.workspaces[1].stats,
+        Load::Ready(DiffStats::of(&diff_b))
+    );
 }

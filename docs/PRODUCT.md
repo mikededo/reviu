@@ -36,12 +36,12 @@ See [status](STATUS.md) for verification and known limits.
 
 - Editing code, staging files, moving commits, creating or removing workspaces, or fetching remote changes.
 - Managing issues or pull requests. Links only.
-- Following the agent live. Review happens when the agent has finished; reload is manual.
 - Generating guides automatically.
 - A day view across workspaces, a pull-request panel, GitLens-style history.
 
 ## Decided
 
+- Discover new and removed local workspaces on Home and while reading. Refresh the open working copy automatically, including comparisons against a chosen base. Leave two fixed endpoints alone. Keep the current review, file selection and filter through updates. Pause automatic changes to the open diff while the reader writes a comment. Resume after save or cancel. Return Home if the active workspace disappears. Keep it accessible while a composer is open or a draft write is pending or failed, so the reader can recover the text. If a workspace is renamed while writing, keep a saved draft under the original name during automatic discovery. If another workspace takes that name, it inherits the review and loads its own files. Manual reload remains available.
 - Switching workspaces displays the last available diff immediately and refreshes it in the background. The header and file pane keep their positions while loading.
 - Git review includes committed changes since the fork point and the current local edits, including non-ignored new files. When no trunk is known, show local changes against HEAD.
 - Feedback goes to the agent's T3 thread, never to GitHub.

@@ -160,6 +160,37 @@ impl DiffRows {
         self.file_starts.get(position).copied()
     }
 
+    /// Keep a reader in the same file when a working-copy edit adds or
+    /// removes earlier files. A shorter file must not spill into its neighbor.
+    pub fn row_after_refresh(
+        &self,
+        before: &Self,
+        previous: &Diff,
+        current: &Diff,
+        row: usize,
+    ) -> Option<usize> {
+        let (path, local) = before.reading_anchor(previous, row)?;
+        self.row_for_anchor(current, &path, local)
+    }
+
+    pub fn reading_anchor(&self, diff: &Diff, row: usize) -> Option<(RepoPath, usize)> {
+        let index = self.file_at(row)?;
+        Some((
+            diff.files.get(index)?.path.clone(),
+            row.checked_sub(self.row_of_file(index)?)?,
+        ))
+    }
+
+    pub fn row_for_anchor(&self, current: &Diff, path: &RepoPath, local: usize) -> Option<usize> {
+        let index = current.files.iter().position(|file| &file.path == path)?;
+        let start = self.row_of_file(index)?;
+        let end = self
+            .next_file(index)
+            .and_then(|next| self.row_of_file(next))
+            .unwrap_or(self.rows.len());
+        Some((start + local).min(end.checked_sub(1)?))
+    }
+
     /// Translate a reading position across a context expansion of the same patch.
     /// Each revealed context line adds one row in either layout. A tail control
     /// can also disappear, so use the new file start for later files.

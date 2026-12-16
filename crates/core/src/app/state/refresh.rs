@@ -1,0 +1,236 @@
+use std::collections::BTreeSet;
+
+use super::{
+    AppState, Comparison, DiffStats, Effect, Msg, NoticeKind, Route, accept_comparison_diff,
+    accept_task_diff, active_request, comparison_effect, refresh_workspaces, stats_loaded,
+};
+use super::{Ports, Stack, WorkspaceEntry, run_effect, update};
+
+impl AppState {
+    /// Keep a missing workspace accessible for recovery without reading its
+    /// missing (or replaced) directory or delaying reads of other workspaces.
+    pub fn retain_compositions(
+        &mut self,
+        listed: &mut Vec<WorkspaceEntry>,
+        protected: impl Fn(&str) -> bool,
+    ) {
+        let mut missing = BTreeSet::new();
+        for entry in &self.workspaces {
+            let name = &entry.workspace.name;
+            if let Some(current) = listed.iter_mut().find(|e| e.workspace.name == *name) {
+                if current.workspace.path == entry.workspace.path {
+                    continue;
+                }
+                if !protected(name) {
+                    // Reviews are keyed by name. A listing may predate the
+                    // last save, but checkout data must come from the new path.
+                    if entry.review_error.is_none() {
+                        current.review.clone_from(&entry.review);
+                    }
+                    continue;
+                }
+                current.clone_from(entry);
+                missing.insert(name.clone());
+                continue;
+            }
+            let keep_saved = !entry.review.drafts.is_empty()
+                && (self.recovery.contains(name)
+                    || listed
+                        .iter()
+                        .any(|e| e.workspace.path == entry.workspace.path));
+            if !keep_saved && !protected(name) {
+                continue;
+            }
+            listed.push(entry.clone());
+            missing.insert(name.clone());
+        }
+        self.stats_requests
+            .retain(|name, _| !missing.contains(name));
+        self.recovery = missing;
+    }
+
+    pub fn background_listing(&self) -> Option<Effect> {
+        if self.review_load_mark.is_some() {
+            return None;
+        }
+        Some(Effect::LoadRepo {
+            cwd: self.repo.ready()?.root.clone(),
+        })
+    }
+
+    /// Probe the open working copy and at most one other task per pass.
+    /// A fixed comparison still has a live task in the sidebar.
+    pub fn background_reads(&self, turn: usize) -> Vec<Effect> {
+        let Some(repo) = self.repo.ready() else {
+            return Vec::new();
+        };
+        if self.review_load_mark.is_some() {
+            return Vec::new();
+        }
+        let mut reads = Vec::new();
+        let active = self
+            .open
+            .as_ref()
+            .filter(|open| active_request(self, open.request));
+        if let Some(open) = active
+            && !self.recovery.contains(&open.name)
+            && open.pending_comparison.is_none()
+            && !matches!(open.comparison, Comparison::Range { head: Some(_), .. })
+            && let Some(entry) = self
+                .workspaces
+                .iter()
+                .find(|e| e.workspace.name == open.name)
+        {
+            reads.push(comparison_effect(
+                open.comparison.clone(),
+                open.request,
+                repo.clone(),
+                entry.workspace.clone(),
+            ));
+        }
+
+        let mut candidates = self.workspaces.iter().filter(|entry| {
+            let name = &entry.workspace.name;
+            !self.recovery.contains(name)
+                && !self.stats_requests.contains_key(name)
+                && !active
+                    .is_some_and(|open| &open.name == name && open.comparison == Comparison::Task)
+        });
+        let count = candidates.clone().count();
+        if count > 0
+            && let Some(entry) = candidates.nth(turn % count)
+        {
+            reads.push(Effect::LoadStats {
+                repo: repo.clone(),
+                workspace: entry.workspace.clone(),
+                request: self.next_stats,
+            });
+        }
+        reads
+    }
+
+    pub fn background_stack(&self) -> Option<Effect> {
+        let request = self.stack_refresh?;
+        let open = self.open.as_ref()?;
+        if !active_request(self, request) || self.recovery.contains(&open.name) {
+            return None;
+        }
+        let entry = self
+            .workspaces
+            .iter()
+            .find(|e| e.workspace.name == open.name)?;
+        Some(Effect::LoadStack {
+            workspace: entry.workspace.clone(),
+            request,
+        })
+    }
+
+    /// Passive failures leave the last successful view in place. Reserve request
+    /// IDs only when committing changes, so polling never preempts a user action.
+    pub fn accept_background(&mut self, msg: Msg) -> Option<Vec<Effect>> {
+        if self.review_load_mark.is_some() {
+            return None;
+        }
+        match msg {
+            Msg::RepoLoaded(Ok((repo, entries))) => {
+                let effects = refresh_workspaces(self, &repo, entries)?;
+                // A new checkout may extend the stack even if this patch is unchanged.
+                self.stack_refresh = self
+                    .open
+                    .as_ref()
+                    .filter(|o| active_request(self, o.request) && o.diff.ready().is_some())
+                    .map(|o| o.request);
+                Some(effects)
+            }
+            Msg::StackLoaded { request, stack }
+                if active_request(self, request) && self.stack_refresh == Some(request) =>
+            {
+                self.stack_refresh = None;
+                if self.open.as_ref()?.stack == stack {
+                    return None;
+                }
+                Some(update(self, Msg::StackLoaded { request, stack }))
+            }
+            Msg::DiffLoaded {
+                request,
+                result: Ok(diff),
+            } if active_request(self, request) => {
+                let open = self.open.as_mut()?;
+                if open.pending_comparison.is_some()
+                    || matches!(open.comparison, Comparison::Range { head: Some(_), .. })
+                    || open.diff.ready().is_some_and(|old| **old == diff)
+                {
+                    return None;
+                }
+                let comparison = open.comparison.clone();
+                open.stack = open.stack.take().filter(|stack| match comparison {
+                    Comparison::Task => stack.matches_task(&diff.range),
+                    _ => stack.checkout.as_str() == diff.range.head.checkout_id(),
+                });
+                self.next_request += 1;
+                open.request = self.next_request;
+                if self.notice.is_some() {
+                    self.notice_parts
+                        .retain(|part| part.kind != NoticeKind::DiffLoad);
+                    self.sync_notice();
+                }
+                self.stack_refresh = Some(self.next_request);
+                match comparison {
+                    Comparison::Task => accept_task_diff(self, diff),
+                    choice => accept_comparison_diff(self, diff, choice),
+                }
+                Some(Vec::new())
+            }
+            Msg::StatsLoaded {
+                workspace,
+                request,
+                result: Ok(diff),
+            } if request == self.next_stats && !self.stats_requests.contains_key(&workspace) => {
+                let entry = self
+                    .workspaces
+                    .iter()
+                    .find(|e| e.workspace.name == workspace)?;
+                if matches!(&self.route, Route::Workspace { name, .. } if name == &workspace)
+                    && self
+                        .open
+                        .as_ref()
+                        .is_some_and(|open| open.comparison == Comparison::Task)
+                {
+                    return None;
+                }
+                if entry.workspace.head.commit == diff.range.head
+                    && entry.stats.ready() == Some(&DiffStats::of(&diff))
+                    && self
+                        .ready_cache
+                        .iter()
+                        .find(|c| c.name == workspace)
+                        .is_none_or(|c| *c.diff == diff)
+                {
+                    return None;
+                }
+                self.next_stats += 1;
+                self.stats_requests
+                    .insert(workspace.clone(), self.next_stats);
+                stats_loaded(self, workspace, self.next_stats, Ok(diff));
+                Some(Vec::new())
+            }
+            _ => None,
+        }
+    }
+}
+
+/// A failed discovery is retried on the next pass. A successful empty graph
+/// is authoritative and can remove a previously displayed stack.
+pub fn run_background_effect(ports: &Ports, effect: Effect) -> Option<Msg> {
+    match effect {
+        Effect::LoadStack { workspace, request } => {
+            let stack = ports
+                .vcs
+                .stack_graph(&workspace)
+                .ok()?
+                .and_then(Stack::from_graph);
+            Some(Msg::StackLoaded { request, stack })
+        }
+        other => Some(run_effect(ports, other)),
+    }
+}

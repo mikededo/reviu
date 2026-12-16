@@ -31,6 +31,7 @@ pub(crate) const UNSAVED_DRAFTS: &str = "unsaved drafts";
 const DISPATCH_ACTION: &str = "app.dispatch";
 
 mod drafts;
+mod refresh;
 
 pub(crate) struct NoThreads;
 
@@ -52,6 +53,11 @@ pub(crate) fn install(
         diff_started: Cell::new(None),
         ports: RefCell::new(Arc::new(ports)),
         model: host.shared(model::MODEL_KEY, Value::Nil),
+        composing: host.shared(
+            "comments.composing",
+            Value::record(std::iter::empty::<(&str, Value)>()),
+        ),
+        reading_anchors: RefCell::new(HashMap::new()),
         reading_rows: host.shared(
             "diff.row_by_workspace_key",
             Value::record(std::iter::empty::<(&str, Value)>()),
@@ -95,7 +101,9 @@ pub(crate) struct Desktop {
     state: RefCell<AppState>,
     ports: RefCell<Arc<Ports>>,
     model: Shared,
+    composing: Shared,
     reading_rows: Shared,
+    reading_anchors: RefCell<HashMap<String, (RepoPath, usize)>>,
     cwd: PathBuf,
     system_dark: Box<dyn Fn() -> bool>,
     results: Arc<Queue<Reply>>,
@@ -480,7 +488,20 @@ impl Desktop {
                 .as_ref()
                 .filter(|open| open.comparison != Comparison::Task)
                 .map(|_| model::reading_key(&state));
+            let task = if historical.is_none() && matches!(previous, Route::Workspace { .. }) {
+                self.current_anchor(&state)
+            } else {
+                None
+            };
+            let refreshed = matches!(&msg, Msg::DiffLoaded {request,result:Ok(_)}
+                if state.open.as_ref().is_some_and(|open| open.request == *request && open.pending_comparison.is_none()));
             let effects = update(&mut state, msg);
+            if let Some((key, anchor)) = task
+                && (refreshed || key != model::reading_key(&state))
+            {
+                self.reading_anchors.borrow_mut().insert(key, anchor);
+            }
+            self.restore_task_anchor(&state);
             // The task keeps its expanded rows in the cache. A historical
             // projection only lasts while that comparison stays open.
             if let Some(key) = historical

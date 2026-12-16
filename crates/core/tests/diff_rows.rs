@@ -349,3 +349,22 @@ fn large_patch_rows_match_parsed_diff() {
     assert_eq!(rows.file_starts.len(), diff.files.len());
     assert_eq!(diff.files.len(), 72);
 }
+
+#[test]
+fn refresh_tracks_the_file_when_earlier_files_disappear_and_clamps_to_its_end() {
+    let old = diff(TWO_FILES);
+    let mut new = old.clone();
+    new.files.reverse();
+    let before = DiffRows::build(&old, DiffLayout::Unified, &BTreeSet::new());
+    let after = DiffRows::build(&new, DiffLayout::Unified, &BTreeSet::new());
+    assert_eq!(after.row_after_refresh(&before, &old, &new, 8), Some(3));
+    let folded = DiffRows::build(
+        &new,
+        DiffLayout::Unified,
+        &BTreeSet::from([new.files[0].path.clone()]),
+    );
+    assert_eq!(folded.row_after_refresh(&before, &old, &new, 8), Some(0));
+    new.files.remove(0);
+    let after = DiffRows::build(&new, DiffLayout::Unified, &BTreeSet::new());
+    assert_eq!(after.row_after_refresh(&before, &old, &new, 8), None);
+}

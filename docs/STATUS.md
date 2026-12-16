@@ -9,6 +9,14 @@ Updated 2026-12-16. This page records what each check established, where it ran 
 - [ ] **Native UI and motion.** Compare entry, exit and reversal side by side with the reference app. Check menu motion, native focus, font weights, live system appearance changes and selection and copy across wrapped lines.
 - [ ] **Performance (IN-09).** Check the release build on a physical display. The pinned renderer exposes no passive application counters for presented frames, missed presents, input-to-display latency or GPU use.
 
+## Automatic refresh (IT-06)
+
+[Desktop tests](../apps/desktop/src/host/tests/refresh.rs) run the timer with a virtual clock against temporary Git and jj repositories. The first pass finds an uncommitted file and a second workspace. A second read keeps the same diff request. Removing the active workspace returns to Home. A failed-write fixture checks that the only copy of a draft stays available while a new workspace appears. The bundled composer tests check that an unfinished comment remains accessible after removal, that cancelling releases the workspace, and that saving against the original revision resumes automatic reads.
+
+[Core tests](../crates/core/tests/state_update/refresh.rs) cover fixed and live endpoints, stale replies, stack retries, recovery after a rename, reuse of a workspace name at a new path and rotating Home reads. The name reuse test also checks that a successful read of the saved review clears a transient read error. A desktop test checks the reading position again when a new patch replaces the cached view after reopening. Passive reads of inactive jj workspaces see recorded changes. Open a workspace to include edits that jj has yet to snapshot. The polling cost on large repositories has not been measured.
+
+Offscreen runs of the installed release used isolated Git and jj repositories. The Git setup trace recorded reads in the newly added worktree on the next pass. The jj log recorded reads in the newly added workspace with `--ignore-working-copy`. Neither run needed a manual reload. Visible rendering remains unchecked.
+
 ## Native offscreen checks
 
 A temporary macOS debug build of `722a9aa` enabled the zgx inspector and used `ZGX_OFFSCREEN=1`, isolated settings and synthetic events. Snapshots came from the app renderer. These windows never took desktop focus.
@@ -34,7 +42,7 @@ The [host tests](../apps/desktop/src/host/tests.rs) check multi-selection, filte
 
 ## Automated checks
 
-`./check.sh` passed formatting, Clippy with warnings denied and 406 tests. Both `zgx lint` and `zgx check` with luau-lsp 1.70.1 reported zero errors and zero warnings across all 32 UI files. The previous type check had 22 errors and 6 warnings.
+`./check.sh` passed formatting, Clippy with warnings denied and 431 tests. Both `zgx lint` and `zgx check` with luau-lsp 1.70.1 reported zero errors and zero warnings across all 32 UI files. The previous type check had 22 errors and 6 warnings.
 
 | Interaction | What to check | Regression tests |
 | --- | --- | --- |

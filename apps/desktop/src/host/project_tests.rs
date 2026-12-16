@@ -273,7 +273,7 @@ impl GuideStore for FakeGuides {
 }
 
 fn mount(
-    vcs: Arc<RecordingVcs>,
+    vcs: Arc<dyn Vcs>,
     reviews: Arc<FakeReviews>,
     settings: Arc<RecordingSettings>,
     cwd: &Path,
@@ -281,7 +281,7 @@ fn mount(
     let slot: Rc<RefCell<Option<Rc<Desktop>>>> = Rc::new(RefCell::new(None));
     let set = slot.clone();
     let ports = Ports {
-        vcs: vcs as Arc<dyn Vcs>,
+        vcs,
         reviews: reviews as Arc<dyn ReviewStore>,
         guides: Arc::new(FakeGuides) as Arc<dyn GuideStore>,
         threads: Arc::new(NoThreads) as Arc<dyn Threads>,
@@ -910,3 +910,6 @@ fn workspace_key_is_scoped_by_repo_root_for_same_workspace_name() {
     assert!(old_key.contains("/work/repo"), "old key: {old_key:?}");
     assert!(new_key.contains("/work/other"), "new key: {new_key:?}");
 }
+
+#[path = "tests/refresh.rs"]
+mod refresh;

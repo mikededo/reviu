@@ -1,3 +1,6 @@
+mod refresh;
+pub use refresh::run_background_effect;
+
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -239,6 +242,8 @@ pub struct AppState {
     pub next_scroll: u64,
     cwd: Option<PathBuf>,
     next_stats: u64,
+    recovery: BTreeSet<String>,
+    stack_refresh: Option<u64>,
     stats_requests: BTreeMap<String, u64>,
     ready_cache: VecDeque<CachedWorkspace>,
     repo_root: Option<PathBuf>,
@@ -264,6 +269,8 @@ impl AppState {
             next_scroll: 0,
             cwd: None,
             next_stats: 0,
+            recovery: BTreeSet::new(),
+            stack_refresh: None,
             stats_requests: BTreeMap::new(),
             ready_cache: VecDeque::new(),
             repo_root: None,
@@ -1076,6 +1083,8 @@ fn repo_loaded(
     state.repo = Load::Ready(repo.clone());
     state.repo_root = Some(repo.root.clone());
     state.workspaces = std::mem::take(workspaces);
+    state.recovery.clear();
+    state.stack_refresh = None;
 
     let mut refresh = None;
     if same_repo {
@@ -1158,6 +1167,145 @@ fn repo_loaded(
     effects
 }
 
+pub fn refresh_workspaces(
+    state: &mut AppState,
+    repo: &Repo,
+    mut listed: Vec<WorkspaceEntry>,
+) -> Option<Vec<Effect>> {
+    if state.review_load_mark.is_some()
+        || state
+            .repo
+            .ready()
+            .is_none_or(|current| current.root != repo.root)
+    {
+        return None;
+    }
+    if let Some(index) = listed
+        .iter()
+        .position(|entry| entry.workspace.name == "default")
+    {
+        let default = listed.remove(index);
+        listed.push(default);
+    }
+
+    let previous = &state.workspaces;
+    let workspace_unavailable = |name: &str| {
+        let Some(old) = previous.iter().find(|entry| entry.workspace.name == name) else {
+            return !listed.iter().any(|entry| entry.workspace.name == name);
+        };
+        !listed
+            .iter()
+            .any(|entry| entry.workspace.name == name && entry.workspace.path == old.workspace.path)
+    };
+    let active_invalid =
+        matches!(&state.route, Route::Workspace { name, .. } if workspace_unavailable(name));
+    let open_invalid = state
+        .open
+        .as_ref()
+        .is_some_and(|open| workspace_unavailable(&open.name));
+    let active_current_task = match (&state.route, state.open.as_ref()) {
+        (Route::Workspace { name, .. }, Some(open))
+            if !active_invalid && open.name == *name && open.comparison == Comparison::Task =>
+        {
+            Some(name.clone())
+        }
+        _ => None,
+    };
+    let retained_names: BTreeSet<String> = previous
+        .iter()
+        .filter(|old| {
+            listed.iter().any(|entry| {
+                entry.workspace.name == old.workspace.name
+                    && entry.workspace.path == old.workspace.path
+            })
+        })
+        .map(|old| old.workspace.name.clone())
+        .collect();
+    let palette_selection = selected_palette(state);
+    let mut merged = Vec::with_capacity(listed.len());
+    let mut unchanged_stats = BTreeSet::new();
+    let mut refresh_flags = Vec::with_capacity(listed.len());
+    for listed_entry in listed {
+        let Some(old) = previous.iter().find(|old| {
+            old.workspace.name == listed_entry.workspace.name
+                && old.workspace.path == listed_entry.workspace.path
+        }) else {
+            refresh_flags.push(true);
+            merged.push(listed_entry);
+            continue;
+        };
+        let heads_match = old.workspace.head.commit.checkout_id()
+            == listed_entry.workspace.head.commit.checkout_id();
+        let metadata_changed = !heads_match
+            || old.workspace.is_default != listed_entry.workspace.is_default
+            || old.workspace.head.change != listed_entry.workspace.head.change
+            || old.workspace.head.description != listed_entry.workspace.head.description;
+        let mut workspace = listed_entry.workspace;
+        if heads_match {
+            workspace.head.commit = old.workspace.head.commit.clone();
+        }
+        if let Some(displayed) = displayed_open_head(state, &workspace.name) {
+            workspace.head.commit = displayed;
+        }
+        // A read can fail just before a recovered draft finishes saving.
+        // Unlock editing only once the store confirms the retained review.
+        let mut review_error = old.review_error.clone();
+        if review_error.is_some()
+            && listed_entry.review_error.is_none()
+            && listed_entry.review == old.review
+        {
+            review_error = None;
+        }
+        let entry = WorkspaceEntry {
+            workspace,
+            review: old.review.clone(),
+            review_error,
+            threads: old.threads.clone(),
+            stats: old.stats.clone(),
+        };
+        if !metadata_changed {
+            unchanged_stats.insert(entry.workspace.name.clone());
+        }
+        refresh_flags.push(metadata_changed);
+        merged.push(entry);
+    }
+    if merged == *state.workspaces && !active_invalid && !open_invalid {
+        return None;
+    }
+
+    let mut effects = Vec::new();
+    if active_invalid {
+        state.route = Route::Home;
+        state.open = None;
+    } else if open_invalid {
+        state.open = None;
+    }
+    state
+        .stats_requests
+        .retain(|name, _| unchanged_stats.contains(name));
+    for (entry, needs_stats) in merged.iter().zip(refresh_flags) {
+        if !needs_stats || active_current_task.as_deref() == Some(entry.workspace.name.as_str()) {
+            continue;
+        }
+        state.next_stats += 1;
+        let request = state.next_stats;
+        state
+            .stats_requests
+            .insert(entry.workspace.name.clone(), request);
+        effects.push(Effect::LoadStats {
+            repo: repo.clone(),
+            workspace: entry.workspace.clone(),
+            request,
+        });
+    }
+    state.workspaces = merged;
+    state
+        .ready_cache
+        .retain(|cached| retained_names.contains(&cached.name));
+    refresh_palette_preserving(state, palette_selection);
+    Some(effects)
+}
+
 fn open_workspace(state: &mut AppState, name: String) -> Vec<Effect> {
     let Some(workspace) = state
         .workspaces
@@ -1203,6 +1351,14 @@ fn open_workspace(state: &mut AppState, name: String) -> Vec<Effect> {
         tab: Tab::Code,
     };
     sync_open_displayed_head(state);
+    if state.recovery.contains(&workspace.name) {
+        if let Some(open) = state.open.as_mut()
+            && open.diff.ready().is_none()
+        {
+            open.diff = Load::Failed("El workspace ya no está disponible".into());
+        }
+        return Vec::new();
+    }
     vec![Effect::LoadDiff {
         request,
         repo,
@@ -1212,6 +1368,9 @@ fn open_workspace(state: &mut AppState, name: String) -> Vec<Effect> {
 }
 
 fn reload(state: &mut AppState) -> Vec<Effect> {
+    if matches!(&state.route, Route::Workspace {name,..} if state.recovery.contains(name)) {
+        return Vec::new();
+    }
     if !matches!(state.repo, Load::Ready(_)) {
         if let Some(cwd) = state.cwd.clone().or_else(|| state.repo_root.clone()) {
             return start_repo_load(state, cwd);
@@ -1378,6 +1537,9 @@ fn stats_loaded(
 }
 
 fn list_revisions(state: &mut AppState) -> Vec<Effect> {
+    if matches!(&state.route, Route::Workspace {name,..} if state.recovery.contains(name)) {
+        return Vec::new();
+    }
     let active = matches!(
         &state.route,
         Route::Workspace { name, .. }
@@ -1443,6 +1605,9 @@ fn revisions_loaded(state: &mut AppState, request: u64, result: Result<Vec<Revis
 }
 
 fn select_comparison(state: &mut AppState, comparison: Comparison) -> Vec<Effect> {
+    if matches!(&state.route, Route::Workspace {name,..} if state.recovery.contains(name)) {
+        return Vec::new();
+    }
     let active = matches!(
         &state.route,
         Route::Workspace { name, .. }
@@ -1849,11 +2014,9 @@ fn upsert_cache(state: &mut AppState, name: &str, diff: Arc<Diff>, view: Option<
             .map(|open| open.name.as_str()),
     };
     while state.ready_cache.len() > READY_CACHE_LIMIT {
-        let Some(position) = state
-            .ready_cache
-            .iter()
-            .position(|entry| Some(entry.name.as_str()) != active)
-        else {
+        let Some(position) = state.ready_cache.iter().position(|entry| {
+            Some(entry.name.as_str()) != active && !state.recovery.contains(&entry.name)
+        }) else {
             break;
         };
         state.ready_cache.remove(position);
@@ -2050,6 +2213,9 @@ fn click_file(state: &mut AppState, file: usize, shift: bool, toggle: bool) {
 }
 
 fn expand_context(state: &mut AppState, row: usize) -> Option<Effect> {
+    if matches!(&state.route, Route::Workspace {name,..} if state.recovery.contains(name)) {
+        return None;
+    }
     let Route::Workspace { name, .. } = &state.route else {
         return None;
     };
