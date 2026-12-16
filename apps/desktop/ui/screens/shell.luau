@@ -76,6 +76,7 @@ export type HeaderModel = {
 }
 
 export type Model = {
+	comparison: { loading: boolean }?,
 	theme: "dark" | "light",
 	route: "home" | "workspace",
 	tab: string?,
@@ -585,22 +586,33 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 
 	local range = ui.show(function(): boolean
 		return loaded(read)
-	end, ui.row {
+	end, Button {
 		id = "workspace-range",
+		tooltip = "Comparar revisiones",
+		label = "Comparar revisiones",
+		on_click = function()
+			dispatch("list_revisions")
+		end,
+		h = 22,
+		cursor = "pointer",
+		hover = { bg = "$hover" },
+		active = { bg = "$pressed" },
+		focus = { outline = 2, outline_color = "$focus.ring", outline_offset = 1 },
 		shrink = 0,
 		px = ui.raw(3, "mockup revision box inset"),
 		py = ui.raw(3, "mockup revision box inset"),
 		bg = "$background",
 		border = 1,
 		border_color = "$border",
-		rounded = "$radius.md",
 		ui.text {
 			function(): string
 				local h = read().header
 				if h == nil or h.base == "" or h.head == "" then
 					return ""
 				end
-				return `{h.base} → {h.head}`
+				local choice = read().comparison
+				local arrow = if choice and choice.loading then "…" else "→"
+				return `{h.base} {arrow} {h.head}`
 			end,
 			font = "$font.mono",
 			text_size = "$font.size.xs",

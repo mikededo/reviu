@@ -56,8 +56,62 @@ pub(crate) fn value(
         ("sidebar", Value::List(sidebar.into())),
         ("home", home_value(state)),
         ("header", header_value(state)),
+        ("comparison", comparison_value(state)),
         ("code", code_value(state, code_version, rows_version)),
         ("palette", palette_value(state)),
+    ])
+}
+
+fn comparison_value(state: &AppState) -> Value {
+    use reviu_core::app::state::Comparison;
+    let Some(open) = state
+        .open
+        .as_ref()
+        .filter(|_| matches!(state.route, Route::Workspace { .. }))
+    else {
+        return Value::Nil;
+    };
+    let (kind, base, head) = match &open.comparison {
+        Comparison::Task => ("task", None, None),
+        Comparison::SinceReview { base } => ("since_review", Some(base.as_str()), None),
+        Comparison::Range { base, head } => (
+            "range",
+            Some(base.as_str()),
+            head.as_ref().map(|id| id.as_str()),
+        ),
+    };
+    let reviewed = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == open.name)
+        .and_then(|entry| entry.review.reviewed_at.as_ref());
+    let history = match &open.revisions {
+        Load::Idle => "idle",
+        Load::Loading => "loading",
+        Load::Ready(_) => "ready",
+        Load::Failed(_) => "failed",
+    };
+    let revisions: Vec<_> = open
+        .revisions
+        .ready()
+        .into_iter()
+        .flatten()
+        .map(|rev| {
+            Value::record([
+                ("commit", Value::from(rev.commit.as_str())),
+                ("short", Value::from(rev.commit.short().as_str())),
+                ("description", Value::from(rev.description.as_str())),
+            ])
+        })
+        .collect();
+    Value::record([
+        ("kind", Value::from(kind)),
+        ("base", optional_text(base)),
+        ("head", optional_text(head)),
+        ("reviewed_at", optional_text(reviewed.map(|id| id.as_str()))),
+        ("loading", Value::Bool(open.pending_comparison.is_some())),
+        ("revisions_state", Value::from(history)),
+        ("revisions", Value::List(revisions.into())),
     ])
 }
 

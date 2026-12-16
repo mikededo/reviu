@@ -40,7 +40,7 @@ Updated 2026-12-16. This page records what each check established, where it ran 
 
 ## Known limits
 
-- The header shows the current comparison only. Reading or generating a guide, T3 thread discovery and feedback delivery are still open. See [product scope](PRODUCT.md#next).
+- Reading or generating a guide, T3 thread discovery and feedback delivery are still open. See [product scope](PRODUCT.md#next).
 - A patch with three trailing context lines can already end at EOF. Until the first expansion reads the base file, the tail control may be visible without a count. An empty tail disappears on that read.
 - A comment range stays on one side of a single hunk. A draft attached to an expanded line is visible inline again after revealing that line in a new session.
 

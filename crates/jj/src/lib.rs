@@ -23,6 +23,16 @@ const WORKSPACES_TEMPLATE: &str = concat!(
 );
 
 const FIELD_COUNT: usize = 5;
+const REVISION_LIMIT: usize = 100;
+const REVISION_FIELD_COUNT: usize = 3;
+const SHA1_HEX_LEN: usize = 40;
+const SHA256_HEX_LEN: usize = 64;
+
+const REVISIONS_TEMPLATE: &str = concat!(
+    r#"self.commit_id() ++ "\0""#,
+    r#" ++ self.change_id() ++ "\0""#,
+    r#" ++ self.description() ++ "\0""#
+);
 
 #[derive(Debug, Clone)]
 pub struct JjCli {
@@ -164,6 +174,96 @@ impl JjCli {
             })
     }
 
+    fn exact_commit_revset(id: &str) -> String {
+        format!("exactly(commit_id(\"{id}\"), 1)")
+    }
+
+    fn ensure_commit(&self, path: &Path, id: &str) -> Result<(), PortError> {
+        let args = vec![
+            OsString::from("--ignore-working-copy"),
+            OsString::from("-R"),
+            path.as_os_str().to_os_string(),
+            OsString::from("log"),
+            OsString::from("-r"),
+            OsString::from(Self::exact_commit_revset(id)),
+            OsString::from("--no-graph"),
+            OsString::from("-T"),
+            OsString::from("self.commit_id()"),
+        ];
+        if self.run(&args)?.trim() != id {
+            return Err(PortError::InvalidData("expected a full commit ID".into()));
+        }
+        Ok(())
+    }
+
+    fn working_copy(&self, path: &Path, snapshot: Snapshot) -> Result<CommitId, PortError> {
+        let mut args = Vec::new();
+        if snapshot == Snapshot::Skip {
+            args.push(OsString::from("--ignore-working-copy"));
+        }
+        args.extend([
+            "-R".into(),
+            path.as_os_str().to_owned(),
+            "log".into(),
+            "-r".into(),
+            "@".into(),
+            "--no-graph".into(),
+            "-T".into(),
+            "self.commit_id()".into(),
+        ]);
+        let id = CommitId::new(self.run(&args)?.trim());
+        validated_oid(&id, "head")?;
+        Ok(id)
+    }
+
+    fn revisions_log(&self, path: &Path) -> Result<String, PortError> {
+        let args = vec![
+            OsString::from("--ignore-working-copy"),
+            OsString::from("-R"),
+            path.as_os_str().to_os_string(),
+            OsString::from("log"),
+            OsString::from("-r"),
+            OsString::from(format!("ancestors(@, {REVISION_LIMIT})")),
+            OsString::from("-n"),
+            OsString::from(REVISION_LIMIT.to_string()),
+            OsString::from("--no-graph"),
+            OsString::from("-T"),
+            OsString::from(REVISIONS_TEMPLATE),
+        ];
+        self.run(&args)
+    }
+
+    fn diff_patch(
+        &self,
+        path: &Path,
+        base: &CommitId,
+        head: &CommitId,
+    ) -> Result<String, PortError> {
+        let args = vec![
+            OsString::from("--ignore-working-copy"),
+            OsString::from("-R"),
+            path.as_os_str().to_os_string(),
+            OsString::from("diff"),
+            OsString::from("--git"),
+            OsString::from("--context=3"),
+            OsString::from("--from"),
+            OsString::from(Self::exact_commit_revset(base.as_str())),
+            OsString::from("--to"),
+            OsString::from(Self::exact_commit_revset(head.as_str())),
+        ];
+        self.run(&args)
+    }
+
+    fn diff_between(&self, path: &Path, base: CommitId, head: CommitId) -> Result<Diff, PortError> {
+        let patch = self.diff_patch(path, &base, &head)?;
+        let files = parse_git_patch(&patch)
+            .map_err(|error| PortError::InvalidData(format!("invalid git patch: {error}")))?;
+        Ok(Diff {
+            range: DiffRange { base, head },
+            files,
+        })
+    }
+
     fn diff_range(&self, path: &Path, snapshot: Snapshot) -> Result<DiffRange, PortError> {
         const BASE: &str = "fork_point(trunk() | @)";
         let template = format!(
@@ -290,23 +390,91 @@ impl Vcs for JjCli {
 
     fn diff(&self, _repo: &Repo, ws: &Workspace, snapshot: Snapshot) -> Result<Diff, PortError> {
         let range = self.diff_range(&ws.path, snapshot)?;
-        let args = vec![
-            OsString::from("--ignore-working-copy"),
-            OsString::from("-R"),
-            ws.path.as_os_str().to_os_string(),
-            OsString::from("diff"),
-            OsString::from("--git"),
-            OsString::from("--context=3"),
-            OsString::from("--from"),
-            OsString::from(range.base.as_str()),
-            OsString::from("--to"),
-            OsString::from(range.head.as_str()),
-        ];
-        let patch = self.run(&args)?;
-        let files = parse_git_patch(&patch)
-            .map_err(|error| PortError::InvalidData(format!("invalid git patch: {error}")))?;
-        Ok(Diff { range, files })
+        self.diff_between(&ws.path, range.base, range.head)
     }
+
+    fn list_revisions(&self, ws: &Workspace) -> Result<Vec<Revision>, PortError> {
+        let stdout = self.revisions_log(&ws.path)?;
+        parse_revisions(&stdout)
+    }
+
+    fn compare(
+        &self,
+        _repo: &Repo,
+        ws: &Workspace,
+        base: &CommitId,
+        head: Option<&CommitId>,
+        snapshot: Snapshot,
+    ) -> Result<Diff, PortError> {
+        let base_oid = validated_oid(base, "base")?;
+        match head {
+            Some(head) => {
+                let head_oid = validated_oid(head, "head")?;
+                self.ensure_commit(&ws.path, head_oid)?;
+                self.ensure_commit(&ws.path, base_oid)?;
+                self.diff_between(&ws.path, base.clone(), head.clone())
+            }
+            None => {
+                self.ensure_commit(&ws.path, base_oid)?;
+                let head = self.working_copy(&ws.path, snapshot)?;
+                self.diff_between(&ws.path, base.clone(), head)
+            }
+        }
+    }
+}
+
+fn validated_oid<'a>(id: &'a CommitId, label: &str) -> Result<&'a str, PortError> {
+    let value = id.as_str();
+    if is_full_hex_oid(value) {
+        Ok(value)
+    } else {
+        Err(PortError::InvalidData(format!(
+            "{label} is not a full hexadecimal commit id: {value}"
+        )))
+    }
+}
+
+fn is_full_hex_oid(value: &str) -> bool {
+    matches!(value.len(), SHA1_HEX_LEN | SHA256_HEX_LEN)
+        && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn parse_revisions(output: &str) -> Result<Vec<Revision>, PortError> {
+    let mut fields: Vec<&str> = output.split('\0').collect();
+    if fields.last() != Some(&"") {
+        return Err(PortError::InvalidData(
+            "revision list output is missing its trailing separator".to_string(),
+        ));
+    }
+    fields.pop();
+    if !fields.len().is_multiple_of(REVISION_FIELD_COUNT) {
+        return Err(PortError::InvalidData(format!(
+            "revision list output has {} fields, expected a multiple of {REVISION_FIELD_COUNT}",
+            fields.len()
+        )));
+    }
+    let mut revisions = Vec::new();
+    for chunk in fields.as_chunks::<REVISION_FIELD_COUNT>().0 {
+        let commit = chunk[0];
+        let change = chunk[1];
+        if commit.is_empty() || change.is_empty() {
+            return Err(PortError::InvalidData(
+                "revision list has an empty id".to_string(),
+            ));
+        }
+        if !is_full_hex_oid(commit) {
+            return Err(PortError::InvalidData(format!(
+                "revision list has invalid commit id `{commit}`"
+            )));
+        }
+        let description = chunk[2].lines().next().unwrap_or("").to_string();
+        revisions.push(Revision {
+            commit: CommitId::new(commit),
+            change: ChangeId::new(change),
+            description,
+        });
+    }
+    Ok(revisions)
 }
 
 fn required_field<'a>(value: &'a str, label: &str) -> Result<&'a str, PortError> {

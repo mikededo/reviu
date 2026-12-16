@@ -3607,3 +3607,379 @@ fn home_reload_stats_are_reused_when_reopening_open_workspace() {
     );
     assert_eq!(entry.stats, Load::Ready(DiffStats::of(&newer)));
 }
+
+#[test]
+fn comparing_revisions_is_atomic_and_does_not_replace_the_task_cache() {
+    use reviu_core::app::state::Comparison;
+    let mut state = state_with_workspaces(&["a"]);
+    let latest = "c".repeat(40);
+    let base = "a".repeat(40);
+    let past = "b".repeat(40);
+    let task = diff_of(&["one.rs", "two.rs"], &latest);
+    open_diff(&mut state, "a", task.clone());
+    let initial_stats = state.workspaces[0].stats.clone();
+    let request = match update(&mut state, Msg::ListRevisions).as_slice() {
+        [Effect::LoadRevisions { request, .. }] => *request,
+        other => panic!("missing history request {other:?}"),
+    };
+    let choice = Comparison::Range {
+        base: CommitId::new(&base),
+        head: Some(CommitId::new(&past)),
+    };
+    assert!(update(&mut state, Msg::SelectComparison(choice.clone())).is_empty());
+    update(
+        &mut state,
+        Msg::RevisionsLoaded {
+            request,
+            result: Ok(vec![ws("a", &past).head, ws("a", &base).head]),
+        },
+    );
+    let select = |state: &mut AppState| match update(state, Msg::SelectComparison(choice.clone()))
+        .as_slice()
+    {
+        [Effect::LoadComparison { request, .. }] => *request,
+        other => panic!("missing comparison request {other:?}"),
+    };
+    let failed = select(&mut state);
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request: failed,
+            result: Err("missing revision".to_owned()),
+        },
+    );
+    assert_eq!(open(&state).comparison, Comparison::Task);
+    assert_eq!(open(&state).diff.ready().expect("task").as_ref(), &task);
+    let request = select(&mut state);
+    let mut historical = diff_of(&["old.rs"], &past);
+    historical.range.base = CommitId::new(&base);
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(historical.clone()),
+        },
+    );
+    assert_eq!(open(&state).comparison, choice);
+    assert_eq!(
+        open(&state).diff.ready().expect("range").as_ref(),
+        &historical
+    );
+    assert_eq!(state.workspaces[0].stats, initial_stats);
+    assert_eq!(state.workspaces[0].workspace.head.commit.as_str(), latest);
+    let retry = update(&mut state, Msg::Reload);
+    let [Effect::LoadComparison { request, .. }] = retry.as_slice() else {
+        panic!("reload lost comparison")
+    };
+    update(&mut state, Msg::GoHome);
+    update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request: *request,
+            result: Ok(historical),
+        },
+    );
+    assert_eq!(open(&state).comparison, Comparison::Task);
+    assert_eq!(
+        open(&state)
+            .diff
+            .ready()
+            .expect("full task restored")
+            .as_ref(),
+        &task
+    );
+}
+
+#[test]
+fn since_review_rejects_missing_or_synthetic_last_review() {
+    use reviu_core::app::state::Comparison;
+    let latest = "c".repeat(40);
+    let base = "d".repeat(40);
+    let task = diff_of(&["one.rs"], &latest);
+
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", task.clone());
+    let choice = Comparison::SinceReview {
+        base: CommitId::new(&base),
+    };
+    assert!(update(&mut state, Msg::SelectComparison(choice)).is_empty());
+    assert_eq!(open(&state).comparison, Comparison::Task);
+    assert_eq!(open(&state).diff.ready().expect("task").as_ref(), &task);
+    assert!(
+        state
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.error && notice.text.contains("revisión"))
+    );
+
+    let synthetic = "worktree:abc:123";
+    let mut state = state_with_entries(vec![WorkspaceEntry {
+        review: WorkspaceReview {
+            reviewed_at: Some(CommitId::new(synthetic)),
+            ..WorkspaceReview::default()
+        },
+        ..entry("a")
+    }]);
+    open_diff(&mut state, "a", task.clone());
+    let choice = Comparison::SinceReview {
+        base: CommitId::new(synthetic),
+    };
+    assert!(update(&mut state, Msg::SelectComparison(choice)).is_empty());
+    assert_eq!(open(&state).comparison, Comparison::Task);
+    assert_eq!(open(&state).diff.ready().expect("task").as_ref(), &task);
+}
+
+#[test]
+fn late_history_replies_do_not_change_the_active_workspace() {
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", diff_of(&["a.rs"], "a-head"));
+    let first = match update(&mut state, Msg::ListRevisions).as_slice() {
+        [Effect::LoadRevisions { request, .. }] => *request,
+        other => panic!("missing first history request {other:?}"),
+    };
+    let second = match update(&mut state, Msg::ListRevisions).as_slice() {
+        [Effect::LoadRevisions { request, .. }] => *request,
+        other => panic!("missing second history request {other:?}"),
+    };
+    assert_ne!(first, second);
+
+    let older = ws("a", &"a".repeat(40)).head;
+    update(
+        &mut state,
+        Msg::RevisionsLoaded {
+            request: first,
+            result: Ok(vec![older]),
+        },
+    );
+    assert!(open(&state).revisions.is_loading());
+
+    let newer = ws("a", &"b".repeat(40)).head;
+    update(
+        &mut state,
+        Msg::RevisionsLoaded {
+            request: second,
+            result: Ok(vec![newer.clone()]),
+        },
+    );
+    assert_eq!(open(&state).revisions, Load::Ready(vec![newer]));
+    assert_eq!(open(&state).revisions_request, None);
+
+    let third = match update(&mut state, Msg::ListRevisions).as_slice() {
+        [Effect::LoadRevisions { request, .. }] => *request,
+        other => panic!("missing third history request {other:?}"),
+    };
+    update(&mut state, Msg::GoHome);
+    update(
+        &mut state,
+        Msg::RevisionsLoaded {
+            request: third,
+            result: Err("late".to_string()),
+        },
+    );
+    assert!(state.notice.is_none());
+
+    update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    assert_eq!(open(&state).revisions, Load::Idle);
+    assert_eq!(open(&state).revisions_request, None);
+
+    let failed = match update(&mut state, Msg::ListRevisions).as_slice() {
+        [Effect::LoadRevisions { request, .. }] => *request,
+        other => panic!("missing failing history request {other:?}"),
+    };
+    update(
+        &mut state,
+        Msg::RevisionsLoaded {
+            request: failed,
+            result: Err("history down".to_string()),
+        },
+    );
+    assert!(
+        state
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.error && notice.text.contains("historial"))
+    );
+    assert!(
+        matches!(
+            update(
+                &mut state,
+                Msg::SelectComparison(reviu_core::app::state::Comparison::Task)
+            )
+            .as_slice(),
+            [Effect::LoadDiff { .. }]
+        ),
+        "history failure must not block returning to the full task"
+    );
+}
+
+#[test]
+fn historical_comparison_accepts_drafts_matching_the_displayed_range() {
+    use reviu_core::app::state::Comparison;
+    let latest = "c".repeat(40);
+    let base = "a".repeat(40);
+    let past = "b".repeat(40);
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", diff_of(&["src/a.rs"], &latest));
+    let history = match update(&mut state, Msg::ListRevisions).as_slice() {
+        [Effect::LoadRevisions { request, .. }] => *request,
+        other => panic!("missing history request {other:?}"),
+    };
+    update(
+        &mut state,
+        Msg::RevisionsLoaded {
+            request: history,
+            result: Ok(vec![ws("a", &past).head, ws("a", &base).head]),
+        },
+    );
+    let choice = Comparison::Range {
+        base: CommitId::new(&base),
+        head: Some(CommitId::new(&past)),
+    };
+    let request = match update(&mut state, Msg::SelectComparison(choice.clone())).as_slice() {
+        [Effect::LoadComparison { request, .. }] => *request,
+        other => panic!("missing comparison request {other:?}"),
+    };
+    let mut historical = diff_of(&["src/a.rs"], &past);
+    historical.range.base = CommitId::new(&base);
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(historical),
+        },
+    );
+    assert_eq!(open(&state).comparison, choice);
+
+    let effects = update(
+        &mut state,
+        Msg::AddFileDraft {
+            id: "draft-historical".to_string(),
+            workspace: "a".to_string(),
+            base: CommitId::new(&base),
+            head: CommitId::new(&past),
+            path: RepoPath::new("src/a.rs"),
+            body: "historical note".to_string(),
+        },
+    );
+    assert_eq!(effects.len(), 1);
+    assert!(
+        state.workspaces[0]
+            .review
+            .drafts
+            .iter()
+            .any(|draft| draft.id == "draft-historical")
+    );
+
+    assert!(
+        update(
+            &mut state,
+            Msg::AddFileDraft {
+                id: "draft-stale".to_string(),
+                workspace: "a".to_string(),
+                base: CommitId::new(&base),
+                head: CommitId::new(&latest),
+                path: RepoPath::new("src/a.rs"),
+                body: "stale".to_string(),
+            },
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn returning_to_task_restores_selection_by_path_after_a_range() {
+    use reviu_core::app::state::Comparison;
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", diff_of(&["one.rs", "two.rs"], "current"));
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 1,
+            shift: false,
+            toggle: false,
+        },
+    );
+    let base = CommitId::new("a".repeat(40));
+    state.workspaces[0].review.reviewed_at = Some(base.clone());
+    update(
+        &mut state,
+        Msg::SelectComparison(Comparison::SinceReview { base: base.clone() }),
+    );
+    let request = open(&state).request;
+    let mut diff = diff_of(&["one.rs"], "current");
+    diff.range.base = base;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(diff),
+        },
+    );
+    assert!(open(&state).selected.is_empty());
+    let mut at_home = state.clone();
+    update(&mut at_home, Msg::GoHome);
+    update(&mut at_home, Msg::Reload);
+    let mut entries = at_home.workspaces.clone();
+    entries.extend(["b", "c", "d", "e", "f", "g", "h", "i"].map(entry));
+    let effects = update(&mut at_home, Msg::RepoLoaded(Ok((repo(), entries))));
+    for (workspace, request) in stats_requests(&effects) {
+        update(
+            &mut at_home,
+            Msg::StatsLoaded {
+                workspace,
+                request,
+                result: Ok(diff_of(&["one.rs", "two.rs"], "current")),
+            },
+        );
+    }
+    update(&mut at_home, Msg::OpenWorkspace("a".to_string()));
+    assert!(open(&at_home).selected.contains(&1));
+    update(&mut state, Msg::SelectComparison(Comparison::Task));
+    update(&mut state, Msg::ListRevisions);
+    let history = open(&state).revisions_request.expect("pending list");
+    let request = open(&state).request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(diff_of(&["two.rs", "one.rs"], "refreshed")),
+        },
+    );
+    assert_eq!(
+        open(&state).selected.iter().copied().collect::<Vec<_>>(),
+        [0]
+    );
+    assert_eq!(open(&state).revisions_request, Some(history));
+    update(
+        &mut state,
+        Msg::RevisionsLoaded {
+            request: history,
+            result: Ok(vec![]),
+        },
+    );
+    assert_eq!(open(&state).revisions, Load::Ready(vec![]));
+}
+
+#[test]
+fn home_reload_keeps_pending_comparison_paired_with_its_request() {
+    use reviu_core::app::state::Comparison;
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", diff_of(&["one.rs"], "current"));
+    update(&mut state, Msg::GoHome);
+    update(&mut state, Msg::Reload);
+    update(&mut state, Msg::OpenWorkspace("a".into()));
+    let base = CommitId::new("a".repeat(40));
+    state.workspaces[0].review.reviewed_at = Some(base.clone());
+    let choice = Comparison::SinceReview { base: base.clone() };
+    update(&mut state, Msg::SelectComparison(choice.clone()));
+    let before = open(&state).request;
+    let entries = state.workspaces.clone();
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
+    let after = open(&state).request;
+    assert_ne!(before, after);
+    assert_eq!(open(&state).pending_comparison.as_ref(), Some(&choice));
+    assert!(effects.iter().any(
+        |e| matches!(e, Effect::LoadComparison {request,base:id,..} if *request==after && id==&base)
+    ));
+}

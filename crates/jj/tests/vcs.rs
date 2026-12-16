@@ -311,3 +311,45 @@ fn context_treats_fileset_operators_and_quotes_as_literal_path_characters() {
         assert_eq!(jj.file_at(ws, &ws.head.commit, &path).expect("file"), name);
     }
 }
+
+#[test]
+fn historical_range_uses_only_listed_commits_and_skip_does_not_snapshot() {
+    use reviu_core::domain::workspace::CommitId;
+    if !jj_available() {
+        return;
+    }
+    let fixture = setup();
+    let cli = JjCli::new();
+    let repo = cli.repo(&fixture.root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let ws = find_workspace(&workspaces, "default");
+    let base = CommitId::new(fixture.main_commit);
+    fs::write(fixture.root.join("local.txt"), "unsnapped\n").expect("write local");
+    let history = cli.list_revisions(ws).expect("revision list");
+    assert_eq!(history[0].commit, ws.head.commit);
+    assert_eq!(history[0].description, r#"task with "quotes" and spaces"#);
+    assert!(history.iter().any(|rev| rev.commit == base));
+    let fixed = cli
+        .compare(&repo, ws, &base, Some(&ws.head.commit), Snapshot::Refresh)
+        .expect("immutable");
+    assert_eq!(paths(&fixed), ["task.txt"]);
+    assert_eq!(fixed.range.base, base);
+    assert_eq!(fixed.range.head, ws.head.commit);
+    let skipped = cli
+        .compare(&repo, ws, &base, None, Snapshot::Skip)
+        .expect("no snapshot");
+    assert_eq!(skipped, fixed);
+    let refreshed = cli
+        .compare(&repo, ws, &base, None, Snapshot::Refresh)
+        .expect("updated range");
+    assert_eq!(paths(&refreshed), ["local.txt", "task.txt"]);
+    assert_ne!(refreshed.range.head, fixed.range.head);
+    for expression in ["@", "all()", "--help"] {
+        let bad = CommitId::new(expression);
+        assert!(cli.compare(&repo, ws, &bad, None, Snapshot::Skip).is_err());
+        assert!(
+            cli.compare(&repo, ws, &base, Some(&bad), Snapshot::Skip)
+                .is_err()
+        );
+    }
+}

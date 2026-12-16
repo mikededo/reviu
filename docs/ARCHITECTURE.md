@@ -269,6 +269,35 @@ pub enum PaletteMsg { Open, Close, Query(String), Move(i32), Confirm }
 - Matching is a case-insensitive subsequence over the title; better matches (shorter span, earlier start) come first; ties keep group order.
 - `Move` wraps around. `Confirm` closes the palette and behaves exactly as the `Msg` the command stands for.
 
+### Choosing a comparison
+
+The workspace starts in *Tarea completa*. Choosing *Desde la última revisión* uses the workspace's saved `reviewed_at` as the base and includes the current working copy. Resolve the saved ID once per choice. Do not silently substitute trunk for a missing base. A historical Git worktree fingerprint is not an object. Report an unavailable comparison and leave the last accepted diff intact. *Intervalo* lets the reviewer choose a listed revision for either endpoint or use the current working copy as the upper endpoint.
+
+```rust
+// Vcs, in addition to diff (the full task)
+fn list_revisions(&self, ws: &Workspace) -> Result<Vec<Revision>, PortError>;
+fn compare(&self, repo: &Repo, ws: &Workspace, base: &CommitId, head: Option<&CommitId>, snapshot: Snapshot) -> Result<Diff, PortError>;
+
+// app::state
+pub enum Comparison { Task, SinceReview { base: CommitId }, Range { base: CommitId, head: Option<CommitId> } }
+// OpenWorkspace
+pub comparison: Comparison,
+pub revisions: Load<Vec<Revision>>,
+pub revisions_request: Option<u64>,
+pub pending_comparison: Option<Comparison>,
+// Msg
+ListRevisions,
+RevisionsLoaded { request: u64, result: Result<Vec<Revision>, String> },
+SelectComparison(Comparison),
+// Effect
+LoadRevisions { workspace: Workspace, request: u64 },
+LoadComparison { request: u64, repo: Repo, workspace: Workspace, base: CommitId, head: Option<CommitId>, snapshot: Snapshot },
+```
+
+List up to 100 recent ancestors of the active checkout, newest first, on demand. A listing failure must not block returning to the full task. The UI sends only IDs from the active list for a custom range. Validate these in core and validate full hexadecimal object IDs at the VCS boundary, including persisted bases. Descriptions are literal text, never revision expressions. For `compare`, `None` means the current snapshot including local edits. A fixed endpoint means exactly that commit. Identify the same dirty Git working copy consistently across bases. Preserve existing isolated Git reads and jj snapshot rules.
+
+The desktop dispatches `list_revisions` and `select_comparison` with `kind` equal to `task`, `since_review` or `range`, and full `base` and optional `head` for a range. Core resolves the last review from saved state. Expose `comparison` with `kind`, full `base` and optional `head`, `reviewed_at`, `loading`, `revisions_state`, and `revisions` (commit, short, description). Use independent request identities for history and the diff. Accept a comparison and its diff together only on success. A stale completion cannot change the active view. Reload reuses the active choice. Leaving the workspace discards transient choices. Keep Home stats, current workspace head and the full-task cache independent of a range.
+
 ### Local draft comments
 
 `Msg::AddFileDraft { id: String, workspace: String, base: CommitId, head: CommitId, path: RepoPath, body: String }` creates a `Target::File(RepoPath)` with the same identity, validation, save and recovery rules as a line draft. Require an exact path in the displayed diff, including folded or binary files. The desktop action `add_file_draft` carries the project-scoped `workspace_key` and the full `code.base`, `code.head`, workspace and path captured at composition time. Never invent a side or line number for a file. `TreeRowView.drafts: u32` counts file and line drafts for this exact path, including outdated anchors. Directories have zero.
@@ -286,7 +315,7 @@ The desktop view remembers the top visible diff row per workspace. When a contex
 - **Repository selection.** At launch use the nearest enclosing repository marker (`.jj` wins a tie with `.git`). A linked Git worktree has a `.git` file. Never switch adapters on command failure. All Git worktrees share the primary checkout's repo identity. List the primary and linked checkouts, not every branch; exclude bare and prunable entries. Use stable worktree names, not branch names, for review storage.
 - **Git range.** Follow lim's trunk order: `origin/HEAD`, `origin/main`, `main`, then `origin/master` or `master`. Compare the merge base with the final working tree, including staged, unstaged and non-ignored untracked content once. Without a known trunk use HEAD as the base for local edits. For an unborn branch use the empty tree. Neither snapshot mode may modify the repository, index or refs. The reviewed state must distinguish edits at unchanged HEAD; never label a dirty snapshot as a real Git commit.
 - **Git snapshot identity.** A dirty worktree is not a commit. Its review key is `worktree:<HEAD or unborn>:<16-digit patch fingerprint>`. Use the real short HEAD and a local-changes label for display, not a shortened review key. Only full commit hashes qualify for commit-based guide paths. The working tree may differ from the listed HEAD; derive review status from the accepted diff's identity.
-- **What the diff shows.** From the fork point of the workspace with trunk to the workspace's working-copy commit: everything the task changed, as a pull request would show it. Other ranges (comparing revisions) come later through `DiffRange`.
+- **What the diff shows.** From the fork point of the workspace with trunk to the workspace's working-copy commit: everything the task changed, as a pull request would show it. An explicit comparison replaces both endpoints for the open view.
 - **Freshness.** Opening or reloading a workspace takes a jj snapshot of that workspace first (`Snapshot::Refresh`), so the diff includes edits the agent has not recorded yet. Listing workspaces never snapshots. The header always shows the commit being read. Reload is manual.
 - **Where state lives.** Outside the reviewed repos: `<data dir>/reviu/repos/<repo key>/<workspace key>/review.json` and `.../guides/<head commit>.json`. Each key uses a sanitized name (up to 64 characters), a hyphen and a 16-digit hex FNV-1a hash of the repo root or original workspace name, respectively. `<data dir>` is `~/Library/Application Support` on macOS.
 - **One workspace at a time.** The app opens on the repo of the directory it was launched from.

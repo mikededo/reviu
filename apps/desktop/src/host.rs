@@ -13,11 +13,12 @@ use reviu_core::app::context::ExpandedFile;
 use reviu_core::app::diff_rows::{DiffRows, Row};
 use reviu_core::app::palette::PaletteMsg;
 use reviu_core::app::state::{
-    AppState, DiffLayout, Effect, Msg, Ports, Route, Tab, ThemeChoice, run_effect, update,
+    AppState, Comparison, DiffLayout, Effect, Msg, Ports, Route, Tab, ThemeChoice, run_effect,
+    update,
 };
 use reviu_core::app::view;
 use reviu_core::domain::diff::{Diff, LineKind};
-use reviu_core::domain::workspace::RepoPath;
+use reviu_core::domain::workspace::{CommitId, RepoPath};
 use reviu_core::ports::{PortError, ThreadInfo, Threads, Vcs};
 use zgx::task::{LatestReceiver, LatestSender};
 use zgx_script::{PathKey, ScriptHost, Shared, Value};
@@ -123,7 +124,7 @@ struct CodePresentation {
 }
 
 enum WorkerJob {
-    Effect(Effect, Option<Arc<AtomicBool>>),
+    Effect(Box<Effect>, Option<Arc<AtomicBool>>),
     Barrier(mpsc::Sender<()>),
 }
 
@@ -452,7 +453,12 @@ impl Desktop {
                 && open.request == *request
                 && matches!(state.route, Route::Workspace { .. })
             {
-                if open.diff.ready().is_none_or(|old| old.range != diff.range) {
+                if open
+                    .pending_comparison
+                    .as_ref()
+                    .is_some_and(|choice| choice != &open.comparison)
+                    || open.diff.ready().is_none_or(|old| old.range != diff.range)
+                {
                     self.performance.reset();
                 }
                 self.performance.record_diff(started.elapsed());
@@ -558,7 +564,9 @@ impl Desktop {
 
     fn spawn_effects(&self, effects: Vec<Effect>, draft_edit: bool) {
         for effect in effects {
-            if let Effect::LoadDiff { request, .. } = &effect {
+            if let Effect::LoadDiff { request, .. } | Effect::LoadComparison { request, .. } =
+                &effect
+            {
                 self.diff_started.set(Some((*request, Instant::now())));
             }
             if is_save(&effect) {
@@ -633,7 +641,10 @@ impl Desktop {
             }
             _ => None,
         };
-        worker.sender.send(WorkerJob::Effect(effect, saved)).is_ok()
+        worker
+            .sender
+            .send(WorkerJob::Effect(Box::new(effect), saved))
+            .is_ok()
     }
 
     fn save_barrier(&self) -> Option<mpsc::Receiver<()>> {
@@ -655,7 +666,7 @@ impl Desktop {
             for job in receiver {
                 match job {
                     WorkerJob::Effect(effect, saved) => {
-                        let msg = run_effect(&ports, effect);
+                        let msg = run_effect(&ports, *effect);
                         if matches!(msg, Msg::Saved(Ok(()))) {
                             if let Some(saved) = saved {
                                 saved.store(true, Ordering::Release);
@@ -716,6 +727,32 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
     let kind = as_text(arg.field("kind")?)?;
     let value = arg.field("value");
     match kind {
+        "list_revisions" => Some(Msg::ListRevisions),
+        "select_comparison" => {
+            let value = value?;
+            let comparison = match as_text(value.field("kind")?)? {
+                "task" => Comparison::Task,
+                "since_review" => {
+                    let name = &state.open.as_ref()?.name;
+                    let entry = state
+                        .workspaces
+                        .iter()
+                        .find(|entry| &entry.workspace.name == name)?;
+                    Comparison::SinceReview {
+                        base: entry.review.reviewed_at.clone()?,
+                    }
+                }
+                "range" => Comparison::Range {
+                    base: CommitId::new(as_text(value.field("base")?)?),
+                    head: match value.field("head") {
+                        None | Some(Value::Nil) => None,
+                        Some(id) => Some(CommitId::new(as_text(id)?)),
+                    },
+                },
+                _ => return None,
+            };
+            Some(Msg::SelectComparison(comparison))
+        }
         "open_workspace" => Some(Msg::OpenWorkspace(as_text(value?)?.to_string())),
         "go_home" => Some(Msg::GoHome),
         "reload" => Some(Msg::Reload),

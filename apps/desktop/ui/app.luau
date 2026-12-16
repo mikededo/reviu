@@ -1,6 +1,7 @@
 --!strict
 local shell = require("./screens/shell")
 local palette = require("./screens/palette")
+local comparison = require("./screens/comparison")
 local settings = require("./screens/settings")
 local performance = require("./screens/performance")
 local Theme = require("./ds/theme")
@@ -46,11 +47,23 @@ local function is_o(e: KeyEvent): boolean
 	return string.lower(e.key) == "o" or e.code == "KeyO"
 end
 
+local comparison_open = ui.state("comparison.open", false)
+local comparison_workspace = ""
+ui.effect(function()
+	if comparison_open:get() then
+		local snapshot = model:get()
+		if not snapshot or snapshot.route ~= "workspace" or not snapshot.code
+			or snapshot.code.workspace_key ~= comparison_workspace then
+			comparison_open:set(false)
+		end
+	end
+end)
 local settings_open = ui.state("settings.open", false)
 local project_error = ui.state("project.error", "")
 local project_opening = ui.state("project.opening", false)
 
 local function open_project()
+	comparison_open:set(false)
 	if project_opening:peek() then
 		return
 	end
@@ -68,6 +81,7 @@ local function open_project()
 end
 
 local function open_settings()
+	comparison_open:set(false)
 	local snapshot = model:peek()
 	if snapshot ~= nil and snapshot.palette ~= nil then
 		host_dispatch("palette_close")
@@ -82,6 +96,16 @@ local function close_settings()
 end
 
 local function dispatch(kind: string, value: any?)
+	if kind == "list_revisions" then
+		local snapshot = model:peek()
+		if not snapshot or not snapshot.code or snapshot.route ~= "workspace" then
+			return
+		end
+		comparison_workspace = snapshot.code.workspace_key
+		comparison_open:set(true)
+	elseif kind == "palette_open" or kind == "go_home" or kind == "open_workspace" then
+		comparison_open:set(false)
+	end
 	if kind == "open_settings" then
 		open_settings()
 		return
@@ -130,6 +154,13 @@ local function on_key(e: KeyEvent): boolean
 			end
 			return true
 		end
+	end
+	if comparison_open:peek() then
+		if e.key == "Escape" then
+			comparison_open:set(false)
+			return true
+		end
+		return false
 	end
 	if e.key == "Escape" and settings_open:peek() then
 		close_settings()
@@ -208,4 +239,8 @@ return ui.overlay {
 	},
 	palette.view(model, dispatch, settings_open),
 	settings.view(model, dispatch, settings_open, close_settings),
+	comparison.view(model, dispatch, comparison_open, function(): boolean
+		local snapshot = model:get()
+		return settings_open:get() or (snapshot ~= nil and snapshot.palette ~= nil)
+	end),
 }

@@ -24,7 +24,8 @@ const DIFF_CONFIG: [&str; 8] = [
     "diff.renames=true",
 ];
 
-const DIFF_FLAGS: [&str; 7] = [
+const DIFF_FLAGS: [&str; 8] = [
+    "--submodule=short",
     "--no-ext-diff",
     "--unified=3",
     "--no-textconv",
@@ -53,6 +54,9 @@ const TRUNK_CANDIDATES: [&str; 5] = [
 
 const DEFAULT_WORKSPACE_NAME: &str = "default";
 const ESCAPED_DEFAULT_PREFIX: &str = "worktree/";
+const REVISION_LIMIT: usize = 100;
+const SHA1_HEX_LEN: usize = 40;
+const SHA256_HEX_LEN: usize = 64;
 
 #[derive(Debug, Clone)]
 pub struct GitCli {
@@ -228,6 +232,125 @@ impl GitCli {
 
     fn run(&self, cwd: &Path, args: &[&str]) -> Result<String, PortError> {
         self.run_opts(cwd, args, &RunOptions::plain())
+    }
+
+    fn head_commit(&self, path: &Path) -> Result<Option<String>, PortError> {
+        let args = ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"];
+        let output = self.output(path, &args)?;
+        if output.status.success() {
+            let stdout = self.decode(path, &args, output)?;
+            let sha = stdout.trim();
+            if !is_full_hex_oid(sha) {
+                return Err(PortError::InvalidData(format!(
+                    "git HEAD reported invalid commit id `{sha}`"
+                )));
+            }
+            return Ok(Some(sha.to_string()));
+        }
+        let symbolic_args = ["symbolic-ref", "-q", "HEAD"];
+        let symbolic = self.output(path, &symbolic_args)?;
+        if symbolic.status.success() {
+            return Ok(None);
+        }
+        Err(self.failed(path, &symbolic_args, &symbolic))
+    }
+
+    fn require_commit(&self, path: &Path, id: &str) -> Result<(), PortError> {
+        let args = [
+            "rev-parse",
+            "--verify",
+            "--end-of-options",
+            &format!("{id}^{{commit}}"),
+        ];
+        let output = self.output(path, &args)?;
+        if !output.status.success() {
+            return Err(self.failed(path, &args, &output));
+        }
+        let resolved = self.decode(path, &args, output)?;
+        if resolved.trim() != id {
+            return Err(PortError::InvalidData(format!(
+                "git object {id} is not a commit"
+            )));
+        }
+        Ok(())
+    }
+
+    fn commit_patch(
+        &self,
+        path: &Path,
+        base: &str,
+        head: &str,
+        filters: &[(String, String)],
+    ) -> Result<String, PortError> {
+        let mut args = Vec::new();
+        let source = format!("--attr-source={head}");
+        args.push(source.as_str());
+        args.extend(DIFF_CONFIG);
+        args.push("diff");
+        args.extend(DIFF_FLAGS);
+        args.extend([base, head, "--"]);
+        let options = RunOptions {
+            filters,
+            temp: None,
+            git_dir: None,
+        };
+        self.run_opts(path, &args, &options)
+    }
+
+    fn worktree_context(&self, path: &Path) -> Result<WorktreeContext, PortError> {
+        let config = self.filter_config(path)?;
+        let (git_dir, common_dir) = self.git_dirs(path)?;
+        let temp = TempIndex::new(common_dir.join("objects"))?;
+        let (head, base) = self.revisions(path, &temp)?;
+        let paths = {
+            let isolated = self.isolated_index_dir(path, &git_dir, &common_dir)?;
+            let dir = isolated.as_ref().map(IsolatedIndexDir::git_dir);
+            self.worktree_paths(path, &config, dir)?
+        };
+        let (patch, changed) = self.worktree_patch(path, &base, &paths, &config, &temp)?;
+        Ok(WorktreeContext {
+            config,
+            temp,
+            paths,
+            head,
+            base,
+            patch,
+            changed,
+        })
+    }
+
+    fn worktree_head(&self, path: &Path, context: &WorktreeContext) -> Result<CommitId, PortError> {
+        let fingerprint = fnv1a_64(context.patch.as_bytes());
+        match &context.head {
+            Some(sha) => {
+                let dirty = if sha == &context.base {
+                    context.changed
+                } else {
+                    self.worktree_differs_from(
+                        path,
+                        sha,
+                        &context.paths,
+                        &context.config,
+                        &context.temp,
+                    )?
+                };
+                if dirty {
+                    Ok(CommitId::new(format!("worktree:{sha}:{fingerprint:016x}")))
+                } else {
+                    Ok(CommitId::new(sha.clone()))
+                }
+            }
+            None => Ok(CommitId::new(format!("worktree:unborn:{fingerprint:016x}"))),
+        }
+    }
+
+    fn diff_from_patch(base: CommitId, head: CommitId, patch: &str) -> Result<Diff, PortError> {
+        let files = parse_git_patch(patch)
+            .map_err(|error| PortError::InvalidData(format!("invalid git patch: {error}")))?;
+        Ok(Diff {
+            range: DiffRange { base, head },
+            files,
+        })
     }
 
     fn filter_config(&self, cwd: &Path) -> Result<Vec<(String, String)>, PortError> {
@@ -468,10 +591,10 @@ impl GitCli {
         parse_worktree_paths(&stdout)
     }
 
-    fn restore_skip_worktree_entries(
+    fn restore_index_entries(
         &self,
         path: &Path,
-        entries: &[SkipWorktreeEntry],
+        entries: &[IndexEntry],
         filters: &[(String, String)],
         temp: &TempIndex,
     ) -> Result<(), PortError> {
@@ -489,8 +612,10 @@ impl GitCli {
             index_info.push(b'\t');
             index_info.extend_from_slice(entry.path.as_bytes());
             index_info.push(0);
-            paths.extend_from_slice(entry.path.as_bytes());
-            paths.push(0);
+            if entry.skip_worktree {
+                paths.extend_from_slice(entry.path.as_bytes());
+                paths.push(0);
+            }
         }
         if index_info.is_empty() {
             return Ok(());
@@ -498,7 +623,6 @@ impl GitCli {
         let info_path = temp.index_info_path();
         let paths_path = temp.skip_paths_path();
         fs::write(&info_path, index_info)?;
-        fs::write(&paths_path, paths)?;
         let options = RunOptions {
             filters,
             temp: Some(temp),
@@ -510,6 +634,10 @@ impl GitCli {
             &options,
             &info_path,
         )?;
+        if paths.is_empty() {
+            return Ok(());
+        }
+        fs::write(&paths_path, paths)?;
         self.run_opts_with_stdin_file(
             path,
             &["update-index", "-z", "--skip-worktree", "--stdin"],
@@ -539,7 +667,7 @@ impl GitCli {
             git_dir: None,
         };
         self.run_opts(path, &["read-tree", tree], &options)?;
-        self.restore_skip_worktree_entries(path, &paths.skipped, filters, temp)?;
+        self.restore_index_entries(path, &paths.restore, filters, temp)?;
         let index_paths = self.run_opts(path, &["ls-files", "-z"], &options)?;
         let mut tree_paths = BTreeSet::new();
         let mut removals = Vec::new();
@@ -632,6 +760,7 @@ impl GitCli {
         args.extend(DIFF_CONFIG);
         args.push("diff");
         args.push("--quiet");
+        args.push("--submodule=short");
         args.push("--no-ext-diff");
         args.push("--no-textconv");
         args.push("--no-color");
@@ -745,47 +874,129 @@ impl Vcs for GitCli {
     }
 
     fn diff(&self, _repo: &Repo, ws: &Workspace, _snapshot: Snapshot) -> Result<Diff, PortError> {
-        let config = self.filter_config(&ws.path)?;
-        let (git_dir, common_dir) = self.git_dirs(&ws.path)?;
-        let temp = TempIndex::new(common_dir.join("objects"))?;
-        let (head, base) = self.revisions(&ws.path, &temp)?;
-        let paths = {
-            let isolated = self.isolated_index_dir(&ws.path, &git_dir, &common_dir)?;
-            let dir = isolated.as_ref().map(IsolatedIndexDir::git_dir);
-            self.worktree_paths(&ws.path, &config, dir)?
-        };
-        let (patch, changed) = self.worktree_patch(&ws.path, &base, &paths, &config, &temp)?;
-        let files = parse_git_patch(&patch)
-            .map_err(|error| PortError::InvalidData(format!("invalid git patch: {error}")))?;
-        let head = match head {
-            Some(sha) => {
-                let dirty = if sha == base {
-                    changed
-                } else {
-                    self.worktree_differs_from(&ws.path, &sha, &paths, &config, &temp)?
-                };
-                if dirty {
-                    CommitId::new(format!(
-                        "worktree:{sha}:{:016x}",
-                        fnv1a_64(patch.as_bytes())
-                    ))
-                } else {
-                    CommitId::new(sha)
-                }
-            }
-            None => CommitId::new(format!(
-                "worktree:unborn:{:016x}",
-                fnv1a_64(patch.as_bytes())
-            )),
-        };
-        Ok(Diff {
-            range: DiffRange {
-                base: CommitId::new(base),
-                head,
-            },
-            files,
-        })
+        let context = self.worktree_context(&ws.path)?;
+        let head = self.worktree_head(&ws.path, &context)?;
+        Self::diff_from_patch(CommitId::new(context.base.clone()), head, &context.patch)
     }
+
+    fn list_revisions(&self, ws: &Workspace) -> Result<Vec<Revision>, PortError> {
+        let Some(head) = self.head_commit(&ws.path)? else {
+            return Ok(Vec::new());
+        };
+        let max_count = format!("--max-count={REVISION_LIMIT}");
+        let args = [
+            "log",
+            "-z",
+            "--no-show-signature",
+            max_count.as_str(),
+            "--format=%H%x00%B",
+            head.as_str(),
+            "--",
+        ];
+        let stdout = self.run(&ws.path, &args)?;
+        parse_revision_log(&stdout)
+    }
+
+    fn compare(
+        &self,
+        _repo: &Repo,
+        ws: &Workspace,
+        base: &CommitId,
+        head: Option<&CommitId>,
+        _snapshot: Snapshot,
+    ) -> Result<Diff, PortError> {
+        let base_oid = validated_oid(base, "base")?;
+        match head {
+            Some(head) => {
+                let head_oid = validated_oid(head, "head")?;
+                self.require_commit(&ws.path, base_oid)?;
+                self.require_commit(&ws.path, head_oid)?;
+                let filters = self.filter_config(&ws.path)?;
+                let patch = self.commit_patch(&ws.path, base_oid, head_oid, &filters)?;
+                Self::diff_from_patch(base.clone(), head.clone(), &patch)
+            }
+            None => {
+                self.require_commit(&ws.path, base_oid)?;
+                let context = self.worktree_context(&ws.path)?;
+                let head = self.worktree_head(&ws.path, &context)?;
+                let patch = if base_oid == context.base.as_str() {
+                    context.patch
+                } else if context.head.as_deref() == Some(head.as_str()) {
+                    self.commit_patch(&ws.path, base_oid, head.as_str(), &context.config)?
+                } else {
+                    // A dirty checkout has no object to pin. Check the task
+                    // identity on both sides of the alternate diff.
+                    let (patch, _) = self.worktree_patch(
+                        &ws.path,
+                        base_oid,
+                        &context.paths,
+                        &context.config,
+                        &context.temp,
+                    )?;
+                    let after = self.worktree_context(&ws.path)?;
+                    if context.base != after.base
+                        || context.head != after.head
+                        || context.patch != after.patch
+                        || self.worktree_head(&ws.path, &after)? != head
+                    {
+                        return Err(PortError::InvalidData(
+                            "working copy changed during comparison".into(),
+                        ));
+                    }
+                    patch
+                };
+                Self::diff_from_patch(base.clone(), head, &patch)
+            }
+        }
+    }
+}
+
+fn validated_oid<'a>(id: &'a CommitId, label: &str) -> Result<&'a str, PortError> {
+    let value = id.as_str();
+    if is_full_hex_oid(value) {
+        Ok(value)
+    } else {
+        Err(PortError::InvalidData(format!(
+            "{label} is not a full hexadecimal commit id: {value}"
+        )))
+    }
+}
+
+fn is_full_hex_oid(value: &str) -> bool {
+    matches!(value.len(), SHA1_HEX_LEN | SHA256_HEX_LEN)
+        && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn parse_revision_log(output: &str) -> Result<Vec<Revision>, PortError> {
+    let mut fields: Vec<&str> = output.split('\0').collect();
+    if fields.last() != Some(&"") {
+        return Err(PortError::InvalidData(
+            "git log output is missing its trailing separator".to_string(),
+        ));
+    }
+    fields.pop();
+    if !fields.len().is_multiple_of(2) {
+        return Err(PortError::InvalidData(format!(
+            "git log output has {} fields, expected a multiple of 2",
+            fields.len()
+        )));
+    }
+    let mut revisions = Vec::new();
+    for pair in fields.as_chunks::<2>().0 {
+        let commit = pair[0];
+        if !is_full_hex_oid(commit) {
+            return Err(PortError::InvalidData(format!(
+                "git log returned invalid commit id `{commit}`"
+            )));
+        }
+        let description = pair[1].lines().next().unwrap_or("").to_string();
+        revisions.push(Revision {
+            commit: CommitId::new(commit),
+            change: ChangeId::new(commit),
+            description,
+        });
+    }
+    Ok(revisions)
 }
 
 fn batch_commit<'a>(line: Option<&'a str>, query: &str) -> Result<Option<&'a str>, PortError> {
@@ -796,6 +1007,16 @@ fn batch_commit<'a>(line: Option<&'a str>, query: &str) -> Result<Option<&'a str
             "invalid git cat-file result for {query}"
         ))),
     }
+}
+
+struct WorktreeContext {
+    config: Vec<(String, String)>,
+    temp: TempIndex,
+    paths: WorktreePaths,
+    head: Option<String>,
+    base: String,
+    patch: String,
+    changed: bool,
 }
 
 struct RunOptions<'a> {
@@ -903,7 +1124,8 @@ impl TempIndex {
 }
 
 #[derive(Debug)]
-struct SkipWorktreeEntry {
+struct IndexEntry {
+    skip_worktree: bool,
     mode: String,
     object: String,
     stage: String,
@@ -913,7 +1135,7 @@ struct SkipWorktreeEntry {
 #[derive(Default)]
 struct WorktreePaths {
     files: BTreeSet<String>,
-    skipped: Vec<SkipWorktreeEntry>,
+    restore: Vec<IndexEntry>,
 }
 
 fn parse_worktree_paths(output: &str) -> Result<WorktreePaths, PortError> {
@@ -931,8 +1153,10 @@ fn parse_worktree_paths(output: &str) -> Result<WorktreePaths, PortError> {
         })?;
         paths.files.insert(path.to_string());
         let mut fields = header.split(' ');
-        let tag = fields.next();
-        if tag != Some("S") {
+        let skip_worktree = fields.next() == Some("S");
+        // When an attributes file is missing on disk Git falls back to its
+        // index blob. The selected comparison base may have different rules.
+        if !skip_worktree && !Path::new(path).ends_with(".gitattributes") {
             continue;
         }
         let (Some(mode), Some(object), Some(stage), None) =
@@ -942,7 +1166,11 @@ fn parse_worktree_paths(output: &str) -> Result<WorktreePaths, PortError> {
                 "malformed skip-worktree entry `{record}`"
             )));
         };
-        paths.skipped.push(SkipWorktreeEntry {
+        if !skip_worktree && stage != "0" {
+            continue;
+        }
+        paths.restore.push(IndexEntry {
+            skip_worktree,
             mode: mode.to_string(),
             object: object.to_string(),
             stage: stage.to_string(),

@@ -382,6 +382,26 @@ struct FakeVcs {
 }
 
 impl Vcs for FakeVcs {
+    fn list_revisions(&self, _: &Workspace) -> Result<Vec<Revision>, PortError> {
+        Ok(vec![
+            workspace("second", "2222222222222222").head,
+            workspace("first", "1111111111111111").head,
+        ])
+    }
+
+    fn compare(
+        &self,
+        _: &Repo,
+        ws: &Workspace,
+        base: &CommitId,
+        head: Option<&CommitId>,
+        _: Snapshot,
+    ) -> Result<Diff, PortError> {
+        let mut diff = diff_of("comparison.rs", head.unwrap_or(&ws.head.commit).as_str());
+        diff.range.base = base.clone();
+        Ok(diff)
+    }
+
     fn repo(&self, cwd: &Path) -> Result<Repo, PortError> {
         self.log.push(format!("repo:{}", cwd.display()));
         self.repo.clone().map_err(port_err)
@@ -1261,11 +1281,18 @@ fn assert_single_borders(app: &mut TestApp) {
 }
 
 fn mount_real_shell_with_desktop(harness: &Harness) -> (Rc<Desktop>, TestApp) {
+    mount_shell_at(harness, None)
+}
+
+fn mount_shell_at(harness: &Harness, size: Option<(f32, f32)>) -> (Rc<Desktop>, TestApp) {
     let slot: Rc<RefCell<Option<Rc<Desktop>>>> = Rc::new(RefCell::new(None));
     let set = slot.clone();
     let ports = harness.ports();
     let app = TestApp::new(move |runtime| {
         let host = ScriptHost::bundled(runtime, &crate::UI, "app.luau");
+        if let Some(size) = size {
+            host.window_size(runtime.signal(size));
+        }
         let desktop = install(&host, ports, PathBuf::from("/work/repo"), || true);
         *set.borrow_mut() = Some(desktop);
         host
@@ -2493,4 +2520,110 @@ fn launching_outside_a_repository_keeps_home_and_the_project_picker() {
     assert!(app.wait_until(|app| app.shown("home") && app.shown("home-open-project")));
     assert!(!app.shown("home-search"));
     assert_eq!(app.error(), None);
+}
+
+#[test]
+fn the_revision_picker_compares_two_commits_and_returns_to_the_full_task() {
+    let (desktop, mut app) = mount_shell_at(&harness(), Some((760., 500.)));
+    app.ui.scene.borrow_mut().resize(760., 500.);
+    assert!(
+        app.wait_until(|app| app.shown("workspace-a")),
+        "{:?}",
+        app.error()
+    );
+    app.click("workspace-a");
+    assert!(
+        app.wait_until(|app| app.shown("workspace-range")),
+        "{:?}",
+        app.error()
+    );
+    app.click("workspace-range");
+    assert!(
+        app.wait_until(|app| app.shown("comparison-base-1111111111111111")),
+        "{:?}",
+        app.error()
+    );
+    app.frames(16);
+    let panel = app.bounds("comparison-panel");
+    assert!(panel.width <= 760. && panel.height <= 500., "{panel:?}");
+    app.click("comparison-base-1111111111111111");
+    app.click("comparison-head-2222222222222222");
+    app.frames(2);
+    app.click("comparison-apply");
+    assert!(
+        app.wait_until(|app| !app.shown("comparison-panel")
+            && app.text("workspace-range").contains("111111111111")),
+        "{:?}",
+        app.error()
+    );
+    let displayed = || {
+        desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .and_then(|op| op.diff.ready())
+            .map(|diff| diff.range.clone())
+    };
+    assert_eq!(
+        displayed(),
+        Some(DiffRange {
+            base: CommitId::new("1111111111111111"),
+            head: CommitId::new("2222222222222222")
+        })
+    );
+    app.click("workspace-range");
+    assert!(app.wait_until(|app| app.shown("comparison-task")));
+    app.frames(16);
+    app.click("comparison-task");
+    assert!(
+        app.wait_until(|app| !app.shown("comparison-panel")
+            && app.text("workspace-range").contains("bbbbbbbbbbbb")),
+        "{:?}",
+        app.error()
+    );
+    assert_eq!(
+        displayed().expect("task restored").head.as_str(),
+        "bbbbbbbbbbbb2222"
+    );
+}
+
+#[test]
+fn the_picker_uses_the_saved_review_and_closes_when_its_workspace_disappears() {
+    let mut harness = harness();
+    let base = CommitId::new("e".repeat(40));
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(WorkspaceReview {
+        reviewed_at: Some(base.clone()),
+        ..WorkspaceReview::default()
+    });
+    let (desktop, mut app) = mount_shell_at(&harness, Some((1100., 720.)));
+    app.ui.scene.borrow_mut().resize(1100., 720.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.shown("workspace-range")));
+    app.click("workspace-range");
+    assert!(app.wait_until(|app| app.shown("comparison-since")));
+    app.frames(16);
+    app.click("comparison-since");
+    assert!(
+        app.wait_until(|app| !app.shown("comparison-panel")
+            && app.text("workspace-range").starts_with("eeeeeeeeeeee")),
+        "{:?}",
+        app.error()
+    );
+    let state = desktop.state.borrow();
+    let diff = state
+        .open
+        .as_ref()
+        .and_then(|op| op.diff.ready())
+        .expect("range");
+    assert_eq!(diff.range.base, base);
+    assert_eq!(diff.range.head.as_str(), "bbbbbbbbbbbb2222");
+    drop(state);
+    app.click("workspace-range");
+    assert!(app.wait_until(|app| app.shown("comparison-panel")));
+    desktop.apply(Msg::GoHome);
+    assert!(app.wait_until(|app| !app.shown("comparison-panel") && app.shown("home")));
 }

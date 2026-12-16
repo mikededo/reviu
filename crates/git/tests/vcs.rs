@@ -1315,3 +1315,165 @@ fn context_reads_the_original_blob_after_a_worktree_edit() {
     );
     assert_eq!(snapshot_tree(&root), before);
 }
+
+#[test]
+fn historical_and_worktree_ranges_are_read_only_and_keep_snapshot_identity() {
+    use reviu_core::domain::workspace::CommitId;
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    write_file(&root, "base.txt", "original\n");
+    let base = CommitId::new(commit_all(&root, "base"));
+    run_git(&root, &["checkout", "-q", "-b", "feature"]);
+    write_file(&root, "task.txt", "first\n");
+    let reviewed = CommitId::new(commit_all(&root, "first · «review»"));
+    write_file(&root, "task.txt", "second\n");
+    let latest = CommitId::new(commit_all(&root, "second"));
+    write_file(&root, "local.txt", "untracked\n");
+    write_file(&root, "staged.txt", "staged\n");
+    run_git(&root, &["add", "staged.txt"]);
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let ws = find_workspace(&workspaces, &root);
+    let before = snapshot_tree(&root);
+    let history = cli.list_revisions(ws).expect("revision list");
+    assert_eq!(history.len(), 3);
+    assert_eq!(history[0].commit, latest);
+    assert_eq!(history[1].commit, reviewed);
+    assert_eq!(history[1].description, "first · «review»");
+    assert_eq!(history[2].commit, base);
+    let fixed = cli
+        .compare(&repo, ws, &reviewed, Some(&latest), Snapshot::Refresh)
+        .expect("fixed range");
+    assert_eq!(paths(&fixed), ["task.txt"]);
+    assert_eq!(fixed.range.base, reviewed);
+    assert_eq!(fixed.range.head, latest);
+    assert_eq!(
+        cli.file_at(ws, &fixed.range.base, &fixed.files[0].path)
+            .expect("base blob"),
+        "first\n"
+    );
+    let task = cli.diff(&repo, ws, Snapshot::Refresh).expect("task");
+    let local = cli
+        .compare(&repo, ws, &latest, None, Snapshot::Refresh)
+        .expect("working copy");
+    assert_eq!(paths(&local), ["local.txt", "staged.txt"]);
+    assert_eq!(local.range.base, latest);
+    assert!(local.range.head.as_str().starts_with("worktree:"));
+    assert_eq!(local.range.head, task.range.head);
+    for unavailable in ["--stat", "HEAD", task.range.head.as_str()] {
+        let missing = CommitId::new(unavailable);
+        assert!(
+            cli.compare(&repo, ws, &missing, None, Snapshot::Skip)
+                .is_err()
+        );
+        assert!(
+            cli.compare(&repo, ws, &base, Some(&missing), Snapshot::Skip)
+                .is_err()
+        );
+    }
+    assert_eq!(before, snapshot_tree(&root));
+}
+
+#[test]
+fn historical_ranges_ignore_worktree_attributes_and_disambiguate_head_paths() {
+    use reviu_core::domain::workspace::CommitId;
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    write_file(&root, "task.txt", "original\n");
+    let base = CommitId::new(commit_all(&root, "base"));
+    write_file(&root, "task.txt", "changed\n");
+    let latest = CommitId::new(commit_all(&root, "change"));
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let ws = find_workspace(&workspaces, &root);
+    let read = || {
+        cli.compare(&repo, ws, &base, Some(&latest), Snapshot::Skip)
+            .expect("range")
+    };
+    let before = read();
+    write_file(&root, ".gitattributes", "task.txt -diff\n");
+    write_file(&root, latest.as_str(), "untracked\n");
+    assert_eq!(cli.list_revisions(ws).expect("list")[0].commit, latest);
+    assert_eq!(read(), before);
+}
+
+#[test]
+fn worktree_range_reads_crlf_and_dirty_gitlinks_without_staging_them() {
+    use reviu_core::domain::workspace::CommitId;
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    let sub = init_repo(&temp, "sub", "main");
+    write_file(&sub, "inside.txt", "original\n");
+    commit_all(&sub, "first");
+    run_git(
+        &root,
+        &[
+            "-c",
+            "protocol.file.allow=always",
+            "submodule",
+            "add",
+            "-q",
+            "../sub",
+            "nested",
+        ],
+    );
+    write_file(&root, ".gitattributes", "task.txt text eol=lf\n");
+    write_file(&root, "task.txt", "before\n");
+    commit_all(&root, "base");
+    run_git(&root, &["checkout", "-q", "-b", "feature"]);
+    write_file(&root, "other.txt", "feature\n");
+    let latest = CommitId::new(commit_all(&root, "change"));
+    run_git(&root, &["config", "core.safecrlf", "true"]);
+    run_git(&root, &["config", "diff.submodule", "diff"]);
+    run_git(&root, &["config", "diff.ignoreSubmodules", "none"]);
+    write_file(&root, "nested/inside.txt", "edited\n");
+    write_file(&root, "task.txt", "after\r\n");
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let ws = find_workspace(&workspaces, &root);
+    let before = snapshot_tree(&root);
+    let diff = cli
+        .compare(&repo, ws, &latest, None, Snapshot::Skip)
+        .expect("range");
+    assert_eq!(paths(&diff), ["nested", "task.txt"]);
+    assert!(diff.range.head.as_str().starts_with("worktree:"));
+    assert_eq!(before, snapshot_tree(&root));
+}
+
+#[test]
+fn dirty_range_falls_back_to_index_attributes_when_deleted_on_disk() {
+    use reviu_core::domain::workspace::CommitId;
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, ".gitattributes", "*.txt -diff\n");
+    write_file(&root, "task.txt", "before\n");
+    let old = CommitId::new(commit_all(&root, "binary"));
+    write_file(&root, ".gitattributes", "*.txt diff\n");
+    commit_all(&root, "text");
+    fs::remove_file(root.join(".gitattributes")).expect("remove attributes");
+    write_file(&root, "task.txt", "after\n");
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let ws = find_workspace(&workspaces, &root);
+    let diff = cli
+        .compare(&repo, ws, &old, None, Snapshot::Skip)
+        .expect("range");
+    assert_eq!(paths(&diff), [".gitattributes", "task.txt"]);
+    assert!(!diff.files[1].hunks.is_empty());
+}
