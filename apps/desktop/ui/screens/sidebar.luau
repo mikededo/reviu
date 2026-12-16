@@ -188,7 +188,7 @@ local function workspace_row(item: Item, dispatch: (kind: string, value: any?) -
 	return Button {
 		id = `workspace-{item.name}`,
 		w_full = true,
-		h = 30,
+		h = "$reviu.size.sidebarRow",
 		px = "$space.4",
 		py = 0,
 		gap = "$space.4",
@@ -395,7 +395,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 		grow = 1,
 		shrink = 1,
 		min_w = 0,
-		h = 30,
+		h = "$reviu.size.sidebarRow",
 		py = 0,
 		px = "$space.4",
 		gap = "$space.3",
@@ -436,6 +436,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 		id = "settings-btn",
 		label = "Ajustes",
 		tooltip = "Ajustes",
+		size = "$reviu.size.sidebarRow",
 		icon = Icon.view("gear", 14),
 		on_click = function()
 			dispatch("open_settings")

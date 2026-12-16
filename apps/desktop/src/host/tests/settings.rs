@@ -880,6 +880,11 @@ fn sidebar_search_fits_between_gutters_and_collapsed_controls_leave_tab_order() 
     assert_eq!(search.x, sidebar.x + gutter);
     assert_eq!(search.width, sidebar.width - gutter * 2.);
     assert_eq!(search.x + search.width, sidebar.x + sidebar.width - gutter);
+    let row = app.bounds("inicio").height;
+    assert_eq!(row, 30.);
+    assert_eq!(app.bounds("settings-btn").height, row);
+    assert_eq!(app.bounds("settings-btn").width, row);
+    assert_eq!(app.bounds("workspace-a").height, row);
 
     let hidden_ids = [
         "sidebar-search",

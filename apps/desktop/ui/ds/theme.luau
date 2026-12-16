@@ -274,6 +274,7 @@ ui.theme.tokens {
 		["size.unifiedGutter"] = GUTTER * 2 + SIGN,
 		["size.contentInset"] = 14,
 		["size.row"] = 26,
+		["size.sidebarRow"] = 30,
 		["size.control"] = 28,
 		["size.bar"] = 36,
 	},
