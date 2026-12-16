@@ -273,6 +273,8 @@ impl Vcs for JjCli {
         revision: &CommitId,
         path: &RepoPath,
     ) -> Result<String, PortError> {
+        // Even after "--", jj parses the argument as a fileset expression.
+        let literal = path.as_str().replace('\\', "\\\\").replace('"', "\\\"");
         self.run(&[
             "--ignore-working-copy".into(),
             "-R".into(),
@@ -282,7 +284,7 @@ impl Vcs for JjCli {
             "-r".into(),
             revision.as_str().into(),
             "--".into(),
-            format!("root-file:{path}").into(),
+            format!("root-file:\"{literal}\"").into(),
         ])
     }
 

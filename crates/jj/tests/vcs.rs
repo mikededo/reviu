@@ -290,3 +290,24 @@ fn context_reads_the_original_file_without_snapshotting() {
     );
     assert_eq!(jj.diff(&repo, ws, Snapshot::Skip).expect("unchanged"), diff);
 }
+
+#[test]
+fn context_treats_fileset_operators_and_quotes_as_literal_path_characters() {
+    if !jj_available() {
+        return;
+    }
+    let fixture = setup();
+    let names = ["config(dev).rs", "task.txt | base.txt", r#"a"b\c.txt"#];
+    for name in names {
+        fs::write(fixture.root.join(name), name).expect("write fixture");
+    }
+    run_jj(&fixture.root, &["commit", "-m", "literal paths"]);
+    let jj = JjCli::new();
+    let repo = jj.repo(&fixture.root).expect("repo");
+    let workspaces = jj.workspaces(&repo).expect("workspaces");
+    let ws = find_workspace(&workspaces, "default");
+    for name in names {
+        let path = reviu_core::domain::workspace::RepoPath::new(name);
+        assert_eq!(jj.file_at(ws, &ws.head.commit, &path).expect("file"), name);
+    }
+}
