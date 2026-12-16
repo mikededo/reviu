@@ -926,7 +926,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> ()): No
 			grow = 1,
 			basis = 0,
 			min_h = 0,
-			scrollbar = true,
+			scrollbar = false,
 			ui.column {
 				relative = true,
 				w_full = true,

@@ -140,6 +140,7 @@ impl SettingsStore for FakeSettingsStore {
         Ok(Settings {
             theme: ThemeChoice::Dark,
             layout: DiffLayout::Unified,
+            ..Settings::default()
         })
     }
 

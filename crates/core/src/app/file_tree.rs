@@ -1,7 +1,7 @@
 use std::cmp::Ordering;
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::domain::diff::{Diff, FileStatus};
+use crate::domain::diff::{Diff, FileDiff, FileStatus};
 use crate::domain::review::WorkspaceReview;
 use crate::domain::workspace::RepoPath;
 
@@ -37,10 +37,23 @@ pub fn file_tree(
     filter: &str,
     collapsed_dirs: &BTreeSet<RepoPath>,
 ) -> Vec<TreeRow> {
+    file_tree_filtered(diff, review, filter, collapsed_dirs, |_| true)
+}
+
+pub fn file_tree_filtered(
+    diff: &Diff,
+    review: &WorkspaceReview,
+    filter: &str,
+    collapsed_dirs: &BTreeSet<RepoPath>,
+    visible: impl Fn(&FileDiff) -> bool,
+) -> Vec<TreeRow> {
     let mut root = DirNode::default();
     let filtering = !filter.is_empty();
     let needle = filter.to_lowercase();
     for (index, file) in diff.files.iter().enumerate() {
+        if !visible(file) {
+            continue;
+        }
         let path = file.path.as_str();
         if !filtering || is_subsequence(&needle, &path.to_lowercase()) {
             insert_file(&mut root, index, path);

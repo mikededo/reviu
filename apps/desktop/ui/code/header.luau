@@ -1,6 +1,7 @@
 --!strict
--- The continuous diff's file header (mockup .dtb): icon, path, kind, counts,
--- layout segmented control and seen toggle.
+-- The continuous diff's file header (mockup .dtb): icon, path, kind, counts and
+-- seen toggle. Compact controls reveal file actions behind dots-three on
+-- hover and keyboard focus.
 
 local _theme = require("../ds/theme")
 local icon = require("../ds/icon")
@@ -9,13 +10,15 @@ local rv = require("./row_view")
 
 type FileHeader = rv.FileHeader
 type Dispatch = (string, any) -> ()
-type Layout = "split" | "unified"
 
 export type Env = {
-	layout: Layout,
+	compact: () -> boolean,
 	dispatch: Dispatch,
-	on_visible: ((boolean) -> ())?,
+	on_visible: ((boolean, any?) -> ())?,
 }
+
+local FAST_MS: number = (ui.theme.get("motion.duration.fast") :: number?) or 120
+local COMPACT_W = ui.raw(66, "compact file actions: collapse, seen and dots-three affordance")
 
 local function path_nodes(payload: FileHeader): { Node }
 	local path = payload.path
@@ -91,52 +94,12 @@ local function counts(additions: number, deletions: number): Node
 	return ui.rich(props)
 end
 
-local function layout_button(label: string, value: Layout, icon_name: icon.Name, active: boolean, dispatch: Dispatch): Node
-	return ui.button {
-		h = ui.raw(20, "mockup .seg button height 20px"),
-		px = "$space.4",
-		items = "center",
-		justify = "center",
-		gap = ui.raw(5, "mockup .seg button gap 5px"),
-		rounded = "$radius.sm",
-		bg = if active then "$reviu.raised" else "transparent",
-		color = if active then "$text.primary" else "$text.tertiary",
-		hover = { color = "$text.primary" },
-		outline = if active then 1 else 0,
-		outline_offset = 0,
-		outline_color = "$border.strong",
-		focus = { outline = 2, outline_offset = 0, outline_color = "$focus.ring" },
-		cursor = "pointer",
-		selectable = false,
-		pressed = active,
-		label = label,
-		on_click = function()
-			dispatch("set_layout", value)
-		end,
-		icon.view(icon_name, 12),
-		ui.text { label, literal = true, font = "$font.sans", text_size = "$font.size.sm", weight = "$font.weight.regular" },
-	}
-end
-
-local function layout_control(layout: Layout, dispatch: Dispatch): Node
-	return ui.row {
-		items = "center",
-		gap = ui.raw(1, "mockup .seg gap 1px"),
-		p = "$space.1",
-		border = 1,
-		border_color = "$reviu.line",
-		rounded = "$radius.md",
-		bg = "$reviu.inset",
-		shrink = 0,
-		selectable = false,
-		role = "radiogroup",
-		label = "Vista",
-		layout_button("Unificado", "unified", "unified", layout == "unified", dispatch),
-		layout_button("Dividido", "split", "split", layout == "split", dispatch),
-	}
-end
-
-local function seen_button(payload: FileHeader, dispatch: Dispatch): Node
+local function seen_button(
+	payload: FileHeader,
+	dispatch: Dispatch,
+	on_focus: (() -> ())?,
+	on_blur: (() -> ())?
+): Node
 	local seen = payload.seen
 	local title = if seen then "Marcar como no visto" else "Marcar como visto"
 	return ui.button {
@@ -158,6 +121,8 @@ local function seen_button(payload: FileHeader, dispatch: Dispatch): Node
 		pressed = seen,
 		label = title,
 		tooltip = title,
+		on_focus = on_focus,
+		on_blur = on_blur,
 		on_click = function()
 			dispatch("toggle_seen", payload.file)
 		end,
@@ -165,8 +130,145 @@ local function seen_button(payload: FileHeader, dispatch: Dispatch): Node
 	}
 end
 
-local function view(payload: FileHeader, env: Env): Node
+local function file_collapse_button(payload: FileHeader, dispatch: Dispatch): Node
 	local collapse_label = if payload.collapsed then "Expandir archivo" else "Colapsar archivo"
+	return ui.button {
+		w = 14,
+		h = 14,
+		p = 0,
+		shrink = 0,
+		mr = ui.raw(-4, "mockup .dtb .fi margin-right -4px"),
+		items = "center",
+		justify = "center",
+		bg = "transparent",
+		rounded = "$radius.sm",
+		focus = { outline = 2, outline_offset = 0, outline_color = "$focus.ring" },
+		cursor = "pointer",
+		selectable = false,
+		label = collapse_label,
+		tooltip = collapse_label,
+		on_click = function()
+			dispatch("toggle_collapsed", payload.file)
+		end,
+		FileIcon.view(payload.path, 14),
+	}
+end
+
+local function static_file_icon(payload: FileHeader): Node
+	return ui.row {
+		w = 14,
+		h = 14,
+		shrink = 0,
+		mr = ui.raw(-4, "mockup .dtb .fi margin-right -4px"),
+		items = "center",
+		justify = "center",
+		FileIcon.view(payload.path, 14),
+	}
+end
+
+local function compact_collapse_button(
+	payload: FileHeader,
+	dispatch: Dispatch,
+	on_focus: () -> (),
+	on_blur: () -> ()
+): Node
+	local collapse_label = if payload.collapsed then "Expandir archivo" else "Colapsar archivo"
+	return ui.button {
+		w = 20,
+		h = 20,
+		p = 0,
+		items = "center",
+		justify = "center",
+		shrink = 0,
+		rounded = "$radius.sm",
+		bg = "transparent",
+		color = "$text.tertiary",
+		hover = { bg = "$hover", color = "$text.primary" },
+		active = { bg = "$pressed", color = "$text.primary" },
+		focus = { outline = 2, outline_offset = 0, outline_color = "$focus.ring" },
+		cursor = "pointer",
+		selectable = false,
+		label = collapse_label,
+		tooltip = collapse_label,
+		on_focus = on_focus,
+		on_blur = on_blur,
+		on_click = function()
+			dispatch("toggle_collapsed", payload.file)
+		end,
+		icon.view(if payload.collapsed then "chevR" else "chevD", 12),
+	}
+end
+
+local Header = ui.component(function(props: { payload: FileHeader, env: Env }): Node
+	local payload = props.payload
+	local env = props.env
+	local dispatch = env.dispatch
+	local function compact(): boolean
+		return env.compact()
+	end
+	local hovered = ui.use_state(false)
+	local focused = ui.use_state(false)
+	local pinned = ui.use_state(false)
+	local function focus_on()
+		focused:set(true)
+	end
+	local function focus_off()
+		focused:set(false)
+	end
+
+	local function compact_controls(): Node
+		local reveal = ui.computed(function(): boolean
+			return hovered:get() or focused:get() or pinned:get()
+		end)
+		local reduced = ui.prefers.reduced_motion:peek() == true
+		local duration = if reduced then 1 else FAST_MS
+		local actions_opacity = ui.tween(reveal, { from = 0, to = 1, duration = duration })
+		local actions_slide = ui.tween(reveal, { from = 4, to = 0, duration = duration })
+		return ui.row {
+			shrink = 0,
+			relative = true,
+			items = "center",
+			justify = "end",
+			w = COMPACT_W,
+			ui.row {
+				absolute = true,
+				right = ui.raw(24, "clear of the dots-three affordance"),
+				top = 0,
+				bottom = 0,
+				items = "center",
+				gap = "$space.3",
+				opacity = actions_opacity,
+				x = actions_slide,
+				compact_collapse_button(payload, dispatch, focus_on, focus_off),
+				seen_button(payload, dispatch, focus_on, focus_off),
+			},
+			ui.button {
+				w = 20,
+				h = 20,
+				p = 0,
+				items = "center",
+				justify = "center",
+				shrink = 0,
+				rounded = "$radius.sm",
+				bg = "transparent",
+				color = "$text.tertiary",
+				hover = { bg = "$hover", color = "$text.primary" },
+				active = { bg = "$pressed", color = "$text.primary" },
+				focus = { outline = 2, outline_offset = 0, outline_color = "$focus.ring" },
+				cursor = "pointer",
+				selectable = false,
+				label = "Acciones del archivo",
+				tooltip = "Acciones del archivo",
+				on_focus = focus_on,
+				on_blur = focus_off,
+				on_click = function()
+					pinned:set(not pinned:peek())
+				end,
+				icon.view("dots-three", 16),
+			},
+		}
+	end
+
 	local status = payload.status
 	local status_color = if status == "added"
 		then "$reviu.add"
@@ -186,48 +288,47 @@ local function view(payload: FileHeader, env: Env): Node
 		border_sides = { 0, 0, 1, 0 },
 		border_color = "$reviu.line",
 		on_visible = env.on_visible,
-		ui.button {
-			w = 14,
-			h = 14,
-			p = 0,
-			shrink = 0,
-			mr = ui.raw(-4, "mockup .dtb .fi margin-right -4px"),
-			items = "center",
-			justify = "center",
-			bg = "transparent",
-			rounded = "$radius.sm",
-			focus = { outline = 2, outline_offset = 0, outline_color = "$focus.ring" },
-			cursor = "pointer",
-			selectable = false,
-			label = collapse_label,
-			tooltip = collapse_label,
-			on_click = function()
-				env.dispatch("toggle_collapsed", payload.file)
-			end,
-			FileIcon.view(payload.path, 14),
-		},
-		ui.row {
-			shrink = 1,
-			min_w = 0,
-			items = "center",
-			gap = 0,
-			tooltip = title,
-			path_nodes(payload),
-		},
-		ui.text {
-			rv.status_label(status),
-			literal = true,
-			shrink = 0,
-			font = "$font.sans",
-			text_size = "$font.size.sm",
-			color = status_color,
-		},
-		counts(payload.additions, payload.deletions),
-		ui.div { grow = 1, min_w = "$space.4" },
-		layout_control(env.layout, env.dispatch),
-		seen_button(payload, env.dispatch),
+		on_hover = function(inside: boolean)
+			hovered:set(inside)
+		end,
 	}
+	table.insert(props, ui.show(function(): boolean
+		return compact()
+	end, function(): Node
+		return static_file_icon(payload)
+	end, function(): Node
+		return file_collapse_button(payload, dispatch)
+	end))
+	table.insert(props, ui.row {
+		shrink = 1,
+		min_w = 0,
+		items = "center",
+		gap = 0,
+		tooltip = title,
+		path_nodes(payload),
+	})
+	table.insert(props, ui.text {
+		rv.status_label(status),
+		literal = true,
+		shrink = 0,
+		font = "$font.sans",
+		text_size = "$font.size.sm",
+		color = status_color,
+	})
+	table.insert(props, counts(payload.additions, payload.deletions))
+	table.insert(props, ui.div { grow = 1, min_w = "$space.4" })
+	table.insert(props, ui.show(function(): boolean
+		return compact()
+	end, function(): Node
+		return compact_controls()
+	end, function(): Node
+		return seen_button(payload, dispatch)
+	end))
 	return ui.row(props)
+end)
+
+local function view(payload: FileHeader, env: Env): Node
+	return Header { payload = payload, env = env }
 end
 
 return {

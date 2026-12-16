@@ -45,14 +45,37 @@ pub enum FileNote {
 pub struct DiffRows {
     pub rows: Vec<Row>,
     pub file_starts: Vec<usize>,
+    file_indices: Vec<usize>,
 }
 
 impl DiffRows {
+    pub fn empty() -> DiffRows {
+        DiffRows {
+            rows: Vec::new(),
+            file_starts: Vec::new(),
+            file_indices: Vec::new(),
+        }
+    }
+
     pub fn build(diff: &Diff, layout: DiffLayout, collapsed: &BTreeSet<RepoPath>) -> DiffRows {
+        Self::build_filtered(diff, layout, collapsed, |_| true)
+    }
+
+    pub fn build_filtered(
+        diff: &Diff,
+        layout: DiffLayout,
+        collapsed: &BTreeSet<RepoPath>,
+        visible: impl Fn(&FileDiff) -> bool,
+    ) -> DiffRows {
         let mut rows = Vec::new();
         let mut file_starts = Vec::with_capacity(diff.files.len());
+        let mut file_indices = Vec::with_capacity(diff.files.len());
         for (file_index, file) in diff.files.iter().enumerate() {
+            if !visible(file) {
+                continue;
+            }
             file_starts.push(rows.len());
+            file_indices.push(file_index);
             rows.push(Row::FileHeader { file: file_index });
             if collapsed.contains(&file.path) {
                 continue;
@@ -85,20 +108,39 @@ impl DiffRows {
                 }
             }
         }
-        DiffRows { rows, file_starts }
+        DiffRows {
+            rows,
+            file_starts,
+            file_indices,
+        }
     }
 
     pub fn file_at(&self, row: usize) -> Option<usize> {
         if row >= self.rows.len() {
             return None;
         }
-        self.file_starts
+        let position = self
+            .file_starts
             .partition_point(|&start| start <= row)
-            .checked_sub(1)
+            .checked_sub(1)?;
+        self.file_indices.get(position).copied()
     }
 
     pub fn row_of_file(&self, file: usize) -> Option<usize> {
-        self.file_starts.get(file).copied()
+        let position = self.file_indices.binary_search(&file).ok()?;
+        self.file_starts.get(position).copied()
+    }
+
+    pub fn next_file(&self, file: usize) -> Option<usize> {
+        let position = self.file_indices.partition_point(|&index| index <= file);
+        self.file_indices.get(position).copied()
+    }
+
+    pub fn prev_file(&self, file: usize) -> Option<usize> {
+        let position = self.file_indices.partition_point(|&index| index < file);
+        position
+            .checked_sub(1)
+            .and_then(|position| self.file_indices.get(position).copied())
     }
 
     pub fn next_change(&self, diff: &Diff, from_row: usize) -> Option<usize> {

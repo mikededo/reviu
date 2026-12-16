@@ -952,7 +952,7 @@ struct HeaderBoxes {
     counts: Rect,
     ratio: Rect,
     mark_done: Rect,
-    send: Rect,
+    tabs: Rect,
 }
 
 fn header_boxes(app: &mut TestApp) -> HeaderBoxes {
@@ -965,7 +965,7 @@ fn header_boxes(app: &mut TestApp) -> HeaderBoxes {
         counts: app.bounds("workspace-counts"),
         ratio: app.bounds("workspace-ratio"),
         mark_done: app.bounds("mark-done"),
-        send: app.bounds("send-feedback"),
+        tabs: app.bounds("workspace-tabs"),
     }
 }
 
@@ -1004,7 +1004,7 @@ fn assert_same_header_line(what: &str, expected: HeaderBoxes, actual: HeaderBoxe
         expected.mark_done,
         actual.mark_done,
     );
-    assert_same_rect(&format!("{what}: send"), expected.send, actual.send);
+    assert_same_rect(&format!("{what}: tabs"), expected.tabs, actual.tabs);
     let near = |a: f32, b: f32| (a - b).abs() < 0.01;
     assert!(
         near(expected.title.x, actual.title.x)
@@ -1974,3 +1974,6 @@ fn going_home_and_reopening_a_workspace_keeps_the_visible_diff_row() {
     assert!(app.find(r#"#diff-list >> "a0""#).is_none());
     assert_eq!(app.error(), None);
 }
+
+#[path = "tests/settings.rs"]
+mod settings;

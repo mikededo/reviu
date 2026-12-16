@@ -18,6 +18,7 @@ export type Snapshot = {
 	state: string,
 	error: string?,
 	layout: string,
+	compact_headers: boolean?,
 	count: number,
 	sticky: { number },
 	rows_version: number,
@@ -27,6 +28,7 @@ export type Snapshot = {
 	selected_count: number,
 	files: number,
 	seen_count: number,
+	hidden_files: number?,
 	review_error: string?,
 }
 
@@ -35,6 +37,7 @@ local EMPTY: Snapshot = {
 	state = "loading",
 	error = nil,
 	layout = "unified",
+	compact_headers = false,
 	count = 0,
 	sticky = {},
 	rows_version = 0,
@@ -44,6 +47,7 @@ local EMPTY: Snapshot = {
 	selected_count = 0,
 	files = 0,
 	seen_count = 0,
+	hidden_files = 0,
 	review_error = nil,
 }
 
@@ -282,7 +286,7 @@ local function loading_view(): Node
 	}
 end
 
-local function retry_button(id: string, label: string, dispatch: Dispatch): Node
+local function action_button(id: string, label: string, kind: string, dispatch: Dispatch): Node
 	return ui.button {
 		id = id,
 		h = "$control.height",
@@ -302,7 +306,7 @@ local function retry_button(id: string, label: string, dispatch: Dispatch): Node
 		active = { bg = "$selection.item" },
 		focus = RING,
 		on_click = function()
-			dispatch("reload")
+			dispatch(kind)
 		end,
 		ui.text {
 			label,
@@ -310,6 +314,10 @@ local function retry_button(id: string, label: string, dispatch: Dispatch): Node
 			weight = "$font.weight.medium",
 		},
 	}
+end
+
+local function retry_button(id: string, label: string, dispatch: Dispatch): Node
+	return action_button(id, label, "reload", dispatch)
 end
 
 local function error_view(read: () -> Snapshot, dispatch: Dispatch): Node
@@ -351,6 +359,11 @@ local function error_view(read: () -> Snapshot, dispatch: Dispatch): Node
 	}
 end
 
+local function hidden_files(snapshot: Snapshot): number
+	local value: any = snapshot.hidden_files
+	return if type(value) == "number" and value > 0 then math.floor(value) else 0
+end
+
 local function empty_view(dispatch: Dispatch): Node
 	return ui.column {
 		id = "code-empty",
@@ -359,7 +372,7 @@ local function empty_view(dispatch: Dispatch): Node
 		basis = 0,
 		min_h = 0,
 		items = "start",
-		gap = "$space.4",
+		gap = "$space.5",
 		px = SPACE_9,
 		pt = SPACE_10,
 		bg = "$surface.base",
@@ -371,7 +384,7 @@ local function empty_view(dispatch: Dispatch): Node
 			color = "$text.primary",
 		},
 		ui.text {
-			"0 archivos",
+			"No hay diferencias con la base.",
 			text_size = BODY_SIZE,
 			color = "$text.tertiary",
 		},
@@ -379,10 +392,43 @@ local function empty_view(dispatch: Dispatch): Node
 	}
 end
 
+local function hidden_view(read: () -> Snapshot, dispatch: Dispatch): Node
+	return ui.column {
+		id = "code-empty-hidden",
+		w_full = true,
+		grow = 1,
+		basis = 0,
+		min_h = 0,
+		items = "start",
+		gap = "$space.5",
+		px = SPACE_9,
+		pt = SPACE_10,
+		bg = "$surface.base",
+		ui.text {
+			"Sin cambios visibles",
+			heading = 2,
+			text_size = "$font.size.xl",
+			weight = "$font.weight.semibold",
+			color = "$text.primary",
+		},
+		ui.text {
+			function(): string
+				local hidden = hidden_files(read())
+				local unit = if hidden == 1 then "archivo oculto" else "archivos ocultos"
+				return `{hidden} {unit} por los ajustes.`
+			end,
+			text_size = BODY_SIZE,
+			color = "$text.tertiary",
+		},
+		action_button("code-open-settings", "Abrir ajustes", "open_settings", dispatch),
+	}
+end
+
 local function diff_model(snapshot: Snapshot): any
 	return {
 		workspace = snapshot.workspace,
 		layout = snapshot.layout,
+		compact_headers = snapshot.compact_headers == true,
 		count = snapshot.count,
 		sticky = snapshot.sticky,
 		version = snapshot.rows_version,
@@ -390,48 +436,65 @@ local function diff_model(snapshot: Snapshot): any
 	}
 end
 
-local function ready_view(read: () -> Snapshot, dispatch: Dispatch): Node
-	local function empty(): boolean
-		return read().files <= 0
+local function ready_content(read: () -> Snapshot, dispatch: Dispatch): Node
+	local tree = Tree.view(read, dispatch)
+	local function read_diff(): any
+		return diff_model(read())
 	end
-
-	local function content(): Node
-		local tree = Tree.view(read, dispatch)
-		local function read_diff(): any
-			return diff_model(read())
-		end
-		local diff = ui.presence(function(): string
-			local snapshot = read()
-			return `{snapshot.workspace}:{snapshot.rows_version}`
-		end, function(_key: string): Node
-			return Diff.view(read_diff, dispatch)
-		end)
-		return ui.row {
-			id = "code-ready",
-			w_full = true,
-			h_full = true,
+	local diff = ui.presence(function(): string
+		local snapshot = read()
+		return `{snapshot.workspace}:{snapshot.rows_version}`
+	end, function(_key: string): Node
+		return Diff.view(read_diff, dispatch)
+	end)
+	return ui.row {
+		id = "code-ready",
+		w_full = true,
+		h_full = true,
+		grow = 1,
+		basis = 0,
+		min_h = 0,
+		items = "stretch",
+		bg = "$surface.base",
+		tree,
+		ui.column {
+			id = "code-ready-diff",
 			grow = 1,
+			shrink = 1,
 			basis = 0,
+			min_w = 0,
 			min_h = 0,
-			items = "stretch",
-			bg = "$surface.base",
-			tree,
-			ui.column {
-				id = "code-ready-diff",
-				grow = 1,
-				shrink = 1,
-				basis = 0,
-				min_w = 0,
-				min_h = 0,
-				h_full = true,
-				diff,
-			},
-		}
-	end
+			h_full = true,
+			diff,
+		},
+	}
+end
 
-	return ui.show(empty, function(): Node
-		return empty_view(dispatch)
-	end, content)
+local function ready_kind(read: () -> Snapshot): string
+	local snapshot = read()
+	if hidden_files(snapshot) > 0 and snapshot.count <= 0 then
+		return "hidden"
+	end
+	if snapshot.files <= 0 then
+		return "empty"
+	end
+	return "ready"
+end
+
+local function ready_view(read: () -> Snapshot, dispatch: Dispatch): Node
+	return ui.switch(function(): string
+		return ready_kind(read)
+	end, {
+		hidden = function(): Node
+			return hidden_view(read, dispatch)
+		end,
+		empty = function(): Node
+			return empty_view(dispatch)
+		end,
+		ready = function(): Node
+			return ready_content(read, dispatch)
+		end,
+	})
 end
 
 local Pane = ui.component(function(props: { read: () -> Snapshot, dispatch: Dispatch }): Node

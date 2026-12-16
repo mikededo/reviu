@@ -243,6 +243,7 @@ fn load_settings_returns_loaded_settings() {
     let expected = Settings {
         theme: ThemeChoice::Dark,
         layout: DiffLayout::Split,
+        ..Settings::default()
     };
     Arc::get_mut(&mut harness.settings)
         .expect("unique settings fake")
@@ -271,6 +272,7 @@ fn save_settings_returns_saved_result() {
     let settings = Settings {
         theme: ThemeChoice::Light,
         layout: DiffLayout::Split,
+        ..Settings::default()
     };
     let ports = harness.ports();
     let msg = run_effect(&ports, Effect::SaveSettings(settings.clone()));

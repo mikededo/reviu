@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use reviu_core::app::palette::{Command, PaletteGroup, PaletteMsg, items};
 use reviu_core::app::state::{
-    AppState, DiffLayout, Load, Msg, Settings, ThemeChoice, WorkspaceEntry, update,
+    AppState, DiffLayout, DiffStats, Load, Msg, Settings, ThemeChoice, WorkspaceEntry, update,
 };
 use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::review::WorkspaceReview;
@@ -246,6 +246,137 @@ fn workspace_details_use_spanish_status_names() {
             "Nuevos cambios",
             "Sin revisar"
         ]
+    );
+}
+
+#[test]
+fn files_and_workspaces_respect_visibility_settings() {
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(
+        &mut state,
+        "a",
+        diff_of(&["src/main.rs", "Cargo.lock", "dist/app.js"], "a-head"),
+    );
+    let all_files = items(&state, "@");
+    assert_eq!(
+        all_files
+            .iter()
+            .map(|item| item.command.clone())
+            .collect::<Vec<_>>(),
+        vec![
+            Command::JumpToFile(0),
+            Command::JumpToFile(1),
+            Command::JumpToFile(2)
+        ]
+    );
+
+    update(&mut state, Msg::SetHideGenerated(true));
+    update(&mut state, Msg::SetHideLockfiles(true));
+    let visible_files = items(&state, "@");
+    assert_eq!(
+        visible_files
+            .iter()
+            .map(|item| item.command.clone())
+            .collect::<Vec<_>>(),
+        vec![Command::JumpToFile(0)]
+    );
+    assert_eq!(titles(&visible_files), vec!["main.rs"]);
+
+    let entries = vec![
+        WorkspaceEntry {
+            stats: Load::Ready(DiffStats {
+                files: 0,
+                additions: 0,
+                deletions: 0,
+            }),
+            ..entry("empty")
+        },
+        WorkspaceEntry {
+            stats: Load::Ready(DiffStats {
+                files: 1,
+                additions: 1,
+                deletions: 0,
+            }),
+            ..entry("full")
+        },
+        WorkspaceEntry {
+            stats: Load::Loading,
+            ..entry("loading")
+        },
+        WorkspaceEntry {
+            stats: Load::Failed("nope".to_string()),
+            ..entry("failed")
+        },
+    ];
+    let mut empty_state = state_with_entries(entries);
+    update(&mut empty_state, Msg::SetHideEmpty(true));
+    let workspace_names = |state: &AppState| {
+        items(state, "")
+            .into_iter()
+            .filter(|item| item.group == PaletteGroup::Workspaces)
+            .map(|item| item.title)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        workspace_names(&empty_state),
+        vec!["full", "loading", "failed"]
+    );
+    update(&mut empty_state, Msg::OpenWorkspace("empty".to_string()));
+    assert_eq!(
+        workspace_names(&empty_state),
+        vec!["empty", "full", "loading", "failed"]
+    );
+}
+
+#[test]
+fn empty_stats_arrival_refreshes_an_open_palette_for_hide_empty() {
+    let mut state = AppState::new();
+    update(&mut state, Msg::SettingsLoaded(Ok(Settings::default())));
+    let effects = update(
+        &mut state,
+        Msg::RepoLoaded(Ok((repo(), vec![entry("a"), entry("b")]))),
+    );
+    let request = effects
+        .iter()
+        .find_map(|effect| match effect {
+            reviu_core::app::state::Effect::LoadStats {
+                workspace, request, ..
+            } if workspace.name == "a" => Some(*request),
+            _ => None,
+        })
+        .expect("stats request for a");
+    update(&mut state, Msg::SetHideEmpty(true));
+    update(&mut state, Msg::Palette(PaletteMsg::Open));
+    update(&mut state, Msg::Palette(PaletteMsg::Move(1)));
+    assert_eq!(
+        state.palette.as_ref().expect("palette").items[1].command,
+        Command::OpenWorkspace("b".to_string())
+    );
+
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace: "a".to_string(),
+            request,
+            result: Ok(Diff {
+                range: DiffRange {
+                    base: CommitId::new("base"),
+                    head: CommitId::new("a-head"),
+                },
+                files: Vec::new(),
+            }),
+        },
+    );
+    let palette = state.palette.as_ref().expect("palette stays open on b");
+    assert_eq!(
+        palette.items[palette.selected].command,
+        Command::OpenWorkspace("b".to_string())
+    );
+    assert!(
+        !palette
+            .items
+            .iter()
+            .any(|item| item.command == Command::OpenWorkspace("a".to_string()))
     );
 }
 

@@ -2,6 +2,7 @@
 local Icon = require("../ds/icon")
 local Home = require("./home")
 local Sidebar = require("./sidebar")
+local Guide = require("./guide")
 local Pane = require("../code/pane")
 
 local function app_color(name: string): string
@@ -70,6 +71,7 @@ export type HeaderModel = {
 export type Model = {
 	theme: "dark" | "light",
 	route: "home" | "workspace",
+	tab: string?,
 	repo_state: "idle" | "loading" | "ready" | "failed",
 	error: string?,
 	notice: string?,
@@ -111,85 +113,152 @@ local function reader(model: any): (() -> Model, () -> Model)
 	return same, same
 end
 
-local function primary_action(text: string, drafts: () -> number): Node
-	local function badge(bg: string): Node
-		return ui.row {
-			ml = "$space.2",
-			min_w = 18,
-			h = 16,
-			px = ui.raw(5, "mockup count pill inset"),
-			items = "center",
-			justify = "center",
-			rounded = "$radius.full",
-			bg = bg,
-			ui.text {
-				function(): string
-					return tostring(drafts())
-				end,
-				font = "$font.mono",
-				text_size = "$font.size.xs",
-				tabular = true,
-			},
-		}
+local function current_tab(read: () -> Model): string
+	local tab = read().tab
+	return if tab == "guide" then "guide" else "code"
+end
+
+local function current_layout(read: () -> Model): string
+	local code = read().code
+	if type(code) == "table" and code.layout == "split" then
+		return "split"
 	end
+	return "unified"
+end
 
-	local active = ui.button {
-		id = "send-feedback",
+local function tab_button(
+	id: string,
+	label: string,
+	icon_name: Icon.Name,
+	value: "code" | "guide",
+	active: () -> boolean,
+	dispatch: (kind: string, value: any?) -> ()
+): Node
+	return ui.button {
+		id = id,
+		relative = true,
 		h = "$control.height",
-		px = ui.raw(10, "mockup button inset"),
+		pl = "$space.4",
+		pr = ui.raw(10, "mockup .tab padding-right 10px"),
 		py = 0,
 		gap = "$space.3",
 		shrink = 0,
 		items = "center",
 		justify = "center",
 		rounded = "$radius.md",
-		border = 1,
-		border_color = TRANSPARENT,
-		bg = "$text.primary",
-		color = "$surface.base",
+		bg = TRANSPARENT,
+		color = function(): string
+			return if active() then "$text.primary" else "$text.tertiary"
+		end,
 		cursor = "pointer",
-		hover = { opacity = 0.9 },
-		active = { opacity = 0.82 },
+		hover = { color = "$text.primary" },
+		active = { color = "$text.primary" },
 		focus = Sidebar.RING,
-		Icon.view("send", 14),
+		role = "tab",
+		selected = active,
+		label = label,
+		on_click = function()
+			dispatch("set_tab", value)
+		end,
+		Icon.view(icon_name, 14),
 		ui.text {
-			text,
-			text_size = BODY_SIZE,
+			label,
+			text_size = "$font.size.md",
 			weight = "$font.weight.medium",
 		},
-		badge("$hover"),
+		ui.show(active, ui.div {
+			absolute = true,
+			left = "$space.3",
+			right = "$space.3",
+			bottom = 0,
+			h = 2,
+			rounded = ui.raw(2, "mockup .tab underline radius 2px"),
+			bg = "$text.primary",
+		}),
 	}
+end
 
-	local idle = ui.button {
-		id = "send-feedback",
-		h = "$control.height",
-		px = ui.raw(10, "mockup button inset"),
-		py = 0,
-		gap = "$space.3",
+local function workspace_tabs(read: () -> Model, dispatch: (kind: string, value: any?) -> ()): Node
+	return ui.row {
+		id = "workspace-tabs",
+		role = "tablist",
+		label = "Vistas",
+		items = "center",
+		gap = "$space.2",
+		shrink = 0,
+		tab_button("tab-code", "Código", "code", "code", function(): boolean
+			return current_tab(read) == "code"
+		end, dispatch),
+		tab_button("tab-guide", "Guía", "guide", "guide", function(): boolean
+			return current_tab(read) == "guide"
+		end, dispatch),
+	}
+end
+
+local function layout_button(
+	id: string,
+	label: string,
+	icon_name: Icon.Name,
+	value: "unified" | "split",
+	active: () -> boolean,
+	dispatch: (kind: string, value: any?) -> ()
+): Node
+	return ui.button {
+		id = id,
+		w = 20,
+		h = 20,
+		p = 0,
+		gap = 0,
 		shrink = 0,
 		items = "center",
 		justify = "center",
-		rounded = "$radius.md",
+		rounded = "$radius.sm",
 		border = 1,
-		border_color = "$border.strong",
-		bg = "$surface.raised",
-		color = "$text.tertiary",
+		border_color = function(): string
+			return if active() then "$border.strong" else TRANSPARENT
+		end,
+		bg = function(): string
+			return if active() then "$surface.raised" else TRANSPARENT
+		end,
+		color = function(): string
+			return if active() then "$text.primary" else "$text.tertiary"
+		end,
 		cursor = "pointer",
-		hover = { opacity = 0.9 },
-		active = { opacity = 0.82 },
-		focus = Sidebar.RING,
-		Icon.view("send", 14),
-		ui.text {
-			text,
-			text_size = BODY_SIZE,
-			weight = "$font.weight.medium",
-		},
-		badge("$pressed"),
+		hover = { bg = "$hover", color = "$text.primary" },
+		active = { bg = "$pressed", color = "$text.primary" },
+		focus = { outline = 2, outline_offset = 0, outline_color = "$focus.ring" },
+		pressed = active,
+		label = label,
+		tooltip = label,
+		on_click = function()
+			dispatch("set_layout", value)
+		end,
+		Icon.view(icon_name, 12),
 	}
+end
 
-	return ui.show(function(): boolean
-		return drafts() > 0
-	end, active, idle)
+local function layout_control(read: () -> Model, dispatch: (kind: string, value: any?) -> ()): Node
+	local function active(value: string): () -> boolean
+		return function(): boolean
+			return current_layout(read) == value
+		end
+	end
+	return ui.row {
+		id = "workspace-layout",
+		items = "center",
+		gap = ui.raw(1, "mockup .seg gap 1px"),
+		p = "$space.1",
+		border = 1,
+		border_color = "$border",
+		rounded = "$radius.md",
+		bg = "$background",
+		shrink = 0,
+		selectable = false,
+		role = "group",
+		label = "Vista",
+		layout_button("view-unified", "Unificado", "unified", "unified", active("unified"), dispatch),
+		layout_button("view-split", "Dividido", "split", "split", active("split"), dispatch),
+	}
 end
 
 local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind: string, value: any?) -> ()): Node
@@ -292,10 +361,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 		items = "center",
 		gap = "$space.4",
 		mark_done,
-		primary_action("Enviar feedback a T3", function(): number
-			local h = read().header
-			return if h == nil then 0 else h.drafts
-		end),
+		workspace_tabs(read, dispatch),
 	}
 
 	local title_row = ui.row {
@@ -318,7 +384,8 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 	}
 
 	local repo_item = ui.row {
-		shrink = 0,
+		shrink = 1,
+		min_w = 0,
 		items = "center",
 		gap = ui.raw(5, "mockup meta icon gap"),
 		color = "$text.tertiary",
@@ -330,25 +397,6 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 			end,
 			literal = true,
 			text_size = BODY_SIZE,
-			color = "$text.secondary",
-		},
-	}
-
-	local branch_item = ui.row {
-		shrink = 1,
-		min_w = 0,
-		items = "center",
-		gap = ui.raw(5, "mockup meta icon gap"),
-		color = "$text.tertiary",
-		Icon.view("branch", 12),
-		ui.text {
-			function(): string
-				local h = read().header
-				return if h == nil then "" else h.name
-			end,
-			literal = true,
-			font = "$font.mono",
-			text_size = "$font.size.sm",
 			color = "$text.secondary",
 			truncate = true,
 			min_w = 0,
@@ -372,7 +420,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 				end
 				return `{h.base} → {h.head}`
 			end,
-			text_size = BODY_SIZE,
+			text_size = "$font.size.sm",
 			color = "$text.secondary",
 		},
 	})
@@ -470,13 +518,12 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 		min_w = 0,
 		overflow = "hidden",
 		repo_item,
-		ui.div { w = 1, h = 12, shrink = 0, bg = "$border.strong" },
-		branch_item,
 		range,
 		ui.div { grow = 1, min_w = 0 },
 		files_count,
 		counts,
 		ratio,
+		layout_control(read, dispatch),
 	}
 
 	return ui.column {
@@ -505,7 +552,16 @@ local function workspace_view(read: () -> Model, peek: () -> Model, dispatch: (k
 		min_h = 0,
 		gap = 0,
 		header_view(read, peek, dispatch),
-		Pane.view(read_code, dispatch),
+		ui.switch(function(): string
+			return current_tab(read)
+		end, {
+			guide = function(): Node
+				return Guide.view()
+			end,
+			code = function(): Node
+				return Pane.view(read_code, dispatch)
+			end,
+		}),
 	}
 end
 
@@ -591,8 +647,11 @@ local function error_view(read: () -> Model, dispatch: (kind: string, value: any
 	}
 end
 
-local function view(model: any, dispatch: (kind: string, value: any?) -> ()): Node
+local Shell = ui.component(function(props: { model: any, dispatch: (kind: string, value: any?) -> () }): Node
+	local model = props.model
+	local dispatch = props.dispatch
 	local read, peek = reader(model)
+	local collapsed = ui.use_state(false)
 
 	local failed = function(): boolean
 		return read().repo_state == "failed"
@@ -680,49 +739,66 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> ()): No
 			pr = "$space.4",
 			pb = "$space.4",
 			gap = 0,
-			Sidebar.view(model, dispatch),
+			Sidebar.view(model, dispatch, {
+				collapsed = collapsed,
+				on_collapse = function()
+					collapsed:set(true)
+				end,
+			}),
 			ui.column {
 				grow = 1,
 				shrink = 1,
 				min_w = 0,
 				min_h = 0,
 				h_full = true,
-				pt = "$space.4",
 				gap = 0,
+				ui.show(function(): boolean
+					return collapsed:get()
+				end, Sidebar.collapsed_titlebar(function()
+					collapsed:set(false)
+				end)),
 				ui.column {
-					id = "main-panel",
 					w_full = true,
 					grow = 1,
-					shrink = 1,
 					basis = 0,
 					min_h = 0,
-					bg = "$surface.base",
-					border = 1,
-					border_color = "$border",
-					rounded = "$radius.xl",
-					overflow = "hidden",
-					shadow = ui.raw({
-						{ x = 0, y = 1, blur = 2, spread = 0, color = "#00000012" },
-						{ x = 0, y = 8, blur = 24, spread = -12, color = "#00000026" },
-					}, "mockup rounded panel shadow has no token in ds/theme.luau"),
-					ui.show(failed, function(): Node
-						return error_view(read, dispatch)
-					end, function(): Node
-						return ui.show(ready, function(): Node
-							return ui.show(workspace, function(): Node
-								return workspace_view(read, peek, dispatch)
-							end, function(): Node
-								return Home.view(model, dispatch)
-							end)
+					pt = "$space.4",
+					gap = 0,
+					ui.column {
+						id = "main-panel",
+						w_full = true,
+						grow = 1,
+						shrink = 1,
+						basis = 0,
+						min_h = 0,
+						bg = "$surface.base",
+						border = 1,
+						border_color = "$border",
+						rounded = "$radius.xl",
+						overflow = "hidden",
+						ui.show(failed, function(): Node
+							return error_view(read, dispatch)
 						end, function(): Node
-							return loading_view()
-						end)
-					end),
+							return ui.show(ready, function(): Node
+								return ui.show(workspace, function(): Node
+									return workspace_view(read, peek, dispatch)
+								end, function(): Node
+									return Home.view(model, dispatch)
+								end)
+							end, function(): Node
+								return loading_view()
+							end)
+						end),
+					},
 				},
 			},
 		},
 		notice,
 	}
+end)
+
+local function view(model: any, dispatch: (kind: string, value: any?) -> ()): Node
+	return Shell { model = model, dispatch = dispatch }
 end
 
 return {

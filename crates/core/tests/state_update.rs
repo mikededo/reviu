@@ -4,10 +4,12 @@ use std::sync::Arc;
 
 use reviu_core::app::diff_rows::{DiffRows, Row};
 use reviu_core::app::file_tree::{TreeKind, file_tree};
+use reviu_core::app::palette::{Command as PaletteCommand, items as palette_items};
 use reviu_core::app::state::{
     AppState, DiffLayout, DiffStats, Effect, Load, Msg, Notice, Route, ScrollRequest, Settings,
     Tab, ThemeChoice, WorkspaceEntry, update,
 };
+use reviu_core::app::view::hidden_files;
 use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::review::{ReviewStatus, WorkspaceReview};
 use reviu_core::domain::workspace::{
@@ -239,6 +241,7 @@ fn settings_loaded_replaces_settings_and_rebuilds_rows() {
     let settings = Settings {
         theme: ThemeChoice::Dark,
         layout: DiffLayout::Split,
+        ..Settings::default()
     };
     let effects = update(&mut state, Msg::SettingsLoaded(Ok(settings.clone())));
     assert!(effects.is_empty());
@@ -743,6 +746,329 @@ fn set_tab_changes_tab_only_in_a_workspace() {
 }
 
 #[test]
+fn new_settings_default_false_and_setters_save_only_once_loaded() {
+    let mut idle = AppState::new();
+    assert!(!idle.settings.compact_headers);
+    assert!(!idle.settings.hide_generated);
+    assert!(!idle.settings.hide_lockfiles);
+    assert!(!idle.settings.hide_empty);
+    assert!(update(&mut idle, Msg::SetCompactHeaders(true)).is_empty());
+    assert!(update(&mut idle, Msg::SetHideGenerated(true)).is_empty());
+    assert!(update(&mut idle, Msg::SetHideLockfiles(true)).is_empty());
+    assert!(update(&mut idle, Msg::SetHideEmpty(true)).is_empty());
+    assert_eq!(
+        idle.settings,
+        Settings {
+            compact_headers: true,
+            hide_generated: true,
+            hide_lockfiles: true,
+            hide_empty: true,
+            ..Settings::default()
+        }
+    );
+
+    let mut ready = AppState::new();
+    update(&mut ready, Msg::SettingsLoaded(Ok(Settings::default())));
+    assert_eq!(
+        update(&mut ready, Msg::SetCompactHeaders(true)),
+        vec![Effect::SaveSettings(Settings {
+            compact_headers: true,
+            ..Settings::default()
+        })]
+    );
+    assert_eq!(
+        update(&mut ready, Msg::SetHideGenerated(true)),
+        vec![Effect::SaveSettings(Settings {
+            compact_headers: true,
+            hide_generated: true,
+            ..Settings::default()
+        })]
+    );
+    assert_eq!(
+        update(&mut ready, Msg::SetHideLockfiles(true)),
+        vec![Effect::SaveSettings(Settings {
+            compact_headers: true,
+            hide_generated: true,
+            hide_lockfiles: true,
+            ..Settings::default()
+        })]
+    );
+    assert_eq!(
+        update(&mut ready, Msg::SetHideEmpty(true)),
+        vec![Effect::SaveSettings(Settings {
+            compact_headers: true,
+            hide_generated: true,
+            hide_lockfiles: true,
+            hide_empty: true,
+            ..Settings::default()
+        })]
+    );
+}
+
+#[test]
+fn hiding_files_filters_diff_tree_palette_jumps_selection_and_review_but_keeps_raw_diff() {
+    let mut state = state_with_workspaces(&["a"]);
+    let diff = diff_of(
+        &["src/main.rs", "Cargo.lock", "dist/app.js", "src/lib.rs"],
+        "a-head",
+    );
+    open_diff(&mut state, "a", diff.clone());
+    let stats = state.workspaces[0].stats.clone();
+    assert_eq!(stats, Load::Ready(DiffStats::of(&diff)));
+
+    update(&mut state, Msg::ToggleSeen(1));
+    let seen_review = state.workspaces[0].review.clone();
+    assert!(seen_review.is_seen(&diff.files[1]));
+    assert!(
+        open(&state)
+            .collapsed
+            .contains(&RepoPath::new("Cargo.lock"))
+    );
+
+    let effects = update(&mut state, Msg::SetHideGenerated(true));
+    assert_eq!(
+        effects,
+        vec![Effect::SaveSettings(Settings {
+            hide_generated: true,
+            ..Settings::default()
+        })]
+    );
+    assert_eq!(hidden_files(&state), 1);
+    let effects = update(&mut state, Msg::SetHideLockfiles(true));
+    assert_eq!(
+        effects,
+        vec![Effect::SaveSettings(Settings {
+            hide_generated: true,
+            hide_lockfiles: true,
+            ..Settings::default()
+        })]
+    );
+    assert_eq!(hidden_files(&state), 2);
+    assert_eq!(state.workspaces[0].stats, stats);
+    assert_eq!(state.workspaces[0].review, seen_review);
+    assert_eq!(open(&state).diff, Load::Ready(Arc::new(diff.clone())));
+    assert!(
+        open(&state)
+            .collapsed
+            .contains(&RepoPath::new("Cargo.lock"))
+    );
+
+    let header_files: Vec<usize> = open(&state)
+        .rows
+        .rows
+        .iter()
+        .filter_map(|row| match row {
+            Row::FileHeader { file } => Some(*file),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(header_files, vec![0, 3]);
+    assert_eq!(open(&state).rows.file_starts, vec![0, 3]);
+    assert_eq!(open(&state).rows.row_of_file(1), None);
+    assert_eq!(open(&state).rows.row_of_file(2), None);
+
+    let tree_files: Vec<usize> = open(&state)
+        .tree
+        .iter()
+        .filter_map(|row| match &row.kind {
+            TreeKind::File { file, .. } => Some(*file),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(tree_files, vec![3, 0]);
+    assert!(!open(&state).tree.iter().any(|row| {
+        row.path == RepoPath::new("Cargo.lock")
+            || row.path == RepoPath::new("dist/app.js")
+            || row.path == RepoPath::new("dist")
+    }));
+
+    let files = palette_items(&state, "@");
+    assert_eq!(
+        files
+            .iter()
+            .map(|item| item.command.clone())
+            .collect::<Vec<_>>(),
+        vec![PaletteCommand::JumpToFile(0), PaletteCommand::JumpToFile(3)]
+    );
+
+    let first = open(&state).rows.row_of_file(0).expect("file 0 row");
+    let last = open(&state).rows.row_of_file(3).expect("file 3 row");
+    update(&mut state, Msg::NextFile { from_row: first });
+    assert_eq!(
+        open(&state).scroll_to,
+        Some(ScrollRequest { id: 1, row: last })
+    );
+    update(&mut state, Msg::ScrollApplied(1));
+    update(&mut state, Msg::PrevFile { from_row: last });
+    assert_eq!(
+        open(&state).scroll_to,
+        Some(ScrollRequest { id: 2, row: first })
+    );
+    update(&mut state, Msg::ScrollApplied(2));
+    update(
+        &mut state,
+        Msg::NextChange {
+            from_row: first + 2,
+        },
+    );
+    assert_eq!(
+        open(&state).scroll_to,
+        Some(ScrollRequest {
+            id: 3,
+            row: last + 2
+        })
+    );
+    update(&mut state, Msg::ScrollApplied(3));
+
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 0,
+            shift: false,
+            toggle: false,
+        },
+    );
+    let scroll_id = open(&state).scroll_to.expect("plain click scroll").id;
+    update(&mut state, Msg::ScrollApplied(scroll_id));
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 3,
+            shift: true,
+            toggle: false,
+        },
+    );
+    assert_eq!(open(&state).selected, BTreeSet::from([0, 3]));
+    assert_eq!(open(&state).select_anchor, Some(0));
+    assert_eq!(open(&state).scroll_to, None);
+
+    let before_hidden_actions = open(&state).clone();
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 1,
+            shift: false,
+            toggle: false,
+        },
+    );
+    update(&mut state, Msg::ToggleCollapsed(1));
+    assert!(update(&mut state, Msg::ToggleSeen(2)).is_empty());
+    assert_eq!(open(&state), &before_hidden_actions);
+
+    let effects = update(&mut state, Msg::MarkSelectedSeen);
+    let review = state.workspaces[0].review.clone();
+    assert!(review.is_seen(&diff.files[0]));
+    assert!(review.is_seen(&diff.files[1]));
+    assert!(!review.is_seen(&diff.files[2]));
+    assert!(review.is_seen(&diff.files[3]));
+    assert_eq!(
+        effects,
+        vec![Effect::SaveReview {
+            repo: repo(),
+            workspace: "a".to_string(),
+            review: review.clone(),
+        }]
+    );
+
+    update(&mut state, Msg::SetHideGenerated(false));
+    assert_eq!(hidden_files(&state), 1);
+    update(&mut state, Msg::SetHideLockfiles(false));
+    assert_eq!(hidden_files(&state), 0);
+    assert_eq!(open(&state).selected, BTreeSet::from([0, 3]));
+    assert_eq!(state.workspaces[0].review, review);
+    let all_headers: Vec<usize> = open(&state)
+        .rows
+        .rows
+        .iter()
+        .filter_map(|row| match row {
+            Row::FileHeader { file } => Some(*file),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(all_headers, vec![0, 1, 2, 3]);
+}
+
+#[test]
+fn hidden_files_keep_visible_selection_by_path_across_cache_and_diff_updates() {
+    let mut state = state_with_workspaces(&["a", "b"]);
+    open_diff(
+        &mut state,
+        "a",
+        diff_of(
+            &["Cargo.lock", "src/a.rs", "dist/app.js", "src/b.rs"],
+            "a-head",
+        ),
+    );
+    update(&mut state, Msg::SetHideGenerated(true));
+    update(&mut state, Msg::SetHideLockfiles(true));
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 3,
+            shift: false,
+            toggle: false,
+        },
+    );
+    assert_eq!(open(&state).selected, BTreeSet::from([3]));
+    assert_eq!(open(&state).select_anchor, Some(3));
+
+    update(&mut state, Msg::OpenWorkspace("b".to_string()));
+    update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    let workspace = open(&state);
+    assert_eq!(workspace.name, "a");
+    assert_eq!(workspace.selected, BTreeSet::from([3]));
+    assert_eq!(workspace.select_anchor, Some(3));
+    let headers: Vec<usize> = workspace
+        .rows
+        .rows
+        .iter()
+        .filter_map(|row| match row {
+            Row::FileHeader { file } => Some(*file),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(headers, vec![1, 3]);
+
+    let request = workspace.request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(diff_of(
+                &["src/b.rs", "Cargo.lock", "src/a.rs", "dist/app.js"],
+                "a-head",
+            )),
+        },
+    );
+    let workspace = open(&state);
+    assert_eq!(workspace.selected, BTreeSet::from([0]));
+    assert_eq!(workspace.select_anchor, Some(0));
+    let headers: Vec<usize> = workspace
+        .rows
+        .rows
+        .iter()
+        .filter_map(|row| match row {
+            Row::FileHeader { file } => Some(*file),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(headers, vec![0, 2]);
+    let tree_files: Vec<(String, usize)> = workspace
+        .tree
+        .iter()
+        .filter_map(|row| match &row.kind {
+            TreeKind::File { file, .. } => Some((row.path.as_str().to_string(), *file)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        tree_files,
+        vec![("src/a.rs".to_string(), 2), ("src/b.rs".to_string(), 0)]
+    );
+    assert_eq!(hidden_files(&state), 2);
+}
+
+#[test]
 fn set_layout_updates_settings_rebuilds_rows_and_saves() {
     let mut state = state_with_workspaces(&["a"]);
     open_diff(&mut state, "a", diff_of(&["a.rs"], "a-head"));
@@ -778,6 +1104,7 @@ fn settings_changes_are_session_only_until_settings_are_loaded() {
         Settings {
             theme: ThemeChoice::Dark,
             layout: DiffLayout::Split,
+            ..Settings::default()
         }
     );
 
@@ -809,6 +1136,7 @@ fn settings_changes_are_session_only_until_settings_are_loaded() {
         Settings {
             theme: ThemeChoice::Dark,
             layout: DiffLayout::Split,
+            ..Settings::default()
         }
     );
 

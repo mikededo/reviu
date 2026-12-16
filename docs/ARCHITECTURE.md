@@ -166,7 +166,7 @@ pub enum Load<T> { Idle, Loading, Ready(T), Failed(String) }
 pub enum Route { Home, Workspace { name: String, tab: Tab } }
 pub enum Tab { Code, Guide }
 pub enum ThemeChoice { System, Dark, Light }
-pub struct Settings { pub theme: ThemeChoice, pub layout: DiffLayout }
+pub struct Settings { pub theme: ThemeChoice, pub layout: DiffLayout, pub compact_headers: bool, pub hide_generated: bool, pub hide_lockfiles: bool, pub hide_empty: bool }
 pub struct DiffStats { pub files: u32, pub additions: u32, pub deletions: u32 }
 pub struct WorkspaceEntry { pub workspace: Workspace, pub review: WorkspaceReview, pub review_error: Option<String>, pub threads: Vec<ThreadInfo>, pub stats: Load<DiffStats> }
 pub struct OpenWorkspace {
@@ -193,6 +193,7 @@ pub enum Msg {
     StatsLoaded { workspace: String, request: u64, result: Result<Diff, String> },
     GoHome, OpenWorkspace(String), Reload, DiffLoaded { request: u64, result: Result<Diff, String> },
     SetTab(Tab), SetLayout(DiffLayout), SetTheme(ThemeChoice), SetFilter(String),
+    SetCompactHeaders(bool), SetHideGenerated(bool), SetHideLockfiles(bool), SetHideEmpty(bool),
     ToggleDir(RepoPath), ClickFile { file: usize, shift: bool, toggle: bool }, ToggleCollapsed(usize),
     ToggleSeen(usize), MarkSelectedSeen, NextChange { from_row: usize }, PrevChange { from_row: usize },
     NextFile { from_row: usize }, PrevFile { from_row: usize }, ScrollApplied(u64),
@@ -216,7 +217,7 @@ Behaviour `update` must hold, each with a test:
 - `ClickFile`: plain click selects only that file and requests a scroll to its header. `shift` selects the range from `select_anchor`. `toggle` (Cmd) adds or removes one file. Neither `shift` nor `toggle` scrolls.
 - `ToggleSeen` marks or unmarks a file and collapses it when it becomes seen, expands it when it stops being seen. `MarkSelectedSeen` marks every selected file. Each returns `SaveReview`.
 - `SetReviewed`, `SetHidden` change the review and return `SaveReview`. Hiding the open workspace goes home. Hidden workspaces are left out of every list unless `show_hidden`.
-- `SetLayout`, `SetTheme` change the settings and return `SaveSettings`.
+- `SetLayout`, `SetTheme`, `SetCompactHeaders`, `SetHideGenerated`, `SetHideLockfiles` and `SetHideEmpty` update global settings and return `SaveSettings` once loaded. All four switches default to false. File visibility affects tree, diff, file jumps, selection and palette, not the underlying diff, its identity, drafts or seen flags. `app::view::hidden_files(&AppState) -> usize` reports the number omitted by settings, not the search query. `hide_empty` affects only known zero-change workspaces in Home, sidebar and palette; retain the active workspace and keep loading and failed workspaces discoverable.
 - A failed effect sets `notice` with a short Spanish message; it never panics and never leaves a `Loading` behind.
 - Only missing files default silently. On review read failure, keep the workspace readable, expose `review_error`, show a notice and block review mutations and writes for that workspace until a successful load. Other workspaces remain writable. On settings read failure, show a notice and allow session-only theme and layout changes. Never save settings before `settings_load` is `Ready(())`.
 - The state is saved optimistically: the UI shows the change before `Saved` arrives.
@@ -250,6 +251,12 @@ pub enum PaletteMsg { Open, Close, Query(String), Move(i32), Confirm }
 - Items are recomputed on `Open` and `Query`. An empty query lists workspaces, then actions. `>` at the start limits to actions, `@` to files of the open workspace.
 - Matching is a case-insensitive subsequence over the title; better matches (shorter span, earlier start) come first; ties keep group order.
 - `Move` wraps around. `Confirm` closes the palette and behaves exactly as the `Msg` the command stands for.
+
+### Local draft comments
+
+`Msg::AddDraft { workspace: String, head: CommitId, path: RepoPath, side: Side, start: u32, end: u32, body: String }` anchors a non-empty comment to a contiguous range in the displayed diff. Core captures the first line excerpt and assigns a unique local id. The desktop sends a stable target captured when composing, never a row index that a refresh could repurpose. Reject an add if its workspace, head or target changed. `Msg::EditDraft { workspace: String, id: String, body: String }` and `Msg::DeleteDraft { workspace: String, id: String }` operate by identity. Every mutation uses the existing review save, error guards and reload reconciliation. Never send drafts to T3 here.
+
+`app::view::drafts(&AppState) -> Vec<DraftView>` exposes `id`, `body`, `path` (strings), `side` (optional `Side`), `start`, `end` (optional line numbers) and `outdated` (bool). Keep outdated drafts reachable even when their file is filtered out or deleted.
 
 ### Scroll position
 

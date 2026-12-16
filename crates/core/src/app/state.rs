@@ -5,7 +5,7 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use crate::app::diff_rows::DiffRows;
-use crate::app::file_tree::{TreeRow, file_tree};
+use crate::app::file_tree::{TreeRow, file_tree_filtered};
 use crate::app::palette::{self, Command, PaletteMsg, PaletteState};
 use crate::domain::diff::Diff;
 use crate::domain::review::{ReviewStatus, WorkspaceReview};
@@ -137,7 +137,7 @@ impl OpenWorkspace {
             name,
             request,
             diff: Load::Loading,
-            rows: Arc::new(empty_rows()),
+            rows: Arc::new(DiffRows::empty()),
             tree: Arc::new(Vec::new()),
             filter: String::new(),
             collapsed: BTreeSet::new(),
@@ -247,6 +247,10 @@ pub enum Msg {
     SetTab(Tab),
     SetLayout(DiffLayout),
     SetTheme(ThemeChoice),
+    SetCompactHeaders(bool),
+    SetHideGenerated(bool),
+    SetHideLockfiles(bool),
+    SetHideEmpty(bool),
     SetFilter(String),
     ToggleDir(RepoPath),
     ClickFile {
@@ -418,10 +422,20 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             match result {
                 Ok(settings) => {
                     let layout_changed = state.settings.layout != settings.layout;
+                    let files_changed = state.settings.hide_generated != settings.hide_generated
+                        || state.settings.hide_lockfiles != settings.hide_lockfiles;
+                    let empty_changed = state.settings.hide_empty != settings.hide_empty;
                     state.settings = settings;
                     state.settings_load = Load::Ready(());
-                    if layout_changed {
+                    if files_changed {
+                        prune_hidden_selection(state);
                         rebuild_rows(state);
+                        rebuild_tree(state);
+                    } else if layout_changed {
+                        rebuild_rows(state);
+                    }
+                    if files_changed || empty_changed {
+                        refresh_palette(state);
                     }
                 }
                 Err(text) => {
@@ -477,6 +491,13 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             state.settings.theme = theme;
             save_settings_if_loaded(state)
         }
+        Msg::SetCompactHeaders(compact) => {
+            state.settings.compact_headers = compact;
+            save_settings_if_loaded(state)
+        }
+        Msg::SetHideGenerated(hide) => set_hide_generated(state, hide),
+        Msg::SetHideLockfiles(hide) => set_hide_lockfiles(state, hide),
+        Msg::SetHideEmpty(hide) => set_hide_empty(state, hide),
         Msg::SetFilter(filter) => {
             if let Some(open) = state.open.as_mut()
                 && open.filter != filter
@@ -534,7 +555,8 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 Some(open) if matches!(open.diff, Load::Ready(_)) => open
                     .rows
                     .file_at(from_row)
-                    .and_then(|file| open.rows.row_of_file(file + 1)),
+                    .and_then(|file| open.rows.next_file(file))
+                    .and_then(|file| open.rows.row_of_file(file)),
                 _ => None,
             };
             set_scroll(state, row);
@@ -545,7 +567,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 Some(open) if matches!(open.diff, Load::Ready(_)) => open
                     .rows
                     .file_at(from_row)
-                    .and_then(|file| file.checked_sub(1))
+                    .and_then(|file| open.rows.prev_file(file))
                     .and_then(|file| open.rows.row_of_file(file)),
                 _ => None,
             };
@@ -576,6 +598,18 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             Vec::new()
         }
     }
+}
+
+pub fn workspace_active(state: &AppState, name: &str) -> bool {
+    matches!(&state.route, Route::Workspace { name: route, .. } if route == name)
+}
+
+pub fn workspace_visible(state: &AppState, entry: &WorkspaceEntry) -> bool {
+    let hidden_by_review = !state.show_hidden && entry.review.hidden;
+    let hidden_empty = state.settings.hide_empty
+        && entry.stats.ready().is_some_and(|stats| stats.files == 0)
+        && !workspace_active(state, &entry.workspace.name);
+    !hidden_by_review && !hidden_empty
 }
 
 fn start_repo_load(state: &mut AppState, cwd: PathBuf) -> Vec<Effect> {
@@ -899,6 +933,7 @@ fn stats_loaded(
             }
         }
     }
+    refresh_palette(state);
 }
 
 fn diff_loaded(state: &mut AppState, request: u64, result: Result<Diff, String>) {
@@ -977,6 +1012,10 @@ fn accept_diff_for_open(state: &mut AppState, diff: Diff) {
         open.selected.retain(|&index| index < file_count);
         open.select_anchor = open.select_anchor.filter(|&index| index < file_count);
     }
+    let settings = state.settings.clone();
+    if let Some(open) = state.open.as_mut() {
+        retain_visible_indices(open, &settings, &diff);
+    }
     if first {
         let collapsed: BTreeSet<RepoPath> = state
             .workspaces
@@ -997,7 +1036,12 @@ fn accept_diff_for_open(state: &mut AppState, diff: Diff) {
     let diff_arc = Arc::new(diff);
     let rows = {
         let open = state.open.as_ref().expect("open workspace");
-        Arc::new(DiffRows::build(&diff_arc, layout, &open.collapsed))
+        Arc::new(DiffRows::build_filtered(
+            &diff_arc,
+            layout,
+            &open.collapsed,
+            |file| !settings.hides_file(file.path.as_str()),
+        ))
     };
     let tree = state
         .workspaces
@@ -1005,11 +1049,12 @@ fn accept_diff_for_open(state: &mut AppState, diff: Diff) {
         .find(|entry| entry.workspace.name == name)
         .map(|entry| {
             let open = state.open.as_ref().expect("open workspace");
-            Arc::new(file_tree(
+            Arc::new(file_tree_filtered(
                 &diff_arc,
                 &entry.review,
                 &open.filter,
                 &open.collapsed_dirs,
+                |file| !settings.hides_file(file.path.as_str()),
             ))
         });
     let open = state.open.as_mut().expect("open workspace");
@@ -1136,6 +1181,7 @@ fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64
         entry.workspace.head.commit = cached.diff.range.head.clone();
         entry.stats = Load::Ready(DiffStats::of(&cached.diff));
     }
+    prune_hidden_selection(state);
     rebuild_rows(state);
     rebuild_tree(state);
 }
@@ -1181,6 +1227,7 @@ fn restore_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u
             open.collapsed = collapsed;
         }
     }
+    prune_hidden_selection(state);
     rebuild_rows(state);
     rebuild_tree(state);
 }
@@ -1207,9 +1254,21 @@ fn remap_view(old: &Diff, new: &Diff, mut view: CachedView) -> CachedView {
     view
 }
 
+fn visible_index(open: &OpenWorkspace, settings: &Settings, index: usize) -> bool {
+    let Load::Ready(diff) = &open.diff else {
+        return false;
+    };
+    diff.files
+        .get(index)
+        .is_some_and(|file| !settings.hides_file(file.path.as_str()))
+}
+
 fn click_file(state: &mut AppState, file: usize, shift: bool, toggle: bool) {
     let AppState {
-        open, next_scroll, ..
+        open,
+        settings,
+        next_scroll,
+        ..
     } = state;
     let Some(open) = open.as_mut() else {
         return;
@@ -1218,7 +1277,7 @@ fn click_file(state: &mut AppState, file: usize, shift: bool, toggle: bool) {
         Load::Ready(diff) => diff.files.len(),
         _ => return,
     };
-    if file >= file_count {
+    if file >= file_count || !visible_index(open, settings, file) {
         return;
     }
     if toggle {
@@ -1229,10 +1288,15 @@ fn click_file(state: &mut AppState, file: usize, shift: bool, toggle: bool) {
         return;
     }
     if shift {
-        if let Some(anchor) = open.select_anchor.filter(|&anchor| anchor < file_count) {
+        if let Some(anchor) = open
+            .select_anchor
+            .filter(|&anchor| anchor < file_count && visible_index(open, settings, anchor))
+        {
             let start = anchor.min(file);
             let end = anchor.max(file);
-            open.selected = (start..=end).collect();
+            open.selected = (start..=end)
+                .filter(|&index| visible_index(open, settings, index))
+                .collect();
             return;
         }
         open.selected = BTreeSet::from([file]);
@@ -1261,6 +1325,9 @@ fn toggle_collapsed(state: &mut AppState, file_index: usize) {
         let Some(file) = diff.files.get(file_index) else {
             return;
         };
+        if state.settings.hides_file(file.path.as_str()) {
+            return;
+        }
         file.path.clone()
     };
     if let Some(open) = state.open.as_mut() {
@@ -1284,7 +1351,10 @@ fn toggle_seen(state: &mut AppState, file_index: usize) -> Vec<Effect> {
     };
     let (workspace, review, edit) = {
         let AppState {
-            open, workspaces, ..
+            open,
+            workspaces,
+            settings,
+            ..
         } = state;
         let Some(open) = open.as_mut() else {
             return Vec::new();
@@ -1295,6 +1365,9 @@ fn toggle_seen(state: &mut AppState, file_index: usize) -> Vec<Effect> {
         let Some(file) = diff.files.get(file_index) else {
             return Vec::new();
         };
+        if settings.hides_file(file.path.as_str()) {
+            return Vec::new();
+        }
         let path = file.path.clone();
         let fingerprint = file.fingerprint;
         let Some(entry) = workspaces
@@ -1339,7 +1412,10 @@ fn mark_selected_seen(state: &mut AppState) -> Vec<Effect> {
     };
     let (workspace, review, edits) = {
         let AppState {
-            open, workspaces, ..
+            open,
+            workspaces,
+            settings,
+            ..
         } = state;
         let Some(open) = open.as_mut() else {
             return Vec::new();
@@ -1362,7 +1438,9 @@ fn mark_selected_seen(state: &mut AppState) -> Vec<Effect> {
         let mut marked = false;
         let mut edits = Vec::new();
         for &index in &open.selected {
-            if let Some(file) = diff.files.get(index) {
+            if let Some(file) = diff.files.get(index)
+                && !settings.hides_file(file.path.as_str())
+            {
                 entry.review.mark_seen(file);
                 open.collapsed.insert(file.path.clone());
                 edits.push(ReviewEdit::Seen {
@@ -1604,17 +1682,26 @@ fn open_reviewed(state: &AppState) -> Option<(String, bool)> {
 }
 
 fn rebuild_rows(state: &mut AppState) {
-    let layout = state.settings.layout;
-    if let Some(open) = state.open.as_mut()
+    let AppState { open, settings, .. } = state;
+    let layout = settings.layout;
+    if let Some(open) = open.as_mut()
         && let Load::Ready(diff) = &open.diff
     {
-        open.rows = Arc::new(DiffRows::build(diff, layout, &open.collapsed));
+        open.rows = Arc::new(DiffRows::build_filtered(
+            diff,
+            layout,
+            &open.collapsed,
+            |file| !settings.hides_file(file.path.as_str()),
+        ));
     }
 }
 
 fn rebuild_tree(state: &mut AppState) {
     let AppState {
-        open, workspaces, ..
+        open,
+        workspaces,
+        settings,
+        ..
     } = state;
     let Some(open) = open.as_mut() else {
         return;
@@ -1628,12 +1715,66 @@ fn rebuild_tree(state: &mut AppState) {
     else {
         return;
     };
-    open.tree = Arc::new(file_tree(
+    open.tree = Arc::new(file_tree_filtered(
         diff,
         &entry.review,
         &open.filter,
         &open.collapsed_dirs,
+        |file| !settings.hides_file(file.path.as_str()),
     ));
+}
+
+fn retain_visible_indices(open: &mut OpenWorkspace, settings: &Settings, diff: &Diff) {
+    let visible = |index: usize| {
+        diff.files
+            .get(index)
+            .is_some_and(|file| !settings.hides_file(file.path.as_str()))
+    };
+    open.selected.retain(|&index| visible(index));
+    open.select_anchor = open.select_anchor.filter(|&index| visible(index));
+}
+
+fn prune_hidden_selection(state: &mut AppState) {
+    let AppState { open, settings, .. } = state;
+    let Some(open) = open.as_mut() else {
+        return;
+    };
+    let Load::Ready(diff) = &open.diff else {
+        return;
+    };
+    let diff = Arc::clone(diff);
+    retain_visible_indices(open, settings, diff.as_ref());
+}
+
+fn set_hide_generated(state: &mut AppState, hide: bool) -> Vec<Effect> {
+    if state.settings.hide_generated != hide {
+        state.settings.hide_generated = hide;
+        apply_file_visibility_change(state);
+    }
+    save_settings_if_loaded(state)
+}
+
+fn set_hide_lockfiles(state: &mut AppState, hide: bool) -> Vec<Effect> {
+    if state.settings.hide_lockfiles != hide {
+        state.settings.hide_lockfiles = hide;
+        apply_file_visibility_change(state);
+    }
+    save_settings_if_loaded(state)
+}
+
+fn set_hide_empty(state: &mut AppState, hide: bool) -> Vec<Effect> {
+    if state.settings.hide_empty != hide {
+        state.settings.hide_empty = hide;
+        refresh_palette(state);
+    }
+    save_settings_if_loaded(state)
+}
+
+fn apply_file_visibility_change(state: &mut AppState) {
+    prune_hidden_selection(state);
+    rebuild_rows(state);
+    rebuild_tree(state);
+    refresh_palette(state);
 }
 
 fn save_settings_if_loaded(state: &AppState) -> Vec<Effect> {
@@ -1647,12 +1788,5 @@ fn save_settings_if_loaded(state: &AppState) -> Vec<Effect> {
 fn toggle_set(set: &mut BTreeSet<RepoPath>, path: RepoPath) {
     if !set.remove(&path) {
         set.insert(path);
-    }
-}
-
-fn empty_rows() -> DiffRows {
-    DiffRows {
-        rows: Vec::new(),
-        file_starts: Vec::new(),
     }
 }

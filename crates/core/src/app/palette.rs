@@ -1,6 +1,6 @@
 use serde::Serialize;
 
-use crate::app::state::{AppState, DiffLayout, Route, Tab, ThemeChoice};
+use crate::app::state::{AppState, DiffLayout, Route, Tab, ThemeChoice, workspace_visible};
 use crate::domain::review::ReviewStatus;
 
 const MAX_ITEMS: usize = 50;
@@ -107,7 +107,7 @@ fn candidates(state: &AppState) -> Vec<PaletteItem> {
     for entry in state
         .workspaces
         .iter()
-        .filter(|entry| state.show_hidden || !entry.review.hidden)
+        .filter(|entry| workspace_visible(state, entry))
     {
         items.push(PaletteItem {
             group: PaletteGroup::Workspaces,
@@ -121,6 +121,9 @@ fn candidates(state: &AppState) -> Vec<PaletteItem> {
     {
         for (index, file) in diff.files.iter().enumerate() {
             let path = file.path.as_str();
+            if state.settings.hides_file(path) {
+                continue;
+            }
             let (detail, name) = match path.rsplit_once('/') {
                 Some((directory, name)) => (directory, name),
                 None => ("", path),

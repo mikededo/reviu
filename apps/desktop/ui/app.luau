@@ -1,6 +1,7 @@
 --!strict
 local shell = require("./screens/shell")
 local palette = require("./screens/palette")
+local settings = require("./screens/settings")
 local Theme = require("./ds/theme")
 
 local shared = ui.shared("app.model", nil :: any)
@@ -8,7 +9,7 @@ local model = ui.computed(function(): any
 	return shared:get()
 end)
 
-local function dispatch(kind: string, value: any?)
+local function host_dispatch(kind: string, value: any?)
 	ui.invoke("app.dispatch", { kind = kind, value = value })
 end
 
@@ -36,24 +37,102 @@ ui.effect(function()
 	end
 end)
 
+local function is_comma(e: KeyEvent): boolean
+	return e.key == "," or e.code == "Comma"
+end
+
+local settings_open = ui.state("settings.open", false)
+
+local function open_settings()
+	local snapshot = model:peek()
+	if snapshot ~= nil and snapshot.palette ~= nil then
+		host_dispatch("palette_close")
+	end
+	settings_open:set(true)
+end
+
+local function close_settings()
+	if settings_open:peek() then
+		settings_open:set(false)
+	end
+end
+
+local function dispatch(kind: string, value: any?)
+	if kind == "open_settings" then
+		open_settings()
+		return
+	end
+	if kind == "palette_open" and settings_open:peek() then
+		close_settings()
+	end
+	host_dispatch(kind, value)
+end
+
+local function toggle_palette()
+	local snapshot = model:peek()
+	if settings_open:peek() then
+		close_settings()
+	end
+	if snapshot ~= nil and snapshot.palette ~= nil then
+		dispatch("palette_close")
+	else
+		dispatch("palette_open")
+	end
+end
+
 local function on_key(e: KeyEvent): boolean
-	if
-		not e["repeat"]
-		and e.cmd
-		and not e.shift
-		and not e.alt
-		and string.lower(e.key) == "k"
-	then
-		local snapshot = model:peek()
-		if snapshot ~= nil and snapshot.palette ~= nil then
-			dispatch("palette_close")
-		else
-			dispatch("palette_open")
+	if e.cmd and not e.shift and not e.alt then
+		if string.lower(e.key) == "k" then
+			if not e["repeat"] then
+				toggle_palette()
+			end
+			return true
+		elseif is_comma(e) then
+			if not e["repeat"] then
+				open_settings()
+			end
+			return true
 		end
+	end
+	if e.key == "Escape" and settings_open:peek() then
+		close_settings()
 		return true
+	end
+	if
+		settings_open:peek()
+		or e.editing
+		or e["repeat"]
+		or e.cmd
+		or e.ctrl
+		or e.meta
+		or e.alt
+		or e.shift
+	then
+		return false
+	end
+	if e.key == "1" or e.key == "2" then
+		local snapshot = model:peek()
+		if snapshot ~= nil and snapshot.route == "workspace" and snapshot.palette == nil then
+			local tab = if e.key == "1" then "code" else "guide"
+			if snapshot.tab ~= tab then
+				dispatch("set_tab", tab)
+			end
+			return true
+		end
 	end
 	return false
 end
+
+ui.command {
+	id = "settings.open",
+	title = "Ajustes…",
+	menu = "Reviu",
+	key = "cmd+,",
+	reserved = true,
+	run = function()
+		open_settings()
+	end,
+}
 
 return ui.overlay {
 	id = "reviu-root",
@@ -65,4 +144,5 @@ return ui.overlay {
 	on_key = on_key,
 	shell.view(model, dispatch),
 	palette.view(model, dispatch),
+	settings.view(model, dispatch, settings_open, close_settings),
 }

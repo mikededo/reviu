@@ -2,8 +2,8 @@ use serde::Serialize;
 
 use crate::app::diff_rows::{FileNote, Row};
 use crate::app::file_tree::{TreeKind, TreeRow};
-use crate::app::state::{AppState, DiffStats, Load, Route, WorkspaceEntry};
-use crate::domain::diff::{FileStatus, Hunk, Line, LineKind};
+use crate::app::state::{AppState, DiffStats, Load, Route, WorkspaceEntry, workspace_visible};
+use crate::domain::diff::{Diff, FileStatus, Hunk, Line, LineKind};
 use crate::domain::review::ReviewStatus;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -23,7 +23,7 @@ pub fn sidebar(state: &AppState) -> Vec<SidebarItem> {
     state
         .workspaces
         .iter()
-        .filter(|entry| state.show_hidden || !entry.review.hidden)
+        .filter(|entry| workspace_visible(state, entry))
         .map(|entry| SidebarItem {
             name: entry.workspace.name.clone(),
             status: status_of(entry),
@@ -203,6 +203,19 @@ pub fn row_count(state: &AppState) -> usize {
     open.rows.rows.len()
 }
 
+pub fn hidden_files(state: &AppState) -> usize {
+    let Some(open) = state.open.as_ref() else {
+        return 0;
+    };
+    let Some(diff) = open.diff.ready() else {
+        return 0;
+    };
+    diff.files
+        .iter()
+        .filter(|file| state.settings.hides_file(file.path.as_str()))
+        .count()
+}
+
 pub fn seen_count(state: &AppState) -> usize {
     let Some(open) = state.open.as_ref() else {
         return 0;
@@ -292,6 +305,8 @@ pub struct TreeRowView {
     pub collapsed: bool,
     pub file: Option<usize>,
     pub status: Option<FileStatus>,
+    pub additions: u32,
+    pub deletions: u32,
     pub seen: bool,
     pub selected: bool,
     pub current: bool,
@@ -301,17 +316,25 @@ pub fn tree(state: &AppState) -> Vec<TreeRowView> {
     let Some(open) = state.open.as_ref() else {
         return Vec::new();
     };
+    let diff = open.diff.ready().map(|diff| &**diff);
     open.tree
         .iter()
-        .map(|row| tree_row(row, &open.selected))
+        .map(|row| tree_row(row, &open.selected, diff))
         .collect()
 }
 
-fn tree_row(row: &TreeRow, selected: &std::collections::BTreeSet<usize>) -> TreeRowView {
+fn tree_row(
+    row: &TreeRow,
+    selected: &std::collections::BTreeSet<usize>,
+    diff: Option<&Diff>,
+) -> TreeRowView {
     let (dir, collapsed, file, status, seen) = match &row.kind {
         TreeKind::Dir { collapsed } => (true, *collapsed, None, None, false),
         TreeKind::File { file, status, seen } => (false, false, Some(*file), Some(*status), *seen),
     };
+    let (additions, deletions) = file
+        .and_then(|file| diff.and_then(|diff| diff.files.get(file)))
+        .map_or((0, 0), |file| (file.additions, file.deletions));
     TreeRowView {
         depth: row.depth,
         name: row.name.clone(),
@@ -320,6 +343,8 @@ fn tree_row(row: &TreeRow, selected: &std::collections::BTreeSet<usize>) -> Tree
         collapsed,
         file,
         status,
+        additions,
+        deletions,
         seen,
         selected: file.is_some_and(|file| selected.contains(&file)),
         current: false,
@@ -330,7 +355,7 @@ fn visible(state: &AppState) -> impl Iterator<Item = &WorkspaceEntry> {
     state
         .workspaces
         .iter()
-        .filter(|entry| state.show_hidden || !entry.review.hidden)
+        .filter(|entry| workspace_visible(state, entry))
 }
 
 fn repo_name(state: &AppState) -> String {

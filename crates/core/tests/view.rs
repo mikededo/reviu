@@ -4,7 +4,7 @@ use reviu_core::app::state::{
     AppState, DiffLayout, DiffStats, Load, Msg, Route, Settings, Tab, WorkspaceEntry, update,
 };
 use reviu_core::app::view::{
-    RowView, SideLine, header, home, row_count, row_view, seen_count, sidebar, tree,
+    RowView, SideLine, header, hidden_files, home, row_count, row_view, seen_count, sidebar, tree,
 };
 use reviu_core::domain::diff::{Diff, LineKind, parse_git_patch};
 use reviu_core::domain::review::{Comment, ReviewStatus, Target, WorkspaceReview};
@@ -172,6 +172,109 @@ fn open_diff(state: &mut AppState, name: &str, diff: Diff) {
             result: Ok(diff),
         },
     );
+}
+
+#[test]
+fn hidden_files_counts_files_omitted_by_settings_not_the_tree_filter() {
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(
+        &mut state,
+        "a",
+        diff_of(&["src/main.rs", "Cargo.lock", "dist/app.js"], "a-head"),
+    );
+    update(&mut state, Msg::SetFilter("zzz".to_string()));
+    assert!(tree(&state).is_empty());
+    assert_eq!(hidden_files(&state), 0);
+
+    update(&mut state, Msg::SetHideGenerated(true));
+    assert_eq!(hidden_files(&state), 1);
+    update(&mut state, Msg::SetHideLockfiles(true));
+    assert_eq!(hidden_files(&state), 2);
+    assert_eq!(tree(&state).len(), 0);
+
+    update(&mut state, Msg::SetFilter("main.rs".to_string()));
+    assert_eq!(tree(&state).len(), 2);
+    assert_eq!(hidden_files(&state), 2);
+    update(&mut state, Msg::SetHideGenerated(false));
+    update(&mut state, Msg::SetHideLockfiles(false));
+    assert_eq!(hidden_files(&state), 0);
+}
+
+#[test]
+fn hide_empty_omits_known_empty_non_active_workspaces_from_sidebar_and_home() {
+    let entries = vec![
+        WorkspaceEntry {
+            stats: Load::Ready(DiffStats {
+                files: 0,
+                additions: 0,
+                deletions: 0,
+            }),
+            ..entry("empty")
+        },
+        WorkspaceEntry {
+            stats: Load::Ready(DiffStats {
+                files: 2,
+                additions: 1,
+                deletions: 1,
+            }),
+            ..entry("full")
+        },
+        WorkspaceEntry {
+            stats: Load::Loading,
+            ..entry("loading")
+        },
+        WorkspaceEntry {
+            stats: Load::Failed("nope".to_string()),
+            ..entry("failed")
+        },
+        WorkspaceEntry {
+            stats: Load::Idle,
+            ..entry("idle")
+        },
+    ];
+    let mut state = state_with_entries(entries);
+    update(&mut state, Msg::SetHideEmpty(true));
+
+    let names: Vec<String> = sidebar(&state).into_iter().map(|item| item.name).collect();
+    assert_eq!(
+        names,
+        vec![
+            "full".to_string(),
+            "loading".to_string(),
+            "failed".to_string(),
+            "idle".to_string()
+        ]
+    );
+    let home_model = home(&state);
+    assert_eq!(home_model.total, 4);
+    assert_eq!(home_model.cards.len(), 4);
+    assert_eq!(home_model.next.as_deref(), Some("full"));
+    assert_eq!(
+        home_model
+            .cards
+            .iter()
+            .map(|card| card.name.as_str())
+            .collect::<Vec<_>>(),
+        vec!["full", "loading", "failed", "idle"]
+    );
+
+    update(&mut state, Msg::OpenWorkspace("empty".to_string()));
+    let names: Vec<String> = sidebar(&state).into_iter().map(|item| item.name).collect();
+    assert_eq!(
+        names,
+        vec![
+            "empty".to_string(),
+            "full".to_string(),
+            "loading".to_string(),
+            "failed".to_string(),
+            "idle".to_string()
+        ]
+    );
+    assert!(sidebar(&state)[0].active);
+    assert_eq!(home(&state).total, 5);
+
+    update(&mut state, Msg::SetHideEmpty(false));
+    assert_eq!(sidebar(&state).len(), 5);
 }
 
 #[test]
@@ -659,6 +762,8 @@ fn tree_maps_dirs_files_selection_seen_and_collapse() {
     assert!(!dir.collapsed);
     assert_eq!(dir.file, None);
     assert_eq!(dir.status, None);
+    assert_eq!(dir.additions, 0);
+    assert_eq!(dir.deletions, 0);
     assert!(!dir.seen);
     assert!(!dir.selected);
     assert!(!dir.current);
@@ -675,6 +780,8 @@ fn tree_maps_dirs_files_selection_seen_and_collapse() {
         file.status,
         Some(reviu_core::domain::diff::FileStatus::Added)
     );
+    assert_eq!(file.additions, 1);
+    assert_eq!(file.deletions, 0);
     assert!(!file.seen);
     assert!(!file.selected);
 
@@ -715,6 +822,37 @@ fn tree_maps_dirs_files_selection_seen_and_collapse() {
             .is_some_and(|row| row.collapsed)
     );
     assert!(!rows.iter().any(|row| row.path == "src/a.rs"));
+}
+
+#[test]
+fn tree_rows_carry_file_additions_and_deletions() {
+    let mut state = state_with_workspaces(&["a"]);
+    let patch = "\
+diff --git a/src/a.rs b/src/a.rs
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -1,2 +1,3 @@
+-old
++new
++added
+ ctx
+";
+    let diff = Diff {
+        range: DiffRange {
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+        },
+        files: parse_git_patch(patch).expect("fixture patch parses"),
+    };
+    open_diff(&mut state, "a", diff);
+    let rows = tree(&state);
+    let dir = rows.iter().find(|row| row.path == "src").expect("dir row");
+    assert_eq!((dir.additions, dir.deletions), (0, 0));
+    let file = rows
+        .iter()
+        .find(|row| row.path == "src/a.rs")
+        .expect("file row");
+    assert_eq!((file.additions, file.deletions), (2, 1));
 }
 
 #[test]

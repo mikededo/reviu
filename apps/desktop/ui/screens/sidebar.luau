@@ -13,6 +13,8 @@ end
 local BODY_SIZE = app_number("reviu.font.size.12")
 local SIDEBAR_WIDTH = app_number("reviu.size.sidebar")
 local SPACE_5 = ui.theme.get("reviu.space.5") :: number
+local MOTION_FAST = (ui.theme.get("motion.duration.fast") :: number?) or 120
+local MOTION_EASE = ui.theme.get("motion.ease.standard") :: string
 
 export type Item = {
 	name: string,
@@ -20,6 +22,11 @@ export type Item = {
 	working: boolean,
 	active: boolean,
 	hidden: boolean,
+}
+
+export type Options = {
+	collapsed: State<boolean>?,
+	on_collapse: (() -> ())?,
 }
 
 type Snapshot = {
@@ -233,8 +240,67 @@ local function titlebar_inset(): number
 	return if area then area.x + SPACE_5 else ui.raw(14, "mockup sidebar top left inset")
 end
 
-local function view(model: any, dispatch: (kind: string, value: any?) -> ()): Node
+local function icon_button(
+	id: string,
+	label: string,
+	glyph: Node,
+	on_click: (() -> ())?,
+	description: any?
+): Node
+	return ui.button {
+		id = id,
+		w = 24,
+		h = 24,
+		p = 0,
+		gap = 0,
+		shrink = 0,
+		items = "center",
+		justify = "center",
+		rounded = "$radius.md",
+		bg = TRANSPARENT,
+		color = "$text.tertiary",
+		cursor = "pointer",
+		hover = { bg = "$hover", color = "$text.primary" },
+		active = { bg = "$pressed", color = "$text.primary" },
+		focus = RING,
+		label = label,
+		tooltip = label,
+		description = description,
+		on_click = on_click,
+		glyph,
+	}
+end
+
+local function collapsed_titlebar(on_reopen: () -> ()): Node
+	return ui.row {
+		id = "collapsed-titlebar",
+		w_full = true,
+		h = 44,
+		shrink = 0,
+		pl = titlebar_inset,
+		pr = "$space.5",
+		gap = "$space.5",
+		items = "center",
+		window_drag = true,
+		icon_button(
+			"sidebar-reopen",
+			"Expandir barra lateral",
+			Icon.view("sidebar-simple", 14),
+			on_reopen
+		),
+		ui.div { grow = 1 },
+	}
+end
+
+local function view(model: any, dispatch: (kind: string, value: any?) -> (), opts: Options?): Node
 	local read, peek = reader(model)
+	local collapsed = if opts ~= nil then opts.collapsed else nil
+	local on_collapse = if opts ~= nil then opts.on_collapse else nil
+	local function is_collapsed(): boolean
+		return collapsed ~= nil and collapsed:get()
+	end
+	local motion_ms = if ui.prefers.reduced_motion:get() then 0 else MOTION_FAST
+
 	local items = ui.computed(function(): { Item }
 		local m = read()
 		local list: { Item } = if m.sidebar then m.sidebar else {}
@@ -268,39 +334,25 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> ()): No
 		was_open = open
 	end)
 
-	local theme_button = ui.button {
-		id = "theme-btn",
-		w = 24,
-		h = 24,
-		p = 0,
-		gap = 0,
-		shrink = 0,
-		items = "center",
-		justify = "center",
-		rounded = "$radius.md",
-		bg = TRANSPARENT,
-		color = "$text.tertiary",
-		cursor = "pointer",
-		hover = { bg = "$hover", color = "$text.primary" },
-		active = { bg = "$pressed", color = "$text.primary" },
-		focus = RING,
-		tooltip = "Tema",
-		description = function(): string
-			return if ui.theme.kind() == "light" then "Tema: GitHub Light" else "Tema: Zeron Dark"
-		end,
-		on_click = function()
-			local mode = ui.theme.kind()
-			dispatch("set_theme", if mode == "light" then "dark" else "light")
-		end,
+	local theme_button = icon_button(
+		"theme-btn",
+		"Tema",
 		ui.row {
 			items = "center",
 			ui.show(function(): boolean
 				return ui.theme.kind() == "light"
 			end, Icon.view("sun", 14), Icon.view("moon", 14)),
 		},
-	}
+		function()
+			local mode = ui.theme.kind()
+			dispatch("set_theme", if mode == "light" then "dark" else "light")
+		end,
+		function(): string
+			return if ui.theme.kind() == "light" then "Tema: GitHub Light" else "Tema: Zeron Dark"
+		end
+	)
 
-	local top = ui.row {
+	local top_props: { [any]: any } = {
 		w_full = true,
 		h = 44,
 		pl = titlebar_inset,
@@ -309,51 +361,61 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> ()): No
 		items = "center",
 		shrink = 0,
 		window_drag = true,
-		ui.text {
-			"Reviu",
-			text_size = BODY_SIZE,
-			weight = "$font.weight.semibold",
-			letter_spacing = 0.12,
-			color = "$text.secondary",
-		},
-		ui.div { grow = 1 },
 		theme_button,
+		ui.div { grow = 1 },
 	}
+	if on_collapse ~= nil then
+		table.insert(
+			top_props,
+			icon_button(
+				"sidebar-collapse",
+				"Contraer barra lateral",
+				Icon.view("sidebar-simple", 14),
+				on_collapse
+			)
+		)
+	end
+	local top = ui.row(top_props)
 
-	local search = ui.button {
-		id = "sidebar-search",
-		ref = search_ref,
-		h = "$control.height",
-		mx = ui.raw(10, "mockup sidebar search inset"),
-		mb = "$space.4",
-		py = 0,
-		pl = "$space.4",
-		pr = "$space.3",
-		gap = "$space.3",
-		items = "center",
-		justify = "start",
+	local search = ui.row {
+		w_full = true,
 		shrink = 0,
-		rounded = "$radius.md",
-		border = 1,
-		border_color = "$border",
-		bg = "$hover",
-		color = "$text.tertiary",
-		cursor = "pointer",
-		hover = { bg = "$hover", border_color = "$border.strong", color = "$text.secondary" },
-		active = { bg = "$pressed", border_color = "$border.strong", color = "$text.secondary" },
-		focus = RING,
-		tooltip = "Abrir la paleta de comandos",
-		on_click = function()
-			dispatch("palette_open")
-		end,
-		Icon.view("search", 14),
-		ui.text {
-			"Buscar…",
-			grow = 1,
-			min_w = 0,
-			text_size = BODY_SIZE,
+		px = "$space.4",
+		mb = "$space.4",
+		ui.button {
+			id = "sidebar-search",
+			ref = search_ref,
+			w_full = true,
+			h = "$control.height",
+			py = 0,
+			pl = "$space.4",
+			pr = "$space.3",
+			gap = "$space.3",
+			items = "center",
+			justify = "start",
+			shrink = 0,
+			rounded = "$radius.md",
+			border = 1,
+			border_color = "$border",
+			bg = "$hover",
 			color = "$text.tertiary",
-			truncate = true,
+			cursor = "pointer",
+			hover = { bg = "$hover", border_color = "$border.strong", color = "$text.secondary" },
+			active = { bg = "$pressed", border_color = "$border.strong", color = "$text.secondary" },
+			focus = RING,
+			tooltip = "Abrir la paleta de comandos",
+			on_click = function()
+				dispatch("palette_open")
+			end,
+			Icon.view("search", 14),
+			ui.text {
+				"Buscar…",
+				grow = 1,
+				min_w = 0,
+				text_size = BODY_SIZE,
+				color = "$text.tertiary",
+				truncate = true,
+			},
 		},
 	}
 
@@ -365,7 +427,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> ()): No
 		min_h = 0,
 		px = "$space.4",
 		pb = "$space.5",
-		scrollbar = true,
+		scrollbar = false,
 		ui.column {
 			w_full = true,
 			gap = 0,
@@ -380,15 +442,15 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> ()): No
 	local inicio = ui.button {
 		id = "inicio",
 		ref = inicio_ref,
+		grow = 1,
+		shrink = 1,
+		min_w = 0,
 		h = 30,
 		py = 0,
 		px = "$space.4",
-		mx = "$space.4",
-		mt = "$space.2",
 		gap = "$space.3",
 		items = "center",
 		justify = "start",
-		shrink = 0,
 		rounded = "$radius.md",
 		bg = TRANSPARENT,
 		color = "$text.secondary",
@@ -419,17 +481,58 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> ()): No
 		},
 	}
 
+	local settings_button = icon_button(
+		"settings-btn",
+		"Ajustes",
+		Icon.view("gear", 14),
+		function()
+			dispatch("open_settings")
+		end
+	)
+
+	local footer = ui.row {
+		id = "sidebar-footer",
+		w_full = true,
+		shrink = 0,
+		items = "center",
+		gap = "$space.3",
+		px = "$space.4",
+		pt = "$space.2",
+		pb = "$space.3",
+		inicio,
+		settings_button,
+	}
+
+	local reveal = ui.computed(function(): number
+		return if is_collapsed() then 0 else 1
+	end)
+
 	return ui.column {
 		id = "sidebar",
-		w = SIDEBAR_WIDTH,
+		w = function(): number
+			return if is_collapsed() then 0 else SIDEBAR_WIDTH
+		end,
 		shrink = 0,
 		h_full = true,
 		gap = 0,
 		items = "stretch",
-		top,
-		search,
-		list,
-		inicio,
+		overflow = "hidden",
+		ui.column {
+			w = SIDEBAR_WIDTH,
+			h_full = true,
+			gap = 0,
+			items = "stretch",
+			shrink = 0,
+			invisible = is_collapsed,
+			pointer_events = function(): string
+				return if is_collapsed() then "none" else "auto"
+			end,
+			opacity = ui.tween(reveal, { from = 0.6, to = 1, duration = motion_ms, ease = MOTION_EASE }),
+			top,
+			search,
+			list,
+			footer,
+		},
 	}
 end
 
@@ -441,5 +544,6 @@ return {
 	branch_color = branch_color,
 	status_mark = status_mark,
 	context_items = context_items,
+	collapsed_titlebar = collapsed_titlebar,
 	view = view,
 }

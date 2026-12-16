@@ -1,18 +1,19 @@
 # Design
 
-How Reviu looks and behaves. The mockup (`mockups/reviu-mockup.html`) is the visual contract; this page holds the rules behind it. **Update this page on every design correction**, in the same change that applies it.
+How Reviu looks and behaves. The mockup (`mockups/reviu-mockup.html`) is the visual baseline. The corrections below take precedence. **Update this page on every design correction**, in the same change that applies it.
 
 The bar: visually exact against the mockup, and small interactions at the level of Linear. A screen that works but is a few pixels off, flickers, or answers a click late is not done.
 
 ## Look
 
 - **Shell.** The sidebar sits on the window background. The content is one rounded panel with a margin around it, as in Linear.
-- **Title bar.** On macOS the window uses the native inset title bar: the system traffic lights sit over the sidebar's single top row, which reserves their width and starts *Reviu* clear of them; no fake window controls are drawn. The whole row drags the window while its buttons keep their clicks. In full screen, when the native controls hide, the row closes up flush.
+- **Title bar.** On macOS the window uses the native inset title bar: the system traffic lights sit over the sidebar's single top row, which reserves their width before the theme button. When collapsed, keep a drag area and reopen button clear of the controls. Never draw fake window controls. The whole row drags the window while its buttons keep their clicks. In full screen, when the native controls hide, the row closes up flush.
 - **Themes.** Zeron Dark and GitHub Light, with Zeron's exact values. The app follows the system appearance and can be switched.
 - **Type.** Inter Variable for the interface, with its default letterforms (no `cv11`, no `ss03`). OpenMono Nerd for code (`OpenMono Nerd Font` is not an installed family).
 - **Icons.** Phosphor, as SVG files drawn with the current text colour. Files carry a language icon tinted from the theme.
 - **Tokens.** Every colour, size, radius, space and duration comes from a named token. The token set is the mockup's `:root` block, whose colours map to Zeron's theme tokens. No literal value in a screen.
 - **Colour meaning.** Amber is what comes from the guide. Blue is the reviewer's own comments.
+- **Scrolling.** Keep mouse, trackpad and keyboard scrolling. Never draw scrollbar tracks or thumbs. A panel divider has no shadow.
 - **One border per surface.** A bordered element never sits directly inside another bordered element. No double lines between a header and its content.
 - **Alignment.** Controls in a row share one height and one baseline. An icon sits to the left of its label. A highlighted row never touches or crosses the panel's rounded corner.
 - **Search hover.** Hover and pressed change the search row's border, background and icon, while *Buscar…* stays `$text.tertiary`. Recolouring that label desyncs zgx's incremental accessibility tree and panics on scroll; remove the fixed colour once pinned zgx updates label colour there.
@@ -27,16 +28,20 @@ The bar: visually exact against the mockup, and small interactions at the level 
 
 ## Screens
 
-- **Sidebar.** A flat list of workspaces: a branch icon coloured by status, and the name. Nothing else. *Inicio* is a row like the others, same radius.
+- **Sidebar.** A collapsible sidebar. No brand label: the theme button sits beside the native controls and the collapse button at the other end. Keep a way to reopen it. Search spans the available width. A flat list of workspaces: a branch icon coloured by status, and the name. Nothing else. *Inicio* is a row like the others, same radius.
   - Unreviewed: blue. New changes: amber. Feedback sent: the text's blue. Reviewed: green. Agent working: grey, and the row is dimmed.
   - Right click: mark reviewed, unmark, hide.
 - **Home.** The session header with its actions, then every workspace as a card, two columns. Behind, a faint ghost diff that fades toward the content. Decoration never competes with text.
 - **Code.** A tree of the changed files only, as on GitHub, with a filter on top. All files in one scroll; the header of the file being read stays pinned and is replaced by the next one as it arrives. Unified or split. Seen is a check, with no label. Shift-click selects a range of files.
-- **Guide.** Uses the full width. Sections in the order the guide gives.
+- **Tree.** Borderless filter. Align folder icons and checkboxes to a consistent depth grid. Hover covers exactly one row, with no tooltip repeating its label. Show file addition and deletion counts.
+- **Workspace header.** Show the workspace name once. The repo folder identifies the project. Do not present a workspace name as a bookmark. Use smaller monospaced revision IDs. Put the global icon-only layout switch here, never in every file. Sticky file headers push one another out of view. Compact controls reveal on hover and keyboard focus.
+- **Guide.** Uses the full width. Until generation exists, show an unavailable state without a fake action.
+- **Settings.** `⌘,` opens a modal for theme, diff layout, compact controls and visibility. Hiding generated files, lockfiles or unchanged workspaces is opt-in.
 - **Command palette.** `⌘K` from anywhere: workspaces, files, guide, actions.
 
 ## Interaction
 
+- **Navigation.** Workspace changes stay immediate without page transitions. Give the command palette a brief entrance and clear pointer hover, distinct from keyboard selection. Respect reduced motion.
 - **Immediate.** Hover and pressed states show on the same frame as the pointer. Nothing waits for IO: a click changes the UI first, and the work follows off the UI thread.
 - **Motion is short and has a reason.** 120 ms (`--t-fast`) for state changes, 180 ms (`--t-med`) for things that appear or move, ease-out. No motion on hover colour. Nothing bounces.
 - **No layout shift.** Content that loads later takes the space it was given. A scrollbar, a badge or a status never moves its neighbours.

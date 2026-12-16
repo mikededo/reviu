@@ -18,6 +18,7 @@ export type ScrollTo = {
 export type Model = {
 	workspace: string,
 	layout: Layout,
+	compact_headers: boolean?,
 	count: number,
 	sticky: { number },
 	version: number,
@@ -33,6 +34,8 @@ local row_by_workspace = ui.state("diff.row_by_workspace", {} :: { [string]: num
 local active_workspace = ui.state("diff.active_workspace", "")
 local top_row = ui.state("diff.top_row", 0)
 local applied_scroll = ui.state("diff.applied_scroll", 0)
+local sticky_shift = ui.state("diff.sticky_shift", 0)
+local header_tick = ui.state("diff.header_tick", 0)
 local jump = ui.state(
 	"diff.jump",
 	{ workspace = "", version = 0, row = 0, offset = -1 } :: {
@@ -102,6 +105,17 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		end
 	end
 	table.sort(sticky_rows)
+	local next_sticky: { [number]: number } = {}
+	for i, row_index in sticky_rows do
+		next_sticky[row_index] = sticky_rows[i + 1]
+	end
+
+	local function sticky_for_top(top: number): number?
+		if top < 1 then
+			top = 1
+		end
+		return sticky_before(sticky_rows, top)
+	end
 
 	local workspace = model.workspace
 	local saved_row: number? = row_by_workspace:peek()[workspace]
@@ -111,6 +125,7 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 	local restore_pending = restore_row ~= nil
 	local restoring = restore_pending
 	local tearing_down = false
+	local cancel_sticky_shift: (() -> ())? = nil
 
 	local visible: { [number]: boolean } = {}
 	local function recompute_top()
@@ -150,9 +165,14 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		active_workspace:set(workspace)
 		scroll_offset:set(0)
 		top_row:set(0)
+		sticky_shift:set(0)
 		jump:set({ workspace = "", version = 0, row = 0, offset = -1 })
 		ui.on_cleanup(function()
 			tearing_down = true
+			if cancel_sticky_shift then
+				cancel_sticky_shift()
+				cancel_sticky_shift = nil
+			end
 		end)
 	end)
 
@@ -240,40 +260,132 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		return false
 	end
 
+	local compact = ui.computed(function(): boolean
+		local snapshot: any = read()
+		return snapshot ~= nil and snapshot.compact_headers == true
+	end)
+	local function is_compact(): boolean
+		return compact:get()
+	end
+
 	local list_ref = ui.ref()
+	local header_elements: { [number]: any } = {}
+
+	local function sticky_shift_for_top(top: number): number
+		local active = sticky_for_top(top)
+		if not active then
+			return 0
+		end
+		local following = next_sticky[active]
+		if not following then
+			return 0
+		end
+		local el = header_elements[following]
+		if not el or not el.mounted then
+			return 0
+		end
+		local list_el = list_ref:peek()
+		if not list_el or not list_el.mounted then
+			return 0
+		end
+		local top_y = el.y
+		local list_y = list_el.y
+		if top_y == nil or list_y == nil then
+			return 0
+		end
+		local height = el.height
+		if height == nil or height <= 0 then
+			height = HEADER_H
+		end
+		return math.min(0, (top_y - list_y) - height)
+	end
+
+	ui.effect(function()
+		local top = top_row:get()
+		local _ = header_tick:get()
+		local active = sticky_for_top(math.floor(top))
+		local following = if active then next_sticky[active] else nil
+		local el = if following then header_elements[following] else nil
+		if not el or not el.mounted then
+			if cancel_sticky_shift then
+				cancel_sticky_shift()
+				cancel_sticky_shift = nil
+			end
+			if sticky_shift:peek() ~= 0 then
+				sticky_shift:set(0)
+			end
+			return
+		end
+		local _offset = scroll_offset:get()
+		if cancel_sticky_shift then
+			cancel_sticky_shift()
+		end
+		cancel_sticky_shift = ui.after(0, function()
+			cancel_sticky_shift = nil
+			if generation ~= view_generation then
+				return
+			end
+			local current_top = math.floor(top_row:peek())
+			local current_active = sticky_for_top(current_top)
+			local current_following = if current_active then next_sticky[current_active] else nil
+			local current_el = if current_following then header_elements[current_following] else nil
+			local value = if current_el and current_el.mounted then sticky_shift_for_top(current_top) else 0
+			if sticky_shift:peek() ~= value then
+				sticky_shift:set(value)
+			end
+		end)
+	end)
 
 	local function build_row(index: number): Node
 		local payload = fetch_row(index)
-		local function on_visible(on: boolean)
+		local row_element: any = nil
+		local function on_row_visible(on: boolean)
 			track_visible(index, on)
+		end
+		local function on_header_visible(on: boolean, element: any?)
+			if generation ~= view_generation then
+				return
+			end
+			track_visible(index, on)
+			if on and element ~= nil then
+				row_element = element
+				header_elements[index] = element
+			elseif header_elements[index] == row_element then
+				header_elements[index] = nil
+			end
+			header_tick:set(header_tick:peek() + 1)
 		end
 		ui.on_cleanup(function()
 			if generation ~= view_generation then
 				return
 			end
 			visible[index] = nil
+			if row_element ~= nil and header_elements[index] == row_element then
+				header_elements[index] = nil
+				header_tick:set(header_tick:peek() + 1)
+			end
 			recompute_top()
 		end)
 		if not payload then
-			return ui.div { w_full = true, min_h = "$reviu.font.line.code", on_visible = on_visible }
+			return ui.div { w_full = true, min_h = "$reviu.font.line.code", on_visible = on_row_visible }
 		end
 		if payload.type == "file_header" then
 			return header.view(payload, {
-				layout = layout,
+				compact = is_compact,
 				dispatch = dispatch,
-				on_visible = on_visible,
+				on_visible = on_header_visible,
 			})
 		end
 		local attach_top = index > 1 and sticky_set[index - 1] == true
 		local node = rows.render(payload, {
 			layout = layout,
 			attach_top = attach_top,
-			on_visible = on_visible,
+			on_visible = on_row_visible,
 		})
 		if node then
 			return node
 		end
-		return ui.div { w_full = true, min_h = "$reviu.font.line.code", on_visible = on_visible }
+		return ui.div { w_full = true, min_h = "$reviu.font.line.code", on_visible = on_row_visible }
 	end
 
 	local function row_text(index: number): string
@@ -290,18 +402,14 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		header_cases[`{version}:{index}`] = function(): Node
 			local payload = fetch_row(index)
 			if payload and payload.type == "file_header" then
-				return header.view(payload, { layout = layout, dispatch = dispatch })
+				return header.view(payload, { compact = is_compact, dispatch = dispatch })
 			end
 			return ui.div { w_full = true, min_h = "$reviu.size.bar" }
 		end
 	end
 
 	local function sticky_key(): string
-		local top = top_row:get()
-		if top < 1 then
-			top = 1
-		end
-		local index = sticky_before(sticky_rows, top)
+		local index = sticky_for_top(math.floor(top_row:get()))
 		if index then
 			return `{version}:{index}`
 		end
@@ -422,7 +530,7 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		measured = true,
 		height = LINE_ESTIMATE,
 		offset = scroll_offset,
-		scrollbar = true,
+		scrollbar = false,
 		overscroll = "contain",
 		scroll_padding = { top = HEADER_H },
 		row = build_row,
@@ -435,11 +543,19 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		top = 0,
 		left = 0,
 		right = 0,
+		h = HEADER_H,
 		z = 5,
 		selectable = false,
-		ui.switch(sticky_key, header_cases, function(): Node
-			return ui.div {}
-		end),
+		overflow = "hidden",
+		ui.div {
+			w_full = true,
+			y = function(): number
+				return sticky_shift:get()
+			end,
+			ui.switch(sticky_key, header_cases, function(): Node
+				return ui.div {}
+			end),
+		},
 	}
 
 	return ui.row {

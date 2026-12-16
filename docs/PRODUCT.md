@@ -11,10 +11,18 @@ The test for every feature: does it help me find the change, understand it, or r
 3. Mark files as seen and a workspace as reviewed. Hide a workspace. The state survives a restart.
 4. Home, command palette, both themes.
 
+## Review interactions
+
+- Open a project from Home without first changing directories in a terminal. Keep the existing `reviu` launch from a repository. A project is a local repository, not a workspace or a bookmark.
+- Keep workspaces with no changes accessible. Explain the empty comparison and offer an option to hide empty workspaces. Loading and failed comparisons are not empty.
+- `⌘,` opens settings. The file visibility switches are independent and off by default. Following Geld's categories, distinguish dependency lockfiles from generated code and build output. Never mark hidden paths as reviewed.
+- Highlight syntax in the diff and support local draft comments on lines and ranges. Drafts are local until T3 delivery is implemented.
+- Show a Guide tab with an honest unavailable state. Do not start a generation job.
+
 ## Next
 
 - The Guide tab, and requesting a guide from T3.
-- Comments on lines, ranges and files, collected into a review and sent to a T3 thread.
+- Collect draft comments into a review and send it to a T3 thread.
 - Thread state in the header: whether the agent is working, links to the issue and the pull request.
 
 ## Out

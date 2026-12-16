@@ -152,6 +152,10 @@ fn settings_round_trip_and_default() {
     let settings = Settings {
         theme: ThemeChoice::Dark,
         layout: DiffLayout::Split,
+        compact_headers: true,
+        hide_generated: true,
+        hide_lockfiles: true,
+        hide_empty: true,
     };
     save_settings(&store, &settings);
     assert_eq!(load_settings(&store), settings);
@@ -177,6 +181,7 @@ fn save_leaves_no_temporary_file() {
         &Settings {
             theme: ThemeChoice::Light,
             layout: DiffLayout::Unified,
+            ..Settings::default()
         },
     );
 

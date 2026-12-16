@@ -1,6 +1,6 @@
 use reviu_core::app::diff_rows::FileNote;
 use reviu_core::app::palette::{Command, PaletteGroup, PaletteItem};
-use reviu_core::app::state::{AppState, DiffLayout, DiffStats, Load, Route, ThemeChoice};
+use reviu_core::app::state::{AppState, DiffLayout, DiffStats, Load, Route, Tab, ThemeChoice};
 use reviu_core::app::view::{self, HomeCard, RowView, SideLine, SidebarItem, TreeRowView};
 use reviu_core::domain::diff::{FileStatus, LineKind};
 use reviu_core::domain::review::ReviewStatus;
@@ -25,6 +25,12 @@ pub(crate) fn value(
         Load::Failed(text) => ("failed", Some(text.as_str())),
     };
     let notice = state.notice.as_ref().map(|notice| notice.text.as_str());
+    let tab = match &state.route {
+        Route::Workspace {
+            tab: Tab::Guide, ..
+        } => "guide",
+        Route::Home | Route::Workspace { tab: Tab::Code, .. } => "code",
+    };
     let sidebar: Vec<Value> = view::sidebar(state).iter().map(sidebar_value).collect();
     Value::record([
         (
@@ -36,10 +42,14 @@ pub(crate) fn value(
             Value::from(theme_choice_name(state.settings.theme)),
         ),
         ("route", Value::from(route)),
+        ("tab", Value::from(tab)),
         ("repo_state", Value::from(repo_state)),
         ("error", optional_text(error)),
         ("notice", optional_text(notice)),
         ("show_hidden", Value::Bool(state.show_hidden)),
+        ("hide_generated", Value::Bool(state.settings.hide_generated)),
+        ("hide_lockfiles", Value::Bool(state.settings.hide_lockfiles)),
+        ("hide_empty", Value::Bool(state.settings.hide_empty)),
         ("sidebar", Value::List(sidebar.into())),
         ("home", home_value(state)),
         ("header", header_value(state)),
@@ -126,9 +136,28 @@ fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
     let filter = open.map_or("", |open| open.filter.as_str());
     let tree: Vec<Value> = view::tree(state).iter().map(tree_value).collect();
     let selected_count = open.map_or(0, |open| open.selected.len());
+    let hidden_files = view::hidden_files(state);
     let files = open
         .and_then(|open| open.diff.ready())
-        .map_or(0, |diff| diff.files.len());
+        .map_or(0, |diff| diff.files.len().saturating_sub(hidden_files));
+    let seen_count = open.map_or(0, |open| {
+        let Some(diff) = open.diff.ready() else {
+            return 0;
+        };
+        let Some(entry) = state
+            .workspaces
+            .iter()
+            .find(|entry| entry.workspace.name == open.name)
+        else {
+            return 0;
+        };
+        diff.files
+            .iter()
+            .filter(|file| {
+                !state.settings.hides_file(file.path.as_str()) && entry.review.is_seen(file)
+            })
+            .count()
+    });
     let review_error = open
         .and_then(|open| {
             state
@@ -142,6 +171,10 @@ fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
         ("state", Value::from(load_state)),
         ("error", optional_text(error)),
         ("layout", Value::from(layout)),
+        (
+            "compact_headers",
+            Value::Bool(state.settings.compact_headers),
+        ),
         ("count", count(view::row_count(state))),
         ("sticky", Value::List(sticky.into())),
         ("version", Value::Num(version as f64)),
@@ -150,8 +183,9 @@ fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
         ("filter", Value::from(filter)),
         ("tree", Value::List(tree.into())),
         ("selected_count", count(selected_count)),
-        ("seen_count", count(view::seen_count(state))),
+        ("seen_count", count(seen_count)),
         ("files", count(files)),
+        ("hidden_files", count(hidden_files)),
         ("review_error", optional_text(review_error)),
     ])
 }
@@ -169,6 +203,8 @@ fn tree_value(row: &TreeRowView) -> Value {
             row.status
                 .map_or(Value::Nil, |status| Value::from(file_status_name(status))),
         ),
+        ("additions", number(row.additions)),
+        ("deletions", number(row.deletions)),
         ("seen", Value::Bool(row.seen)),
         ("selected", Value::Bool(row.selected)),
         ("current", Value::Bool(row.current)),
