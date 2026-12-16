@@ -57,6 +57,7 @@ pub struct WorkspaceReview {
     pub seen: BTreeMap<RepoPath, u64>,
     pub drafts: Vec<Comment>,
     pub guide_responses: BTreeMap<String, GuideResponse>,
+    pub note: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]

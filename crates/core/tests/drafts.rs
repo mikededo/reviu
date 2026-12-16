@@ -4,8 +4,9 @@ use std::sync::Arc;
 use reviu_core::app::state::{
     AppState, DiffLayout, Effect, Load, Msg, Settings, WorkspaceEntry, update,
 };
-use reviu_core::app::view::{DiffTarget, DraftView, diff_target, drafts, range_target};
+use reviu_core::app::view::{self, DiffTarget, DraftView, diff_target, drafts, range_target};
 use reviu_core::domain::diff::{Diff, parse_git_patch};
+use reviu_core::domain::guide::GuideResponse;
 use reviu_core::domain::review::{Anchor, Comment, ReviewStatus, Side, Target, WorkspaceReview};
 use reviu_core::domain::workspace::{
     ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace,
@@ -180,6 +181,7 @@ fn add_draft_anchors_range_captures_excerpt_and_saves_review() {
             side: Some(Side::Old),
             start: Some(2),
             end: Some(2),
+            excerpt: "removed".to_string(),
             outdated: false,
         }]
     );
@@ -1275,6 +1277,7 @@ fn view_drafts_keeps_outdated_drafts_and_reports_optional_targets() {
             side: Some(Side::New),
             start: Some(1),
             end: Some(1),
+            excerpt: "context".to_string(),
             outdated: false,
         }]
     );
@@ -1792,6 +1795,7 @@ fn add_file_draft_anchors_file_target_without_side_and_saves_review() {
             side: None,
             start: None,
             end: None,
+            excerpt: String::new(),
             outdated: false,
         }]
     );
@@ -2157,6 +2161,7 @@ fn view_drafts_marks_removed_file_target_outdated_and_keeps_it_filtered() {
             side: None,
             start: None,
             end: None,
+            excerpt: String::new(),
             outdated: false,
         }]
     );
@@ -2182,6 +2187,7 @@ fn view_drafts_marks_removed_file_target_outdated_and_keeps_it_filtered() {
             side: None,
             start: None,
             end: None,
+            excerpt: String::new(),
             outdated: true,
         }]
     );
@@ -2264,4 +2270,282 @@ fn a_new_base_invalidates_pending_context_even_when_the_patch_is_identical() {
     assert!(open(&state).rows.expanded.is_empty());
     let request = update(&mut state, Msg::ExpandContext { row: 1 });
     assert!(matches!(request.as_slice(),[Effect::LoadContext {diff,..}] if diff.range.base==base));
+}
+
+#[test]
+fn review_preview_groups_excerpts_responses_and_the_general_note() {
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", rich_diff("a-head"));
+    update(
+        &mut state,
+        Msg::AddDraft {
+            id: "range".to_string(),
+            workspace: "a".to_string(),
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/a.rs"),
+            side: Side::New,
+            start: 2,
+            end: 3,
+            body: "El rango está mal".to_string(),
+        },
+    );
+    update(
+        &mut state,
+        file_draft(
+            "file-a",
+            "a",
+            "base",
+            "a-head",
+            "src/a.rs",
+            "Nota de archivo",
+        ),
+    );
+    update(
+        &mut state,
+        file_draft(
+            "file-b",
+            "a",
+            "base",
+            "a-head",
+            "src/b.rs",
+            "El archivo sobra",
+        ),
+    );
+    state.workspaces[0].review.guide_responses.insert(
+        "d2".to_string(),
+        GuideResponse::Comment("por qué".to_string()),
+    );
+    state.workspaces[0]
+        .review
+        .guide_responses
+        .insert("d1".to_string(), GuideResponse::Ok);
+    update(
+        &mut state,
+        Msg::SetReviewNote {
+            workspace: "a".to_string(),
+            note: "  Mirar el borde  ".to_string(),
+        },
+    );
+
+    let preview = view::review_preview(&state);
+    assert_eq!(
+        preview
+            .files
+            .iter()
+            .map(|group| group.path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["src/a.rs", "src/b.rs"]
+    );
+    assert_eq!(preview.files[0].items[0].excerpt, "added");
+    assert_eq!(preview.files[0].items[0].location, "L2–L3");
+    assert_eq!(preview.files[0].items[1].location, "Archivo");
+    assert_eq!(preview.files[0].items[1].excerpt, "");
+    assert_eq!(preview.responses[0].id, "d1");
+    assert_eq!(preview.responses[0].label, "Ok");
+    assert_eq!(preview.responses[1].label, "Comentario");
+    assert_eq!(
+        preview.message,
+        "\
+Feedback de revisión · a (rev a-head)
+
+src/a.rs:L2–L3
+> added
+El rango está mal
+
+src/a.rs:Archivo
+Nota de archivo
+
+src/b.rs:Archivo
+El archivo sobra
+
+Decisiones de la guía
+- Decisión d1 · Ok
+- Decisión d2 · Comentario: por qué
+
+Nota general
+Mirar el borde"
+    );
+
+    update(
+        &mut state,
+        Msg::SetReviewNote {
+            workspace: "a".to_string(),
+            note: "   ".to_string(),
+        },
+    );
+    let blank = view::review_preview(&state);
+    assert!(!blank.message.contains("Nota general"));
+    assert_eq!(state.workspaces[0].review.note, "   ");
+
+    let mut changed = rich_diff("a-head");
+    changed.files[0].hunks[0].lines[2].text = "replaced".to_string();
+    let request = open(&state).request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(changed),
+        },
+    );
+    let stale = view::review_preview(&state);
+    assert!(stale.files[0].items[0].outdated);
+    assert!(stale.message.contains("src/a.rs:L2–L3 · desactualizado"));
+    assert!(stale.message.contains("> added"));
+}
+
+#[test]
+fn review_note_and_withdrawn_responses_survive_navigation_reload_and_a_failed_save() {
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", rich_diff("a-head"));
+    update(
+        &mut state,
+        file_draft(
+            "file-a",
+            "a",
+            "base",
+            "a-head",
+            "src/a.rs",
+            "Nota de archivo",
+        ),
+    );
+    state.workspaces[0]
+        .review
+        .guide_responses
+        .insert("d1".to_string(), GuideResponse::Ok);
+    state.workspaces[0].review.guide_responses.insert(
+        "d2".to_string(),
+        GuideResponse::Question("¿y las pruebas?".to_string()),
+    );
+
+    let effects = update(
+        &mut state,
+        Msg::SetReviewNote {
+            workspace: "a".to_string(),
+            note: "conservar".to_string(),
+        },
+    );
+    assert_eq!(review_saves(&effects)[0].1.note, "conservar");
+    assert!(
+        update(
+            &mut state,
+            Msg::SetReviewNote {
+                workspace: "a".to_string(),
+                note: "conservar".to_string(),
+            },
+        )
+        .is_empty()
+    );
+
+    update(&mut state, Msg::GoHome);
+    assert!(view::review_preview(&state).message.is_empty());
+    update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    let request = open(&state).request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(rich_diff("a-head")),
+        },
+    );
+    assert_eq!(view::review_preview(&state).note, "conservar");
+    assert!(
+        view::review_preview(&state)
+            .message
+            .contains("Nota de archivo")
+    );
+
+    update(&mut state, Msg::Saved(Err("disk".to_string())));
+    assert_eq!(state.workspaces[0].review.note, "conservar");
+    assert_eq!(
+        state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("No se pudo guardar")
+    );
+
+    let cleared = update(
+        &mut state,
+        Msg::ClearGuideResponse {
+            workspace: "a".to_string(),
+            id: "d1".to_string(),
+        },
+    );
+    assert_eq!(review_saves(&cleared)[0].1.guide_responses.len(), 1);
+    assert_eq!(state.workspaces[0].review.note, "conservar");
+    assert_eq!(state.workspaces[0].review.drafts.len(), 1);
+    assert!(
+        update(
+            &mut state,
+            Msg::ClearGuideResponse {
+                workspace: "a".to_string(),
+                id: "missing".to_string(),
+            },
+        )
+        .is_empty()
+    );
+
+    state.workspaces[0].review_error = Some("no se pudo leer".to_string());
+    update(
+        &mut state,
+        Msg::SetReviewNote {
+            workspace: "a".to_string(),
+            note: "bloqueada".to_string(),
+        },
+    );
+    update(
+        &mut state,
+        Msg::ClearGuideResponse {
+            workspace: "a".to_string(),
+            id: "d2".to_string(),
+        },
+    );
+    assert_eq!(state.workspaces[0].review.note, "conservar");
+    assert!(
+        state.workspaces[0]
+            .review
+            .guide_responses
+            .contains_key("d2")
+    );
+    assert!(!view::review_preview(&state).editable);
+    state.workspaces[0].review_error = None;
+
+    update(&mut state, Msg::GoHome);
+    let effects = update(&mut state, Msg::Reload);
+    assert!(matches!(effects.as_slice(), [Effect::LoadRepo { .. }]));
+    update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    let noted = update(
+        &mut state,
+        Msg::SetReviewNote {
+            workspace: "a".to_string(),
+            note: "tras recarga".to_string(),
+        },
+    );
+    assert_eq!(review_saves(&noted)[0].1.note, "tras recarga");
+    let disk = WorkspaceReview {
+        note: "conservar".to_string(),
+        drafts: state.workspaces[0].review.drafts.clone(),
+        guide_responses: state.workspaces[0].review.guide_responses.clone(),
+        ..WorkspaceReview::default()
+    };
+    let loaded = WorkspaceEntry {
+        workspace: ws("a", "a-head"),
+        review: disk,
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    };
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![loaded]))));
+    assert_eq!(state.workspaces[0].review.note, "tras recarga");
+    assert_eq!(state.workspaces[0].review.drafts[0].id, "file-a");
+    assert!(
+        state.workspaces[0]
+            .review
+            .guide_responses
+            .contains_key("d2")
+    );
+    assert!(
+        !state.workspaces[0]
+            .review
+            .guide_responses
+            .contains_key("d1")
+    );
 }

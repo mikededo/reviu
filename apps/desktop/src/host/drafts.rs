@@ -132,6 +132,34 @@ pub(super) fn parse_edit_draft(state: &AppState, value: &Value) -> Option<Msg> {
     })
 }
 
+pub(super) fn parse_set_review_note(state: &AppState, value: &Value) -> Option<Msg> {
+    let workspace = field_text(value, "workspace")?.to_string();
+    let workspace_key = field_text(value, "workspace_key")?;
+    if !matches_active_workspace(state, &workspace, workspace_key) {
+        return None;
+    }
+    Some(Msg::SetReviewNote {
+        workspace,
+        note: field_text(value, "note")?.to_string(),
+    })
+}
+
+pub(super) fn parse_clear_guide_response(state: &AppState, value: &Value) -> Option<Msg> {
+    let workspace = field_text(value, "workspace")?.to_string();
+    let workspace_key = field_text(value, "workspace_key")?;
+    if !matches_active_workspace(state, &workspace, workspace_key) {
+        return None;
+    }
+    let id = field_text(value, "id")?;
+    if id.is_empty() {
+        return None;
+    }
+    Some(Msg::ClearGuideResponse {
+        workspace,
+        id: id.to_string(),
+    })
+}
+
 pub(super) fn parse_delete_draft(state: &AppState, value: &Value) -> Option<Msg> {
     let workspace = field_text(value, "workspace")?.to_string();
     let workspace_key = field_text(value, "workspace_key")?;

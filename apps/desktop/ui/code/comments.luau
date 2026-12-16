@@ -149,6 +149,21 @@ local function draft_body(draft: any): string
 	return if type(draft.body) == "string" then draft.body else ""
 end
 
+local function draft_excerpt(draft: any): string
+	return if type(draft.excerpt) == "string" then draft.excerpt else ""
+end
+
+local function review_of(snapshot: any): any
+	if type(snapshot) == "table" and type(snapshot.review) == "table" then
+		return snapshot.review
+	end
+	return { note = "", message = "", editable = false, responses = {} }
+end
+
+local function review_editable(snapshot: any): boolean
+	return review_of(snapshot).editable == true
+end
+
 local function draft_key(draft: any): string
 	return `{draft.id}|{draft.side}|{draft_path(draft)}|{tostring(draft.start)}|{tostring(draft["end"])}|{tostring(draft.outdated)}|{draft_body(draft)}`
 end
@@ -317,6 +332,34 @@ local function delete_draft(draft: any, read: () -> any, dispatch: Dispatch)
 		workspace = workspace,
 		workspace_key = workspace_key,
 		id = draft.id,
+	})
+end
+
+local function set_review_note(read: () -> any, dispatch: Dispatch, text: string)
+	local snapshot = read()
+	local workspace = workspace_of(snapshot)
+	local workspace_key = snapshot_key(snapshot)
+	if workspace == "" or workspace_key == "" or not review_editable(snapshot) then
+		return
+	end
+	dispatch("set_review_note", {
+		workspace = workspace,
+		workspace_key = workspace_key,
+		note = text,
+	})
+end
+
+local function clear_guide_response(read: () -> any, dispatch: Dispatch, id: string)
+	local snapshot = read()
+	local workspace = workspace_of(snapshot)
+	local workspace_key = snapshot_key(snapshot)
+	if workspace == "" or workspace_key == "" or id == "" or not review_editable(snapshot) then
+		return
+	end
+	dispatch("clear_guide_response", {
+		workspace = workspace,
+		workspace_key = workspace_key,
+		id = id,
 	})
 end
 
@@ -571,6 +614,18 @@ local function list_card(draft: any, read: () -> any, dispatch: Dispatch): Node
 				}
 			end),
 		},
+		ui.show(draft_excerpt(draft) ~= "", function(): Node
+			return ui.text {
+				id = `comment-excerpt-{id}`,
+				`> {draft_excerpt(draft)}`,
+				literal = true,
+				truncate = true,
+				w_full = true,
+				font = "$font.mono",
+				text_size = "$font.size.sm",
+				color = "$text.tertiary",
+			}
+		end),
 		ui.text {
 			body,
 			literal = true,
@@ -619,6 +674,65 @@ local function list_card(draft: any, read: () -> any, dispatch: Dispatch): Node
 	}
 end
 
+local function response_key(response: any): string
+	local id = if type(response.id) == "string" then response.id else ""
+	local label = if type(response.label) == "string" then response.label else ""
+	local text = if type(response.text) == "string" then response.text else ""
+	return `{id}|{label}|{text}`
+end
+
+local function response_card(response: any, read: () -> any, dispatch: Dispatch): Node
+	local id = response.id
+	local label = if type(response.label) == "string" then response.label else ""
+	local text = if type(response.text) == "string" then response.text else ""
+	local detail = if text ~= "" then `{label}: {text}` else label
+	return ui.column {
+		id = `review-response-{id}`,
+		role = "article",
+		label = `Decisión {id}`,
+		w_full = true,
+		bg = "$reviu.guide.bg",
+		rounded = "$radius.md",
+		px = "$space.3",
+		py = "$space.3",
+		gap = "$space.2",
+		ui.text {
+			`Decisión {id}`,
+			literal = true,
+			font = "$font.mono",
+			text_size = "$font.size.sm",
+			color = "$reviu.guide.text",
+		},
+		ui.show(detail ~= "", function(): Node
+			return ui.text {
+				detail,
+				literal = true,
+				wrap = true,
+				w_full = true,
+				text_size = "$font.size.md",
+				color = "$text.primary",
+			}
+		end),
+		ui.row {
+			w_full = true,
+			justify = "end",
+			Action {
+				tone = "inline",
+				id = `review-response-clear-{id}`,
+				label = "Retirar respuesta de la guía",
+				text = "Retirar",
+				color = "$text.tertiary",
+				disabled = function(): boolean
+					return not review_editable(read())
+				end,
+				on_click = function()
+					clear_guide_response(read, dispatch, id)
+				end,
+			},
+		},
+	}
+end
+
 local function panel_body(read: () -> any, dispatch: Dispatch): Node
 	local drafts = ui.computed(function(): { any }
 		local list = drafts_of(read())
@@ -626,6 +740,19 @@ local function panel_body(read: () -> any, dispatch: Dispatch): Node
 		for _, draft in list do
 			if type(draft) == "table" and type(draft.id) == "string" then
 				table.insert(out, draft)
+			end
+		end
+		return out
+	end)
+	local responses = ui.computed(function(): { any }
+		local list = review_of(read()).responses
+		local out: { any } = {}
+		if type(list) ~= "table" then
+			return out
+		end
+		for _, response in list do
+			if type(response) == "table" and type(response.id) == "string" then
+				table.insert(out, response)
 			end
 		end
 		return out
@@ -712,16 +839,108 @@ local function panel_body(read: () -> any, dispatch: Dispatch): Node
 			scrollbar = false,
 			px = "$space.3",
 			pb = "$space.4",
-			ui.show(function(): boolean
-				return #drafts:get() > 0
-			end, function(): Node
-				return ui.each(drafts, function(draft: any): Node
-					return list_card(draft, read, dispatch)
-				end, {
-					key = draft_key,
+			ui.column {
+				w_full = true,
+				gap = "$space.4",
+				ui.show(function(): boolean
+					return #drafts:get() > 0
+				end, function(): Node
+					return ui.each(drafts, function(draft: any): Node
+						return list_card(draft, read, dispatch)
+					end, {
+						key = draft_key,
+						gap = "$space.2",
+					})
+				end),
+				ui.show(function(): boolean
+					return #responses:get() > 0
+				end, function(): Node
+					return ui.column {
+						id = "review-responses",
+						w_full = true,
+						gap = "$space.2",
+						ui.text {
+							"Decisiones de la guía",
+							text_size = "$font.size.sm",
+							weight = "$font.weight.medium",
+							color = "$reviu.guide.text",
+						},
+						ui.each(responses, function(response: any): Node
+							return response_card(response, read, dispatch)
+						end, {
+							key = response_key,
+							gap = "$space.2",
+						}),
+					}
+				end),
+				ui.column {
+					w_full = true,
 					gap = "$space.2",
-				})
-			end),
+					ui.text {
+						"Nota general",
+						text_size = "$font.size.sm",
+						weight = "$font.weight.medium",
+						color = "$text.secondary",
+					},
+					ui.textarea {
+						id = "review-note",
+						value = function(): string
+							local note = review_of(read()).note
+							return if type(note) == "string" then note else ""
+						end,
+						on_change = function(text: string)
+							set_review_note(read, dispatch, text)
+						end,
+						label = "Nota general",
+						placeholder = "Nota general…",
+						placeholder_color = "$text.tertiary",
+						wrap = true,
+						h = 72,
+						w_full = true,
+						read_only = function(): boolean
+							return not review_editable(read())
+						end,
+						bg = "$surface.sunken",
+						color = "$text.primary",
+						font = "$font.sans",
+						text_size = "$font.size.md",
+						px = "$space.4",
+						py = "$space.3",
+						rounded = "$radius.md",
+						border = 0,
+						focus = { border = 0, outline = 0, bg = "$reviu.mine.bg" },
+					},
+				},
+				ui.show(function(): boolean
+					local message = review_of(read()).message
+					return type(message) == "string" and message ~= ""
+				end, function(): Node
+					return ui.column {
+						w_full = true,
+						gap = "$space.2",
+						ui.text {
+							"Vista previa",
+							text_size = "$font.size.sm",
+							weight = "$font.weight.medium",
+							color = "$text.secondary",
+						},
+						ui.text {
+							id = "review-preview",
+							function(): string
+								local message = review_of(read()).message
+								return if type(message) == "string" then message else ""
+							end,
+							literal = true,
+							wrap = true,
+							w_full = true,
+							font = "$font.mono",
+							text_size = "$font.size.sm",
+							line_height = "$font.line.md",
+							color = "$text.secondary",
+						},
+					}
+				end),
+			},
 		},
 	}
 end

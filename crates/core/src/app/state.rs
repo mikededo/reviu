@@ -104,6 +104,10 @@ enum ReviewEdit {
     DraftDeleted {
         id: String,
     },
+    Note(String),
+    GuideResponseCleared {
+        id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -440,6 +444,14 @@ pub enum Msg {
         body: String,
     },
     DeleteDraft {
+        workspace: String,
+        id: String,
+    },
+    SetReviewNote {
+        workspace: String,
+        note: String,
+    },
+    ClearGuideResponse {
         workspace: String,
         id: String,
     },
@@ -914,6 +926,8 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             body,
         } => edit_draft(state, workspace, id, body),
         Msg::DeleteDraft { workspace, id } => delete_draft(state, workspace, id),
+        Msg::SetReviewNote { workspace, note } => set_review_note(state, workspace, note),
+        Msg::ClearGuideResponse { workspace, id } => clear_guide_response(state, workspace, id),
         Msg::ShowHidden(show) => {
             state.show_hidden = show;
             Vec::new()
@@ -996,6 +1010,10 @@ fn apply_review_edits(workspaces: &mut [WorkspaceEntry], edits: &[PendingReviewE
                     .review
                     .drafts
                     .retain(|draft| draft.id.as_str() != id.as_str());
+            }
+            ReviewEdit::Note(note) => entry.review.note = note.clone(),
+            ReviewEdit::GuideResponseCleared { id } => {
+                entry.review.guide_responses.remove(id);
             }
         }
     }
@@ -2747,6 +2765,58 @@ fn edit_draft(state: &mut AppState, workspace: String, id: String, body: String)
         entry.review.clone()
     };
     record_review_edit(state, &workspace, ReviewEdit::DraftEdited { id, body });
+    vec![Effect::SaveReview {
+        repo,
+        workspace,
+        review,
+    }]
+}
+
+fn set_review_note(state: &mut AppState, workspace: String, note: String) -> Vec<Effect> {
+    let Some(repo) = state.repo.ready().cloned() else {
+        return Vec::new();
+    };
+    let review = {
+        let Some(entry) = state
+            .workspaces
+            .iter_mut()
+            .find(|entry| entry.workspace.name == workspace)
+        else {
+            return Vec::new();
+        };
+        if entry.review_error.is_some() || entry.review.note == note {
+            return Vec::new();
+        }
+        entry.review.note = note.clone();
+        entry.review.clone()
+    };
+    record_review_edit(state, &workspace, ReviewEdit::Note(note));
+    vec![Effect::SaveReview {
+        repo,
+        workspace,
+        review,
+    }]
+}
+
+fn clear_guide_response(state: &mut AppState, workspace: String, id: String) -> Vec<Effect> {
+    let Some(repo) = state.repo.ready().cloned() else {
+        return Vec::new();
+    };
+    let review = {
+        let Some(entry) = state
+            .workspaces
+            .iter_mut()
+            .find(|entry| entry.workspace.name == workspace)
+        else {
+            return Vec::new();
+        };
+        if entry.review_error.is_some() || !entry.review.guide_responses.contains_key(&id) {
+            return Vec::new();
+        }
+        entry.review.guide_responses.remove(&id);
+        entry.review.clone()
+    };
+    record_review_edit(state, &workspace, ReviewEdit::GuideResponseCleared { id });
     vec![Effect::SaveReview {
         repo,
         workspace,

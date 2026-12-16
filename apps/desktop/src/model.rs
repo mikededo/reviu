@@ -247,6 +247,7 @@ fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
                 ),
                 ("start", draft.start.map_or(Value::Nil, number)),
                 ("end", draft.end.map_or(Value::Nil, number)),
+                ("excerpt", Value::from(draft.excerpt.as_str())),
                 ("outdated", Value::Bool(draft.outdated)),
             ])
         })
@@ -318,6 +319,7 @@ fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
         ("head", Value::from(head)),
         ("base", Value::from(base)),
         ("drafts", Value::List(drafts.into())),
+        ("review", review_value(&view::review_preview(state))),
         ("state", Value::from(load_state)),
         ("error", optional_text(error)),
         ("layout", Value::from(layout)),
@@ -337,6 +339,51 @@ fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
         ("files", count(files)),
         ("hidden_files", count(hidden_files)),
         ("review_error", optional_text(review_error)),
+    ])
+}
+
+fn review_value(preview: &view::ReviewPreview) -> Value {
+    let files: Vec<Value> = preview
+        .files
+        .iter()
+        .map(|group| {
+            let items: Vec<Value> = group
+                .items
+                .iter()
+                .map(|item| {
+                    Value::record([
+                        ("id", Value::from(item.id.as_str())),
+                        ("location", Value::from(item.location.as_str())),
+                        ("excerpt", Value::from(item.excerpt.as_str())),
+                        ("body", Value::from(item.body.as_str())),
+                        ("outdated", Value::Bool(item.outdated)),
+                    ])
+                })
+                .collect();
+            Value::record([
+                ("path", Value::from(group.path.as_str())),
+                ("items", Value::List(items.into())),
+            ])
+        })
+        .collect();
+    let responses: Vec<Value> = preview
+        .responses
+        .iter()
+        .map(|response| {
+            Value::record([
+                ("id", Value::from(response.id.as_str())),
+                ("verdict", Value::from(response.verdict.as_str())),
+                ("label", Value::from(response.label.as_str())),
+                ("text", Value::from(response.text.as_str())),
+            ])
+        })
+        .collect();
+    Value::record([
+        ("note", Value::from(preview.note.as_str())),
+        ("message", Value::from(preview.message.as_str())),
+        ("editable", Value::Bool(preview.editable)),
+        ("files", Value::List(files.into())),
+        ("responses", Value::List(responses.into())),
     ])
 }
 

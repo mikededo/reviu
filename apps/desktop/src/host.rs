@@ -857,6 +857,8 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "add_file_draft" => drafts::parse_add_file_draft(state, value?),
         "edit_draft" => drafts::parse_edit_draft(state, value?),
         "delete_draft" => drafts::parse_delete_draft(state, value?),
+        "set_review_note" => drafts::parse_set_review_note(state, value?),
+        "clear_guide_response" => drafts::parse_clear_guide_response(state, value?),
         _ => None,
     }
 }

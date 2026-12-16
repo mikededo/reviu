@@ -93,6 +93,7 @@ fn review_round_trip() {
             body: "Consider this.".to_string(),
             made_at: head("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
         }],
+        note: String::new(),
         guide_responses: BTreeMap::from([
             ("note-1".to_string(), GuideResponse::Ok),
             (

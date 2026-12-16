@@ -1,9 +1,11 @@
+use std::collections::BTreeMap;
 use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use reviu_core::app::state::Msg;
 use reviu_core::domain::diff::{Diff, parse_git_patch};
+use reviu_core::domain::guide::GuideResponse;
 use reviu_core::domain::review::{Anchor, Comment, Side, Target, WorkspaceReview};
 use reviu_core::domain::settings::Settings;
 use reviu_core::domain::workspace::{CommitId, DiffRange, RepoPath, Workspace};
@@ -2245,4 +2247,95 @@ fn refresh_waits_until_save_before_changing_a_composers_revision() {
     refresh_tick(&desktop, &mut app);
     assert_eq!(calls.load(Ordering::SeqCst), 2);
     assert_eq!(drafts_of(&desktop)[0].body, "Mi comentario");
+}
+
+#[test]
+fn review_preview_keeps_the_note_and_drops_a_withdrawn_guide_response() {
+    let mut harness = code_harness(Settings::default());
+    let initial = Comment {
+        id: "draft-loaded".to_string(),
+        target: Target::Lines(Anchor {
+            path: RepoPath::new("src/a.rs"),
+            side: Side::New,
+            start: 2,
+            end: 3,
+            excerpt: "new".to_string(),
+        }),
+        body: "Borrador inicial".to_string(),
+        made_at: CommitId::new("bbbbbbbbbbbb2222"),
+    };
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(WorkspaceReview {
+        drafts: vec![initial],
+        guide_responses: BTreeMap::from([(
+            "d1".to_string(),
+            GuideResponse::Comment("falta el caso".to_string()),
+        )]),
+        ..WorkspaceReview::default()
+    });
+    let (desktop, mut app) = open_shell(&harness);
+    app.click("comments-toggle");
+    assert!(
+        app.wait_until(|app| {
+            let preview = app.text("review-preview");
+            app.error().is_none()
+                && preview.contains("Feedback de revisión · a (rev bbbbbbbbbbbb)")
+                && preview.contains("> new")
+                && preview.contains("Borrador inicial")
+                && preview.contains("Decisión d1 · Comentario: falta el caso")
+                && app.text("comment-excerpt-draft-loaded") == "> new"
+                && app.shown("review-response-clear-d1")
+        }),
+        "review preview did not show the pending feedback: {}",
+        app.tree()
+    );
+    for _ in 0..30 {
+        if !app.clock.wants_frame() {
+            break;
+        }
+        app.frame();
+    }
+
+    app.fill("review-note", "Mirar el borde");
+    wait_saved(&harness, &mut app, |review| {
+        review.note == "Mirar el borde" && review.drafts.len() == 1
+    });
+    assert!(
+        app.wait_until(|app| {
+            let preview = app.text("review-preview");
+            preview.contains("Nota general") && preview.contains("Mirar el borde")
+        }),
+        "the general note did not enter the preview: {}",
+        app.tree()
+    );
+
+    app.click("review-response-clear-d1");
+    wait_saved(&harness, &mut app, |review| {
+        review.note == "Mirar el borde"
+            && review.guide_responses.is_empty()
+            && review.drafts.len() == 1
+            && review.drafts[0].body == "Borrador inicial"
+    });
+    assert!(
+        app.wait_until(|app| {
+            let preview = app.text("review-preview");
+            app.error().is_none()
+                && !app.shown("review-response-clear-d1")
+                && preview.contains("Borrador inicial")
+                && preview.contains("Mirar el borde")
+                && !preview.contains("Decisión d1")
+        }),
+        "withdrawing a guide response dropped the rest of the review: {}",
+        app.tree()
+    );
+    let Some(input) = app.find("review-note") else {
+        panic!("review note field missing: {}", app.tree());
+    };
+    assert_eq!(
+        first_value(&app.ui, input).as_deref(),
+        Some("Mirar el borde")
+    );
+    assert_eq!(drafts_of(&desktop)[0].body, "Borrador inicial");
+    assert_eq!(app.error(), None);
 }

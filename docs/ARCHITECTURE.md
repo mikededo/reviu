@@ -70,6 +70,7 @@ pub struct WorkspaceReview {
     pub seen: BTreeMap<RepoPath, u64>,  // path -> fingerprint it had when marked seen
     pub drafts: Vec<Comment>,
     pub guide_responses: BTreeMap<String, GuideResponse>, // guide item id -> response
+    pub note: String,             // general note for the pending review; empty when unset
 }
 ```
 
@@ -337,7 +338,9 @@ The header follows the anchored `ui.popover` pattern in `.refs/zgx/crates/zgx-sc
 
 `Msg::AddDraft { id: String, workspace: String, base: CommitId, head: CommitId, path: RepoPath, side: Side, start: u32, end: u32, body: String }` anchors a non-empty comment to a contiguous range in the displayed diff. The desktop supplies an opaque local id. Core captures the first line excerpt and rejects an empty or duplicate id. The desktop sends a stable target captured when composing, never a row index that a refresh could repurpose. Reject an add if its workspace, base, head or target changed. `Msg::EditDraft { workspace: String, id: String, body: String }` and `Msg::DeleteDraft { workspace: String, id: String }` operate by identity. Every mutation uses the existing review save, error guards and reload reconciliation. Never send drafts to T3 here.
 
-`app::view::drafts(&AppState) -> Vec<DraftView>` exposes `id`, `body`, `path` (strings), `side` (optional `Side`), `start`, `end` (optional line numbers) and `outdated` (bool). Keep outdated drafts reachable even when their file is filtered out or deleted.
+`app::view::drafts(&AppState) -> Vec<DraftView>` exposes `id`, `body`, `path` (strings), `side` (optional `Side`), `start`, `end` (optional line numbers), `excerpt` (the anchored first line, empty for a file comment) and `outdated` (bool). Keep outdated drafts reachable even when their file is filtered out or deleted.
+
+`Msg::SetReviewNote { workspace: String, note: String }` stores the general note on the review and saves it. The same text does not save again. `Msg::ClearGuideResponse { workspace: String, id: String }` removes one guide response and saves. A missing id does nothing. A review read error blocks both, and a failed save leaves the note, drafts and responses in place. `app::view::review_preview(&AppState) -> ReviewPreview` groups drafts by path, in draft order within each path and paths in order, and builds the message the reader would send: file location, excerpt, body, then guide responses, then the trimmed note. An outdated anchor stays in that message with its stored excerpt. Home has an empty preview. The desktop publishes it on `code.review` and edits it with `set_review_note` and `clear_guide_response`. Withdrawing a draft still uses `DeleteDraft`.
 
 ### Scroll position
 
