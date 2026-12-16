@@ -1001,7 +1001,9 @@ zgx check examples/notes    # every .luau file under a directory
 - Command palette: `.refs/zeron/apps/zgx/ui/ds/command_palette.luau` — command/session picker with sections, icons, shortcuts and keyboard handling.
 - Context menu: `.refs/zeron/apps/zgx/ui/ds/context_menu.luau` — right-click/submenu/confirm entries; item rendering in `.refs/zeron/apps/zgx/ui/ds/menu.luau`.
 - Tabs: `.refs/zeron/apps/zgx/ui/ds/tabs.luau` — underline/pill tab component with spring selection and counts, plus `tab_strip.luau`.
-- Tooltip: `.refs/zeron/apps/zgx/ui/ds/tooltip.luau` — text tooltip wrapper over `hover_card.luau`.
+- Tooltip: `.refs/zeron/apps/zgx/ui/ds/tooltip.luau` wraps literal text with a maximum width. Reviu passes a styled node to `tooltip` and keeps the accessible description on the control. Set `tooltip_delay` there in milliseconds, as in `command_palette.luau:1280`. The delay applies to the first hover. zgx handles moving between controls.
+- File rows follow `.refs/zeron/apps/zgx/ui/ds/list_row.luau:34` for full-width square highlights.
+- Restoring the diff follows `hold_on` in `.refs/zeron/apps/zgx/ui/ds/transcript.luau:1668`. Measure the row relative to the list and correct the offset by the difference. Use `on_resize` and `on_wheel` as in `file_tree.luau:2812,2492` to remeasure on resize and yield to user input.
 - Toast: `.refs/zeron/apps/zgx/ui/ds/toast.luau` — toast stack with tones, durations, actions and keyboard/stacking behaviour.
 - Button: `.refs/zeron/apps/zgx/ui/ds/button.luau` — `ui.variants` tone/size/shape/icon recipe with busy state and tooltip.
 - Checkbox: `.refs/zeron/apps/zgx/ui/ds/checkbox.luau` — 16-point checkbox with mixed state, tween/spring animation and label/description.

@@ -277,7 +277,7 @@ pub enum PaletteMsg { Open, Close, Query(String), Move(i32), Confirm }
 
 ### Scroll position
 
-The desktop view remembers the top visible diff row per workspace. When a context read completes, core maps that row into the expanded diff using the new file start and the context added above the row. Use the reading position at completion so scrolling during the read still works. A newly mounted virtual list initially estimates row heights, so restoring the same pixel offset can land on different lines. Once the list is ready, restore the saved row with `scroll_to_row`. An explicit navigation request takes precedence. Core owns row arithmetic (`file_at`, `row_of_file`, `next_change`) and requests jumps through `scroll_to`; it never stores pixels.
+The desktop view remembers the top visible diff row per workspace. When a context read completes, core maps that row into the expanded diff using the new file start and the context added above the row. Use the reading position at completion so scrolling during the read still works. A newly mounted virtual list initially estimates row heights, so restoring the same pixel offset can land on different lines. Seed the new list with the estimated height of the rows before the mapped row. Once the row is measured, restore the distance already scrolled into it. Keep that distance in the desktop view. When the estimated list is too short to reach the saved row, seek it once with `scroll_to_row` after layout. Remeasure the first visible row on resize. Wheel input and explicit navigation cancel pending restoration. Core owns row arithmetic (`file_at`, `row_of_file`, `next_change`) and requests jumps through `scroll_to`; it never stores pixels.
 
 ## Decisions
 

@@ -5,6 +5,7 @@
 require("../ds/theme")
 
 local Button = require("../ds/button")
+local Empty = require("../ds/empty")
 
 local function app_number(name: string): number
 	return ui.raw(ui.theme.get(name) :: number, `theme token {name} is not in the standard scale aliases`)
@@ -128,7 +129,7 @@ local function view(files_label: () -> string, counts: Node): Node
 			h = TAB_BAR_HEIGHT,
 			shrink = 0,
 			items = "center",
-			pl = "$space.6",
+			pl = "$reviu.size.contentInset",
 			pr = "$space.5",
 			gap = ui.raw(10, "mockup .gfr gap 10px"),
 			border_sides = { 0, 0, 1, 0 },
@@ -153,8 +154,13 @@ local function view(files_label: () -> string, counts: Node): Node
 				items = "start",
 				gap = 0,
 				pt = ui.raw(36, "mockup .ge padding-top 36px"),
-				px = "$space.6",
+				px = "$reviu.size.contentInset",
 				pb = ui.raw(80, "mockup .ge padding-bottom 80px"),
+				ui.row {
+					items = "start",
+					mb = "$space.5",
+					Empty { icon = "book-open-text" },
+				},
 				ui.text {
 					id = "guide-title",
 					"Esta tarea no tiene guía",

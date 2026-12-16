@@ -271,7 +271,8 @@ local function workspace_tabs(read: () -> Model, dispatch: (kind: string, value:
 		shrink = 0,
 		items = "stretch",
 		gap = "$space.2",
-		px = "$space.6",
+		pl = "$space.3",
+		pr = "$space.6",
 		bg = "$surface.base",
 		border_sides = { 0, 0, 1, 0 },
 		border_color = "$border",
@@ -339,7 +340,7 @@ local function layout_control(read: () -> Model, dispatch: (kind: string, value:
 		p = "$space.1",
 		border = 1,
 		border_color = "$border",
-		rounded = "$radius.md",
+		rounded = "$radius.full",
 		bg = "$surface.sunken",
 		shrink = 0,
 		selectable = false,
@@ -683,7 +684,8 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 		w_full = true,
 		shrink = 0,
 		gap = "$space.3",
-		px = "$space.6",
+		pl = "$reviu.size.contentInset",
+		pr = "$space.6",
 		pt = ui.raw(11, "mockup header top inset"),
 		pb = ui.raw(9, "mockup header bottom inset"),
 		title_row,
@@ -739,7 +741,9 @@ local function workspace_view(read: () -> Model, peek: () -> Model, dispatch: (k
 				}),
 			},
 			Comments.panel(read_code, dispatch),
-			Comments.composer(read_code, dispatch),
+			Comments.composer(read_code, dispatch, function(): boolean
+				return current_tab(read) == "code"
+			end),
 		},
 	}
 end

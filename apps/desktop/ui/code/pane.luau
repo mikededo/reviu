@@ -4,6 +4,7 @@
 
 local _theme = require("../ds/theme")
 local Button = require("../ds/button")
+local Empty = require("../ds/empty")
 local Width = require("../ds/width")
 local Tree = require("./tree")
 local Diff = require("./diff")
@@ -64,10 +65,6 @@ local EMPTY: Snapshot = {
 local BODY_SIZE = ui.raw(
 	ui.theme.get("reviu.font.size.12") :: number,
 	"theme token reviu.font.size.12 has no standard alias"
-)
-local SPACE_9 = ui.raw(
-	ui.theme.get("reviu.space.9") :: number,
-	"theme token reviu.space.9 is not in the standard scale aliases"
 )
 local SPACE_10 = ui.raw(
 	ui.theme.get("reviu.space.10") :: number,
@@ -171,17 +168,14 @@ local function loading_tree(): Node
 		ui.row {
 			w_full = true,
 			shrink = 0,
-			px = ui.raw(10, "the mockup's filter padding is 10px horizontally"),
+			px = "$reviu.size.contentInset",
 			py = "$space.4",
 			items = "center",
-			border_sides = { 0, 0, 1, 0 },
-			border_color = "$border",
 			ui.row {
 				w_full = true,
 				h = "$control.height",
 				items = "center",
 				gap = "$space.3",
-				pl = "$space.4",
 				ui.div {
 					w = 14,
 					h = 14,
@@ -351,9 +345,10 @@ local function error_view(read: () -> Snapshot, dispatch: Dispatch): Node
 		min_h = 0,
 		items = "start",
 		gap = "$space.4",
-		px = SPACE_9,
+		px = "$reviu.size.contentInset",
 		pt = SPACE_10,
 		bg = "$surface.base",
+		Empty { icon = "warning" },
 		ui.text {
 			"No se pudo cargar el diff",
 			heading = 2,
@@ -380,9 +375,10 @@ local function empty_view(dispatch: Dispatch): Node
 		min_h = 0,
 		items = "start",
 		gap = "$space.5",
-		px = SPACE_9,
+		px = "$reviu.size.contentInset",
 		pt = SPACE_10,
 		bg = "$surface.base",
+		Empty { icon = "check-circle" },
 		ui.text {
 			"Sin cambios",
 			heading = 2,
@@ -408,9 +404,10 @@ local function hidden_view(read: () -> Snapshot, dispatch: Dispatch): Node
 		min_h = 0,
 		items = "start",
 		gap = "$space.5",
-		px = SPACE_9,
+		px = "$reviu.size.contentInset",
 		pt = SPACE_10,
 		bg = "$surface.base",
+		Empty { icon = "eye" },
 		ui.text {
 			"Sin cambios visibles",
 			heading = 2,

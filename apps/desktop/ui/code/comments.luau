@@ -3,6 +3,7 @@
 -- panel listing every draft, and one docked composer for new and edited text.
 
 local Icon = require("../ds/icon")
+local Empty = require("../ds/empty")
 require("../ds/theme")
 
 type Dispatch = (string, any?) -> ()
@@ -17,11 +18,6 @@ export type Target = {
 	line: number,
 }
 
-export type RowTargets = {
-	old: Target?,
-	new: Target?,
-}
-
 local RING: Styles = {
 	outline = 2,
 	outline_color = "$focus.ring",
@@ -30,8 +26,7 @@ local RING: Styles = {
 }
 
 local BUTTON_PX = ui.raw(10, "button horizontal inset shared with the app's header actions")
-local CODE_INDENT = ui.raw(112, "inline comment block aligns under the code column in unified diff")
-local COMPOSER_W = "min(720px, 100%)"
+local COMPOSER_W = ui.raw(720, "maximum width of the docked comment editor")
 local COMPOSER_INPUT_H = ui.raw(72, "compact multi-line composer field")
 local COMPOSER_RISE: number = 8
 local PANEL_W: number = (ui.theme.get("reviu.size.panel") :: number?) or 448
@@ -79,38 +74,42 @@ local function snapshot_key(snapshot: any): string
 	return ""
 end
 
-local function activate_scope(key: string)
-	if key == "" or scope_key:peek() == key then
-		return
-	end
+local parked: any = nil
+
+local function capture_composer(): any
+	return {
+		target = target_state:peek(),
+		body = if target_state:peek() ~= nil then body_state:peek() else "",
+		selection = selection:peek(),
+		anchor = anchor:peek(),
+		pending = pending_state:peek(),
+	}
+end
+
+local function restore_composer(session: any)
 	composer_return_focus = nil
 	closing_target:set(nil)
+	target_state:set(session.target)
+	body_state:set(session.body or "")
+	selection:set(session.selection)
+	anchor:set(session.anchor)
+	pending_state:set(session.pending)
+end
+
+local function activate_scope(key: string)
 	local previous = scope_key:peek()
-	local stored = sessions:peek()
+	if key == "" or previous == key then
+		return
+	end
 	if previous ~= "" then
-		sessions:set_key(previous, {
-			target = target_state:peek(),
-			body = if target_state:peek() ~= nil then body_state:peek() else "",
-			selection = selection:peek(),
-			anchor = anchor:peek(),
-			pending = pending_state:peek(),
-		})
+		local session = capture_composer()
+		session.parked = parked
+		sessions:set_key(previous, session)
 	end
-	local session = stored[key]
+	local session = sessions:peek()[key] or {}
 	scope_key:set(key)
-	if type(session) == "table" then
-		target_state:set(session.target)
-		body_state:set(if type(session.body) == "string" then session.body else "")
-		selection:set(session.selection)
-		anchor:set(session.anchor)
-		pending_state:set(session.pending)
-	else
-		target_state:set(nil)
-		body_state:set("")
-		selection:set(nil)
-		anchor:set(nil)
-		pending_state:set(nil)
-	end
+	parked = session.parked
+	restore_composer(session)
 end
 
 local function drafts_of(snapshot: any): { any }
@@ -561,7 +560,7 @@ local function close_button(): Node
 	}
 end
 
-local function inline_card(draft: any, indent: number | string, read: () -> any, dispatch: Dispatch): Node
+local function inline_card(draft: any, indent: string, read: () -> any, dispatch: Dispatch): Node
 	local id = draft.id
 	local body = draft_body(draft)
 	return ui.column {
@@ -748,7 +747,8 @@ local function panel_body(read: () -> any, dispatch: Dispatch): Node
 			shrink = 0,
 			items = "center",
 			gap = "$space.3",
-			px = "$space.4",
+			pl = "$reviu.size.contentInset",
+			pr = "$space.4",
 			pt = "$space.4",
 			pb = "$space.3",
 			ui.text {
@@ -774,13 +774,19 @@ local function panel_body(read: () -> any, dispatch: Dispatch): Node
 		ui.show(function(): boolean
 			return #drafts:get() == 0
 		end, function(): Node
-			return ui.text {
-				id = "comments-empty",
-				"Sin borradores",
-				px = "$space.4",
-				py = "$space.3",
-				text_size = "$font.size.sm",
-				color = "$text.tertiary",
+			return ui.column {
+				w_full = true,
+				px = "$reviu.size.contentInset",
+				py = "$space.5",
+				gap = "$space.4",
+				items = "start",
+				Empty { icon = "chat-circle" },
+				ui.text {
+					id = "comments-empty",
+					"Sin borradores",
+					text_size = "$font.size.md",
+					color = "$text.secondary",
+				},
 			}
 		end),
 		ui.scroll {
@@ -823,46 +829,46 @@ function M.panel(read: any, dispatch: Dispatch): Node
 	}
 end
 
-local function composer_body(read: () -> any, dispatch: Dispatch): Node
+local function composer_body(read: () -> any, dispatch: Dispatch, in_code: () -> boolean): Node
+	local editing = function(): boolean
+		local target = target_state:get() or closing_target:get()
+		return type(target) == "table" and target.mode == "edit"
+	end
 	local visible = ui.computed(function(): boolean
-		return composer_progress:get() > 0
+		return composer_progress:get() > 0 and (in_code() or editing())
 	end)
 	ui.effect(function()
 		if visible:get() and target_state:get() ~= nil then
 			ui.after(0, function()
 				local input = input_ref:peek()
-				if input and target_state:peek() ~= nil then
+				if input and visible:peek() and target_state:peek() ~= nil then
 					input:focus()
 				end
 			end)
 		end
 	end)
-	local editing = function(): boolean
-		local target = target_state:get() or closing_target:get()
-		return type(target) == "table" and target.mode == "edit"
-	end
 	return ui.column {
 		id = "comment-composer",
 		role = "group",
 		label = function(): string
 			return if editing() then "Editar comentario" else "Nuevo comentario"
 		end,
-		w = COMPOSER_W,
+		w_full = true,
+		max_w = COMPOSER_W,
 		opacity = function(): number
-			return composer_progress:get()
+			return if visible:get() then composer_progress:get() else 0
 		end,
 		y = function(): number
 			return (1 - composer_progress:get()) * COMPOSER_RISE
 		end,
 		hidden = function(): boolean
-			return composer_progress:get() <= 0
+			return not visible:get()
 		end,
 		pointer_events = function(): "auto" | "none"
-			return if composer_progress:get() > 0 and target_state:get() ~= nil then "auto" else "none"
+			return if visible:get() and target_state:get() ~= nil then "auto" else "none"
 		end,
 		bg = "$surface.raised",
-		border = 1,
-		border_color = "$reviu.mine.line",
+		border = 0,
 		rounded = "$radius.lg",
 		shadow = "$shadow.md",
 		p = "$space.4",
@@ -904,15 +910,8 @@ local function composer_body(read: () -> any, dispatch: Dispatch): Node
 			px = "$space.4",
 			py = "$space.3",
 			rounded = "$radius.md",
-			border = 1,
-			border_color = "$border",
-			focus = {
-				border = 1,
-				border_color = "$reviu.mine",
-				outline = 2,
-				outline_color = "$focus.ring",
-				outline_offset = -2,
-			},
+			border = 0,
+			focus = { border = 0, outline = 0, bg = "$reviu.mine.bg" },
 			on_submit = function(_text: string)
 				try_save(read, dispatch)
 			end,
@@ -951,11 +950,24 @@ local function composer_body(read: () -> any, dispatch: Dispatch): Node
 	}
 end
 
-function M.composer(read: any, dispatch: Dispatch): Node
+function M.composer(read: any, dispatch: Dispatch, in_code: () -> boolean): Node
 	ui.effect(function()
 		local key = snapshot_key(read())
-		if key ~= "" then
-			activate_scope(key)
+		if key == "" then
+			return
+		end
+		activate_scope(key)
+		-- Guide can edit saved drafts while a new line comment waits in Code.
+		local target = target_state:get()
+		if in_code() then
+			if not target and parked then
+				local saved = parked
+				parked = nil
+				restore_composer(saved)
+			end
+		elseif target and target.mode == "create" then
+			parked = capture_composer()
+			restore_composer({})
 		end
 	end)
 	ui.effect(function()
@@ -987,27 +999,27 @@ function M.composer(read: any, dispatch: Dispatch): Node
 		px = "$space.6",
 		pb = "$space.5",
 		pointer_events = "none",
-		composer_body(read, dispatch),
+		composer_body(read, dispatch, in_code),
 	}
 end
 
-function M.inline(read: any, meta: any, layout: string, dispatch: Dispatch): Node
-	local indent = if layout == "split" then "$reviu.size.gutter" else CODE_INDENT
+function M.inline(
+	read: () -> any,
+	drafts: State<{ any }>,
+	row: number,
+	old: number?,
+	new: number?,
+	layout: string,
+	dispatch: Dispatch
+): Node
+	local indent = if layout == "split" then "$reviu.size.gutter" else "$reviu.size.unifiedGutter"
 	local cards = ui.computed(function(): { any }
 		local out: { any } = {}
-		if type(meta) ~= "table" then
-			return out
-		end
-		local list = drafts_of(read())
-		for _, draft in list do
-			if
-				type(draft) == "table"
-				and draft.outdated ~= true
-				and type(draft.side) == "string"
-				and type(draft["end"]) == "number"
-			then
-				local target = meta[draft.side]
-				if type(target) == "table" and draft.path == target.path and draft["end"] == target.line then
+		for _, draft in drafts:get() do
+			local line = if draft.side == "old" then old else new
+			if line and draft.outdated ~= true and draft["end"] == line then
+				local target = target_at(row, draft.side)
+				if target and draft.path == target.path then
 					table.insert(out, draft)
 				end
 			end
@@ -1019,10 +1031,6 @@ function M.inline(read: any, meta: any, layout: string, dispatch: Dispatch): Nod
 	end, {
 		key = draft_key,
 	})
-end
-
-function M.target_at(row: number, side: string): Target?
-	return target_at(row, side)
 end
 
 local function compose(target: Target, first: Target?)
@@ -1073,32 +1081,48 @@ function M.gutter_click(row: number, side: string, shift: boolean)
 	end
 end
 
-function M.drag_start(row: number?, side: string): any
+function M.drag_start(row: number?, side: string, generation: number): any
 	local target = target_at(row, side)
 	local active = target_state:peek()
 	if not target or (active and active.mode == "edit") then
 		return nil
 	end
-	return { origin = row, first = target }
+	return { origin = row, first = target, generation = generation }
 end
 
 function M.clear_preview()
 	preview:set(nil)
 end
 
-function M.range_end(payload: any, row: number?, commit: boolean): boolean
-	if type(payload) ~= "table" or type(payload.first) ~= "table" then
+function M.leave_row(row: number?, generation: number)
+	-- zgx enters the next row before it sends leave to the previous one.
+	local current = preview:peek()
+	if current and current.row == row and current.generation == generation then
+		M.clear_preview()
+	end
+end
+
+function M.range_end(payload: any, row: number?, generation: number, commit: boolean): boolean
+	if type(payload) ~= "table" or payload.generation ~= generation or type(payload.first) ~= "table" then
 		return false
+	end
+	local current = preview:peek()
+	if not commit and current and current.row == row and current.origin == payload.origin then
+		return true
 	end
 	local first = payload.first
 	local target = target_at(row, first.side, payload.origin)
 	if not target or not same_target(first, target) then
+		M.clear_preview()
 		return false
 	end
 	if commit then
 		compose(target, first)
 	else
 		local range = table.clone(first)
+		range.row = row
+		range.generation = generation
+		range.origin = payload.origin
 		range.start = math.min(first.line, target.line)
 		range["end"] = math.max(first.line, target.line)
 		preview:set(range)
@@ -1106,34 +1130,21 @@ function M.range_end(payload: any, row: number?, commit: boolean): boolean
 	return true
 end
 
-function M.selected_reader(target: any, line: number): () -> boolean
-	if type(target) ~= "table" then
-		return function(): boolean
-			return false
-		end
+function M.selected_reader(row: number, side: string, line: number?): (() -> boolean)?
+	if not line then
+		return nil
 	end
-	local workspace_key = target.workspace_key
-	local workspace = target.workspace
-	local head = target.head
-	local base = target.base
-	local path = target.path
-	local side = target.side
-	return function(): boolean
+	local target: Target? = nil
+	local selected = ui.computed(function(): boolean
 		local current = preview:get() or selection:get()
-		if type(current) ~= "table" then
+		if not current or current.side ~= side or line < current.start or line > current["end"] then
 			return false
 		end
-		if
-			current.workspace_key ~= workspace_key
-			or current.workspace ~= workspace
-			or current.head ~= head
-			or current.base ~= base
-			or current.path ~= path
-			or current.side ~= side
-		then
-			return false
-		end
-		return line >= current.start and line <= current["end"]
+		target = target or target_at(row, side)
+		return same_target(current, target)
+	end)
+	return function(): boolean
+		return selected:get()
 	end
 end
 

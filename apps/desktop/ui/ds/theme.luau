@@ -6,6 +6,8 @@ export type Mode = "dark" | "light"
 
 local DARK = "reviu-dark"
 local LIGHT = "reviu-light"
+local GUTTER = 36
+local SIGN = 16
 
 local LIGHT_TOKENS: { [string]: any } = {
 	["reviu.window"] = "#f6f8fa",
@@ -168,6 +170,8 @@ ui.theme.tokens {
 		["raised"] = "#1c1c1e",
 		["inset"] = "#0b0b0c",
 		["menu"] = "#1c1c1f",
+		["tooltip.bg"] = "#09090b",
+		["tooltip.text"] = "#f4f4f5",
 		["hunk"] = "#9277b014",
 		["hover"] = "#ffffff0d",
 		["active"] = "#ffffff17",
@@ -258,7 +262,10 @@ ui.theme.tokens {
 		["size.filesCompact"] = 264,
 		["size.files"] = 320,
 		["size.panel"] = 448,
-		["size.gutter"] = 46,
+		["size.gutter"] = GUTTER,
+		["size.sign"] = SIGN,
+		["size.unifiedGutter"] = GUTTER * 2 + SIGN,
+		["size.contentInset"] = 14,
 		["size.row"] = 26,
 		["size.control"] = 28,
 		["size.bar"] = 36,

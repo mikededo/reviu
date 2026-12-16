@@ -5,6 +5,7 @@
 require("../ds/theme")
 local Dialog = require("../ds/dialog")
 local Hover = require("../ds/hover")
+local Empty = require("../ds/empty")
 
 local Icon = require("../ds/icon")
 local FileIcon = require("../code/file_icon")
@@ -488,8 +489,10 @@ local Body = ui.component(function(props: BodyProps): Node
 		w_full = true,
 		px = "$space.6",
 		py = EMPTY_PAD_Y,
+		gap = "$space.4",
 		items = "center",
 		justify = "center",
+		Empty { icon = "search" },
 		ui.text {
 			function(): string
 				return empty_text(query_of(read().palette))

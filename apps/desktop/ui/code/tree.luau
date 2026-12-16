@@ -7,6 +7,7 @@ local Width = require("../ds/width")
 local Hover = require("../ds/hover")
 local Button = require("../ds/button")
 local Icon = require("../ds/icon")
+local Empty = require("../ds/empty")
 local FileIcon = require("./file_icon")
 
 local ROW: number = (ui.theme.get("reviu.size.row") :: number?) or 26
@@ -355,7 +356,7 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch }): N
 				end,
 				pr = "$space.3",
 				gap = ui.raw(GAP, "the mockup's tree row gap is 5px"),
-				rounded = "$radius.md",
+				rounded = 0,
 				focusable = true,
 				role = "treeitem",
 				label = function(): string
@@ -406,7 +407,7 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch }): N
 			end,
 			pr = "$space.3",
 			gap = ui.raw(GAP, "the mockup's tree row gap is 5px"),
-			rounded = "$radius.md",
+			rounded = 0,
 			focusable = true,
 			role = "treeitem",
 			label = function(): string
@@ -414,7 +415,6 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch }): N
 			end,
 			selected = selected,
 			cursor = "default",
-			relative = true,
 			overflow = "hidden",
 			bg = background,
 			focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2 },
@@ -433,19 +433,6 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch }): N
 					toggle = e ~= nil and e.cmd == true,
 				})
 			end,
-			ui.div {
-				absolute = true,
-				left = 0,
-				top = 0,
-				bottom = 0,
-				w = 2,
-				bg = "$info",
-				pointer_events = "none",
-				aria_hidden = true,
-				opacity = function(): number
-					return if row_state:get().selected then 1 else 0
-				end,
-			},
 			ui.div {
 				w = ICON,
 				h = ICON,
@@ -686,11 +673,9 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch }): N
 			id = "tree-filter",
 			w_full = true,
 			shrink = 0,
-			px = ui.raw(10, "the mockup's filter padding is 10px horizontally"),
+			px = "$reviu.size.contentInset",
 			py = "$space.4",
 			items = "center",
-			border_sides = { 0, 0, 1, 0 },
-			border_color = "$border",
 			ui.input {
 				id = "filter",
 				ref = filter_ref,
@@ -715,7 +700,7 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch }): N
 				color = "$text.primary",
 				font = "$font.sans",
 				text_size = "$font.size.md",
-				focus = { border = 0, outline = 1, outline_color = "$focus.ring", outline_offset = -1 },
+				focus = { border = 0, outline = 0, bg = "$hover" },
 				on_key = on_filter_key,
 			},
 		},
@@ -741,16 +726,22 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch }): N
 			},
 			ui.show(function(): boolean
 				return row_count() == 0
-			end, ui.div {
+			end, ui.column {
+				id = "tree-empty",
 				absolute = true,
 				left = 0,
 				right = 0,
 				top = 0,
-				px = "$space.3",
+				pt = "$space.5",
+				items = "start",
+				gap = "$space.4",
+				px = "$reviu.size.contentInset",
+				Empty { icon = "search" },
 				ui.text {
+					id = "tree-empty-label",
 					"Sin resultados",
 					text_size = "$font.size.md",
-					color = "$text.tertiary",
+					color = "$text.secondary",
 				},
 			}),
 		},

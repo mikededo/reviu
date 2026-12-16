@@ -6,6 +6,7 @@ Updated 2026-12-16. This page records what each check established, where it ran 
 
 - [ ] **Native UI.** Compare Home, sidebar, tree, tabs, guide and the comment panel with the [mockup](../mockups/reviu-mockup.html) and [design corrections](DESIGN.md) at compact and wide sizes. Check card hover, focus, clipping and font weights. Check switching system appearance while following the OS.
 - [ ] **Motion.** Compare dialog entry, exit and reversal side by side with the reference app. Check the comment panel, menus, compact headers and switches with reduced motion and both themes.
+- [ ] **Resume from Home (DI-12).** Investigate the reported freeze in a native window and check window focus with a second project open. A headless run of Continue review with 14,000 added Rust lines kept the code visible after scrolling, switching layouts, returning from Guide and filtering to zero matches.
 - [ ] **Long reviews.** Check trackpad scrolling, sticky headers, active file visibility, selection and copy across wrapped lines, cold opens and displayed frame rate on a large diff. A warm frame-preparation measurement alone cannot establish 120 Hz.
 
 ## Checked on macOS
@@ -20,7 +21,7 @@ Updated 2026-12-16. This page records what each check established, where it ran 
 
 ## Automated checks
 
-`./check.sh` passed formatting, Clippy with warnings denied and 340 tests. Both `zgx lint` and `zgx check` with luau-lsp 1.70.1 reported zero errors and zero warnings across all 23 UI files. The previous type check had 22 errors and 6 warnings.
+`./check.sh` passed formatting, Clippy with warnings denied and 346 tests. Both `zgx lint` and `zgx check` with luau-lsp 1.70.1 reported zero errors and zero warnings across all 25 UI files. The previous type check had 22 errors and 6 warnings.
 
 | Interaction | What to check | Regression tests |
 | --- | --- | --- |
@@ -30,9 +31,9 @@ Updated 2026-12-16. This page records what each check established, where it ran 
 | Home backdrop | A wide scene paints the diff with radial brushes fading to transparent. The full canvas needs no mask layer. | [Wide canvas](../apps/desktop/src/host/tests.rs) |
 | Typography | Home title and summary prose request Inter Variable. Project names, signed totals and highlighted Rust spans in both layouts request OpenMono Nerd. | [Home](../apps/desktop/src/host/tests.rs), [diff](../apps/desktop/src/host/tests/syntax.rs) |
 | Syntax highlighting | Rust tokens have distinct colors in unified and split views. Unsupported, binary and oversized inputs fall back to plain text. Resolved lines keep their text nodes when another highlight finishes. | [Rendered colors](../apps/desktop/src/host/tests/syntax.rs), [fallbacks](../apps/desktop/src/syntax.rs) |
-| File context | Expand before a hunk, between hunks or to EOF. Read the base version even after new local edits. Keep anchors, numbering, navigation and seen state. Read literal jj paths containing fileset operators, quotes and backslashes. When the tail control disappears, the first revealed line takes its place in both layouts. | [Core](../crates/core/tests/drafts.rs), [Git](../crates/git/tests/vcs.rs), [jj](../crates/jj/tests/vcs.rs), [both layouts](../apps/desktop/src/host/tests/comments.rs) |
-| Local comments | Click a line number or drag up or down within the same side and hunk. Shift-click also extends a selection. Save, edit and delete drafts. Keep active compositions when another edit is requested. Trim Unicode spaces consistently on save. | [Comments](../apps/desktop/src/host/tests/comments.rs), [anchors](../crates/core/tests/drafts.rs) |
-| Workspace continuity | Switch back with the filter and scroll position intact. A late expansion revealing 80 lines above the viewport keeps the same file visible. Reject Home reloads before reading stale data after a failed draft write. Keep the current project until a recovery save succeeds. Drain queued writes at shutdown. | [Navigation](../apps/desktop/src/host/tests.rs), [reload](../apps/desktop/src/host/reload_tests.rs), [projects](../apps/desktop/src/host/project_tests.rs), [shutdown](../apps/desktop/src/host/shutdown_tests.rs) |
+| File context | Expand before a hunk, between hunks or to EOF. Read the base version even after new local edits. Check the preceding line stays fixed when opening a visible gap. Scroll into a wrapped line during an 80-line expansion and check the same vertical position in both layouts and after returning from Guide. Keep anchors, numbering, navigation and seen state. Read literal jj paths containing fileset operators, quotes and backslashes. When the tail control disappears, the first revealed line takes its place in both layouts. | [Core](../crates/core/tests/drafts.rs), [Git](../crates/git/tests/vcs.rs), [jj](../crates/jj/tests/vcs.rs), [reading position](../apps/desktop/src/host/tests.rs), [both layouts](../apps/desktop/src/host/tests/comments.rs) |
+| Local comments | Use either number column or the sign in a unified change. Drag up or down within the same side and hunk. Clear the preview on exit and invalidate it on layout changes. Edit a saved draft in Guide and recover unfinished text in Code. Shift-click also extends a selection. Save, edit and delete drafts. Keep active compositions when another edit is requested. Trim Unicode spaces consistently on save. | [Comments](../apps/desktop/src/host/tests/comments.rs), [anchors](../crates/core/tests/drafts.rs) |
+| Workspace continuity | Switch back with the filter and scroll position intact. After narrowing the window and scrolling inside the final wrapped line, returning from Guide restores the same position. Reject Home reloads before reading stale data after a failed draft write. Keep the current project until a recovery save succeeds. Drain queued writes at shutdown. | [Navigation](../apps/desktop/src/host/tests.rs), [reload](../apps/desktop/src/host/reload_tests.rs), [projects](../apps/desktop/src/host/project_tests.rs), [shutdown](../apps/desktop/src/host/shutdown_tests.rs) |
 | Guide data | Parse the example, validate anchors and section types, reject unknown fields and detect stale guides. The desktop still shows the unavailable tab. | [Guide](../crates/core/tests/guide.rs) |
 
 ## Known limits
@@ -44,6 +45,12 @@ Updated 2026-12-16. This page records what each check established, where it ran 
 ## Installed builds
 
 Release executables include the UI from the same build. The previous installation could load new views from disk while running an older Rust host. Check the executable returned by `command -v reviu` when the installed app differs from development. Reopen Reviu after replacing the executable.
+
+## Comment selection (CO-01)
+
+A temporary headless test dragged through 30 lines and back three times in a 2,500-line Rust diff at 1800 × 1000 points. With a frame after each of 180 pointer moves, zgx recorded 66,107 calls into scripts before the change and 11,759 after. The starting line stayed highlighted on reversal. A separate 180-step scroll in the same debug test used 7,006 calls before and 7,724 after. Keep trackpad smoothness open.
+
+Software renders at 1100 × 720 points covered square file row highlights and the centered dark layout tooltip in both themes. Earlier renders covered the borderless editor, file filter and empty results in dark mode and the Guide and comments panel in light mode. Native font rendering, display latency and animation timing still need checking.
 
 ## Diff scrolling (DI-10)
 

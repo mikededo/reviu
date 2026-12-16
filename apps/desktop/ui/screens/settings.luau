@@ -137,6 +137,7 @@ end
 
 local function theme_control(read: () -> any, dispatch: Dispatch): Node
 	return ui.segmented {
+		rounded = "$radius.full",
 		id = "settings-theme",
 		label = "Tema",
 		value = function(): string
@@ -157,6 +158,7 @@ end
 
 local function layout_control(read: () -> any, dispatch: Dispatch): Node
 	return ui.segmented {
+		rounded = "$radius.full",
 		id = "settings-layout",
 		label = "Vista",
 		value = function(): string

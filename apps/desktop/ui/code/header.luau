@@ -5,6 +5,7 @@
 
 local _theme = require("../ds/theme")
 local Button = require("../ds/button")
+local Tooltip = require("../ds/tooltip")
 local icon = require("../ds/icon")
 local FileIcon = require("./file_icon")
 local rv = require("./row_view")
@@ -121,7 +122,9 @@ local function seen_button(
 		selectable = false,
 		pressed = seen,
 		label = title,
-		tooltip = title,
+		description = title,
+		tooltip = Tooltip.view(title),
+		tooltip_delay = Tooltip.delay,
 		on_focus = on_focus,
 		on_blur = on_blur,
 		on_click = function()
@@ -364,7 +367,9 @@ local Header = ui.component(function(props: { payload: FileHeader, env: Env }): 
 		min_w = 0,
 		items = "center",
 		gap = 0,
-		tooltip = title,
+		description = title,
+		tooltip = Tooltip.view(title),
+		tooltip_delay = Tooltip.delay,
 		path_nodes(payload),
 	})
 	table.insert(row_props, ui.text {

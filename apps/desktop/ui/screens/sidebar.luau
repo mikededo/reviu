@@ -381,7 +381,6 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 		items = "center",
 		justify = "start",
 		shrink = 0,
-		rounded = "$radius.md",
 		border = 1,
 		border_color = "$border",
 		bg = "$hover",

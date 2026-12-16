@@ -1101,9 +1101,9 @@ fn bottom_edge(rect: Rect) -> f32 {
 fn assert_header_layout(app: &mut TestApp, boxes: HeaderBoxes) {
     let near = |a: f32, b: f32| (a - b).abs() < 0.02;
     assert!(near(boxes.header.height, 80.), "{:?}", boxes.header);
-    assert!(near(boxes.title_row.x, boxes.header.x + 16.));
+    assert!(near(boxes.title_row.x, boxes.header.x + 14.));
     assert!(near(boxes.title_row.y, boxes.header.y + 11.));
-    assert!(near(boxes.title_row.width, boxes.header.width - 32.));
+    assert!(near(boxes.title_row.width, boxes.header.width - 30.));
     assert!(near(boxes.title_row.height, 28.));
     assert!(near(boxes.meta.x, boxes.title_row.x));
     assert!(near(boxes.meta.width, boxes.title_row.width));
@@ -1161,7 +1161,7 @@ fn assert_header_layout(app: &mut TestApp, boxes: HeaderBoxes) {
     assert!(near(boxes.tab_guide.height, 35.));
     assert!(near(center_y(boxes.tab_code), boxes.tabs.y + 17.5));
     assert!(near(center_y(boxes.tab_guide), boxes.tabs.y + 17.5));
-    assert!(near(boxes.tab_code.x, boxes.tabs.x + 16.));
+    assert!(near(boxes.tab_code.x + 8., boxes.title.x));
     assert!(near(boxes.tab_guide.x, right_edge(boxes.tab_code) + 4.));
     assert!(near(boxes.tab_dot.width, 6.));
     assert!(near(boxes.tab_dot.height, 6.));
@@ -1234,14 +1234,17 @@ fn assert_single_borders(app: &mut TestApp) {
     );
     assert_eq!(
         border_sides(app, "tree-filter"),
-        bottom_only,
-        "the file filter row has exactly one 1pt border below it"
+        Insets::default(),
+        "the file filter has no divider"
     );
     assert_eq!(
         border_sides(app, "tree-footer"),
         Insets::default(),
         "the tree footer adds no second divider"
     );
+    let title = app.bounds("workspace-title");
+    let filter = app.bounds("filter");
+    assert!((title.x - filter.x).abs() < 0.02, "{title:?} vs {filter:?}");
     for id in ["main-panel", "workspace-tabs", "tree-filter", "tree-footer"] {
         assert_no_shadow(app, id);
     }
@@ -1414,6 +1417,11 @@ fn the_real_shell_renders_the_code_tab_and_navigates_workspaces() {
             && app.find(r#"role:treeitem "a.rs""#).is_none()
     });
     assert!(filtered, "tree filter did not hide a.rs: {}", app.tree());
+    let list_before = app.find("diff-list").expect("diff");
+    app.fill("filter", "controllerasd");
+    assert!(app.wait_until(|app| app.shown("tree-empty-label")));
+    assert_eq!(app.bounds("tree-empty-label").x, app.bounds("filter").x);
+    assert_eq!(app.find("diff-list"), Some(list_before));
     assert!(app.find(r#"#diff-list row 4 >> "old""#).is_some());
     app.fill("filter", "");
     assert!(app.wait_until(|app| { app.find(r#"role:treeitem "a.rs""#).is_some() }));
@@ -2273,36 +2281,122 @@ fn filter_edits_keep_the_diff_and_workspace_switch_restores_scroll_with_filter_f
 }
 
 #[test]
-fn late_context_above_the_viewport_keeps_the_reader_in_the_same_file() {
+fn late_context_above_the_viewport_preserves_the_exact_reading_position() {
+    for layout in ["view-unified", "view-split"] {
+        let mut harness = harness();
+        let mut diff = tall_diff("a", 40);
+        let patch =
+            "diff --git a/f0.rs b/f0.rs\n--- a/f0.rs\n+++ b/f0.rs\n@@ -81 +81 @@\n-old\n+a0\n";
+        diff.files[0] = parse_git_patch(patch).expect("first file").remove(0);
+        diff.files[8].hunks[0].lines[0].text = "a very long identifier ".repeat(70);
+        let vcs = Arc::get_mut(&mut harness.vcs).expect("unique vcs");
+        vcs.diff = Box::new(move |_, _| Ok(diff.clone()));
+        vcs.base_file = Some("before\n".repeat(80) + "old\n");
+        let (desktop, mut app) = mount_real_shell_with_desktop(&harness);
+        app.ui.scene.borrow_mut().resize(1000., 360.);
+        assert!(app.wait_until(|app| app.find("workspace-a").is_some()));
+        app.click("workspace-a");
+        assert!(app.wait_until(|app| app.shown("expand-context-2")));
+        app.click(layout);
+        app.frames(3);
+        let load = super::update(
+            &mut desktop.state.borrow_mut(),
+            Msg::ExpandContext { row: 1 },
+        )
+        .pop()
+        .expect("pending read");
+        let row = if layout == "view-unified" { 28 } else { 27 };
+        let anchor = format!("line-gutter-new-{row}");
+        app.scroll("diff-list", 460.);
+        app.frames(3);
+        let viewport = app.bounds("diff-list");
+        let offset = app.bounds(&anchor).y - viewport.y + 67.;
+        app.scroll("diff-list", offset);
+        app.frames(3);
+        let before = app.bounds(&anchor);
+        assert!(before.y < viewport.y - 19. && bottom_edge(before) > viewport.y);
+        let reply = super::run_effect(&desktop.ports.borrow(), load);
+        desktop.apply(reply);
+        let restored = format!("line-gutter-new-{}", row + 80);
+        for _ in 0..6 {
+            app.frame();
+            assert_eq!(app.bounds(&restored).y, before.y, "{layout}");
+        }
+        app.click("tab-guide");
+        app.frames(3);
+        app.click("tab-code");
+        app.frames(3);
+        assert_eq!(app.bounds(&restored).y, before.y, "{layout}");
+        assert_eq!(app.error(), None);
+    }
+}
+
+#[test]
+fn returning_from_guide_preserves_a_wrapped_final_line_after_resize() {
+    let mut harness = harness();
+    let mut diff = tall_diff("a", 5);
+    for file in &mut diff.files[2..] {
+        file.hunks[0].lines[0].text = "a very long identifier ".repeat(70);
+    }
+    Arc::get_mut(&mut harness.vcs).expect("unique vcs").diff =
+        Box::new(move |_, _| Ok(diff.clone()));
+    let mut app = mount_real_shell(&harness);
+    app.ui.scene.borrow_mut().resize(1180., 440.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.shown("diff-list")));
+    app.click(r#"role:treeitem "f4.rs""#);
+    app.frames(4);
+    let anchor = "line-gutter-new-15";
+    let offset = app.bounds(anchor).y - app.bounds("diff-list").y + 67.;
+    app.scroll("diff-list", offset);
+    app.frames(3);
+    app.ui.scene.borrow_mut().resize(980., 440.);
+    app.frames(4);
+    app.scroll("diff-list", 17.);
+    app.frames(3);
+    let before = app.bounds(anchor);
+    let top = app.bounds("diff-list").y;
+    assert!(before.y < top - 19. && bottom_edge(before) > top);
+    app.click("tab-guide");
+    app.frames(3);
+    app.click("tab-code");
+    app.frames(4);
+    assert_eq!(app.bounds(anchor).y, before.y);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn expanding_a_visible_gap_keeps_the_preceding_lines_in_place() {
     let mut harness = harness();
     let mut diff = tall_diff("a", 40);
-    let patch = "diff --git a/f0.rs b/f0.rs\n--- a/f0.rs\n+++ b/f0.rs\n@@ -81 +81 @@\n-old\n+a0\n";
-    diff.files[0] = parse_git_patch(patch).expect("first file").remove(0);
+    let patch = "diff --git a/f8.rs b/f8.rs\n--- a/f8.rs\n+++ b/f8.rs\n@@ -81 +81 @@\n-old\n+a8\n";
+    diff.files[8] = parse_git_patch(patch).expect("patch").remove(0);
     let vcs = Arc::get_mut(&mut harness.vcs).expect("unique vcs");
     vcs.diff = Box::new(move |_, _| Ok(diff.clone()));
     vcs.base_file = Some("before\n".repeat(80) + "old\n");
-    let (desktop, mut app) = mount_real_shell_with_desktop(&harness);
+    let mut app = mount_real_shell(&harness);
     app.ui.scene.borrow_mut().resize(1000., 360.);
     assert!(app.wait_until(|app| app.find("workspace-a").is_some()));
     app.click("workspace-a");
-    assert!(app.wait_until(|app| app.shown("expand-context-2")));
-    let load = super::update(
-        &mut desktop.state.borrow_mut(),
-        Msg::ExpandContext { row: 1 },
-    )
-    .pop()
-    .expect("pending read");
-    app.scroll("diff-list", 600.);
+    assert!(app.wait_until(|app| app.shown("diff-list")));
+    app.scroll("diff-list", 475.);
+    app.frames(3);
+    let expand = "expand-context-26";
+    let viewport = app.bounds("diff-list");
+    let offset = app.bounds(expand).y - viewport.y - 143.;
+    app.scroll("diff-list", offset);
     app.frames(3);
     let marker = r#"#diff-list >> "a7""#;
-    assert!(app.find(marker).is_some());
-    let reply = super::run_effect(&desktop.ports.borrow(), load);
-    desktop.apply(reply);
-    app.frames(8);
-    assert!(
-        app.find(marker).is_some(),
-        "lost the visible file after revealing 80 lines"
-    );
+    let before = app.bounds(marker);
+    assert!(before.y > viewport.y + 39.);
+    app.click(expand);
+    assert!(app.wait_until(|app| {
+        assert_eq!(app.bounds(marker), before);
+        app.find(expand).is_none() && app.find("line-gutter-new-27").is_some()
+    }));
+    app.frames(3);
+    assert_eq!(app.bounds(marker), before);
     assert_eq!(app.error(), None);
 }
 

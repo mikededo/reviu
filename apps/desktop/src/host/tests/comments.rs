@@ -1362,6 +1362,7 @@ fn composer_opens_and_closes_coherently_and_restores_focus() {
     settle_motion(&mut app);
     assert_close("composer open opacity", 1., app.opacity("comment-composer"));
     let open_bounds = app.bounds("comment-composer");
+    assert_close("composer width", 720., open_bounds.width);
     assert_close(
         "composer width flicker",
         open_bounds.width,
@@ -1439,6 +1440,9 @@ fn comment_action_buttons_are_pill_shaped_with_immediate_hover_and_press() {
     settle_motion(&mut app);
 
     for id in [
+        "workspace-layout",
+        "view-unified",
+        "view-split",
         "comments-close",
         "comment-list-edit-draft-loaded",
         "comment-list-delete-draft-loaded",
@@ -1626,4 +1630,149 @@ fn expand_context_above_and_below_in_both_layouts_and_comment_on_it() {
         );
         assert_eq!(app.error(), None);
     }
+}
+
+#[test]
+fn unified_changes_accept_both_number_columns_and_the_sign_without_losing_text() {
+    let harness = code_harness(Settings::default());
+    let (desktop, mut app) = open_shell(&harness);
+    let list = app.find("diff-list").unwrap();
+    let left = app.bounds("line-gutter-old-3");
+    let right = app.bounds("line-gutter-new-3");
+    let removed = app.bounds("line-gutter-old-4");
+    let added = app.bounds("line-gutter-new-5");
+    assert_eq!(removed.width, 88.);
+    assert_eq!(added.width, removed.width);
+    assert_eq!(removed.x, left.x);
+    assert_eq!(right.x, left.x + 36.);
+    assert_eq!(right.x + right.width, added.x + added.width);
+    let click = |app: &mut TestApp, row: Rect, offset: f32, label: &str| {
+        let x = left.x + offset;
+        let y = row.y + row.height / 2.;
+        let button = PointerButton::Primary;
+        app.ui.dispatch(InputEvent::PointerMove { x, y });
+        app.ui.dispatch(InputEvent::PointerDown { x, y, button });
+        app.ui.dispatch(InputEvent::PointerUp { x, y, button });
+        app.settle();
+        wait_composer(app, label);
+        assert_eq!(app.find("diff-list"), Some(list));
+    };
+    let removed_label = "Nuevo comentario · src/a.rs · L2 (anterior)";
+    click(&mut app, removed, 54., removed_label);
+    let input = app.find("comment-composer-input").unwrap();
+    app.fill("comment-composer-input", "Una sola nota");
+    for offset in [12., 54., 80.] {
+        click(&mut app, added, offset, "Nuevo comentario · src/a.rs · L2");
+        click(&mut app, removed, offset, removed_label);
+        assert_eq!(app.find("comment-composer-input"), Some(input));
+        assert_eq!(composer_value(&mut app).as_deref(), Some("Una sola nota"));
+    }
+    app.click("comment-composer-save");
+    wait_draft_count(&desktop, &mut app, 1);
+    assert!(
+        matches!(&drafts_of(&desktop)[0].target, Target::Lines(anchor) if anchor.side == Side::Old && anchor.excerpt == "old")
+    );
+}
+
+#[test]
+fn drag_preview_stays_continuous_across_rows_and_clears_on_cancel() {
+    let harness = code_harness(Settings::default());
+    let (_, mut app) = open_shell(&harness);
+    let from = app.bounds("line-gutter-new-5");
+    let to = app.bounds("line-gutter-new-6");
+    let list = app.find("diff-list").unwrap();
+    let source = app.find("line-gutter-new-5").unwrap();
+    let x = from.x + 9.;
+    let y = from.y + 6.;
+    app.ui.dispatch(InputEvent::PointerMove { x, y });
+    app.ui.dispatch(InputEvent::PointerDown {
+        x,
+        y,
+        button: PointerButton::Primary,
+    });
+    for (row, next) in [(from, 0.), (to, 1.), (from, 0.), (to, 1.)] {
+        app.ui.dispatch(InputEvent::PointerMove {
+            x: x + 7.,
+            y: row.y + 7.,
+        });
+        app.frame();
+        assert_eq!(app.find("diff-list"), Some(list));
+        assert_eq!(app.find("line-gutter-new-5"), Some(source));
+        assert_eq!(app.opacity("range-unified-5"), 1.);
+        assert_eq!(app.opacity("range-unified-6"), next);
+        assert!(!app.shown("comment-composer"));
+    }
+    let (outside_x, outside_y) = button_center(&mut app, "filter");
+    move_pointer(&mut app, outside_x, outside_y);
+    assert_eq!(app.opacity("range-unified-5"), 0.);
+    assert_eq!(app.opacity("range-unified-6"), 0.);
+    move_pointer(&mut app, x, to.y + 7.);
+    assert_eq!(app.opacity("range-unified-6"), 1.);
+    app.ui.dispatch(InputEvent::PointerCancel);
+    app.settle();
+    assert_eq!(app.opacity("range-unified-5"), 0.);
+    assert_eq!(app.opacity("range-unified-6"), 0.);
+    assert!(!app.shown("comment-composer"));
+}
+
+#[test]
+fn guide_leaves_the_pending_line_comment_in_code() {
+    let harness = harness_with_draft();
+    let (_, mut app) = open_shell(&harness);
+    app.click("line-gutter-new-5");
+    wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2");
+    app.fill("comment-composer-input", "Conservar el comentario");
+    assert_eq!(
+        super::border_sides(&mut app, "comment-composer"),
+        Default::default()
+    );
+    app.click("tab-guide");
+    assert!(app.wait_until(|app| app.shown("guide") && !app.shown("comment-composer")));
+    app.click("comments-toggle");
+    settle_motion(&mut app);
+    app.click("comment-list-edit-draft-loaded");
+    wait_composer(&mut app, "Editar comentario · src/a.rs · L2–L3");
+    assert_eq!(
+        composer_value(&mut app).as_deref(),
+        Some("Borrador inicial")
+    );
+    app.click("comment-composer-cancel");
+    wait_composer_closed(&mut app);
+    app.click("tab-code");
+    wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2");
+    assert!(app.shown("diff-list"));
+    assert_eq!(app.opacity("range-unified-5"), 1.);
+    assert_eq!(
+        composer_value(&mut app).as_deref(),
+        Some("Conservar el comentario")
+    );
+}
+
+#[test]
+fn dragging_does_not_transfer_row_indices_to_another_layout() {
+    use reviu_core::domain::settings::DiffLayout;
+    let harness = code_harness(Settings::default());
+    let (desktop, mut app) = open_shell(&harness);
+    let (x, y) = button_center(&mut app, "line-gutter-new-5");
+    move_pointer(&mut app, x, y);
+    app.ui.dispatch(InputEvent::PointerDown {
+        x,
+        y,
+        button: PointerButton::Primary,
+    });
+    move_pointer(&mut app, x + 7., y + 19.);
+    assert_eq!(app.opacity("range-unified-6"), 1.);
+    desktop.apply(Msg::SetLayout(DiffLayout::Split));
+    assert!(app.wait_until(|app| app.find("range-right-5").is_some()));
+    let (x, y) = button_center(&mut app, "line-gutter-new-5");
+    move_pointer(&mut app, x, y);
+    assert_eq!(app.opacity("range-right-5"), 0.);
+    app.ui.dispatch(InputEvent::PointerUp {
+        x,
+        y,
+        button: PointerButton::Primary,
+    });
+    settle_motion(&mut app);
+    assert!(!app.shown("comment-composer"));
+    assert_eq!(app.error(), None);
 }

@@ -6,10 +6,16 @@ type Props = Merge<ContainerProps, { [number]: Child }>
 type StyleBase = string | number | (() -> string | number) | nil
 
 local Hover = require("./hover")
+local Tooltip = require("./tooltip")
 
 local Control = ui.component(function(props: { control: Props }): Node
 	local p = table.clone(props.control) :: any
 	p.rounded = p.rounded or "$radius.full"
+	if type(p.tooltip) == "string" then
+		p.description = p.description or p.tooltip
+		p.tooltip = Tooltip.view(p.tooltip)
+		p.tooltip_delay = p.tooltip_delay or Tooltip.delay
+	end
 	if not p.hover then
 		return ui.button(p)
 	end

@@ -36,10 +36,9 @@ local LINE_ESTIMATE = 19
 local LIST_PADDING: ScrollPadding = { top = HEADER_H }
 
 -- View state survives tab switches, workspace switches and model rebuilds.
-local scroll_offset = ui.state("diff.scroll", 0)
+local inset_by_key: { [string]: number } = {}
 local row_by_key = ui.shared("diff.row_by_workspace_key", {} :: { [string]: number })
 local active_key = ui.state("diff.active_workspace_key", "")
-local top_row = ui.state("diff.top_row", 0)
 local applied_scroll = ui.state("diff.applied_scroll", 0)
 local sticky_shift = ui.state("diff.sticky_shift", 0)
 local header_tick = ui.state("diff.header_tick", 0)
@@ -113,15 +112,34 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 	local saved_row: number? = if workspace_key ~= ""
 		then row_by_key:peek()[workspace_key]
 		else nil
-	local restore_row: number? = if model.scroll_to == nil and saved_row ~= nil and saved_row > 1
-		then math.floor(saved_row)
-		else nil
-	local restore_pending = restore_row ~= nil
-	local restoring = restore_pending
+	local restore_row = if model.scroll_to == nil and saved_row and saved_row <= count then saved_row else nil
+	local inset = if restore_row then inset_by_key[workspace_key] or 0 else 0
+	-- Estimate only the rows before the anchor. A wrapped row's inset can
+	-- exceed the estimate and would otherwise land in the following file.
+	local scroll_offset = ui.use_state(if restore_row then (restore_row - 1) * LINE_ESTIMATE else 0)
+	local top_row = ui.use_state(0)
+	local list_ref = ui.ref()
 	local tearing_down = false
 	local cancel_sticky_shift: (() -> ())? = nil
 
-	local visible: { [number]: boolean } = {}
+	local visible: { [number]: Element } = {}
+	local row_start = 0
+	ui.effect(function()
+		local offset = scroll_offset:get()
+		if top_row:get() > 0 then
+			inset_by_key[workspace_key] = math.max(0, offset - row_start)
+		end
+	end)
+
+	local function measure_top(index: number)
+		local row = visible[index]
+		local list = list_ref:peek()
+		if row and list and row.y and list.y then
+			row_start = scroll_offset:peek() + row.y - list.y
+			inset_by_key[workspace_key] = math.max(0, list.y - row.y)
+		end
+	end
+
 	local function recompute_top()
 		if generation ~= view_generation then
 			return
@@ -134,35 +152,44 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		end
 		local current = if min == math.huge then 0 else min
 		if current ~= top_row:peek() then
+			measure_top(current)
 			top_row:set(current)
 		end
-		if not restoring and not tearing_down and current >= 1 and current <= count then
+		if not tearing_down and current >= 1 and current <= count then
 			if workspace_key ~= "" and row_by_key:peek()[workspace_key] ~= current then
 				row_by_key:set_key(workspace_key, current)
 			end
 		end
 	end
 
-	local function track_visible(index: number, on: boolean)
+	local function track_visible(index: number, on: boolean, el: Element?)
 		if generation ~= view_generation then
 			return
 		end
-		if on then
-			visible[index] = true
-		else
-			visible[index] = nil
+		visible[index] = if on then el else nil
+		local top = top_row:peek()
+		if (on and (top == 0 or index < top)) or (not on and index == top) then
+			recompute_top()
 		end
-		recompute_top()
+		if on and index == restore_row and el then
+			restore_row = nil
+			local list = list_ref:peek()
+			if list and list.y and el.y then
+				local delta = el.y - list.y + math.min(inset, math.max(0, (el.height or LINE_ESTIMATE) - 1))
+				if math.abs(delta) >= 0.5 then
+					scroll_offset:set(math.max(0, scroll_offset:peek() + delta))
+				end
+			end
+		end
 	end
 
 	ui.effect(function()
 		active_key:set(workspace_key)
-		scroll_offset:set(0)
-		top_row:set(0)
 		sticky_shift:set(0)
 		jump:set({ key = "", version = 0, row = 0, offset = -1 })
 		ui.on_cleanup(function()
 			tearing_down = true
+			Comments.clear_preview()
 			if cancel_sticky_shift then
 				cancel_sticky_shift()
 				cancel_sticky_shift = nil
@@ -262,7 +289,6 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		return compact:get()
 	end
 
-	local list_ref = ui.ref()
 	local header_elements: { [number]: any } = {}
 
 	local function sticky_shift_for_top(top: number): number
@@ -330,17 +356,21 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		end)
 	end)
 
+	local drafts = ui.computed(function(): { any }
+		return read().drafts or {}
+	end)
+
 	local function build_row(index: number): Node
 		local payload = fetch_row(index)
 		local row_element: any = nil
-		local function on_row_visible(on: boolean)
-			track_visible(index, on)
+		local function on_row_visible(on: boolean, element: Element)
+			track_visible(index, on, element)
 		end
 		local function on_header_visible(on: boolean, element: any?)
 			if generation ~= view_generation then
 				return
 			end
-			track_visible(index, on)
+			track_visible(index, on, element)
 			if on and element ~= nil then
 				row_element = element
 				header_elements[index] = element
@@ -353,12 +383,11 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 			if generation ~= view_generation then
 				return
 			end
-			visible[index] = nil
+			track_visible(index, false, nil)
 			if row_element ~= nil and header_elements[index] == row_element then
 				header_elements[index] = nil
 				header_tick:set(header_tick:peek() + 1)
 			end
-			recompute_top()
 		end)
 		if not payload then
 			return ui.div { w_full = true, min_h = "$reviu.font.line.code", on_visible = on_row_visible }
@@ -372,49 +401,30 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		end
 		local attach_top = index > 1 and sticky_set[index - 1] == true
 		if payload.type == "line" or payload.type == "split_line" then
-			local meta: any = { old = nil, new = nil }
+			local old, new
 			if payload.type == "line" then
-				if payload.old_no ~= nil then
-					meta.old = Comments.target_at(index, "old")
-				end
-				if payload.new_no ~= nil then
-					meta.new = Comments.target_at(index, "new")
-				end
+				old, new = payload.old_no, payload.new_no
 			else
-				if payload.left ~= nil then
-					meta.old = Comments.target_at(index, "old")
-				end
-				if payload.right ~= nil then
-					meta.new = Comments.target_at(index, "new")
-				end
-			end
-			local gutter_selected: ((string, number) -> (() -> boolean))? = nil
-			if meta.old ~= nil or meta.new ~= nil then
-				gutter_selected = function(side: string, line: number): () -> boolean
-					local target = if side == "old" then meta.old else meta.new
-					if target == nil then
-						return function(): boolean
-							return false
-						end
-					end
-					return Comments.selected_reader(target, line)
-				end
+				old = if payload.left then payload.left.no else nil
+				new = if payload.right then payload.right.no else nil
 			end
 			local node = rows.render(payload, {
+				generation = generation,
 				layout = layout,
 				attach_top = attach_top,
-				on_visible = on_row_visible,
 				on_gutter = function(_row: number?, side: string, shift: boolean)
 					Comments.gutter_click(index, side, shift)
 				end,
-				gutter_selected = gutter_selected,
+				old_selected = Comments.selected_reader(index, "old", old),
+				new_selected = Comments.selected_reader(index, "new", new),
 			})
 			if node then
-				local inline = Comments.inline(read, meta, layout, dispatch)
-				return ui.column { w_full = true, gap = 0, node, inline }
+				local inline = Comments.inline(read, drafts, index, old, new, layout, dispatch)
+				return ui.column { w_full = true, gap = 0, on_visible = on_row_visible, node, inline }
 			end
 		else
 			local node = rows.render(payload, {
+				generation = generation,
 				layout = layout,
 				attach_top = attach_top,
 				on_visible = on_row_visible,
@@ -461,6 +471,27 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		return count <= 0 or top_row:get() >= 1
 	end)
 
+	-- Near the end the estimated offset may be clamped before wrapped rows
+	-- are measured. Seek once if the first layout missed the saved row.
+	if restore_row then
+		local sought = false
+		ui.effect(function()
+			if sought or not rows_ready:get() then
+				return
+			end
+			sought = true
+			ui.after(0, function()
+				local list = list_ref:peek()
+				if generation ~= view_generation or not restore_row or not list then
+					return
+				end
+				if not list:scroll_to_row(restore_row, { align = "start" }) then
+					restore_row = nil
+				end
+			end)
+		end)
+	end
+
 	local scroll_request = ui.computed(function(): any
 		local snapshot = read()
 		if snapshot.version ~= version then
@@ -474,6 +505,7 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		if request == nil then
 			return
 		end
+		restore_row = nil
 		if not rows_ready:get() then
 			return
 		end
@@ -524,44 +556,6 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		end)
 	end)
 
-	ui.effect(function()
-		if not restore_pending then
-			return
-		end
-		if scroll_request:get() ~= nil then
-			restore_pending = false
-			restoring = false
-			return
-		end
-		if not rows_ready:get() then
-			return
-		end
-		if not list_ref:get() then
-			return
-		end
-		restore_pending = false
-		local row = restore_row or 0
-		if row < 1 or row > count then
-			restoring = false
-			return
-		end
-		ui.after(0, function()
-			if active_key:peek() ~= workspace_key then
-				restoring = false
-				return
-			end
-			local now = list_ref:peek()
-			if not now then
-				restoring = false
-				return
-			end
-			now:scroll_to_row(row, { align = "start" })
-			ui.after(0, function()
-				restoring = false
-			end)
-		end)
-	end)
-
 	local list = ui.list {
 		ref = list_ref,
 		id = "diff-list",
@@ -575,6 +569,10 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		measured = true,
 		height = LINE_ESTIMATE,
 		offset = scroll_offset,
+		on_wheel = function(): boolean?
+			restore_row = nil
+			return nil
+		end,
 		scrollbar = false,
 		overscroll = "contain",
 		scroll_padding = LIST_PADDING,
@@ -617,6 +615,9 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		focusable = true,
 		focus = { outline = 2, outline_offset = -2, outline_color = "$focus.ring" },
 		on_key = on_key,
+		on_resize = function()
+			measure_top(top_row:peek())
+		end,
 		list,
 		overlay,
 	}

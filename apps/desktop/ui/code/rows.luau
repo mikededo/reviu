@@ -15,12 +15,14 @@ type Note = rv.Note
 type Layout = "split" | "unified"
 
 export type Env = {
+	generation: number,
 	layout: Layout,
 	attach_top: boolean,
 	on_expand: (() -> ())?,
 	on_visible: ((boolean, Element) -> ())?,
 	on_gutter: ((row: number?, side: string, shift: boolean) -> ())?,
-	gutter_selected: ((side: string, line: number) -> (() -> boolean))?,
+	old_selected: (() -> boolean)?,
+	new_selected: (() -> boolean)?,
 }
 
 local syntax_version = ui.shared("app.syntax.version", 0)
@@ -269,184 +271,119 @@ local function selection_overlay(id: string, selected: () -> boolean): Node
 	}
 end
 
+local function number_cell(no: number?): Node
+	return ui.text {
+		if no then tostring(no) else "",
+		w = GUTTER_W,
+		shrink = 0,
+		align = "right",
+		pr = if no and no >= 10000 then "$space.1" else "$space.3",
+		font = "$font.mono",
+		text_size = "$font.size.sm",
+		line_height = LINE_H,
+		tabular = true,
+		selectable = false,
+	}
+end
+
+local function gutter(
+	row: number?,
+	side: string,
+	no: number,
+	kind: rv.LineKind,
+	env: Env,
+	cells: { Node }
+): Node
+	local _, bg, ink = kind_colors(kind)
+	local selected = if side == "old" then env.old_selected else env.new_selected
+	local divider = env.layout == "split" and side == "new"
+	return ui.button {
+		id = if row ~= nil then `line-gutter-{side}-{row}` else nil,
+		label = `Comentar línea {no} ({if side == "old" then "anterior" else "nueva"})`,
+		w = if env.layout == "split" then GUTTER_W else nil,
+		min_h = LINE_H,
+		shrink = 0,
+		p = 0,
+		gap = 0,
+		items = "start",
+		justify = "start",
+		rounded = 0,
+		border_sides = if divider then { 0, 0, 0, 1 } else { 0, 0, 0, 0 },
+		border_color = "$reviu.line",
+		bg = function(): string
+			return if selected and selected() then "$reviu.mine.bg" else bg or "$reviu.surface"
+		end,
+		color = function(): string
+			return if selected and selected() then "$reviu.mine.text" else ink
+		end,
+		cursor = "pointer",
+		hover = { bg = "$reviu.mine.bg", color = "$reviu.mine.text" },
+		active = { bg = "$reviu.mine.line", color = "$reviu.mine.text" },
+		focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2 },
+		on_drag = function() return Comments.drag_start(row, side, env.generation) end,
+		on_drag_end = Comments.clear_preview,
+		on_click = function(e: ClickEvent)
+			if env.on_gutter and row then
+				env.on_gutter(row, side, e.shift == true)
+			end
+		end,
+		cells,
+	}
+end
+
 local function line(row: Line, env: Env): Node
-	local bg, gut_bg, gutter_ink = kind_colors(row.kind)
-	local sign = if row.kind == "added" then "+" elseif row.kind == "removed" then "−" else ""
-	local sign_ink = if row.kind == "added"
-		then "$reviu.add"
-		elseif row.kind == "removed" then "$reviu.del" else "$text.tertiary"
-	local function gutter(no: number?, side: string): Node
-		if not no then
-			return ui.text {
-				"",
-				w = GUTTER_W,
-				shrink = 0,
-				align = "right",
-				pr = ui.raw(9, "mockup .g padding-right 9px"),
-				bg = gut_bg,
-				font = "$font.mono",
-				text_size = "$font.size.sm",
-				line_height = LINE_H,
-				color = gutter_ink,
-				tabular = true,
-				selectable = false,
-			}
-		end
-		local selected = if env.gutter_selected ~= nil then env.gutter_selected(side, no) else nil
-		local function is_selected(): boolean
-			return selected ~= nil and selected()
-		end
-		local row_number = row.row
-		return ui.button {
-			id = if row_number ~= nil then `line-gutter-{side}-{row_number}` else nil,
-			label = `Comentar línea {no} ({if side == "old" then "anterior" else "nueva"})`,
-			w = GUTTER_W,
-			h = LINE_H,
-			shrink = 0,
-			pl = 0,
-			pt = 0,
-			pb = 0,
-			pr = ui.raw(9, "mockup .g padding-right 9px"),
-			gap = 0,
-			items = "center",
-			justify = "end",
-			rounded = 0,
-			bg = function(): string
-				if is_selected() then
-					return "$reviu.mine.bg"
-				end
-				return if gut_bg ~= nil then gut_bg else "$reviu.surface"
-			end,
-			color = function(): string
-				if is_selected() then
-					return "$reviu.mine.text"
-				end
-				return gutter_ink
-			end,
-			cursor = "pointer",
-			hover = { bg = "$reviu.mine.bg", color = "$reviu.mine.text" },
-			active = { bg = "$reviu.mine.line", color = "$reviu.mine.text" },
-			focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2, border = 0 },
-			on_drag = function() return Comments.drag_start(row_number, side) end,
-			on_drag_end = Comments.clear_preview,
-			on_click = function(e: ClickEvent)
-				if env.on_gutter ~= nil and row_number ~= nil then
-					env.on_gutter(row_number, side, e.shift == true)
-				end
-			end,
-			ui.text {
-				tostring(no),
-				font = "$font.mono",
-				text_size = "$font.size.sm",
-				line_height = LINE_H,
-				tabular = true,
-				selectable = false,
-			},
-		}
+	local bg = kind_colors(row.kind)
+	local sign = ui.text {
+		if row.kind == "added" then "+" elseif row.kind == "removed" then "−" else "",
+		w = "$reviu.size.sign",
+		shrink = 0,
+		align = "center",
+		font = "$font.mono",
+		text_size = CODE_SIZE,
+		line_height = LINE_H,
+		bg = bg,
+		selectable = false,
+	}
+	local old, new = env.old_selected, env.new_selected
+	local margin: { Node } = {}
+	local no = row.old_no or row.new_no
+	if row.old_no and row.new_no then
+		table.insert(margin, gutter(row.row, "old", row.old_no, row.kind, env, { number_cell(row.old_no) }))
+		table.insert(margin, gutter(row.row, "new", row.new_no, row.kind, env, { number_cell(row.new_no), sign }))
+	elseif no then
+		local side = if row.old_no then "old" else "new"
+		table.insert(margin, gutter(row.row, side, no, row.kind, env, {
+			number_cell(row.old_no), number_cell(row.new_no), sign,
+		}))
 	end
-	local code = code_text(row.text, row.spans, nil, nil, row, nil)
-	local old = if row.old_no and env.gutter_selected then env.gutter_selected("old", row.old_no) else nil
-	local new = if row.new_no and env.gutter_selected then env.gutter_selected("new", row.new_no) else nil
 	return ui.row {
 		relative = true,
 		w_full = true,
 		min_h = LINE_H,
 		items = "stretch",
 		bg = bg,
-		on_drag_over = function(payload) Comments.range_end(payload, row.row, false) end,
-		on_drag_leave = Comments.clear_preview,
-		on_drop = function(payload) Comments.range_end(payload, row.row, true) end,
+		on_drag_over = function(payload) Comments.range_end(payload, row.row, env.generation, false) end,
+		on_drag_leave = function() Comments.leave_row(row.row, env.generation) end,
+		on_drop = function(payload) Comments.range_end(payload, row.row, env.generation, true) end,
 		on_visible = env.on_visible,
-		gutter(row.old_no, "old"),
-		gutter(row.new_no, "new"),
-		ui.text {
-			sign,
-			w = ui.raw(20, "mockup .dl sign column 20px"),
-			shrink = 0,
-			align = "center",
-			font = "$font.mono",
-			text_size = CODE_SIZE,
-			line_height = LINE_H,
-			color = sign_ink,
-			selectable = false,
-		},
-		code,
+		margin,
+		code_text(row.text, row.spans, nil, nil, row, nil),
 		selection_overlay(`range-unified-{row.row}`, function(): boolean
 			return (old ~= nil and old()) or (new ~= nil and new())
 		end),
 	}
 end
 
-local function side_gutter(
-	side: SideLine?,
-	right_side: boolean,
-	bg: string?,
-	row_index: number?,
-	side_name: string,
-	env: Env
-): Node
-	local border_sides = if right_side then { 0, 0, 0, 1 } else { 0, 0, 0, 0 }
-	if not side then
-		return ui.div {
-			w = GUTTER_W,
-			shrink = 0,
-			bg = "$reviu.hover",
-			border_sides = border_sides,
-			border_color = "$reviu.line",
-		}
+local function side_gutter(side: SideLine?, row: number?, name: string, env: Env): Node
+	if side then
+		return gutter(row, name, side.no, side.kind, env, { number_cell(side.no) })
 	end
-	local _, _, gutter_ink = kind_colors(side.kind)
-	local selected: (() -> boolean)? = if env.gutter_selected ~= nil then env.gutter_selected(side_name, side.no) else nil
-	local function is_selected(): boolean
-		return selected ~= nil and selected()
-	end
-	return ui.button {
-		id = if row_index ~= nil then `line-gutter-{side_name}-{row_index}` else nil,
-		label = `Comentar línea {side.no} ({if side_name == "old" then "anterior" else "nueva"})`,
+	return ui.div {
 		w = GUTTER_W,
-		h = LINE_H,
 		shrink = 0,
-		pl = 0,
-		pt = 0,
-		pb = 0,
-		pr = ui.raw(9, "mockup .g padding-right 9px"),
-		gap = 0,
-		items = "center",
-		justify = "end",
-		rounded = 0,
-		border_sides = border_sides,
+		bg = "$reviu.hover",
+		border_sides = if name == "new" then { 0, 0, 0, 1 } else { 0, 0, 0, 0 },
 		border_color = "$reviu.line",
-		bg = function(): string
-			if is_selected() then
-				return "$reviu.mine.bg"
-			end
-			return if bg ~= nil then bg else "$reviu.surface"
-		end,
-		color = function(): string
-			if is_selected() then
-				return "$reviu.mine.text"
-			end
-			return gutter_ink
-		end,
-		cursor = "pointer",
-		hover = { bg = "$reviu.mine.bg", color = "$reviu.mine.text" },
-		active = { bg = "$reviu.mine.line", color = "$reviu.mine.text" },
-		focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2, border = 0 },
-		on_drag = function() return Comments.drag_start(row_index, side_name) end,
-		on_drag_end = Comments.clear_preview,
-		on_click = function(e: ClickEvent)
-			if env.on_gutter ~= nil and row_index ~= nil then
-				env.on_gutter(row_index, side_name, e.shift == true)
-			end
-		end,
-		ui.text {
-			tostring(side.no),
-			font = "$font.mono",
-			text_size = "$font.size.sm",
-			line_height = LINE_H,
-			tabular = true,
-			selectable = false,
-		},
 	}
 end
 
@@ -462,10 +399,10 @@ local function side_code(side: SideLine?, row: SplitLine, side_name: string, env
 	end
 	local bg = kind_colors(side.kind)
 	local code = code_text(side.text, side.spans, bg, ui.raw(10, "mockup .sl .c padding-left 10px"), row, side_name)
-	if not env.gutter_selected then
+	local selected = if side_name == "left" then env.old_selected else env.new_selected
+	if not selected then
 		return code
 	end
-	local selected = env.gutter_selected(if side_name == "left" then "old" else "new", side.no)
 	return ui.row {
 		relative = true,
 		grow = 1,
@@ -479,19 +416,17 @@ local function side_code(side: SideLine?, row: SplitLine, side_name: string, env
 end
 
 local function split(row: SplitLine, env: Env): Node
-	local left_gut = if row.left then select(2, kind_colors(row.left.kind)) else nil
-	local right_gut = if row.right then select(2, kind_colors(row.right.kind)) else nil
 	return ui.row {
 		w_full = true,
 		min_h = LINE_H,
 		items = "stretch",
-		on_drag_over = function(payload) Comments.range_end(payload, row.row, false) end,
-		on_drag_leave = Comments.clear_preview,
-		on_drop = function(payload) Comments.range_end(payload, row.row, true) end,
+		on_drag_over = function(payload) Comments.range_end(payload, row.row, env.generation, false) end,
+		on_drag_leave = function() Comments.leave_row(row.row, env.generation) end,
+		on_drop = function(payload) Comments.range_end(payload, row.row, env.generation, true) end,
 		on_visible = env.on_visible,
-		side_gutter(row.left, false, left_gut, row.row, "old", env),
+		side_gutter(row.left, row.row, "old", env),
 		side_code(row.left, row, "left", env),
-		side_gutter(row.right, true, right_gut, row.row, "new", env),
+		side_gutter(row.right, row.row, "new", env),
 		side_code(row.right, row, "right", env),
 	}
 end
@@ -499,7 +434,7 @@ end
 local function note(row: Note, env: Env): Node
 	local left_pad = if env.layout == "split"
 		then "$reviu.size.gutter"
-		else ui.raw(112, "mockup .nt padding-left 112px in unified")
+		else "$reviu.size.unifiedGutter"
 	return ui.row {
 		w_full = true,
 		items = "center",
