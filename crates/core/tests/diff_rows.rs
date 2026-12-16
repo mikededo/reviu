@@ -136,11 +136,11 @@ index e69de29..0000000
     assert_eq!(
         notes,
         vec![
-            (0, FileNote::Binary),
-            (1, FileNote::ModeOnly),
-            (2, FileNote::RenamedOnly),
             (3, FileNote::Empty),
             (4, FileNote::Empty),
+            (0, FileNote::Binary),
+            (2, FileNote::RenamedOnly),
+            (1, FileNote::ModeOnly),
         ]
     );
     assert_eq!(rows.file_starts, vec![0, 2, 4, 6, 8]);
@@ -357,14 +357,58 @@ fn refresh_tracks_the_file_when_earlier_files_disappear_and_clamps_to_its_end() 
     new.files.reverse();
     let before = DiffRows::build(&old, DiffLayout::Unified, &BTreeSet::new());
     let after = DiffRows::build(&new, DiffLayout::Unified, &BTreeSet::new());
-    assert_eq!(after.row_after_refresh(&before, &old, &new, 8), Some(3));
+    assert_eq!(after.row_after_refresh(&before, &old, &new, 8), Some(8));
     let folded = DiffRows::build(
         &new,
         DiffLayout::Unified,
         &BTreeSet::from([new.files[0].path.clone()]),
     );
-    assert_eq!(folded.row_after_refresh(&before, &old, &new, 8), Some(0));
+    assert_eq!(folded.row_after_refresh(&before, &old, &new, 8), Some(5));
     new.files.remove(0);
     let after = DiffRows::build(&new, DiffLayout::Unified, &BTreeSet::new());
     assert_eq!(after.row_after_refresh(&before, &old, &new, 8), None);
+}
+
+#[test]
+fn diff_rows_follow_the_tree_order_rather_than_the_patch() {
+    let patch = "\
+diff --git a/z/b.rs b/z/b.rs
+--- a/z/b.rs
++++ b/z/b.rs
+@@ -1 +1 @@
+-old
++new
+diff --git a/a/c.rs b/a/c.rs
+--- a/a/c.rs
++++ b/a/c.rs
+@@ -1 +1 @@
+-old
++new
+diff --git a/m.rs b/m.rs
+--- a/m.rs
++++ b/m.rs
+@@ -1 +1 @@
+-old
++new
+";
+    let diff = diff(patch);
+    let rows = DiffRows::build(&diff, DiffLayout::Unified, &BTreeSet::new());
+    let headers: Vec<usize> = rows
+        .rows
+        .iter()
+        .filter_map(|row| match row {
+            Row::FileHeader { file } => Some(*file),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        headers
+            .iter()
+            .map(|index| diff.files[*index].path.as_str())
+            .collect::<Vec<_>>(),
+        vec!["a/c.rs", "z/b.rs", "m.rs"]
+    );
+    assert_eq!(rows.row_of_file(headers[0]), Some(0));
+    assert_eq!(rows.next_file(headers[0]), Some(headers[1]));
+    assert_eq!(rows.prev_file(headers[2]), Some(headers[1]));
 }

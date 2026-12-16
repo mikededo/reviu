@@ -724,7 +724,7 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 		end else nil,
 		on_copy = if layout == "split" then copy_column else nil,
 		focusable = true,
-		focus = { outline = 2, outline_offset = -2, outline_color = "$focus.ring" },
+		focus = { outline = 0 },
 		on_key = on_key,
 		on_resize = function()
 			-- The measured list adjusts its offset after the resize callback

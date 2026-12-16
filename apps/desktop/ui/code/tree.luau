@@ -543,6 +543,7 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 					end,
 					literal = true,
 					font = "$font.mono",
+					weight = "$font.weight.light",
 					text_size = "$font.size.sm",
 					color = "$success",
 					tabular = true,
@@ -556,6 +557,7 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 					end,
 					literal = true,
 					font = "$font.mono",
+					weight = "$font.weight.light",
 					text_size = "$font.size.sm",
 					color = "$danger",
 					tabular = true,
@@ -572,6 +574,7 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 					shrink = 0,
 					align = "center",
 					font = "$font.mono",
+					weight = "$font.weight.light",
 					text_size = "$font.size.xs",
 					color = function(): string
 						return status_color(row_state:get().status)

@@ -425,6 +425,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 				return `{m.home.reviewed}/{m.home.total}`
 			end,
 			font = "$font.mono",
+			weight = "$font.weight.light",
 			text_size = "$font.size.sm",
 			color = "$text.tertiary",
 			tabular = true,

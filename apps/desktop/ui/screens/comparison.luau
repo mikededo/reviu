@@ -68,6 +68,7 @@ local function view(model: any, dispatch: Dispatch, open: State<boolean>, preset
 						short,
 						literal = true,
 						font = "$font.mono",
+						weight = "$font.weight.light",
 						text_size = "$font.size.sm",
 						color = "$text.secondary",
 						shrink = 0,

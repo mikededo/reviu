@@ -1,4 +1,5 @@
 use crate::app::context::{self, ExpandedFile};
+use crate::app::file_tree::file_display_order;
 use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
@@ -93,10 +94,11 @@ impl DiffRows {
         let mut rows = Vec::new();
         let mut file_starts = Vec::with_capacity(diff.files.len());
         let mut file_indices = Vec::with_capacity(diff.files.len());
-        for (file_index, file) in diff.files.iter().enumerate() {
-            if !visible(file) {
+        let order = file_display_order(diff, &visible);
+        for file_index in order {
+            let Some(file) = diff.files.get(file_index) else {
                 continue;
-            }
+            };
             file_starts.push(rows.len());
             file_indices.push(file_index);
             rows.push(Row::FileHeader { file: file_index });
@@ -156,8 +158,12 @@ impl DiffRows {
     }
 
     pub fn row_of_file(&self, file: usize) -> Option<usize> {
-        let position = self.file_indices.binary_search(&file).ok()?;
+        let position = self.position_of(file)?;
         self.file_starts.get(position).copied()
+    }
+
+    fn position_of(&self, file: usize) -> Option<usize> {
+        self.file_indices.iter().position(|&index| index == file)
     }
 
     /// Keep a reader in the same file when a working-copy edit adds or
@@ -221,12 +227,12 @@ impl DiffRows {
     }
 
     pub fn next_file(&self, file: usize) -> Option<usize> {
-        let position = self.file_indices.partition_point(|&index| index <= file);
-        self.file_indices.get(position).copied()
+        let position = self.position_of(file)?;
+        self.file_indices.get(position + 1).copied()
     }
 
     pub fn prev_file(&self, file: usize) -> Option<usize> {
-        let position = self.file_indices.partition_point(|&index| index < file);
+        let position = self.position_of(file)?;
         position
             .checked_sub(1)
             .and_then(|position| self.file_indices.get(position).copied())

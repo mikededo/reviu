@@ -157,6 +157,7 @@ impl DiffRows {
 }
 ```
 
+- Files are emitted in the tree's display order (directories first, depth first, case-insensitive), not in patch order. `file` on a row stays the index into `diff.files`. `next_file` and `prev_file` walk that display order.
 - A collapsed file contributes its `FileHeader` only.
 - Split pairing, inside a hunk: a context line goes on both sides. A run of removed lines followed by a run of added lines is paired row by row; the longer run continues with `None` on the other side.
 - A "change" for `next_change` is a maximal run of consecutive rows that hold an added or removed line. `n`/`p` jump between them across files.

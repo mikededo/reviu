@@ -867,7 +867,7 @@ fn hiding_files_filters_diff_tree_palette_jumps_selection_and_review_but_keeps_r
             _ => None,
         })
         .collect();
-    assert_eq!(header_files, vec![0, 3]);
+    assert_eq!(header_files, vec![3, 0]);
     assert_eq!(open(&state).rows.file_starts, vec![0, 3]);
     assert_eq!(open(&state).rows.row_of_file(1), None);
     assert_eq!(open(&state).rows.row_of_file(2), None);
@@ -896,8 +896,8 @@ fn hiding_files_filters_diff_tree_palette_jumps_selection_and_review_but_keeps_r
         vec![PaletteCommand::JumpToFile(0), PaletteCommand::JumpToFile(3)]
     );
 
-    let first = open(&state).rows.row_of_file(0).expect("file 0 row");
-    let last = open(&state).rows.row_of_file(3).expect("file 3 row");
+    let first = open(&state).rows.row_of_file(3).expect("file 3 row");
+    let last = open(&state).rows.row_of_file(0).expect("file 0 row");
     update(&mut state, Msg::NextFile { from_row: first });
     assert_eq!(
         open(&state).scroll_to,
@@ -990,7 +990,7 @@ fn hiding_files_filters_diff_tree_palette_jumps_selection_and_review_but_keeps_r
             _ => None,
         })
         .collect();
-    assert_eq!(all_headers, vec![0, 1, 2, 3]);
+    assert_eq!(all_headers, vec![2, 3, 0, 1]);
 }
 
 #[test]
@@ -1057,7 +1057,7 @@ fn hidden_files_keep_visible_selection_by_path_across_cache_and_diff_updates() {
             _ => None,
         })
         .collect();
-    assert_eq!(headers, vec![0, 2]);
+    assert_eq!(headers, vec![2, 0]);
     let tree_files: Vec<(String, usize)> = workspace
         .tree
         .iter()

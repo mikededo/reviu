@@ -82,6 +82,7 @@ local function code_props(pl: number?): { [any]: any }
 		pr = CODE_PAD_R,
 		y = INK_Y,
 		font = "$font.mono",
+		weight = "$font.weight.light",
 		text_size = CODE_SIZE,
 		line_height = LINE_H,
 		color = TEXT_COLOR,
@@ -267,6 +268,7 @@ local function hunk(row: HunkHeader | rv.Tail, env: Env): Node
 		shrink = 1,
 		truncate = true,
 		font = "$font.mono",
+		weight = "$font.weight.light",
 		text_size = "$font.size.sm",
 		color = "$text.tertiary",
 	})
@@ -278,9 +280,10 @@ local function hunk(row: HunkHeader | rv.Tail, env: Env): Node
 			shrink = 1,
 			min_w = 0,
 			truncate = true,
-			font = "$font.mono",
-			text_size = "$font.size.sm",
-			color = "$text.secondary",
+		font = "$font.mono",
+		weight = "$font.weight.light",
+		text_size = "$font.size.sm",
+		color = "$text.secondary",
 		})
 	end
 	return ui.row(props)
@@ -313,6 +316,7 @@ local function number_cell(no: number?): Node
 		y = INK_Y,
 		pr = if no and no >= 10000 then "$space.1" else "$space.3",
 		font = "$font.mono",
+		weight = "$font.weight.light",
 		text_size = "$font.size.sm",
 		line_height = LINE_H,
 		tabular = true,
@@ -373,6 +377,7 @@ local function line(row: Line, env: Env): Node
 		shrink = 0,
 		align = "center",
 		font = "$font.mono",
+		weight = "$font.weight.light",
 		text_size = CODE_SIZE,
 		line_height = LINE_H,
 		bg = bg,

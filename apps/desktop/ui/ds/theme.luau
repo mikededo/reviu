@@ -127,6 +127,7 @@ local function theme_tokens(overrides: { [string]: any }?): { [string]: any }
 		["font.line.lg"] = 19.6,
 		["font.line.xl"] = 21,
 		["font.line.xxl"] = 28,
+		["font.weight.light"] = 300,
 		["font.weight.regular"] = 400,
 		["font.weight.medium"] = 500,
 		["font.weight.semibold"] = 600,
@@ -163,6 +164,11 @@ local function theme_tokens(overrides: { [string]: any }?): { [string]: any }
 end
 
 ui.theme.tokens {
+	font = {
+		weight = {
+			light = 300,
+		},
+	},
 	reviu = {
 		["window"] = "#0e0e10",
 		["sidebar"] = "#19191b",

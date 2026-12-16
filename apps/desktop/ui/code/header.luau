@@ -41,6 +41,7 @@ local function path_nodes(payload: FileHeader): { Node }
 			min_w = 0,
 			truncate = true,
 			font = "$font.mono",
+			weight = "$font.weight.light",
 			text_size = "$reviu.font.size.12",
 			color = "$text.tertiary",
 		})
@@ -48,6 +49,7 @@ local function path_nodes(payload: FileHeader): { Node }
 			"→",
 			shrink = 0,
 			font = "$font.mono",
+			weight = "$font.weight.light",
 			text_size = "$reviu.font.size.12",
 			color = "$text.tertiary",
 		})
@@ -60,6 +62,7 @@ local function path_nodes(payload: FileHeader): { Node }
 			min_w = 0,
 			truncate = true,
 			font = "$font.mono",
+			weight = "$font.weight.light",
 			text_size = "$reviu.font.size.12",
 			color = "$text.tertiary",
 		})
@@ -71,8 +74,8 @@ local function path_nodes(payload: FileHeader): { Node }
 		min_w = 0,
 		truncate = true,
 		font = "$font.mono",
+		weight = "$font.weight.light",
 		text_size = "$reviu.font.size.12",
-		weight = "$font.weight.medium",
 		color = "$text.primary",
 	})
 	return nodes
@@ -81,6 +84,7 @@ end
 local function counts(additions: number, deletions: number): Node
 	local props: { [any]: any } = {
 		font = "$font.mono",
+		weight = "$font.weight.light",
 		text_size = "$font.size.sm",
 		tabular = true,
 		color = "$text.tertiary",
@@ -98,7 +102,7 @@ local function counts(additions: number, deletions: number): Node
 		table.insert(props, ui.span { `−{deletions}`, literal = true, color = "$reviu.del" })
 	end
 	if #props == 0 then
-		return ui.text { "", font = "$font.mono", text_size = "$font.size.sm", shrink = 0 }
+		return ui.text { "", font = "$font.mono", weight = "$font.weight.light", text_size = "$font.size.sm", shrink = 0 }
 	end
 	return ui.rich(props)
 end

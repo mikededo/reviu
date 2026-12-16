@@ -642,7 +642,7 @@ new file mode 100644
 fn tall_diff(label: &str, files: usize) -> Diff {
     let mut patch = String::new();
     for index in 0..files {
-        let path = format!("f{index}.rs");
+        let path = format!("f{index:02}.rs");
         patch.push_str(&format!(
             "diff --git a/{path} b/{path}\n\
 new file mode 100644\n\
@@ -2278,10 +2278,10 @@ fn consecutive_keyboard_jumps_keep_the_diff_list_focused_and_advance() {
         Some(list),
         "the diff list remounted after the second j"
     );
-    let f3 = app.bounds(r#"#diff-list >> "f3.rs""#);
+    let f3 = app.bounds(r#"#diff-list >> "f03.rs""#);
     assert!(
         f3.y < list_top + 45.0,
-        "second j did not advance the file jump: f3.rs at {f3:?}, list top {list_top}"
+        "second j did not advance the file jump: f03.rs at {f3:?}, list top {list_top}"
     );
     assert_eq!(app.error(), None);
 }
@@ -2297,7 +2297,7 @@ fn reading_follows_the_pinned_file_without_changing_selection_or_focus() {
     assert!(app.wait_until(|app| app.shown("workspace-a")));
     app.click("workspace-a");
     assert!(app.wait_until(|app| app.shown("diff-list")));
-    let first = app.bounds(r#"role:treeitem "f0.rs""#);
+    let first = app.bounds(r#"role:treeitem "f00.rs""#);
     let filter_bounds = app.bounds("filter");
     assert_eq!(first.y, bottom_edge(filter_bounds));
     assert_eq!(
@@ -2325,7 +2325,7 @@ fn reading_follows_the_pinned_file_without_changing_selection_or_focus() {
         app.scroll("diff-list", delta);
         app.frames(6);
         let name = app.text("diff-sticky");
-        assert_eq!(name == "f0.rs", delta < 0., "{name}");
+        assert_eq!(name == "f00.rs", delta < 0., "{name}");
         let item = format!(r#"role:treeitem "{name}""#);
         assert!(app.find(&item).is_some());
         if delta > 0. {
@@ -2349,13 +2349,13 @@ fn reading_follows_the_pinned_file_without_changing_selection_or_focus() {
     }
     app.keys("ArrowDown");
     app.frames(4);
-    let focused = app.find(r#"role:treeitem "f0.rs""#).expect("first row");
+    let focused = app.find(r#"role:treeitem "f00.rs""#).expect("first row");
     assert_eq!(app.ui.input.focused(), Some(focused));
     app.scroll("diff-list", 100_000.);
     app.frames(6);
     assert_eq!(app.ui.input.focused(), Some(focused));
     let name = app.text("diff-sticky");
-    assert_ne!(name, "f0.rs");
+    assert_ne!(name, "f00.rs");
     app.click("filter");
     app.frames(5);
     assert!(app.find(&format!(r#"role:treeitem "{name}""#)).is_some());
@@ -2461,8 +2461,8 @@ fn filter_edits_keep_the_diff_and_workspace_switch_restores_scroll_with_filter_f
 
     app.fill("filter", "f1");
     assert!(app.wait_until(|app| {
-        app.find(r#"role:treeitem "f1.rs""#).is_some()
-            && app.find(r#"role:treeitem "f0.rs""#).is_none()
+        app.find(r#"role:treeitem "f01.rs""#).is_some()
+            && app.find(r#"role:treeitem "f00.rs""#).is_none()
     }));
     assert_eq!(
         app.find("diff-list"),
@@ -2475,7 +2475,7 @@ fn filter_edits_keep_the_diff_and_workspace_switch_restores_scroll_with_filter_f
         "filter edit moved focus out of the filter"
     );
     app.fill("filter", "");
-    assert!(app.wait_until(|app| app.find(r#"role:treeitem "f0.rs""#).is_some()));
+    assert!(app.wait_until(|app| app.find(r#"role:treeitem "f00.rs""#).is_some()));
     assert_eq!(
         app.find("diff-list"),
         Some(list),
@@ -2534,7 +2534,7 @@ fn late_context_above_the_viewport_preserves_the_exact_reading_position() {
         let mut harness = harness();
         let mut diff = tall_diff("a", 40);
         let patch =
-            "diff --git a/f0.rs b/f0.rs\n--- a/f0.rs\n+++ b/f0.rs\n@@ -81 +81 @@\n-old\n+a0\n";
+            "diff --git a/f00.rs b/f00.rs\n--- a/f00.rs\n+++ b/f00.rs\n@@ -81 +81 @@\n-old\n+a0\n";
         diff.files[0] = parse_git_patch(patch).expect("first file").remove(0);
         diff.files[8].hunks[0].lines[0].text = "a very long identifier ".repeat(70);
         let vcs = Arc::get_mut(&mut harness.vcs).expect("unique vcs");
@@ -2593,7 +2593,7 @@ fn returning_from_guide_preserves_a_wrapped_final_line_after_resize() {
     assert!(app.wait_until(|app| app.shown("workspace-a")));
     app.click("workspace-a");
     assert!(app.wait_until(|app| app.shown("diff-list")));
-    app.click(r#"role:treeitem "f4.rs""#);
+    app.click(r#"role:treeitem "f04.rs""#);
     app.frames(4);
     let anchor = "line-gutter-new-15";
     let offset = app.bounds(anchor).y - app.bounds("diff-list").y + 67.;
@@ -2618,7 +2618,8 @@ fn returning_from_guide_preserves_a_wrapped_final_line_after_resize() {
 fn expanding_a_visible_gap_keeps_the_preceding_lines_in_place() {
     let mut harness = harness();
     let mut diff = tall_diff("a", 40);
-    let patch = "diff --git a/f8.rs b/f8.rs\n--- a/f8.rs\n+++ b/f8.rs\n@@ -81 +81 @@\n-old\n+a8\n";
+    let patch =
+        "diff --git a/f08.rs b/f08.rs\n--- a/f08.rs\n+++ b/f08.rs\n@@ -81 +81 @@\n-old\n+a8\n";
     diff.files[8] = parse_git_patch(patch).expect("patch").remove(0);
     let vcs = Arc::get_mut(&mut harness.vcs).expect("unique vcs");
     vcs.diff = Box::new(move |_, _| Ok(diff.clone()));

@@ -27,6 +27,7 @@ local function include_list(): Node
 				ui.text {
 					tostring(index),
 					font = "$font.mono",
+					weight = "$font.weight.light",
 					text_size = "$font.size.xs",
 					line_height = 20,
 					color = "$text.disabled",

@@ -535,6 +535,7 @@ local function inline_card(draft: any, indent: number, read: () -> any, dispatch
 					literal = true,
 					shrink = 0,
 					font = "$font.mono",
+					weight = "$font.weight.light",
 					text_size = "$font.size.sm",
 					color = "$reviu.mine.text",
 				},
@@ -600,6 +601,7 @@ local function list_card(draft: any, read: () -> any, dispatch: Dispatch): Node
 				grow = 1,
 				min_w = 0,
 				font = "$font.mono",
+				weight = "$font.weight.light",
 				text_size = "$font.size.sm",
 				color = "$text.secondary",
 			},
@@ -609,6 +611,7 @@ local function list_card(draft: any, read: () -> any, dispatch: Dispatch): Node
 					literal = true,
 					shrink = 0,
 					font = "$font.mono",
+					weight = "$font.weight.light",
 					text_size = "$font.size.sm",
 					color = "$reviu.mine.text",
 				}
@@ -622,6 +625,7 @@ local function list_card(draft: any, read: () -> any, dispatch: Dispatch): Node
 				truncate = true,
 				w_full = true,
 				font = "$font.mono",
+				weight = "$font.weight.light",
 				text_size = "$font.size.sm",
 				color = "$text.tertiary",
 			}
@@ -700,6 +704,7 @@ local function response_card(response: any, read: () -> any, dispatch: Dispatch)
 			`Decisión {id}`,
 			literal = true,
 			font = "$font.mono",
+			weight = "$font.weight.light",
 			text_size = "$font.size.sm",
 			color = "$reviu.guide.text",
 		},
@@ -801,6 +806,7 @@ local function panel_body(read: () -> any, dispatch: Dispatch): Node
 				end,
 				shrink = 0,
 				font = "$font.mono",
+				weight = "$font.weight.light",
 				text_size = "$font.size.sm",
 				color = "$text.tertiary",
 			},
@@ -908,7 +914,7 @@ local function panel_body(read: () -> any, dispatch: Dispatch): Node
 						py = "$space.3",
 						rounded = "$radius.md",
 						border = 0,
-						focus = { border = 0, outline = 0, bg = "$reviu.mine.bg" },
+						focus = { border = 0, outline = 0 },
 					},
 				},
 				ui.show(function(): boolean
@@ -934,6 +940,7 @@ local function panel_body(read: () -> any, dispatch: Dispatch): Node
 							wrap = true,
 							w_full = true,
 							font = "$font.mono",
+							weight = "$font.weight.light",
 							text_size = "$font.size.sm",
 							line_height = "$font.line.md",
 							color = "$text.secondary",
@@ -1044,7 +1051,7 @@ local function composer_body(read: () -> any, dispatch: Dispatch, in_code: () ->
 			py = "$space.3",
 			rounded = "$radius.md",
 			border = 0,
-			focus = { border = 0, outline = 0, bg = "$reviu.mine.bg" },
+			focus = { border = 0, outline = 0 },
 			on_submit = function(_text: string)
 				try_save(read, dispatch)
 			end,

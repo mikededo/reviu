@@ -376,6 +376,7 @@ local function change_counts(read: () -> Model, id: string): Node
 		min_w = if id == "workspace-counts" then ui.raw(56, "reserves the add and delete counts so the meta row does not move while loading") else nil,
 		shrink = 0,
 		font = "$font.mono",
+		weight = "$font.weight.light",
 		text_size = "$font.size.sm",
 		ui.span {
 			function(): string
@@ -533,7 +534,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 		id = "workspace-actions",
 		shrink = 0,
 		items = "center",
-		gap = "$space.4",
+		gap = "$space.1",
 		mark_done,
 		comments_toggle,
 	}
@@ -576,6 +577,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 			end,
 			literal = true,
 			font = "$font.mono",
+			weight = "$font.weight.light",
 			text_size = Metrics.body,
 			color = "$text.secondary",
 			truncate = true,
@@ -598,7 +600,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 		active = { bg = "$pressed" },
 		focus = { outline = 2, outline_color = "$focus.ring", outline_offset = 1 },
 		shrink = 0,
-		px = "$space.2",
+		px = "$space.4",
 		py = 0,
 		items = "center",
 		justify = "center",
@@ -616,6 +618,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 				return `{h.base} {arrow} {h.head}`
 			end,
 			font = "$font.mono",
+			weight = "$font.weight.light",
 			text_size = "$font.size.xs",
 			line_height = 14,
 			color = "$text.secondary",
@@ -685,8 +688,13 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 		min_w = 0,
 		overflow = "hidden",
 		repo_item,
-		ui.div { w = 1, h = 12, shrink = 0, bg = "$border.strong" },
-		range,
+		ui.row {
+			shrink = 0,
+			items = "center",
+			gap = "$space.1",
+			ui.div { w = 1, h = 12, shrink = 0, bg = "$border.strong" },
+			range,
+		},
 		ui.div { grow = 1, min_w = 0 },
 		files_count,
 		counts,

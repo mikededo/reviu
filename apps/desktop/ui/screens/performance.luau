@@ -47,6 +47,7 @@ local function metric_item(metric: Metric, _: number, row: State<Metric>): Node
 			end,
 			literal = true,
 			font = "$font.mono",
+			weight = "$font.weight.light",
 			text_size = "$font.size.xs",
 			tabular = true,
 			color = "$text.secondary",

@@ -372,6 +372,7 @@ local function card_node(card: Card, dispatch: (kind: string, value: any?) -> ()
 	if ready then
 		counts = ui.rich {
 			font = "$font.mono",
+			weight = "$font.weight.light",
 			text_size = "$font.size.sm",
 			ui.span { `+{additions}`, color = "$success" },
 			ui.span { " " },
@@ -381,6 +382,7 @@ local function card_node(card: Card, dispatch: (kind: string, value: any?) -> ()
 		counts = ui.text {
 			"—",
 			font = "$font.mono",
+			weight = "$font.weight.light",
 			text_size = "$font.size.sm",
 			color = "$text.tertiary",
 		}
@@ -427,6 +429,7 @@ local function card_node(card: Card, dispatch: (kind: string, value: any?) -> ()
 					card.repo,
 					literal = true,
 					font = "$font.mono",
+					weight = "$font.weight.light",
 					text_size = "$font.size.sm",
 					color = "$text.secondary",
 					truncate = true,
@@ -470,6 +473,7 @@ local function card_node(card: Card, dispatch: (kind: string, value: any?) -> ()
 					card.name,
 					literal = true,
 					font = "$font.mono",
+					weight = "$font.weight.light",
 					text_size = "$font.size.sm",
 					color = "$text.tertiary",
 					truncate = true,
@@ -563,6 +567,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 				return `{h.reviewed}/{h.total}`
 			end,
 			font = "$font.mono",
+			weight = "$font.weight.light",
 			text_size = "$font.size.sm",
 			color = "$text.tertiary",
 			tabular = true,
@@ -601,6 +606,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 				return `+{h.additions}`
 			end,
 			font = count_font,
+			weight = "$font.weight.light",
 			text_size = 11,
 			color = "$success",
 		},
@@ -614,6 +620,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 				return `−{h.deletions}`
 			end,
 			font = count_font,
+			weight = "$font.weight.light",
 			text_size = 11,
 			color = "$danger",
 		},
@@ -786,6 +793,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 				return tostring(read().home.total)
 			end,
 			font = "$font.mono",
+			weight = "$font.weight.light",
 			text_size = "$font.size.sm",
 			color = "$text.tertiary",
 			tabular = true,
@@ -834,6 +842,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 			ui.text {
 				if needs_project then "⌘O" else "⌘K",
 				font = "$font.mono",
+				weight = "$font.weight.light",
 				text_size = "$font.size.xs",
 				color = "$text.tertiary",
 			},

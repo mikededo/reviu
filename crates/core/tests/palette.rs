@@ -859,7 +859,7 @@ fn confirming_file_jump_from_guide_switches_to_code_before_selecting() {
     ));
     let open = state.open.as_ref().expect("open workspace");
     assert!(open.selected.contains(&1));
-    assert_eq!(open.scroll_to.map(|scroll| scroll.row), Some(3));
+    assert_eq!(open.scroll_to.map(|scroll| scroll.row), Some(0));
 }
 
 #[test]

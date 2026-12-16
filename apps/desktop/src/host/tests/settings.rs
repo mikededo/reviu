@@ -430,7 +430,7 @@ fn model_publishes_tab_settings_hidden_counts_and_filtered_indices() {
     assert!(
         app.wait_until(|app| app.text("files") == "3" && app.text("tree").contains("src/a.rs"))
     );
-    assert_eq!(app.text("header_file"), "0");
+    assert_eq!(app.text("header_file"), "2");
 
     app.click("tab-guide");
     wait_text(&mut app, "tab", "guide");

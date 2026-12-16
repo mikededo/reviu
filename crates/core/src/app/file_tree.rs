@@ -149,6 +149,33 @@ fn emit_children(
     }
 }
 
+/// File indices in the same order the tree shows them: directories first,
+/// depth first, each level case-insensitive. Patch order is not this order.
+pub fn file_display_order(diff: &Diff, visible: impl Fn(&FileDiff) -> bool) -> Vec<usize> {
+    let mut root = DirNode::default();
+    for (index, file) in diff.files.iter().enumerate() {
+        if visible(file) {
+            insert_file(&mut root, index, file.path.as_str());
+        }
+    }
+    let mut order = Vec::new();
+    collect_files(&mut order, root, diff);
+    order
+}
+
+fn collect_files(order: &mut Vec<usize>, node: DirNode<'_>, diff: &Diff) {
+    let mut dirs: Vec<_> = node.dirs.into_iter().collect();
+    dirs.sort_by(|(left, _), (right, _)| case_insensitive_cmp(left, right));
+    for (_, child) in dirs {
+        collect_files(order, child, diff);
+    }
+    let mut files = node.files;
+    files.sort_by(|&left, &right| {
+        case_insensitive_cmp(file_name(diff, left), file_name(diff, right))
+    });
+    order.extend(files);
+}
+
 fn case_insensitive_cmp(left: &str, right: &str) -> Ordering {
     left.to_lowercase()
         .cmp(&right.to_lowercase())

@@ -42,7 +42,7 @@ The [host tests](../apps/desktop/src/host/tests.rs) check multi-selection, filte
 
 ## Automated checks
 
-`./check.sh` passed formatting, Clippy with warnings denied and 437 tests. `zgx lint` reported zero errors and zero warnings across 33 UI files. `zgx check` did not run: `luau-lsp` is not on `PATH`. The previous type check, with luau-lsp 1.70.1, had been clean.
+`./check.sh` passed formatting, Clippy with warnings denied and 438 tests. `zgx lint` reported zero errors and zero warnings across 33 UI files. `zgx check` did not run: `luau-lsp` is not on `PATH`. The previous type check, with luau-lsp 1.70.1, had been clean.
 
 | Interaction | What to check | Regression tests |
 | --- | --- | --- |
