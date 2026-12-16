@@ -1589,6 +1589,42 @@ fn reading_position_tracks_the_same_side_and_line_when_context_arrives() {
 }
 
 #[test]
+fn tail_control_tracks_first_revealed_line_before_the_next_file() {
+    for layout in [DiffLayout::Unified, DiffLayout::Split] {
+        let mut state = state_with_workspaces(&["a"]);
+        let mut diff = context_diff("a-head");
+        let mut second = diff.files[0].clone();
+        second.path = RepoPath::new("b.rs");
+        diff.files.push(second);
+        open_diff(&mut state, "a", diff.clone());
+        update(&mut state, Msg::SetLayout(layout));
+        let before = open(&state).rows.clone();
+        let tail = before.row_of_file(1).expect("next file") - 1;
+        let reply = context_reply(
+            &mut state,
+            tail,
+            "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11\n12\n13",
+        );
+        update(&mut state, reply);
+        let after = &open(&state).rows;
+        let row = after
+            .row_after_context(&before, &diff, tail)
+            .expect("expanded tail");
+        assert_eq!(row, tail);
+        assert_eq!(
+            diff_target(&state, row, Side::Old)
+                .expect("first revealed line")
+                .line,
+            11
+        );
+        assert_eq!(
+            after.row_after_context(&before, &diff, tail + 1),
+            after.row_of_file(1)
+        );
+    }
+}
+
+#[test]
 fn expands_between_hunks_without_changing_review_identity_or_navigation() {
     use reviu_core::app::view::{RowView, row_view};
     let mut state = state_with_workspaces(&["a", "b"]);

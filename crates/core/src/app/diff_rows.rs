@@ -172,7 +172,9 @@ impl DiffRows {
         let (hunk, inside) = match *before.rows.get(row)? {
             Row::Line { hunk, .. } | Row::SplitLine { hunk, .. } => (hunk, true),
             Row::HunkHeader { hunk, .. } => (hunk, false),
-            Row::Tail { .. } => (old.hunks.len(), false),
+            // The first appended line takes the place of the tail control.
+            // Count insertions before the last hunk, but not its new suffix.
+            Row::Tail { .. } => (old.hunks.len().checked_sub(1)?, true),
             Row::Note { .. } | Row::FileHeader { .. } => return Some(start + local),
         };
         let mut shifted = start + local;
