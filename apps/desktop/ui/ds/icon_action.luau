@@ -5,7 +5,7 @@ require("./theme")
 local Button = require("./button")
 
 export type Props = {
-	id: string,
+	id: string?,
 	label: string,
 	icon: Node,
 	on_click: (() -> ())?,
@@ -13,6 +13,8 @@ export type Props = {
 	tooltip: string?,
 	description: (string | (() -> string))?,
 	disabled: (() -> boolean)?,
+	on_focus: (() -> ())?,
+	on_blur: (() -> ())?,
 	on_key: ((e: KeyEvent) -> boolean)?,
 }
 
@@ -39,6 +41,8 @@ return function(props: Props): Node
 		color = "$text.tertiary",
 		cursor = "pointer",
 		disabled = props.disabled,
+		on_focus = props.on_focus,
+		on_blur = props.on_blur,
 		on_key = props.on_key,
 		hover = { bg = "$hover", color = "$text.primary" },
 		active = { bg = "$pressed", color = "$text.primary" },

@@ -128,6 +128,9 @@ fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
     let open = state.open.as_ref();
     let workspace = open.map_or("", |open| open.name.as_str());
     let workspace_key = workspace_key(state);
+    let base = open
+        .and_then(|open| open.diff.ready())
+        .map_or("", |diff| diff.range.base.as_str());
     let head = open
         .and_then(|open| open.diff.ready())
         .map_or("", |diff| diff.range.head.as_str());
@@ -217,6 +220,7 @@ fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
         ("workspace", Value::from(workspace)),
         ("workspace_key", Value::from(workspace_key.as_str())),
         ("head", Value::from(head)),
+        ("base", Value::from(base)),
         ("drafts", Value::List(drafts.into())),
         ("state", Value::from(load_state)),
         ("error", optional_text(error)),
@@ -257,6 +261,7 @@ fn tree_value(row: &TreeRowView) -> Value {
         ("deletions", number(row.deletions)),
         ("seen", Value::Bool(row.seen)),
         ("selected", Value::Bool(row.selected)),
+        ("drafts", number(row.drafts)),
         ("current", Value::Bool(row.current)),
     ])
 }

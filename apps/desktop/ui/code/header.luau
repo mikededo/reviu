@@ -5,6 +5,7 @@
 
 local _theme = require("../ds/theme")
 local Button = require("../ds/button")
+local IconAction = require("../ds/icon_action")
 local Tooltip = require("../ds/tooltip")
 local icon = require("../ds/icon")
 local FileIcon = require("./file_icon")
@@ -16,11 +17,13 @@ type Dispatch = (string, any) -> ()
 export type Env = {
 	compact: () -> boolean,
 	dispatch: Dispatch,
+	comment_file: (string) -> (),
+	comment_disabled: () -> boolean,
 	on_visible: ((boolean, any?) -> ())?,
 }
 
 local FAST_MS: number = (ui.theme.get("motion.duration.fast") :: number?) or 120
-local COMPACT_W = ui.raw(66, "compact file actions: collapse, seen and dots-three affordance")
+local COMPACT_W = ui.raw(92, "room for collapse, comment, seen and the compact menu")
 
 local function path_nodes(payload: FileHeader): { Node }
 	local path = payload.path
@@ -220,6 +223,20 @@ local Header = ui.component(function(props: { payload: FileHeader, env: Env }): 
 		focused:set(false)
 	end
 
+	local function comment_button(): Node
+		return IconAction {
+			label = "Comentar archivo",
+			disabled = env.comment_disabled,
+			tooltip = "Comentar archivo",
+			size = 20,
+			icon = icon.view("chat-circle", 13),
+			on_focus = focus_on,
+			on_blur = focus_off,
+			on_click = function()
+				env.comment_file(payload.path)
+			end,
+		}
+	end
 	local function compact_controls(): Node
 		local reveal = ui.computed(function(): boolean
 			return hovered:get() or focused:get() or pinned:get()
@@ -304,6 +321,7 @@ local Header = ui.component(function(props: { payload: FileHeader, env: Env }): 
 				opacity = actions_opacity,
 				x = actions_slide,
 				compact_collapse_button(payload, dispatch, focus_on, focus_off),
+				comment_button(),
 				seen_button(payload, dispatch, focus_on, focus_off),
 			},
 			Button {
@@ -387,7 +405,13 @@ local Header = ui.component(function(props: { payload: FileHeader, env: Env }): 
 	end, function(): Node
 		return compact_controls()
 	end, function(): Node
-		return seen_button(payload, dispatch)
+		return ui.row {
+			shrink = 0,
+			items = "center",
+			gap = "$space.3",
+			comment_button(),
+			seen_button(payload, dispatch),
+		}
 	end))
 	return ui.row(row_props)
 end)

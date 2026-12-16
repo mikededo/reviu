@@ -271,6 +271,8 @@ pub enum PaletteMsg { Open, Close, Query(String), Move(i32), Confirm }
 
 ### Local draft comments
 
+`Msg::AddFileDraft { id: String, workspace: String, base: CommitId, head: CommitId, path: RepoPath, body: String }` creates a `Target::File(RepoPath)` with the same identity, validation, save and recovery rules as a line draft. Require an exact path in the displayed diff, including folded or binary files. The desktop action `add_file_draft` carries the project-scoped `workspace_key` and the full `code.base`, `code.head`, workspace and path captured at composition time. Never invent a side or line number for a file. `TreeRowView.drafts: u32` counts file and line drafts for this exact path, including outdated anchors. Directories have zero.
+
 `Msg::AddDraft { id: String, workspace: String, base: CommitId, head: CommitId, path: RepoPath, side: Side, start: u32, end: u32, body: String }` anchors a non-empty comment to a contiguous range in the displayed diff. The desktop supplies an opaque local id. Core captures the first line excerpt and rejects an empty or duplicate id. The desktop sends a stable target captured when composing, never a row index that a refresh could repurpose. Reject an add if its workspace, base, head or target changed. `Msg::EditDraft { workspace: String, id: String, body: String }` and `Msg::DeleteDraft { workspace: String, id: String }` operate by identity. Every mutation uses the existing review save, error guards and reload reconciliation. Never send drafts to T3 here.
 
 `app::view::drafts(&AppState) -> Vec<DraftView>` exposes `id`, `body`, `path` (strings), `side` (optional `Side`), `start`, `end` (optional line numbers) and `outdated` (bool). Keep outdated drafts reachable even when their file is filtered out or deleted.

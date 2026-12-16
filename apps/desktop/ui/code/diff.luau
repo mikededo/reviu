@@ -289,6 +289,13 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		return compact:get()
 	end
 
+	local function comment_disabled(): boolean
+		return read().review_error ~= nil
+	end
+	local function comment_file(path: string)
+		Comments.compose_file(read(), path)
+	end
+
 	local header_elements: { [number]: any } = {}
 
 	local function sticky_shift_for_top(top: number): number
@@ -395,6 +402,8 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		if payload.type == "file_header" then
 			return header.view(payload, {
 				compact = is_compact,
+				comment_file = comment_file,
+				comment_disabled = comment_disabled,
 				dispatch = dispatch,
 				on_visible = on_header_visible,
 			})
@@ -453,7 +462,12 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		header_cases[`{version}:{index}`] = function(): Node
 			local payload = fetch_row(index)
 			if payload and payload.type == "file_header" then
-				return header.view(payload, { compact = is_compact, dispatch = dispatch })
+				return header.view(payload, {
+					compact = is_compact,
+					dispatch = dispatch,
+					comment_file = comment_file,
+					comment_disabled = comment_disabled,
+				})
 			end
 			return ui.div { w_full = true, min_h = "$reviu.size.bar" }
 		end

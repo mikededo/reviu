@@ -434,7 +434,10 @@ impl Desktop {
         let expanding = matches!(msg, Msg::ContextLoaded { result: Ok(_), .. });
         let draft_edit = matches!(
             msg,
-            Msg::AddDraft { .. } | Msg::EditDraft { .. } | Msg::DeleteDraft { .. }
+            Msg::AddDraft { .. }
+                | Msg::AddFileDraft { .. }
+                | Msg::EditDraft { .. }
+                | Msg::DeleteDraft { .. }
         );
         let effects = {
             let mut state = self.state.borrow_mut();
@@ -732,6 +735,7 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "click_file" => Some(parse_click_file(state, value?)?),
         "mark_selected_seen" => Some(Msg::MarkSelectedSeen),
         "add_draft" => drafts::parse_add_draft(state, value?),
+        "add_file_draft" => drafts::parse_add_file_draft(state, value?),
         "edit_draft" => drafts::parse_edit_draft(state, value?),
         "delete_draft" => drafts::parse_delete_draft(state, value?),
         _ => None,

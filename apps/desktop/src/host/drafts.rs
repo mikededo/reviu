@@ -66,29 +66,56 @@ fn matches_active_workspace(state: &AppState, workspace: &str, workspace_key: &s
         && matches!(&state.route, Route::Workspace { name, .. } if name == workspace)
 }
 
-pub(super) fn parse_add_draft(state: &AppState, value: &Value) -> Option<Msg> {
+struct AddDraftPayload {
+    workspace: String,
+    base: CommitId,
+    head: CommitId,
+    path: RepoPath,
+    body: String,
+}
+
+fn parse_add_payload(state: &AppState, value: &Value) -> Option<AddDraftPayload> {
     let workspace = field_text(value, "workspace")?.to_string();
     let workspace_key = field_text(value, "workspace_key")?;
     if !matches_active_workspace(state, &workspace, workspace_key) {
         return None;
     }
-    let base = CommitId::new(field_text(value, "base")?);
-    let head = CommitId::new(field_text(value, "head")?);
-    let path = RepoPath::new(field_text(value, "path")?);
+    Some(AddDraftPayload {
+        workspace,
+        base: CommitId::new(field_text(value, "base")?),
+        head: CommitId::new(field_text(value, "head")?),
+        path: RepoPath::new(field_text(value, "path")?),
+        body: field_text(value, "body")?.to_string(),
+    })
+}
+
+pub(super) fn parse_add_draft(state: &AppState, value: &Value) -> Option<Msg> {
+    let payload = parse_add_payload(state, value)?;
     let side = parse_side(field_text(value, "side")?)?;
     let start = as_u32(value.field("start")?)?;
     let end = as_u32(value.field("end")?)?;
-    let body = field_text(value, "body")?.to_string();
     Some(Msg::AddDraft {
         id: new_id(),
-        workspace,
-        base,
-        head,
-        path,
+        workspace: payload.workspace,
+        base: payload.base,
+        head: payload.head,
+        path: payload.path,
         side,
         start,
         end,
-        body,
+        body: payload.body,
+    })
+}
+
+pub(super) fn parse_add_file_draft(state: &AppState, value: &Value) -> Option<Msg> {
+    let payload = parse_add_payload(state, value)?;
+    Some(Msg::AddFileDraft {
+        id: new_id(),
+        workspace: payload.workspace,
+        base: payload.base,
+        head: payload.head,
+        path: payload.path,
+        body: payload.body,
     })
 }
 

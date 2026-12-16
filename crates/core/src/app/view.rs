@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 use serde::Serialize;
 
@@ -550,6 +550,7 @@ pub struct TreeRowView {
     pub deletions: u32,
     pub seen: bool,
     pub selected: bool,
+    pub drafts: u32,
     pub current: bool,
 }
 
@@ -558,16 +559,38 @@ pub fn tree(state: &AppState) -> Vec<TreeRowView> {
         return Vec::new();
     };
     let diff = open.diff.ready().map(|diff| &**diff);
+    let draft_counts = draft_counts_by_path(state, &open.name);
     open.tree
         .iter()
-        .map(|row| tree_row(row, &open.selected, diff))
+        .map(|row| tree_row(row, &open.selected, diff, &draft_counts))
         .collect()
+}
+
+fn draft_counts_by_path<'a>(state: &'a AppState, workspace: &str) -> HashMap<&'a str, u32> {
+    let mut counts = HashMap::new();
+    let Some(entry) = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == workspace)
+    else {
+        return counts;
+    };
+    for draft in &entry.review.drafts {
+        let path = match &draft.target {
+            Target::File(path) => path.as_str(),
+            Target::Lines(anchor) => anchor.path.as_str(),
+        };
+        let count = counts.entry(path).or_insert(0_u32);
+        *count = count.saturating_add(1);
+    }
+    counts
 }
 
 fn tree_row(
     row: &TreeRow,
     selected: &std::collections::BTreeSet<usize>,
     diff: Option<&Diff>,
+    draft_counts: &HashMap<&str, u32>,
 ) -> TreeRowView {
     let (dir, collapsed, file, status, seen) = match &row.kind {
         TreeKind::Dir { collapsed } => (true, *collapsed, None, None, false),
@@ -576,6 +599,11 @@ fn tree_row(
     let (additions, deletions) = file
         .and_then(|file| diff.and_then(|diff| diff.files.get(file)))
         .map_or((0, 0), |file| (file.additions, file.deletions));
+    let drafts = if dir {
+        0
+    } else {
+        draft_counts.get(row.path.as_str()).copied().unwrap_or(0)
+    };
     TreeRowView {
         depth: row.depth,
         name: row.name.clone(),
@@ -588,6 +616,7 @@ fn tree_row(
         deletions,
         seen,
         selected: file.is_some_and(|file| selected.contains(&file)),
+        drafts,
         current: false,
     }
 }

@@ -373,6 +373,14 @@ pub enum Msg {
         workspace: String,
         hidden: bool,
     },
+    AddFileDraft {
+        id: String,
+        workspace: String,
+        base: CommitId,
+        head: CommitId,
+        path: RepoPath,
+        body: String,
+    },
     AddDraft {
         id: String,
         workspace: String,
@@ -744,6 +752,25 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             reviewed,
         } => set_reviewed(state, workspace, reviewed),
         Msg::SetHidden { workspace, hidden } => set_hidden(state, workspace, hidden),
+        Msg::AddFileDraft {
+            id,
+            workspace,
+            base,
+            head,
+            path,
+            body,
+        } => add_draft(
+            state,
+            DraftInput {
+                id,
+                workspace,
+                base,
+                head,
+                path,
+                body,
+                target: DraftTargetInput::File,
+            },
+        ),
         Msg::AddDraft {
             id,
             workspace,
@@ -762,10 +789,8 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 base,
                 head,
                 path,
-                side,
-                start,
-                end,
                 body,
+                target: DraftTargetInput::Lines { side, start, end },
             },
         ),
         Msg::EditDraft {
@@ -1951,21 +1976,23 @@ fn anchor_excerpt(file: &FileDiff, side: Side, start: u32, end: u32) -> Option<S
     None
 }
 
+enum DraftTargetInput {
+    File,
+    Lines { side: Side, start: u32, end: u32 },
+}
+
 struct DraftInput {
     id: String,
     workspace: String,
     base: CommitId,
     head: CommitId,
     path: RepoPath,
-    side: Side,
-    start: u32,
-    end: u32,
     body: String,
+    target: DraftTargetInput,
 }
 
 fn add_draft(state: &mut AppState, draft: DraftInput) -> Vec<Effect> {
     const EMPTY_BODY: &str = "El comentario no puede estar vacío";
-    const STALE_TARGET: &str = "El diff ha cambiado; vuelve a seleccionar las líneas";
     const FAILED: &str = "No se pudo añadir el borrador";
     let DraftInput {
         id,
@@ -1973,11 +2000,13 @@ fn add_draft(state: &mut AppState, draft: DraftInput) -> Vec<Effect> {
         base,
         head,
         path,
-        side,
-        start,
-        end,
         body,
+        target,
     } = draft;
+    let stale_target = match target {
+        DraftTargetInput::File => "El diff ha cambiado. Vuelve a seleccionar el archivo.",
+        DraftTargetInput::Lines { .. } => "El diff ha cambiado; vuelve a seleccionar las líneas",
+    };
     let body = body.trim().to_string();
     if body.is_empty() {
         return reject_add_draft(state, EMPTY_BODY);
@@ -1995,52 +2024,57 @@ fn add_draft(state: &mut AppState, draft: DraftInput) -> Vec<Effect> {
     let Some(repo) = state.repo.ready().cloned() else {
         return reject_add_draft(state, FAILED);
     };
-    let excerpt = {
+    let target = {
         let Some(displayed_head) = displayed_open_head(state, &workspace) else {
-            return reject_add_draft(state, STALE_TARGET);
+            return reject_add_draft(state, stale_target);
         };
         if displayed_head != head {
-            return reject_add_draft(state, STALE_TARGET);
+            return reject_add_draft(state, stale_target);
         }
         let Some(entry) = state
             .workspaces
             .iter()
             .find(|entry| entry.workspace.name == workspace)
         else {
-            return reject_add_draft(state, STALE_TARGET);
+            return reject_add_draft(state, stale_target);
         };
         if entry.review_error.is_some() {
             return reject_add_draft(state, FAILED);
         }
         if entry.workspace.head.commit != head {
-            return reject_add_draft(state, STALE_TARGET);
+            return reject_add_draft(state, stale_target);
         }
         let Some(diff) = state.open.as_ref().and_then(|open| open.diff.ready()) else {
-            return reject_add_draft(state, STALE_TARGET);
+            return reject_add_draft(state, stale_target);
         };
         if diff.range.head != head || diff.range.base != base {
-            return reject_add_draft(state, STALE_TARGET);
+            return reject_add_draft(state, stale_target);
         }
         let Some(file) = state.open.as_ref().and_then(|open| {
             let index = diff.files.iter().position(|file| file.path == path)?;
             open.rows.file(diff, index)
         }) else {
-            return reject_add_draft(state, STALE_TARGET);
+            return reject_add_draft(state, stale_target);
         };
-        let Some(excerpt) = anchor_excerpt(file, side, start, end) else {
-            return reject_add_draft(state, STALE_TARGET);
-        };
-        excerpt
+        match target {
+            DraftTargetInput::File => Target::File(path),
+            DraftTargetInput::Lines { side, start, end } => {
+                let Some(excerpt) = anchor_excerpt(file, side, start, end) else {
+                    return reject_add_draft(state, stale_target);
+                };
+                Target::Lines(Anchor {
+                    path,
+                    side,
+                    start,
+                    end,
+                    excerpt,
+                })
+            }
+        }
     };
     let comment = Comment {
         id,
-        target: Target::Lines(Anchor {
-            path,
-            side,
-            start,
-            end,
-            excerpt,
-        }),
+        target,
         body,
         made_at: head,
     };

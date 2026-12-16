@@ -1776,3 +1776,89 @@ fn dragging_does_not_transfer_row_indices_to_another_layout() {
     assert!(!app.shown("comment-composer"));
     assert_eq!(app.error(), None);
 }
+
+#[test]
+fn file_comments_save_without_lines_in_normal_and_compact_headers() {
+    for compact_headers in [false, true] {
+        let harness = code_harness(Settings {
+            compact_headers,
+            ..Settings::default()
+        });
+        let (desktop, mut app) = open_shell(&harness);
+        if compact_headers {
+            app.click(r#"#diff-sticky >> role:button "Acciones del archivo""#);
+            settle_motion(&mut app);
+        }
+        let action = r#"#diff-sticky >> role:button "Comentar archivo""#;
+        let marker = r#"role:treeitem "a.rs" >> #tree-drafts-0"#;
+        assert!(
+            app.shown(action),
+            "compact={compact_headers} {}",
+            app.tree()
+        );
+        let before = app.bounds(r#"role:treeitem "a.rs""#);
+        app.click(action);
+        wait_composer(&mut app, "Nuevo comentario · src/a.rs");
+        app.fill("comment-composer-input", "   Revisa el archivo entero   ");
+        app.click("comment-composer-save");
+        wait_composer_closed(&mut app);
+        wait_draft_count(&desktop, &mut app, 1);
+        let draft = drafts_of(&desktop).remove(0);
+        assert_eq!(draft.target, Target::File(RepoPath::new("src/a.rs")));
+        assert_eq!(draft.body, "Revisa el archivo entero");
+        wait_saved(&harness, &mut app, |review| {
+            review.drafts == [draft.clone()]
+        });
+        assert!(app.shown(marker));
+        assert_rect_close("tree row", before, app.bounds(r#"role:treeitem "a.rs""#));
+        assert!(app.find(&format!("comment-card-{}", draft.id)).is_none());
+        app.click("comments-toggle");
+        settle_motion(&mut app);
+        app.click(&format!("comment-list-edit-{}", draft.id));
+        wait_composer(&mut app, "Editar comentario · src/a.rs");
+        app.fill("comment-composer-input", "Texto nuevo");
+        app.click("comment-composer-save");
+        wait_composer_closed(&mut app);
+        wait_saved(&harness, &mut app, |review| {
+            review.drafts.len() == 1
+                && review.drafts[0].target == draft.target
+                && review.drafts[0].body == "Texto nuevo"
+        });
+        app.click(&format!("comment-list-delete-{}", draft.id));
+        wait_draft_count(&desktop, &mut app, 0);
+        assert!(!app.shown(marker));
+        assert_eq!(app.error(), None);
+    }
+}
+
+#[test]
+fn reselecting_a_file_after_a_refresh_preserves_the_composer_body() {
+    let calls = AtomicUsize::new(0);
+    let harness = base_harness(Settings::default(), move |_, snapshot| {
+        let mut diff = super::code_diff();
+        if snapshot == Snapshot::Refresh && calls.fetch_add(1, Ordering::SeqCst) > 0 {
+            diff.range.head = CommitId::new("cccccccccccc3333");
+        }
+        Ok(diff)
+    });
+    let (desktop, mut app) = open_shell(&harness);
+    let action = r#"#diff-sticky >> role:button "Comentar archivo""#;
+    assert!(app.wait_until(|app| app.shown(action)));
+    app.click(action);
+    wait_composer(&mut app, "Nuevo comentario · src/a.rs");
+    app.fill("comment-composer-input", "Sigue pendiente");
+    desktop.apply(Msg::Reload);
+    assert!(app.wait_until(|app| app.text("workspace-range") == "aaaaaaaaaaaa → cccccccccccc"));
+    app.click("comment-composer-save");
+    assert!(app.wait_until(|app| app.shown("notice-dismiss")));
+    assert!(drafts_of(&desktop).is_empty());
+    app.click(action);
+    assert_eq!(composer_value(&mut app).as_deref(), Some("Sigue pendiente"));
+    app.click("comment-composer-save");
+    wait_composer_closed(&mut app);
+    wait_saved(&harness, &mut app, |review| {
+        review.drafts.len() == 1
+            && review.drafts[0].made_at == CommitId::new("cccccccccccc3333")
+            && review.drafts[0].body == "Sigue pendiente"
+    });
+}

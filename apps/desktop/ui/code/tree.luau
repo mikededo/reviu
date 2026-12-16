@@ -31,6 +31,7 @@ export type TreeRowView = {
 	additions: number,
 	deletions: number,
 	seen: boolean,
+	drafts: number,
 	selected: boolean,
 	current: boolean,
 }
@@ -413,6 +414,10 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch }): N
 			label = function(): string
 				return row_state:get().name
 			end,
+			description = function(): string
+				local n = row_state:get().drafts
+				return if n == 0 then "" elseif n == 1 then "1 borrador" else `{n} borradores`
+			end,
 			selected = selected,
 			cursor = "default",
 			overflow = "hidden",
@@ -511,6 +516,17 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch }): N
 					end,
 				},
 			},
+			ui.show(function(): boolean
+				return row_state:get().drafts > 0
+			end, function(): Node
+				return ui.row {
+					id = `tree-drafts-{row_state:peek().file}`,
+					shrink = 0,
+					items = "center",
+					pointer_events = "none",
+					Icon.view("chat-circle", 12, "$reviu.mine"),
+				}
+			end),
 			ui.row {
 				shrink = 0,
 				items = "center",

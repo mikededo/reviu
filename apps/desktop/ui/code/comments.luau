@@ -367,7 +367,7 @@ local function try_save(read: () -> any, dispatch: Dispatch)
 		return
 	end
 	local seen = seen_draft_ids(snap)
-	dispatch("add_draft", {
+	dispatch(if target.side == nil then "add_file_draft" else "add_draft", {
 		workspace = target.workspace,
 		workspace_key = workspace_key,
 		head = target.head,
@@ -941,10 +941,42 @@ function M.inline(
 	})
 end
 
+function M.compose_file(snapshot: any, path: string)
+	local key = snapshot_key(snapshot)
+	if key == "" or snapshot.review_error ~= nil or not snapshot.base or not snapshot.head then
+		return
+	end
+	activate_scope(key)
+	local current = target_state:peek()
+	if current then
+		if current.mode ~= "create" or current.side ~= nil then
+			return
+		end
+		-- Only an explicit click can move unsaved text to a new comparison.
+		if current.base == snapshot.base and current.head == snapshot.head then
+			return
+		end
+	else
+		body_state:set("")
+	end
+	anchor:set(nil)
+	selection:set(nil)
+	pending_state:set(nil)
+	target_state:set({
+		mode = "create",
+		workspace_key = key,
+		workspace = snapshot.workspace,
+		base = snapshot.base,
+		head = snapshot.head,
+		path = path,
+	})
+	remember_composer_focus()
+end
+
 local function compose(target: Target, first: Target?)
 	activate_scope(target.workspace_key)
 	local current = target_state:peek()
-	if type(current) == "table" and current.mode == "edit" then
+	if type(current) == "table" and (current.mode == "edit" or current.side == nil) then
 		return
 	end
 	local selected = {
@@ -992,7 +1024,7 @@ end
 function M.drag_start(row: number?, side: string, generation: number): any
 	local target = target_at(row, side)
 	local active = target_state:peek()
-	if not target or (active and active.mode == "edit") then
+	if not target or (active and (active.mode == "edit" or active.side == nil)) then
 		return nil
 	end
 	return { origin = row, first = target, generation = generation }
