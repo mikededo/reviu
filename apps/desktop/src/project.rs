@@ -34,6 +34,9 @@ pub(crate) fn install(host: &ScriptHost, dialogs: FileDialogs, desktop: Rc<Deskt
             let outcome = result.recv().await;
             match outcome {
                 Some(Ok(switched)) => Ok(Value::Bool(switched)),
+                Some(Err(error)) if error == crate::host::UNSAVED_DRAFTS => {
+                    Err("Guarda los borradores pendientes antes de cambiar de proyecto".to_string())
+                }
                 Some(Err(error)) if error.starts_with("not a repository") => {
                     Err(NOT_A_REPOSITORY.to_string())
                 }

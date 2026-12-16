@@ -280,6 +280,15 @@ impl AppState {
         };
     }
 
+    pub fn cancel_reload_for_pending_drafts(&mut self) {
+        self.review_edits.clear();
+        self.review_load_mark = None;
+        self.set_notice(
+            NoticeKind::SaveFailure,
+            "Hay borradores pendientes de guardar",
+        );
+    }
+
     pub fn clear_stale_project_notice(&mut self) -> bool {
         if self.notice.is_none() {
             self.notice_parts.clear();

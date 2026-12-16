@@ -547,6 +547,7 @@ fn switching_to_same_repo_goes_home_without_overwriting_review() {
     wait_contains(&mut app, "home", "a:reviewed");
     assert!(app.wait_until(|_| reviews.saved.lock().expect("saved lock").len() == 1));
 
+    let original_ports = desktop.ports.borrow().clone();
     let selected = root.join("subdir");
     let new_vcs = Arc::new(RecordingVcs::new(
         "new",
@@ -565,6 +566,7 @@ fn switching_to_same_repo_goes_home_without_overwriting_review() {
     assert_eq!(app.text("repo_state"), "ready");
     assert!(app.text("home").contains("a:reviewed"));
     assert!(!app.text("home").contains("other"));
+    assert!(Arc::ptr_eq(&original_ports, &desktop.ports.borrow()));
     let expected = format!("new:repo:{}", selected.display());
     assert!(
         events
@@ -573,6 +575,89 @@ fn switching_to_same_repo_goes_home_without_overwriting_review() {
             .iter()
             .any(|event| event.as_str() == expected.as_str()),
         "selected folder did not choose a fresh Vcs"
+    );
+}
+
+#[test]
+fn failed_draft_save_keeps_the_project_open_until_a_successful_retry() {
+    use reviu_core::app::state::Msg;
+    use reviu_core::domain::review::{Comment, Target};
+    use reviu_core::domain::workspace::RepoPath;
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let review = WorkspaceReview {
+        drafts: vec![Comment {
+            id: "local".into(),
+            body: "before".into(),
+            target: Target::File(RepoPath::new("a.rs")),
+            made_at: CommitId::new("a-head"),
+        }],
+        ..Default::default()
+    };
+    let reviews = Arc::new(FakeReviews::new(review, events.clone(), None));
+    let project = |name: &'static str| {
+        Arc::new(RecordingVcs::new(
+            name,
+            Repo {
+                root: PathBuf::from("/work").join(name),
+                name: name.into(),
+            },
+            vec![workspace("a", "a-head")],
+            events.clone(),
+        ))
+    };
+    let (desktop, mut app) = mount(
+        project("old"),
+        reviews.clone(),
+        Arc::default(),
+        Path::new("/work/old"),
+    );
+    wait_text(&mut app, "repo_state", "ready");
+    let edit = Msg::EditDraft {
+        workspace: "a".into(),
+        id: "local".into(),
+        body: "keep me".into(),
+    };
+    reviews.fail_save.store(true, Ordering::SeqCst);
+    desktop.apply(edit.clone());
+    let done = start_switch_with(&app, &desktop, "/work/new".into(), project("new"));
+    assert!(wait_switch(&mut app, &done).is_err());
+    wait_text(&mut app, "notice", "No se pudo guardar");
+    assert_eq!(
+        desktop.state.borrow().workspaces[0].review.drafts[0].body,
+        "keep me"
+    );
+    assert_eq!(
+        desktop
+            .state
+            .borrow()
+            .repo
+            .ready()
+            .expect("old project")
+            .name,
+        "old"
+    );
+
+    app.click("reload");
+    wait_text(&mut app, "notice", "Hay borradores pendientes de guardar");
+    assert_eq!(
+        desktop.state.borrow().workspaces[0].review.drafts[0].body,
+        "keep me"
+    );
+
+    reviews.fail_save.store(false, Ordering::SeqCst);
+    desktop.apply(edit);
+    let done = start_switch_with(&app, &desktop, "/work/new".into(), project("new"));
+    assert_eq!(wait_switch(&mut app, &done), Ok(true));
+    assert_eq!(
+        desktop
+            .state
+            .borrow()
+            .repo
+            .ready()
+            .expect("new project")
+            .name,
+        "new"
     );
 }
 

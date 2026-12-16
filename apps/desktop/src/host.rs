@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Poll, Waker};
@@ -23,6 +24,7 @@ use zgx_script::{ScriptHost, Shared, Value};
 use crate::model;
 use crate::syntax::{self, FileHighlight, FileKey, HighlightedFile, RowSyntax, SyntaxCache};
 
+pub(crate) const UNSAVED_DRAFTS: &str = "unsaved drafts";
 const DISPATCH_ACTION: &str = "app.dispatch";
 
 mod drafts;
@@ -51,6 +53,7 @@ pub(crate) fn install(
         repo_generation: Cell::new(0),
         project_generation: Cell::new(0),
         saver: RefCell::new(None),
+        draft_writes: RefCell::new(HashMap::new()),
         shutting_down: Cell::new(false),
         started: Cell::new(false),
         code_version: Cell::new(0),
@@ -84,6 +87,7 @@ pub(crate) struct Desktop {
     repo_generation: Cell<u64>,
     project_generation: Cell<u64>,
     saver: RefCell<Option<SaveWorker>>,
+    draft_writes: RefCell<HashMap<String, Arc<AtomicBool>>>,
     shutting_down: Cell<bool>,
     started: Cell<bool>,
     code_version: Cell<u64>,
@@ -105,7 +109,7 @@ struct CodePresentation {
 }
 
 enum WorkerJob {
-    Effect(Effect),
+    Effect(Effect, Option<Arc<AtomicBool>>),
     Barrier(mpsc::Sender<()>),
 }
 
@@ -174,6 +178,11 @@ impl Desktop {
             Reply::Msg(msg) => self.apply(msg),
             Reply::Repo { generation, msg } => {
                 if generation == self.repo_generation.get() {
+                    if self.has_unsaved_drafts() {
+                        self.state.borrow_mut().cancel_reload_for_pending_drafts();
+                        self.publish();
+                        return;
+                    }
                     self.apply(msg);
                 }
             }
@@ -207,12 +216,18 @@ impl Desktop {
                     .repo
                     .ready()
                     .is_some_and(|current| current.root == repo.root);
-                self.ports.replace(ports);
-                self.repo_generation
-                    .set(self.repo_generation.get().saturating_add(1));
                 if same_repo {
+                    // A linked Git worktree and a colocated jj workspace can share a root.
+                    // Keep the adapter that produced the retained workspace list.
                     self.apply(Msg::GoHome);
                 } else {
+                    if self.has_unsaved_drafts() {
+                        let _ = reply.send(Err(UNSAVED_DRAFTS.into()));
+                        return;
+                    }
+                    self.ports.replace(ports);
+                    self.repo_generation
+                        .set(self.repo_generation.get().saturating_add(1));
                     let cleared = self.state.borrow_mut().clear_stale_project_notice();
                     if cleared {
                         self.publish();
@@ -430,12 +445,16 @@ impl Desktop {
     }
 
     fn apply(&self, msg: Msg) {
+        let draft_edit = matches!(
+            msg,
+            Msg::AddDraft { .. } | Msg::EditDraft { .. } | Msg::DeleteDraft { .. }
+        );
         let effects = {
             let mut state = self.state.borrow_mut();
             update(&mut state, msg)
         };
         self.publish();
-        self.spawn_effects(effects);
+        self.spawn_effects(effects, draft_edit);
     }
 
     fn sync_syntax_generation(&self, state: &AppState) {
@@ -477,10 +496,10 @@ impl Desktop {
         let _ = self.model.set(value);
     }
 
-    fn spawn_effects(&self, effects: Vec<Effect>) {
+    fn spawn_effects(&self, effects: Vec<Effect>, draft_edit: bool) {
         for effect in effects {
             if is_save(&effect) {
-                if !self.enqueue_save(effect) {
+                if !self.enqueue_save(effect, draft_edit) {
                     self.results.push(Reply::Msg(Msg::Saved(Err(
                         "the save worker is not running".to_string(),
                     ))));
@@ -509,13 +528,35 @@ impl Desktop {
         }
     }
 
-    fn enqueue_save(&self, effect: Effect) -> bool {
+    fn has_unsaved_drafts(&self) -> bool {
+        let mut writes = self.draft_writes.borrow_mut();
+        writes.retain(|_, saved| !saved.load(Ordering::Acquire));
+        !writes.is_empty()
+    }
+
+    fn enqueue_save(&self, effect: Effect, draft_edit: bool) -> bool {
         if self.shutting_down.get() {
             return false;
         }
         let mut slot = self.saver.borrow_mut();
         let worker = slot.get_or_insert_with(|| self.start_saver());
-        worker.sender.send(WorkerJob::Effect(effect)).is_ok()
+        // Each write replaces a full review. An older success must never acknowledge
+        // a newer edit, including one made while another project was loading.
+        let mut writes = self.draft_writes.borrow_mut();
+        let saved = match &effect {
+            Effect::SaveReview { workspace, .. }
+                if draft_edit
+                    || writes
+                        .get(workspace)
+                        .is_some_and(|done| !done.load(Ordering::Acquire)) =>
+            {
+                let saved = Arc::new(AtomicBool::new(false));
+                writes.insert(workspace.clone(), Arc::clone(&saved));
+                Some(saved)
+            }
+            _ => None,
+        };
+        worker.sender.send(WorkerJob::Effect(effect, saved)).is_ok()
     }
 
     fn save_barrier(&self) -> Option<mpsc::Receiver<()>> {
@@ -536,9 +577,13 @@ impl Desktop {
         let thread = std::thread::spawn(move || {
             for job in receiver {
                 match job {
-                    WorkerJob::Effect(effect) => {
+                    WorkerJob::Effect(effect, saved) => {
                         let msg = run_effect(&ports, effect);
-                        if !matches!(msg, Msg::Saved(Ok(()))) {
+                        if matches!(msg, Msg::Saved(Ok(()))) {
+                            if let Some(saved) = saved {
+                                saved.store(true, Ordering::Release);
+                            }
+                        } else {
                             results.push(Reply::Msg(msg));
                         }
                     }
