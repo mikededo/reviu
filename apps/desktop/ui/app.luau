@@ -41,7 +41,30 @@ local function is_comma(e: KeyEvent): boolean
 	return e.key == "," or e.code == "Comma"
 end
 
+local function is_o(e: KeyEvent): boolean
+	return string.lower(e.key) == "o" or e.code == "KeyO"
+end
+
 local settings_open = ui.state("settings.open", false)
+local project_error = ui.state("project.error", "")
+local project_opening = ui.state("project.opening", false)
+
+local function open_project()
+	if project_opening:peek() then
+		return
+	end
+	project_opening:set(true)
+	project_error:set("")
+	ui.call("project.open"):after(function()
+		project_opening:set(false)
+	end, function(err: any)
+		project_opening:set(false)
+		local message = if err == nil then "" else tostring(err)
+		if message ~= "" then
+			project_error:set(message)
+		end
+	end)
+end
 
 local function open_settings()
 	local snapshot = model:peek()
@@ -60,6 +83,14 @@ end
 local function dispatch(kind: string, value: any?)
 	if kind == "open_settings" then
 		open_settings()
+		return
+	end
+	if kind == "open_project" then
+		open_project()
+		return
+	end
+	if kind == "dismiss_project_error" then
+		project_error:set("")
 		return
 	end
 	if kind == "palette_open" and settings_open:peek() then
@@ -90,6 +121,11 @@ local function on_key(e: KeyEvent): boolean
 		elseif is_comma(e) then
 			if not e["repeat"] then
 				open_settings()
+			end
+			return true
+		elseif is_o(e) then
+			if not e["repeat"] then
+				open_project()
 			end
 			return true
 		end
@@ -134,6 +170,16 @@ ui.command {
 	end,
 }
 
+ui.command {
+	id = "project.open",
+	title = "Abrir proyecto…",
+	menu = "Reviu",
+	key = "cmd+o",
+	run = function()
+		open_project()
+	end,
+}
+
 return ui.overlay {
 	id = "reviu-root",
 	w_full = true,
@@ -142,7 +188,7 @@ return ui.overlay {
 	color = "$text.primary",
 	text_size = "$font.size.md",
 	on_key = on_key,
-	shell.view(model, dispatch),
+	shell.view(model, dispatch, project_error),
 	palette.view(model, dispatch),
 	settings.view(model, dispatch, settings_open, close_settings),
 }

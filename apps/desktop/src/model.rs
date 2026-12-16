@@ -4,6 +4,8 @@ use reviu_core::app::state::{AppState, DiffLayout, DiffStats, Load, Route, Tab, 
 use reviu_core::app::view::{self, HomeCard, RowView, SideLine, SidebarItem, TreeRowView};
 use reviu_core::domain::diff::{FileStatus, LineKind};
 use reviu_core::domain::review::ReviewStatus;
+use std::path::Path;
+
 use zgx_script::Value;
 
 pub(crate) const MODEL_KEY: &str = "app.model";
@@ -103,9 +105,28 @@ fn command_name(command: &Command) -> &'static str {
     }
 }
 
+pub(crate) fn workspace_identity(root: &Path, workspace: &str) -> String {
+    let root = root.to_string_lossy();
+    format!("{}:{}:{}:{}", root.len(), root, workspace.len(), workspace)
+}
+
+pub(crate) fn workspace_key(state: &AppState) -> String {
+    let Route::Workspace { name, .. } = &state.route else {
+        return String::new();
+    };
+    let Some(open) = state.open.as_ref().filter(|open| open.name == *name) else {
+        return String::new();
+    };
+    let Some(repo) = state.repo.ready() else {
+        return String::new();
+    };
+    workspace_identity(&repo.root, &open.name)
+}
+
 fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
     let open = state.open.as_ref();
     let workspace = open.map_or("", |open| open.name.as_str());
+    let workspace_key = workspace_key(state);
     let (load_state, error) = match open.map(|open| &open.diff) {
         None | Some(Load::Idle) => ("idle", None),
         Some(Load::Loading) => ("loading", None),
@@ -168,6 +189,7 @@ fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
         .and_then(|entry| entry.review_error.as_deref());
     Value::record([
         ("workspace", Value::from(workspace)),
+        ("workspace_key", Value::from(workspace_key.as_str())),
         ("state", Value::from(load_state)),
         ("error", optional_text(error)),
         ("layout", Value::from(layout)),

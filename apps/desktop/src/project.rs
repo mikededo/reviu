@@ -1,0 +1,52 @@
+use std::cell::Cell;
+use std::rc::Rc;
+
+use zgx_desktop::{FileDialogOptions, FileDialogs};
+use zgx_script::{ScriptHost, Value};
+
+use crate::host::Desktop;
+
+const OPEN_PROJECT: &str = "project.open";
+const DIALOG_TITLE: &str = "Abrir proyecto…";
+const NOT_A_REPOSITORY: &str = "La carpeta elegida no es un repositorio";
+const DIALOG_FAILED: &str = "No se pudo abrir el selector de carpetas";
+const OPEN_FAILED: &str = "No se pudo abrir el proyecto";
+
+pub(crate) fn install(host: &ScriptHost, dialogs: FileDialogs, desktop: Rc<Desktop>) {
+    let opening = Rc::new(Cell::new(false));
+    host.async_action(OPEN_PROJECT, move |_arg| {
+        let dialogs = dialogs.clone();
+        let opening = opening.clone();
+        let desktop = desktop.clone();
+        async move {
+            if opening.replace(true) {
+                return Ok(Value::Bool(false));
+            }
+            let _guard = OpeningGuard(opening);
+            let chosen = dialogs
+                .open_folder(FileDialogOptions::new(DIALOG_TITLE))
+                .await
+                .map_err(|_| DIALOG_FAILED.to_string())?;
+            let Some(path) = chosen else {
+                return Ok(Value::Bool(false));
+            };
+            let mut result = desktop.switch_project(path);
+            let outcome = result.recv().await;
+            match outcome {
+                Some(Ok(switched)) => Ok(Value::Bool(switched)),
+                Some(Err(error)) if error.starts_with("not a repository") => {
+                    Err(NOT_A_REPOSITORY.to_string())
+                }
+                _ => Err(OPEN_FAILED.to_string()),
+            }
+        }
+    });
+}
+
+struct OpeningGuard(Rc<Cell<bool>>);
+
+impl Drop for OpeningGuard {
+    fn drop(&mut self) {
+        self.0.set(false);
+    }
+}

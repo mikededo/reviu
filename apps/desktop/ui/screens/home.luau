@@ -740,6 +740,35 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> ()): No
 		Icon.view("arrow", 13),
 	}
 
+	local open_project = ui.button {
+		id = "home-open-project",
+		h = "$control.height",
+		px = ui.raw(10, "mockup button inset"),
+		py = 0,
+		gap = "$space.3",
+		shrink = 0,
+		items = "center",
+		justify = "center",
+		rounded = "$radius.md",
+		border = 1,
+		border_color = "$border.strong",
+		bg = "$surface.raised",
+		color = "$text.primary",
+		cursor = "pointer",
+		hover = { bg = "$pressed" },
+		active = { bg = "$selection.item" },
+		focus = Sidebar.RING,
+		label = "Abrir proyecto…",
+		on_click = function()
+			dispatch("open_project")
+		end,
+		ui.text {
+			"Abrir proyecto…",
+			text_size = BODY_SIZE,
+			weight = "$font.weight.medium",
+		},
+	}
+
 	local search = ui.button {
 		id = "home-search",
 		h = "$control.height",
@@ -806,6 +835,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> ()): No
 		ui.show(function(): boolean
 			return read().home.next ~= nil
 		end, primary),
+		open_project,
 		search,
 		ui.show(function(): boolean
 			return read().home.has_hidden

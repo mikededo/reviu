@@ -581,6 +581,87 @@ local function loading_view(): Node
 	}
 end
 
+local NOT_A_REPOSITORY_PREFIX = "not a repository:"
+
+local function not_a_repository(read: () -> Model): boolean
+	if read().repo_state ~= "failed" then
+		return false
+	end
+	local message = read().error
+	return type(message) == "string"
+		and string.sub(message, 1, #NOT_A_REPOSITORY_PREFIX) == NOT_A_REPOSITORY_PREFIX
+end
+
+local function open_project_button(dispatch: (kind: string, value: any?) -> ()): Node
+	return ui.button {
+		id = "repo-open-project",
+		h = "$control.height",
+		px = ui.raw(10, "mockup button inset"),
+		py = 0,
+		gap = "$space.3",
+		shrink = 0,
+		items = "center",
+		justify = "center",
+		rounded = "$radius.md",
+		border = 1,
+		border_color = TRANSPARENT,
+		bg = "$text.primary",
+		color = "$surface.base",
+		cursor = "pointer",
+		hover = { opacity = 0.9 },
+		active = { opacity = 0.82 },
+		focus = Sidebar.RING,
+		label = "Abrir proyecto…",
+		on_click = function()
+			dispatch("open_project")
+		end,
+		ui.text {
+			"Abrir proyecto…",
+			text_size = BODY_SIZE,
+			weight = "$font.weight.medium",
+		},
+	}
+end
+
+local function non_repo_view(dispatch: (kind: string, value: any?) -> ()): Node
+	return ui.column {
+		id = "repo-nonrepo",
+		w_full = true,
+		grow = 1,
+		basis = 0,
+		min_h = 0,
+		items = "start",
+		gap = "$space.4",
+		px = SPACE_9,
+		pt = SPACE_10,
+		ui.text {
+			"La carpeta actual no es un repositorio",
+			heading = 2,
+			text_size = "$font.size.xl",
+			weight = "$font.weight.semibold",
+			color = "$text.primary",
+		},
+		open_project_button(dispatch),
+	}
+end
+
+local function notice_text(read: () -> Model, project_error: any): string
+	if project_error ~= nil then
+		local own = project_error:get()
+		if type(own) == "string" and own ~= "" then
+			return own
+		end
+	end
+	local n = read().notice
+	if type(n) ~= "string" or n == "" then
+		return ""
+	end
+	if not_a_repository(read) and n == "No se pudo abrir el repositorio" then
+		return ""
+	end
+	return n
+end
+
 local function error_view(read: () -> Model, dispatch: (kind: string, value: any?) -> ()): Node
 	local retry = ui.button {
 		id = "repo-retry",
@@ -647,14 +728,24 @@ local function error_view(read: () -> Model, dispatch: (kind: string, value: any
 	}
 end
 
-local Shell = ui.component(function(props: { model: any, dispatch: (kind: string, value: any?) -> () }): Node
+type ShellProps = {
+	model: any,
+	dispatch: (kind: string, value: any?) -> (),
+	project_error: any?,
+}
+
+local Shell = ui.component(function(props: ShellProps): Node
 	local model = props.model
 	local dispatch = props.dispatch
+	local project_error = props.project_error
 	local read, peek = reader(model)
 	local collapsed = ui.use_state(false)
 
 	local failed = function(): boolean
 		return read().repo_state == "failed"
+	end
+	local non_repo = function(): boolean
+		return not_a_repository(read)
 	end
 	local ready = function(): boolean
 		return read().repo_state == "ready"
@@ -664,8 +755,7 @@ local Shell = ui.component(function(props: { model: any, dispatch: (kind: string
 	end
 
 	local notice = ui.show(function(): boolean
-		local n = read().notice
-		return n ~= nil and n ~= ""
+		return notice_text(read, project_error) ~= ""
 	end, ui.row {
 		absolute = true,
 		left = 0,
@@ -688,8 +778,7 @@ local Shell = ui.component(function(props: { model: any, dispatch: (kind: string
 			role = "status",
 			ui.text {
 				function(): string
-					local n = read().notice
-					return if n == nil then "" else n
+					return notice_text(read, project_error)
 				end,
 				literal = true,
 				wrap = true,
@@ -713,7 +802,12 @@ local Shell = ui.component(function(props: { model: any, dispatch: (kind: string
 				active = { bg = "$pressed", color = "$text.primary" },
 				focus = Sidebar.RING,
 				on_click = function()
-					dispatch("dismiss_notice")
+					local own = if project_error ~= nil then project_error:peek() else ""
+					if type(own) == "string" and own ~= "" then
+						dispatch("dismiss_project_error")
+					else
+						dispatch("dismiss_notice")
+					end
 				end,
 				Icon.view("x", 12),
 			},
@@ -777,7 +871,11 @@ local Shell = ui.component(function(props: { model: any, dispatch: (kind: string
 						rounded = "$radius.xl",
 						overflow = "hidden",
 						ui.show(failed, function(): Node
-							return error_view(read, dispatch)
+							return ui.show(non_repo, function(): Node
+								return non_repo_view(dispatch)
+							end, function(): Node
+								return error_view(read, dispatch)
+							end)
 						end, function(): Node
 							return ui.show(ready, function(): Node
 								return ui.show(workspace, function(): Node
@@ -797,8 +895,8 @@ local Shell = ui.component(function(props: { model: any, dispatch: (kind: string
 	}
 end)
 
-local function view(model: any, dispatch: (kind: string, value: any?) -> ()): Node
-	return Shell { model = model, dispatch = dispatch }
+local function view(model: any, dispatch: (kind: string, value: any?) -> (), project_error: any?): Node
+	return Shell { model = model, dispatch = dispatch, project_error = project_error }
 end
 
 return {

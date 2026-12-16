@@ -12,6 +12,7 @@ use zgx_script::ScriptHost;
 
 mod host;
 mod model;
+mod project;
 mod repository;
 mod syntax;
 
@@ -53,6 +54,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let desktop = install(&host, ports, cwd, move || {
                 matches!(themes.system_appearance(), Appearance::Dark)
             });
+            project::install(&host, cx.dialogs.clone(), desktop.clone());
             let shutdown = desktop.clone();
             cx.on_closed(move || shutdown.shutdown());
             cx.tasks.spawn(desktop.clone().run());

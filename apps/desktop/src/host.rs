@@ -15,7 +15,8 @@ use reviu_core::app::state::{
 use reviu_core::app::view;
 use reviu_core::domain::diff::{Diff, LineKind};
 use reviu_core::domain::workspace::RepoPath;
-use reviu_core::ports::{PortError, ThreadInfo, Threads};
+use reviu_core::ports::{PortError, ThreadInfo, Threads, Vcs};
+use zgx::task::{LatestReceiver, LatestSender};
 use zgx_script::{ScriptHost, Shared, Value};
 
 use crate::model;
@@ -39,12 +40,13 @@ pub(crate) fn install(
 ) -> Rc<Desktop> {
     let desktop = Rc::new(Desktop {
         state: RefCell::new(AppState::new()),
-        ports: Arc::new(ports),
+        ports: RefCell::new(Arc::new(ports)),
         model: host.shared(model::MODEL_KEY, Value::Nil),
         cwd,
         system_dark: Box::new(system_dark),
         results: Queue::new(),
         repo_generation: Cell::new(0),
+        project_generation: Cell::new(0),
         saver: RefCell::new(None),
         shutting_down: Cell::new(false),
         started: Cell::new(false),
@@ -69,12 +71,13 @@ pub(crate) fn install(
 
 pub(crate) struct Desktop {
     state: RefCell<AppState>,
-    ports: Arc<Ports>,
+    ports: RefCell<Arc<Ports>>,
     model: Shared,
     cwd: PathBuf,
     system_dark: Box<dyn Fn() -> bool>,
     results: Arc<Queue<Reply>>,
     repo_generation: Cell<u64>,
+    project_generation: Cell<u64>,
     saver: RefCell<Option<SaveWorker>>,
     shutting_down: Cell<bool>,
     started: Cell<bool>,
@@ -116,6 +119,44 @@ impl Desktop {
         });
     }
 
+    pub(crate) fn switch_project(&self, cwd: PathBuf) -> LatestReceiver<Result<bool, String>> {
+        let vcs = crate::repository::vcs(&cwd);
+        self.switch_project_with_vcs(cwd, vcs)
+    }
+
+    pub(crate) fn switch_project_with_vcs(
+        &self,
+        cwd: PathBuf,
+        vcs: Arc<dyn Vcs>,
+    ) -> LatestReceiver<Result<bool, String>> {
+        let (sender, receiver) = zgx::task::latest::<Result<bool, String>>();
+        let generation = self.project_generation.get().saturating_add(1);
+        self.project_generation.set(generation);
+        let current = self.ports.borrow().clone();
+        let candidate = Arc::new(Ports {
+            vcs,
+            reviews: current.reviews.clone(),
+            guides: current.guides.clone(),
+            threads: current.threads.clone(),
+            settings: current.settings.clone(),
+        });
+        let barrier = self.save_barrier();
+        let results = self.results.clone();
+        std::thread::spawn(move || {
+            if let Some(done) = barrier {
+                let _ = done.recv();
+            }
+            let msg = run_effect(&candidate, Effect::LoadRepo { cwd });
+            results.push(Reply::Project {
+                generation,
+                ports: candidate,
+                msg,
+                reply: sender,
+            });
+        });
+        receiver
+    }
+
     pub(crate) async fn run(self: Rc<Self>) {
         loop {
             let reply = self.results.recv().await;
@@ -131,7 +172,56 @@ impl Desktop {
                     self.apply(msg);
                 }
             }
+            Reply::Project {
+                generation,
+                ports,
+                msg,
+                reply,
+            } => {
+                if generation == self.project_generation.get() && !self.shutting_down.get() {
+                    self.finish_project(ports, msg, reply);
+                } else {
+                    let _ = reply.send(Err("the project switch was superseded".to_string()));
+                }
+            }
             Reply::Syntax(completion) => self.complete_syntax(completion),
+        }
+    }
+
+    fn finish_project(
+        &self,
+        ports: Arc<Ports>,
+        msg: Msg,
+        reply: LatestSender<Result<bool, String>>,
+    ) {
+        match msg {
+            Msg::RepoLoaded(Ok((repo, workspaces))) => {
+                let same_repo = self
+                    .state
+                    .borrow()
+                    .repo
+                    .ready()
+                    .is_some_and(|current| current.root == repo.root);
+                self.ports.replace(ports);
+                self.repo_generation
+                    .set(self.repo_generation.get().saturating_add(1));
+                if same_repo {
+                    self.apply(Msg::GoHome);
+                } else {
+                    let cleared = self.state.borrow_mut().clear_stale_project_notice();
+                    if cleared {
+                        self.publish();
+                    }
+                    self.apply(Msg::RepoLoaded(Ok((repo, workspaces))));
+                }
+                let _ = reply.send(Ok(true));
+            }
+            Msg::RepoLoaded(Err(error)) => {
+                let _ = reply.send(Err(error));
+            }
+            _ => {
+                let _ = reply.send(Err("unexpected project load result".to_string()));
+            }
         }
     }
 
@@ -374,7 +464,7 @@ impl Desktop {
                 }
                 continue;
             }
-            let ports = self.ports.clone();
+            let ports = self.ports.borrow().clone();
             let results = self.results.clone();
             if matches!(&effect, Effect::LoadRepo { .. }) {
                 let generation = self.repo_generation.get() + 1;
@@ -418,7 +508,7 @@ impl Desktop {
 
     fn start_saver(&self) -> SaveWorker {
         let (sender, receiver) = mpsc::channel::<WorkerJob>();
-        let ports = self.ports.clone();
+        let ports = self.ports.borrow().clone();
         let results = self.results.clone();
         let thread = std::thread::spawn(move || {
             for job in receiver {
@@ -459,7 +549,16 @@ struct SyntaxCompletion {
 
 enum Reply {
     Msg(Msg),
-    Repo { generation: u64, msg: Msg },
+    Repo {
+        generation: u64,
+        msg: Msg,
+    },
+    Project {
+        generation: u64,
+        ports: Arc<Ports>,
+        msg: Msg,
+        reply: LatestSender<Result<bool, String>>,
+    },
     Syntax(SyntaxCompletion),
 }
 
@@ -699,6 +798,8 @@ impl<T> Queue<T> {
     }
 }
 
+#[cfg(test)]
+mod project_tests;
 #[cfg(test)]
 mod reload_tests;
 #[cfg(test)]

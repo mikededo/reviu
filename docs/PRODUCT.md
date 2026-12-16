@@ -13,7 +13,7 @@ The test for every feature: does it help me find the change, understand it, or r
 
 ## Review interactions
 
-- Open a project from Home without first changing directories in a terminal. Keep the existing `reviu` launch from a repository. A project is a local repository, not a workspace or a bookmark.
+- Open a project from Home or with `⌘O` using the system folder picker. Switch in the current window to avoid concurrent writers to the same review and preferences. Cancellation or an invalid folder leaves the current project open. Keep the existing `reviu` launch from a repository. A project is a local repository, not a workspace or a bookmark.
 - Keep workspaces with no changes accessible. Explain the empty comparison and offer an option to hide empty workspaces. Loading and failed comparisons are not empty.
 - `⌘,` opens settings. The file visibility switches are independent and off by default. Following Geld's categories, distinguish dependency lockfiles from generated code and build output. Never mark hidden paths as reviewed.
 - Highlight syntax in the diff and support local draft comments on lines and ranges. Drafts are local until T3 delivery is implemented.
