@@ -8,6 +8,7 @@ use crate::app::context::{self, ExpandedFile};
 use crate::app::diff_rows::{DiffRows, Row};
 use crate::app::file_tree::{TreeRow, file_tree_filtered};
 use crate::app::palette::{self, Command, PaletteMsg, PaletteState};
+use crate::app::stack::Stack;
 use crate::domain::diff::{Diff, FileDiff, Line, LineKind};
 use crate::domain::review::{Anchor, Comment, ReviewStatus, Side, Target, WorkspaceReview};
 use crate::domain::workspace::{CommitId, Repo, RepoPath, Revision, Workspace};
@@ -144,6 +145,7 @@ pub struct OpenWorkspace {
     pub request: u64,
     pub diff: Load<Arc<Diff>>,
     pub comparison: Comparison,
+    pub stack: Option<Stack>,
     pub revisions: Load<Vec<Revision>>,
     pub revisions_request: Option<u64>,
     pub pending_comparison: Option<Comparison>,
@@ -165,6 +167,7 @@ impl OpenWorkspace {
             request,
             diff: Load::Loading,
             comparison: Comparison::Task,
+            stack: None,
             revisions: Load::Idle,
             revisions_request: None,
             pending_comparison: None,
@@ -348,6 +351,10 @@ pub enum Msg {
         request: u64,
         result: Result<Diff, String>,
     },
+    StackLoaded {
+        request: u64,
+        stack: Option<Stack>,
+    },
     ListRevisions,
     RevisionsLoaded {
         request: u64,
@@ -461,6 +468,10 @@ pub enum Effect {
         workspace: Workspace,
         snapshot: Snapshot,
     },
+    LoadStack {
+        workspace: Workspace,
+        request: u64,
+    },
     LoadRevisions {
         workspace: Workspace,
         request: u64,
@@ -556,6 +567,16 @@ pub fn run_effect(ports: &Ports, effect: Effect) -> Msg {
                 .diff(&repo, &workspace, snapshot)
                 .map_err(|error| error.to_string());
             Msg::DiffLoaded { request, result }
+        }
+        Effect::LoadStack { workspace, request } => {
+            // Discovery is optional. Its failure must not invalidate the accepted diff.
+            let stack = ports
+                .vcs
+                .stack_graph(&workspace)
+                .ok()
+                .flatten()
+                .and_then(Stack::from_graph);
+            Msg::StackLoaded { request, stack }
         }
         Effect::LoadRevisions { workspace, request } => {
             let result = ports
@@ -696,7 +717,17 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         Msg::OpenWorkspace(name) => open_workspace(state, name),
         Msg::Reload => reload(state),
         Msg::DiffLoaded { request, result } => {
-            diff_loaded(state, request, result);
+            diff_loaded(state, request, result).into_iter().collect()
+        }
+        Msg::StackLoaded { request, stack } => {
+            if active_request(state, request)
+                && let Some(open) = &mut state.open
+            {
+                open.stack = stack.filter(|s| {
+                    open.comparison != Comparison::Task
+                        || open.diff.ready().is_some_and(|d| s.matches_task(&d.range))
+                });
+            }
             Vec::new()
         }
         Msg::ListRevisions => list_revisions(state),
@@ -1165,6 +1196,7 @@ fn open_workspace(state: &mut AppState, name: String) -> Vec<Effect> {
         open.pending_comparison = None;
         open.revisions = Load::Idle;
         open.revisions_request = None;
+        open.stack = None;
     }
     state.route = Route::Workspace {
         name,
@@ -1211,7 +1243,14 @@ fn reload(state: &mut AppState) -> Vec<Effect> {
     state.next_request += 1;
     let request = state.next_request;
     let active_comparison = if current_name.as_deref() == Some(name.as_str()) {
-        state.open.as_ref().map(|open| open.comparison.clone())
+        state.open.as_mut().map(|open| {
+            // A picker opened during this reload owns its own history request.
+            // Invalidate the previous list here, before the two replies can race.
+            open.stack = None;
+            open.revisions = Load::Idle;
+            open.revisions_request = None;
+            open.comparison.clone()
+        })
     } else {
         None
     };
@@ -1457,15 +1496,18 @@ fn comparison_available(state: &AppState, name: &str, comparison: &Comparison) -
                     .is_some_and(|entry| entry.review.reviewed_at.as_ref() == Some(base))
         }
         Comparison::Range { base, head } => {
-            let Some(revisions) = state
-                .open
-                .as_ref()
-                .filter(|open| open.name == name)
-                .and_then(|open| open.revisions.ready())
-            else {
+            let Some(open) = state.open.as_ref().filter(|open| open.name == name) else {
                 return false;
             };
-            let listed = |id: &CommitId| revisions.iter().any(|revision| &revision.commit == id);
+            let listed = |id: &CommitId| {
+                open.revisions
+                    .ready()
+                    .is_some_and(|revs| revs.iter().any(|rev| &rev.commit == id))
+                    || open
+                        .stack
+                        .as_ref()
+                        .is_some_and(|stack| stack.levels.iter().any(|level| &level.commit == id))
+            };
             listed(base) && head.as_ref().is_none_or(listed)
         }
     }
@@ -1507,24 +1549,49 @@ fn comparison_effect(
     }
 }
 
-fn diff_loaded(state: &mut AppState, request: u64, result: Result<Diff, String>) {
-    let active = matches!(&state.route, Route::Workspace { name, .. } if state.open.as_ref().is_some_and(|open| &open.name == name));
-    let Some(open) = state.open.as_ref().filter(|_| active) else {
-        return;
+fn active_request(state: &AppState, request: u64) -> bool {
+    let Route::Workspace { name, .. } = &state.route else {
+        return false;
     };
-    if open.request != request {
-        return;
+    state
+        .open
+        .as_ref()
+        .is_some_and(|open| &open.name == name && open.request == request)
+}
+
+fn diff_loaded(state: &mut AppState, request: u64, result: Result<Diff, String>) -> Option<Effect> {
+    if !active_request(state, request) {
+        return None;
     }
+    let open = state.open.as_ref()?;
     match result {
         Ok(diff) => {
-            let pending = open.pending_comparison.clone();
-            let accepted = open.comparison.clone();
-            match pending {
-                Some(Comparison::Task) => accept_task_diff(state, diff),
-                Some(comparison) => accept_comparison_diff(state, diff, comparison),
-                None if accepted == Comparison::Task => accept_task_diff(state, diff),
-                None => accept_comparison_diff(state, diff, accepted),
+            let choice = open.pending_comparison.as_ref().unwrap_or(&open.comparison);
+            let switching = choice != &open.comparison;
+            let same_checkout = open.stack.as_ref().is_some_and(|stack| match choice {
+                Comparison::Task => stack.matches_task(&diff.range),
+                Comparison::Range { head: Some(_), .. } => true,
+                _ => stack.checkout.as_str() == diff.range.head.checkout_id(),
+            });
+            match choice.clone() {
+                Comparison::Task => accept_task_diff(state, diff),
+                comparison => accept_comparison_diff(state, diff, comparison),
             }
+            // Choosing a fixed range doesn't move the checkout. Avoid hiding
+            // and rebuilding its header control on every comparison.
+            if switching && same_checkout {
+                return None;
+            }
+            let open = state.open.as_mut()?;
+            open.stack = None;
+            let entry = state
+                .workspaces
+                .iter()
+                .find(|e| e.workspace.name == open.name)?;
+            Some(Effect::LoadStack {
+                workspace: entry.workspace.clone(),
+                request,
+            })
         }
         Err(text) => {
             let pending = state
@@ -1551,6 +1618,7 @@ fn diff_loaded(state: &mut AppState, request: u64, result: Result<Diff, String>)
                 }
                 state.set_notice(NoticeKind::DiffLoad, "No se pudo cargar el diff");
             }
+            None
         }
     }
 }
@@ -1855,6 +1923,7 @@ fn restore_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u
     {
         open.revisions = std::mem::replace(&mut previous.revisions, Load::Idle);
         open.revisions_request = previous.revisions_request.take();
+        open.stack = previous.stack.take();
     }
     open.diff = Load::Ready(Arc::clone(&cached.diff));
     open.filter = view.filter;

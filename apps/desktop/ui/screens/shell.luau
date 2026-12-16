@@ -5,6 +5,7 @@ local IconAction = require("../ds/icon_action")
 local Icon = require("../ds/icon")
 local Home = require("./home")
 local Sidebar = require("./sidebar")
+local Stack = require("./stack")
 local progress = require("../ds/progress")
 local Guide = require("./guide")
 local Pane = require("../code/pane")
@@ -77,7 +78,7 @@ export type HeaderModel = {
 }
 
 export type Model = {
-	comparison: { loading: boolean }?,
+	comparison: { loading: boolean, stack: Stack.Model? }?,
 	theme: "dark" | "light",
 	route: "home" | "workspace",
 	tab: string?,
@@ -558,6 +559,10 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 			items = "center",
 			gap = ui.raw(10, "mockup header title gap"),
 			title,
+			Stack.view(function(): Stack.Model?
+				local data = read().comparison
+				return if data then data.stack else nil
+			end, dispatch),
 			chip,
 		},
 		actions,

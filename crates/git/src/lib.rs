@@ -1,6 +1,6 @@
 //! Driven adapter: the read-only `git` CLI behind the `Vcs` port.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::ErrorKind;
@@ -9,7 +9,7 @@ use std::process::{Command, Output, Stdio};
 
 use reviu_core::domain::diff::{Diff, fnv1a_64, parse_git_patch};
 use reviu_core::domain::workspace::{
-    ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace,
+    ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, StackGraph, StackNode, Workspace,
 };
 use reviu_core::ports::{PortError, Snapshot, Vcs};
 
@@ -55,6 +55,7 @@ const TRUNK_CANDIDATES: [&str; 5] = [
 const DEFAULT_WORKSPACE_NAME: &str = "default";
 const ESCAPED_DEFAULT_PREFIX: &str = "worktree/";
 const REVISION_LIMIT: usize = 100;
+const STACK_LIMIT: usize = 4096;
 const SHA1_HEX_LEN: usize = 40;
 const SHA256_HEX_LEN: usize = 64;
 
@@ -301,7 +302,7 @@ impl GitCli {
         let config = self.filter_config(path)?;
         let (git_dir, common_dir) = self.git_dirs(path)?;
         let temp = TempIndex::new(common_dir.join("objects"))?;
-        let (head, base) = self.revisions(path, &temp)?;
+        let ResolvedHistory { head, base, .. } = self.resolved_history(path, temp.root.path())?;
         let paths = {
             let isolated = self.isolated_index_dir(path, &git_dir, &common_dir)?;
             let dir = isolated.as_ref().map(IsolatedIndexDir::git_dir);
@@ -514,15 +515,11 @@ impl GitCli {
         Ok(hash.to_string())
     }
 
-    fn revisions(
-        &self,
-        path: &Path,
-        temp: &TempIndex,
-    ) -> Result<(Option<String>, String), PortError> {
+    fn resolved_history(&self, path: &Path, work_dir: &Path) -> Result<ResolvedHistory, PortError> {
         const HEAD: &str = "HEAD^{commit}";
-        let trunks = TRUNK_CANDIDATES.map(|name| format!("{name}^{{commit}}"));
-        let input = temp.root.path().join("revisions");
-        fs::write(&input, format!("{HEAD}\n{}\n", trunks.join("\n")))?;
+        let queries = TRUNK_CANDIDATES.map(|name| format!("{name}^{{commit}}"));
+        let input = work_dir.join("revisions");
+        fs::write(&input, format!("{HEAD}\n{}\n", queries.join("\n")))?;
         let stdout = self.run_opts_with_stdin_file(
             path,
             &["cat-file", "--batch-check=%(objectname)"],
@@ -532,15 +529,58 @@ impl GitCli {
         let mut lines = stdout.lines();
         let Some(head) = batch_commit(lines.next(), HEAD)? else {
             self.run(path, &["symbolic-ref", "-q", "HEAD"])?;
-            return Ok((None, self.empty_tree(path)?));
+            return Ok(ResolvedHistory {
+                head: None,
+                base: self.empty_tree(path)?,
+                trunk_ref: None,
+            });
         };
-        for query in trunks {
-            if let Some(trunk) = batch_commit(lines.next(), &query)? {
+        for (candidate, query) in TRUNK_CANDIDATES.iter().zip(&queries) {
+            if let Some(trunk) = batch_commit(lines.next(), query)? {
                 let base = self.merge_base(path, head, trunk)?;
-                return Ok((Some(head.to_string()), base));
+                return Ok(ResolvedHistory {
+                    head: Some(head.to_string()),
+                    base,
+                    trunk_ref: Some(*candidate),
+                });
             }
         }
-        Ok((Some(head.to_string()), head.to_string()))
+        Ok(ResolvedHistory {
+            head: Some(head.to_string()),
+            base: head.to_string(),
+            trunk_ref: None,
+        })
+    }
+
+    fn trunk_name(&self, path: &Path, candidate: &str) -> Result<String, PortError> {
+        match candidate {
+            "refs/remotes/origin/HEAD" => self.origin_head_name(path),
+            "refs/remotes/origin/main" | "refs/heads/main" => Ok("main".to_string()),
+            "refs/remotes/origin/master" | "refs/heads/master" => Ok("master".to_string()),
+            other => Ok(other.rsplit('/').next().unwrap_or(other).to_string()),
+        }
+    }
+
+    fn origin_head_name(&self, path: &Path) -> Result<String, PortError> {
+        let args = ["symbolic-ref", "-q", "refs/remotes/origin/HEAD"];
+        let output = self.output(path, &args)?;
+        if !output.status.success() {
+            return Ok("origin/HEAD".to_string());
+        }
+        let target = self.decode(path, &args, output)?;
+        let target = target.trim();
+        if let Some(rest) = target.strip_prefix("refs/remotes/")
+            && let Some((_, branch)) = rest.split_once('/')
+            && !branch.is_empty()
+        {
+            return Ok(branch.to_string());
+        }
+        if let Some(branch) = target.strip_prefix("refs/heads/")
+            && !branch.is_empty()
+        {
+            return Ok(branch.to_string());
+        }
+        Ok("origin/HEAD".to_string())
     }
 
     fn merge_base(&self, path: &Path, head: &str, trunk: &str) -> Result<String, PortError> {
@@ -879,6 +919,117 @@ impl Vcs for GitCli {
         Self::diff_from_patch(CommitId::new(context.base.clone()), head, &context.patch)
     }
 
+    fn stack_graph(&self, ws: &Workspace) -> Result<Option<StackGraph>, PortError> {
+        let work = tempfile::tempdir()?;
+        let ResolvedHistory {
+            head,
+            base,
+            trunk_ref,
+        } = self.resolved_history(&ws.path, work.path())?;
+        let Some(head) = head else {
+            return Ok(None);
+        };
+        if head == base {
+            return Ok(None);
+        }
+        let Some(trunk_ref) = trunk_ref else {
+            return Ok(None);
+        };
+        let base_name = self.trunk_name(&ws.path, trunk_ref)?;
+        let branch_output = self.run(
+            &ws.path,
+            &[
+                "for-each-ref",
+                "--format=%(refname)%00%(objectname)",
+                "refs/heads",
+            ],
+        )?;
+        let branches = parse_local_branches(&branch_output)?;
+        let entries = self.worktree_entries(&ws.path)?;
+        // A detached worktree can be the only reference to a descendant.
+        // Feed exactly the observed tips to Git, including the active HEAD.
+        let mut tips = BTreeSet::from([head.as_str()]);
+        tips.extend(branches.keys().map(String::as_str));
+        for entry in &entries {
+            if !entry.bare
+                && !entry.prunable
+                && let Some(id) = entry.head.as_deref()
+                && is_full_hex_oid(id)
+                && !is_zero_oid(id)
+            {
+                tips.insert(id);
+            }
+        }
+        let input = work.path().join("stack-tips");
+        fs::write(
+            &input,
+            format!(
+                "^{}\n{}\n",
+                base,
+                tips.into_iter().collect::<Vec<_>>().join("\n")
+            ),
+        )?;
+        let output = self.run_opts_with_stdin_file(
+            &ws.path,
+            &[
+                "log",
+                "-z",
+                "--no-show-signature",
+                "--no-notes",
+                "--format=%H%x00%P%x00%B",
+                // Apply the budget to the checkout's ancestors and descendants.
+                &format!("--ancestry-path={head}"),
+                &format!("--max-count={}", STACK_LIMIT + 1),
+                "--stdin",
+            ],
+            &RunOptions::plain(),
+            &input,
+        )?;
+        let graph = parse_stack_log(&output)?;
+        // A partial graph can make a fork appear to be a single chain.
+        if graph.len() > STACK_LIMIT || !graph.contains_key(head.as_str()) {
+            return Ok(None);
+        }
+        let mut workspace_names: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for entry in entries {
+            if entry.bare || entry.prunable {
+                continue;
+            }
+            let head_oid = entry.head.ok_or_else(|| {
+                PortError::InvalidData("worktree list has an entry without a HEAD".to_string())
+            })?;
+            if !graph.contains_key(head_oid.as_str()) {
+                continue;
+            }
+            let path = entry.path.ok_or_else(|| {
+                PortError::InvalidData("worktree list has an entry without a path".to_string())
+            })?;
+            let path = fs::canonicalize(path)?;
+            let name = self.worktree_name(&path)?;
+            workspace_names.entry(head_oid).or_default().push(name);
+        }
+        for names in workspace_names.values_mut() {
+            names.sort();
+        }
+        let mut nodes = Vec::with_capacity(graph.len());
+        for (commit, (parents, description)) in graph {
+            nodes.push(StackNode {
+                commit: CommitId::new(commit),
+                parents: parents.into_iter().map(CommitId::new).collect(),
+                description: description.to_owned(),
+                refs: branches.get(commit).cloned().unwrap_or_default(),
+                workspaces: workspace_names.remove(commit).unwrap_or_default(),
+                empty: false,
+            });
+        }
+        Ok(Some(StackGraph {
+            base: CommitId::new(base),
+            base_name,
+            head: CommitId::new(head),
+            nodes,
+        }))
+    }
+
     fn list_revisions(&self, ws: &Workspace) -> Result<Vec<Revision>, PortError> {
         let Some(head) = self.head_commit(&ws.path)? else {
             return Ok(Vec::new());
@@ -965,6 +1116,64 @@ fn validated_oid<'a>(id: &'a CommitId, label: &str) -> Result<&'a str, PortError
 fn is_full_hex_oid(value: &str) -> bool {
     matches!(value.len(), SHA1_HEX_LEN | SHA256_HEX_LEN)
         && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+struct ResolvedHistory {
+    head: Option<String>,
+    base: String,
+    trunk_ref: Option<&'static str>,
+}
+
+type StackLog<'a> = BTreeMap<&'a str, (Vec<&'a str>, &'a str)>;
+
+fn parse_stack_log(output: &str) -> Result<StackLog<'_>, PortError> {
+    let mut graph = BTreeMap::new();
+    let mut fields = output.split_terminator('\0');
+    while let Some(commit) = fields.next() {
+        let (Some(parents), Some(message)) = (fields.next(), fields.next()) else {
+            return Err(PortError::InvalidData("incomplete git stack record".into()));
+        };
+        let parents = parents.split_whitespace().collect::<Vec<_>>();
+        let subject = message.lines().next().unwrap_or_default();
+        if !is_full_hex_oid(commit)
+            || parents.iter().any(|id| !is_full_hex_oid(id))
+            || graph.insert(commit, (parents, subject)).is_some()
+        {
+            return Err(PortError::InvalidData("invalid git stack commit".into()));
+        }
+    }
+    Ok(graph)
+}
+
+fn parse_local_branches(output: &str) -> Result<BTreeMap<String, Vec<String>>, PortError> {
+    let mut branches: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for line in output.lines() {
+        if line.is_empty() {
+            continue;
+        }
+        let (refname, oid) = line.split_once('\0').ok_or_else(|| {
+            PortError::InvalidData(format!("malformed for-each-ref entry `{line}`"))
+        })?;
+        let name = refname
+            .strip_prefix("refs/heads/")
+            .filter(|name| !name.is_empty())
+            .ok_or_else(|| {
+                PortError::InvalidData(format!("unexpected local ref name `{refname}`"))
+            })?;
+        if !is_full_hex_oid(oid) {
+            return Err(PortError::InvalidData(format!(
+                "local branch `{name}` has invalid object id `{oid}`"
+            )));
+        }
+        branches
+            .entry(oid.to_string())
+            .or_default()
+            .push(name.to_string());
+    }
+    for names in branches.values_mut() {
+        names.sort();
+    }
+    Ok(branches)
 }
 
 fn parse_revision_log(output: &str) -> Result<Vec<Revision>, PortError> {

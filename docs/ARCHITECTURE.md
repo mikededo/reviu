@@ -294,9 +294,42 @@ LoadRevisions { workspace: Workspace, request: u64 },
 LoadComparison { request: u64, repo: Repo, workspace: Workspace, base: CommitId, head: Option<CommitId>, snapshot: Snapshot },
 ```
 
-List up to 100 recent ancestors of the active checkout, newest first, on demand. A listing failure must not block returning to the full task. The UI sends only IDs from the active list for a custom range. Validate these in core and validate full hexadecimal object IDs at the VCS boundary, including persisted bases. Descriptions are literal text, never revision expressions. For `compare`, `None` means the current snapshot including local edits. A fixed endpoint means exactly that commit. Identify the same dirty Git working copy consistently across bases. Preserve existing isolated Git reads and jj snapshot rules.
+List up to 100 recent ancestors of the active checkout, newest first, on demand. A listing failure must not block returning to the full task. The UI sends only IDs from the active history or local stack for a custom range. Validate these in core and validate full hexadecimal object IDs at the VCS boundary, including persisted bases. Descriptions are literal text, never revision expressions. For `compare`, `None` means the current snapshot including local edits. A fixed endpoint means exactly that commit. Identify the same dirty Git working copy consistently across bases. Preserve existing isolated Git reads and jj snapshot rules.
 
-The desktop dispatches `list_revisions` and `select_comparison` with `kind` equal to `task`, `since_review` or `range`, and full `base` and optional `head` for a range. Core resolves the last review from saved state. Expose `comparison` with `kind`, full `base` and optional `head`, `reviewed_at`, `loading`, `revisions_state`, and `revisions` (commit, short, description). Use independent request identities for history and the diff. Accept a comparison and its diff together only on success. A stale completion cannot change the active view. Reload reuses the active choice. Leaving the workspace discards transient choices. Keep Home stats, current workspace head and the full-task cache independent of a range.
+The desktop dispatches `list_revisions` and `select_comparison` with `kind` equal to `task`, `since_review` or `range`, and full `base` and optional `head` for a range. Core resolves the last review from saved state. Expose `comparison` with `kind`, full `base` and optional `head`, `reviewed_at`, `loading`, `revisions_state`, `revisions` (commit, short, description) and optional `stack` (label and descending levels with index, title, active, base and optional head). Use independent request identities for history and the diff. Accept a comparison and its diff together only on success. A stale completion cannot change the active view. Reload reuses the active choice. Leaving the workspace discards transient choices. Keep Home stats, current workspace head and the full-task cache independent of a range.
+
+### Local stacks
+
+```rust
+// domain/workspace.rs
+pub struct StackGraph { pub base: CommitId, pub base_name: String, pub head: CommitId, pub nodes: Vec<StackNode> }
+pub struct StackNode {
+    pub commit: CommitId, pub parents: Vec<CommitId>, pub description: String,
+    pub refs: Vec<String>, pub workspaces: Vec<String>, pub empty: bool,
+}
+// Vcs
+fn stack_graph(&self, ws: &Workspace) -> Result<Option<StackGraph>, PortError>;
+```
+
+Discover the graph for the active workspace without a snapshot or network access. Use the same fork point as the full task. The head is a real commit, even for a dirty Git worktree. The base name identifies trunk. Each node describes one local commit above the base with its actual parent IDs, first description line, local branches or bookmarks and workspace names. Include unnamed intermediate commits, the active path and local descendants so the middle of a stack has a position. Git does not need to detect empty commits. An empty, unbookmarked jj working copy directly above a bookmark can represent that same level. Exclude remote bookmarks and avoid treating conflicting bookmarks as a unique tip. Missing or ambiguous history must never silently change the displayed comparison.
+
+```rust
+// app/stack.rs
+pub struct Stack { pub checkout: CommitId, pub current: usize, pub levels: Vec<StackLevel> }
+pub struct StackLevel { pub commit: CommitId, pub label: String, pub description: String }
+// OpenWorkspace
+pub stack: Option<Stack>,
+// Effect
+LoadStack { workspace: Workspace, request: u64 },
+// Msg
+StackLoaded { request: u64, stack: Option<Stack> },
+```
+
+Discover local levels off the UI thread after a successful diff load. Discard old responses on navigation or a newer diff request. In core, walk back from the checkout to the task base. Count named tips once per commit, skip unnamed intermediate commits and stop extending upwards at a fork. Keep the base at index zero. Discard incomplete graphs above 4096 commits and reject a task graph if the fork or checkout changed after the diff was read. Keep the actual checkout ID even when folding an empty jj workspace into its parent. Hide the indicator for a single task, gaps or ambiguous merge ancestry. Keep the accepted diff on lookup failure. The header shows the current workspace position, independent of which range the reader chooses.
+
+The desktop opens the same comparison picker from a stack level with both endpoints preselected. For the current level the upper endpoint is the working copy. For another level it is that fixed revision. Selecting the trunk row proposes the task base through the working copy. The user can change either endpoint before applying. Accept only IDs in the active stack or the active revision list. Resolve aliases to one row and keep repository text literal. The history limit applies to the log, independently of named stack tips.
+
+The header follows the anchored `ui.popover` pattern in `.refs/zgx/crates/zgx-script/examples/popups/app.luau` and the placement used in `.refs/zeron/apps/zgx/ui/ds/dropdown.luau`. Use the shared button and comparison dialog for activation and focus.
 
 ### Local draft comments
 

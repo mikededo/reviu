@@ -23,7 +23,7 @@ Updated 2026-12-16. This page records what each check established, where it ran 
 
 ## Automated checks
 
-`./check.sh` passed formatting, Clippy with warnings denied and 385 tests. Both `zgx lint` and `zgx check` with luau-lsp 1.70.1 reported zero errors and zero warnings across all 30 UI files. The previous type check had 22 errors and 6 warnings.
+`./check.sh` passed formatting, Clippy with warnings denied and 401 tests. Both `zgx lint` and `zgx check` with luau-lsp 1.70.1 reported zero errors and zero warnings across all 31 UI files. The previous type check had 22 errors and 6 warnings.
 
 | Interaction | What to check | Regression tests |
 | --- | --- | --- |
@@ -38,9 +38,12 @@ Updated 2026-12-16. This page records what each check established, where it ran 
 | Local comments | Save a whole-file comment from normal and compact headers and edit or delete it from the panel. Check the tree indicator. Use either number column or the sign in a unified change. Drag up or down within the same side and hunk. Clear the preview on exit and invalidate it on layout changes. Edit a saved draft in Guide and recover unfinished text in Code. Shift-click also extends a selection. Save, edit and delete drafts. Keep active compositions when another edit is requested. Trim Unicode spaces consistently on save. | [Comments](../apps/desktop/src/host/tests/comments.rs), [anchors](../crates/core/tests/drafts.rs) |
 | Workspace continuity | Switch back with the filter and scroll position intact. After narrowing the window and scrolling inside the final wrapped line, returning from Guide restores the same position. Reject Home reloads before reading stale data after a failed draft write. Keep the current project until a recovery save succeeds. Drain queued writes at shutdown. | [Navigation](../apps/desktop/src/host/tests.rs), [reload](../apps/desktop/src/host/reload_tests.rs), [projects](../apps/desktop/src/host/project_tests.rs), [shutdown](../apps/desktop/src/host/shutdown_tests.rs) |
 | Comparisons | Choose a range, the last review or the full task. Keep task selection, reject superseded loads and preserve workspace drafts. Changing the base alone invalidates guide freshness and pending context. | [Picker](../apps/desktop/src/host/tests.rs), [core](../crates/core/tests/state_update.rs), [anchors](../crates/core/tests/drafts.rs) |
+| Local stacks | Check the middle of a stack, aliases, forks, detached worktrees and empty jj workspaces. Cancel a suggestion, then confirm a descendant, the working copy and the base at 760 × 500. | [Stack rules](../crates/core/tests/stack.rs), [Git](../crates/git/tests/vcs.rs), [jj](../crates/jj/tests/vcs.rs), [header](../apps/desktop/src/host/tests.rs) |
 | Guide data | Parse the example, validate anchors and section types, reject unknown fields and detect stale guides. The desktop still shows the unavailable tab. | [Guide](../crates/core/tests/guide.rs) |
 
 ## Known limits
+
+- Stack discovery uses local Git branches and worktree tips or local jj bookmarks and workspaces. It stops at forks and hides the indicator on a merge in the active ancestry or when the graph query exceeds 4096 commits. Other levels use committed snapshots. Only the active workspace can include uncommitted edits. The popover has been checked with a headless raster at 760, 1100 and 1490 pt. Native keyboard focus and motion still need a manual check.
 
 - Reading or generating a guide, T3 thread discovery and feedback delivery are still open. See [product scope](PRODUCT.md#next).
 - A patch with three trailing context lines can already end at EOF. Until the first expansion reads the base file, the tail control may be visible without a count. An empty tail disappears on that read.

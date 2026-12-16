@@ -42,9 +42,16 @@ impl CommitId {
         &self.0
     }
 
+    pub(crate) fn checkout_id(&self) -> &str {
+        match self.0.strip_prefix(WORKTREE_PREFIX) {
+            Some(rest) => rest.rsplit_once(':').map_or(rest, |(head, _)| head),
+            None => self.as_str(),
+        }
+    }
+
     pub fn short(&self) -> String {
-        if let Some(rest) = self.0.strip_prefix(WORKTREE_PREFIX) {
-            let head = rest.rsplit_once(':').map_or(rest, |(head, _)| head);
+        if self.0.starts_with(WORKTREE_PREFIX) {
+            let head = self.checkout_id();
             if head == UNBORN_HEAD || head.is_empty() {
                 return NO_COMMITS_LABEL.to_string();
             }
@@ -113,4 +120,22 @@ pub struct Workspace {
 pub struct DiffRange {
     pub base: CommitId,
     pub head: CommitId,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackGraph {
+    pub base: CommitId,
+    pub base_name: String,
+    pub head: CommitId,
+    pub nodes: Vec<StackNode>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StackNode {
+    pub commit: CommitId,
+    pub parents: Vec<CommitId>,
+    pub description: String,
+    pub refs: Vec<String>,
+    pub workspaces: Vec<String>,
+    pub empty: bool,
 }

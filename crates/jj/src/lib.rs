@@ -8,7 +8,7 @@ use std::process::{Command, Output};
 
 use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::workspace::{
-    ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace,
+    ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, StackGraph, StackNode, Workspace,
 };
 use reviu_core::ports::{PortError, Snapshot, Vcs};
 
@@ -32,6 +32,31 @@ const REVISIONS_TEMPLATE: &str = concat!(
     r#"self.commit_id() ++ "\0""#,
     r#" ++ self.change_id() ++ "\0""#,
     r#" ++ self.description() ++ "\0""#
+);
+
+const STACK_LIMIT: usize = 4096;
+const STACK_FRAME_REVSET: &str = "fork_point(trunk() | @) | @ | trunk()";
+
+const STACK_FRAME_TEMPLATE: &str = concat!(
+    r#"if(self.current_working_copy(), "head " ++ self.commit_id() ++ "\0", "")"#,
+    r#" ++ if(self.contained_in("fork_point(trunk() | @)"), "base " ++ self.commit_id() ++ "\0", "")"#,
+    r#" ++ if(self.contained_in("trunk()"), self.local_bookmarks().map(|b| if(b.conflict(), "", "trunk " ++ b.name() ++ "\0")).join("") ++ self.remote_bookmarks().map(|b| if(b.conflict(), "", "trunk " ++ b.name() ++ "\0")).join(""), "")"#
+);
+
+#[derive(Debug, Clone)]
+struct StackFrame {
+    base: CommitId,
+    head: CommitId,
+    base_name: String,
+}
+
+const STACK_NODES_TEMPLATE: &str = concat!(
+    r#""node\0" ++ self.commit_id() ++ "\0""#,
+    r#" ++ self.description().first_line() ++ "\0""#,
+    r#" ++ if(self.empty(), "1", "0") ++ "\0""#,
+    r#" ++ self.parents().map(|p| "parent\0" ++ p.commit_id() ++ "\0").join("")"#,
+    r#" ++ self.local_bookmarks().map(|b| if(b.conflict(), "", "ref\0" ++ b.name() ++ "\0")).join("")"#,
+    r#" ++ "end\0""#
 );
 
 #[derive(Debug, Clone)]
@@ -233,6 +258,68 @@ impl JjCli {
         self.run(&args)
     }
 
+    fn list_workspaces(&self, path: &Path) -> Result<Vec<Workspace>, PortError> {
+        let args = vec![
+            OsString::from("--ignore-working-copy"),
+            OsString::from("-R"),
+            path.as_os_str().to_os_string(),
+            OsString::from("workspace"),
+            OsString::from("list"),
+            OsString::from("-T"),
+            OsString::from(WORKSPACES_TEMPLATE),
+        ];
+        let stdout = self.run(&args)?;
+        parse_workspaces(&stdout)
+    }
+
+    fn stack_frame(&self, path: &Path) -> Result<StackFrame, PortError> {
+        let args = vec![
+            OsString::from("--ignore-working-copy"),
+            OsString::from("-R"),
+            path.as_os_str().to_os_string(),
+            OsString::from("log"),
+            OsString::from("-r"),
+            OsString::from(STACK_FRAME_REVSET),
+            OsString::from("--no-graph"),
+            OsString::from("-T"),
+            OsString::from(STACK_FRAME_TEMPLATE),
+        ];
+        let stdout = self.run(&args)?;
+        parse_stack_frame(&stdout)
+    }
+
+    fn stack_nodes(
+        &self,
+        path: &Path,
+        frame: &StackFrame,
+        workspaces: &[Workspace],
+    ) -> Result<Vec<StackNode>, PortError> {
+        let base_rev = Self::exact_commit_revset(frame.base.as_str());
+        let head_rev = Self::exact_commit_revset(frame.head.as_str());
+        // A fresh workspace can sit beside the next level of its bookmark.
+        // Include that sibling path, stopping at local names and working copies.
+        let parent =
+            format!("parents({head_rev} & empty() ~ bookmarks()) & bookmarks() ~ {base_rev}");
+        let descendants =
+            format!("({head_rev} | ({parent})):: & ::(bookmarks() | working_copies())");
+        let revset = format!("({base_rev}..{head_rev}) | ({descendants})");
+        let args = vec![
+            OsString::from("--ignore-working-copy"),
+            OsString::from("-R"),
+            path.as_os_str().to_os_string(),
+            OsString::from("log"),
+            OsString::from("-r"),
+            OsString::from(revset),
+            OsString::from("-n"),
+            OsString::from((STACK_LIMIT + 1).to_string()),
+            OsString::from("--no-graph"),
+            OsString::from("-T"),
+            OsString::from(STACK_NODES_TEMPLATE),
+        ];
+        let stdout = self.run(&args)?;
+        parse_stack_nodes(&stdout, workspaces)
+    }
+
     fn diff_patch(
         &self,
         path: &Path,
@@ -323,48 +410,25 @@ impl Vcs for JjCli {
     }
 
     fn workspaces(&self, repo: &Repo) -> Result<Vec<Workspace>, PortError> {
-        let args = vec![
-            OsString::from("--ignore-working-copy"),
-            OsString::from("-R"),
-            repo.root.as_os_str().to_os_string(),
-            OsString::from("workspace"),
-            OsString::from("list"),
-            OsString::from("-T"),
-            OsString::from(WORKSPACES_TEMPLATE),
-        ];
-        let stdout = self.run(&args)?;
-        let mut fields: Vec<&str> = stdout.split('\0').collect();
-        if fields.last() != Some(&"") {
-            return Err(PortError::InvalidData(
-                "workspace list output is missing its trailing separator".to_string(),
-            ));
+        self.list_workspaces(&repo.root)
+    }
+
+    fn stack_graph(&self, ws: &Workspace) -> Result<Option<StackGraph>, PortError> {
+        let frame = self.stack_frame(&ws.path)?;
+        if frame.head == frame.base {
+            return Ok(None);
         }
-        fields.pop();
-        if !fields.len().is_multiple_of(FIELD_COUNT) {
-            return Err(PortError::InvalidData(format!(
-                "workspace list output has {} fields, expected a multiple of {FIELD_COUNT}",
-                fields.len()
-            )));
+        let workspaces = self.list_workspaces(&ws.path)?;
+        let nodes = self.stack_nodes(&ws.path, &frame, &workspaces)?;
+        if nodes.len() > STACK_LIMIT {
+            return Ok(None);
         }
-        let mut workspaces = Vec::new();
-        for chunk in fields.as_chunks::<FIELD_COUNT>().0 {
-            let name = required_field(chunk[0], "workspace name")?;
-            let path = required_field(chunk[1], "workspace path")?;
-            let commit = required_field(chunk[2], "workspace commit id")?;
-            let change = required_field(chunk[3], "workspace change id")?;
-            let description = chunk[4].lines().next().unwrap_or("").to_string();
-            workspaces.push(Workspace {
-                name: name.to_string(),
-                path: PathBuf::from(path),
-                head: Revision {
-                    commit: CommitId::new(commit),
-                    change: ChangeId::new(change),
-                    description,
-                },
-                is_default: name == "default",
-            });
-        }
-        Ok(workspaces)
+        Ok(Some(StackGraph {
+            base: frame.base,
+            base_name: frame.base_name,
+            head: frame.head,
+            nodes,
+        }))
     }
 
     fn file_at(
@@ -421,6 +485,185 @@ impl Vcs for JjCli {
             }
         }
     }
+}
+
+fn parse_workspaces(stdout: &str) -> Result<Vec<Workspace>, PortError> {
+    let mut fields: Vec<&str> = stdout.split('\0').collect();
+    if fields.last() != Some(&"") {
+        return Err(PortError::InvalidData(
+            "workspace list output is missing its trailing separator".to_string(),
+        ));
+    }
+    fields.pop();
+    if !fields.len().is_multiple_of(FIELD_COUNT) {
+        return Err(PortError::InvalidData(format!(
+            "workspace list output has {} fields, expected a multiple of {FIELD_COUNT}",
+            fields.len()
+        )));
+    }
+    let mut workspaces = Vec::new();
+    for chunk in fields.as_chunks::<FIELD_COUNT>().0 {
+        let name = required_field(chunk[0], "workspace name")?;
+        let path = required_field(chunk[1], "workspace path")?;
+        let commit = required_field(chunk[2], "workspace commit id")?;
+        let change = required_field(chunk[3], "workspace change id")?;
+        let description = chunk[4].lines().next().unwrap_or("").to_string();
+        workspaces.push(Workspace {
+            name: name.to_string(),
+            path: PathBuf::from(path),
+            head: Revision {
+                commit: CommitId::new(commit),
+                change: ChangeId::new(change),
+                description,
+            },
+            is_default: name == "default",
+        });
+    }
+    Ok(workspaces)
+}
+
+fn parse_stack_frame(stdout: &str) -> Result<StackFrame, PortError> {
+    let mut tokens: Vec<&str> = stdout.split('\0').collect();
+    if tokens.last() != Some(&"") {
+        return Err(PortError::InvalidData(
+            "stack frame output is missing its trailing separator".to_string(),
+        ));
+    }
+    tokens.pop();
+    let mut head = None;
+    let mut base = None;
+    let mut trunk_refs = Vec::new();
+    for token in tokens {
+        let Some((kind, value)) = token.split_once(' ') else {
+            return Err(PortError::InvalidData(
+                "invalid stack frame record".to_string(),
+            ));
+        };
+        match kind {
+            "head" => {
+                if head.is_some() {
+                    return Err(PortError::InvalidData("ambiguous stack head".to_string()));
+                }
+                head = Some(parse_commit_id(value, "stack head")?);
+            }
+            "base" => {
+                if base.is_some() {
+                    return Err(PortError::InvalidData("ambiguous stack base".to_string()));
+                }
+                base = Some(parse_commit_id(value, "stack base")?);
+            }
+            "trunk" => trunk_refs.push(value),
+            _ => {
+                return Err(PortError::InvalidData(format!(
+                    "unknown stack frame record `{kind}`"
+                )));
+            }
+        }
+    }
+    let head = head.ok_or_else(|| PortError::InvalidData("stack head is missing".into()))?;
+    let base = base.ok_or_else(|| PortError::InvalidData("stack base is missing".into()))?;
+    trunk_refs.sort_unstable();
+    trunk_refs.dedup();
+    let base_name = if trunk_refs.contains(&"main") {
+        "main"
+    } else if trunk_refs.contains(&"master") {
+        "master"
+    } else if let [name] = trunk_refs.as_slice() {
+        name
+    } else {
+        "trunk"
+    }
+    .to_string();
+    Ok(StackFrame {
+        base,
+        head,
+        base_name,
+    })
+}
+
+fn parse_stack_nodes(stdout: &str, workspaces: &[Workspace]) -> Result<Vec<StackNode>, PortError> {
+    let mut tokens: Vec<&str> = stdout.split('\0').collect();
+    if tokens.last() != Some(&"") {
+        return Err(PortError::InvalidData(
+            "stack nodes output is missing its trailing separator".to_string(),
+        ));
+    }
+    tokens.pop();
+    let mut nodes = Vec::new();
+    let mut index = 0;
+    while index < tokens.len() {
+        if tokens[index] != "node" {
+            return Err(PortError::InvalidData(
+                "stack nodes output does not start with a node".to_string(),
+            ));
+        }
+        index += 1;
+        let commit = take_stack_token(&tokens, &mut index)?;
+        let description = take_stack_token(&tokens, &mut index)?;
+        let empty = take_stack_token(&tokens, &mut index)?;
+        let empty = match empty {
+            "1" => true,
+            "0" => false,
+            _ => {
+                return Err(PortError::InvalidData(format!(
+                    "invalid stack node empty flag `{empty}`"
+                )));
+            }
+        };
+        let commit = parse_commit_id(commit, "stack node commit")?;
+        let mut parents = Vec::new();
+        let mut refs = Vec::new();
+        loop {
+            let token = take_stack_token(&tokens, &mut index)?;
+            match token {
+                "parent" => {
+                    let parent = take_stack_token(&tokens, &mut index)?;
+                    parents.push(parse_commit_id(parent, "stack node parent")?);
+                }
+                "ref" => {
+                    let name = take_stack_token(&tokens, &mut index)?;
+                    refs.push(name.to_string());
+                }
+                "end" => break,
+                _ => {
+                    return Err(PortError::InvalidData(format!(
+                        "unexpected stack node record `{token}`"
+                    )));
+                }
+            }
+        }
+        let node_workspaces = workspaces
+            .iter()
+            .filter(|workspace| workspace.head.commit == commit)
+            .map(|workspace| workspace.name.clone())
+            .collect();
+        nodes.push(StackNode {
+            commit,
+            parents,
+            description: description.to_string(),
+            refs,
+            workspaces: node_workspaces,
+            empty,
+        });
+    }
+    Ok(nodes)
+}
+
+fn take_stack_token<'a>(tokens: &[&'a str], index: &mut usize) -> Result<&'a str, PortError> {
+    let token = tokens.get(*index).copied().ok_or_else(|| {
+        PortError::InvalidData("stack nodes output is missing a field".to_string())
+    })?;
+    *index += 1;
+    Ok(token)
+}
+
+fn parse_commit_id(value: &str, label: &str) -> Result<CommitId, PortError> {
+    if !is_full_hex_oid(value) {
+        return Err(PortError::InvalidData(format!(
+            "{label} is not a full hexadecimal commit id: {value}"
+        )));
+    }
+    Ok(CommitId::new(value))
 }
 
 fn validated_oid<'a>(id: &'a CommitId, label: &str) -> Result<&'a str, PortError> {

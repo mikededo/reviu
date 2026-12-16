@@ -6,10 +6,10 @@ local Icon = require("../ds/icon")
 local IconAction = require("../ds/icon_action")
 
 type Revision = { commit: string, short: string, description: string }
-type Choice = { kind: string, base: string?, head: string? }
+export type Choice = { kind: string, base: string?, head: string? }
 type Dispatch = (string, any?) -> ()
 
-local function view(model: any, dispatch: Dispatch, open: State<boolean>, replaced: () -> boolean): Node
+local function view(model: any, dispatch: Dispatch, open: State<boolean>, preset: () -> Choice?, replaced: () -> boolean): Node
 	local function close()
 		open:set(false)
 	end
@@ -28,7 +28,7 @@ local function view(model: any, dispatch: Dispatch, open: State<boolean>, replac
 	ui.effect(function()
 		if open:get() then
 			local snapshot = model:peek()
-			local current = snapshot and snapshot.comparison
+			local current = preset() or (snapshot and snapshot.comparison)
 			base:set(if current and current.kind == "range" then current.base else nil)
 			head:set(if current and current.kind == "range" then current.head else nil)
 		end

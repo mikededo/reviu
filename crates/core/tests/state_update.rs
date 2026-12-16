@@ -590,7 +590,9 @@ fn diff_loaded_ready_updates_head_stats_collapsed_rows_tree_and_selection() {
             result: Ok(diff.clone()),
         },
     );
-    assert!(effects.is_empty());
+    assert!(
+        matches!(effects.as_slice(), [Effect::LoadStack {workspace,request: id}] if *id==request && workspace.name=="a")
+    );
     let entry = &state.workspaces[0];
     assert_eq!(entry.workspace.head.commit, CommitId::new("new-head"));
     assert_eq!(entry.stats, Load::Ready(DiffStats::of(&diff)));
@@ -4087,4 +4089,97 @@ fn failed_cold_open_cannot_mark_an_undisplayed_revision_reviewed() {
         )
         .is_empty()
     );
+}
+
+#[test]
+fn stack_discovery_keeps_the_task_until_confirmation_and_rejects_late_replies() {
+    use reviu_core::app::stack::{Stack, StackLevel};
+    use reviu_core::app::state::Comparison;
+    let mut state = state_with_workspaces(&["a", "b"]);
+    open_diff(&mut state, "a", diff_of(&["a.rs"], "current"));
+    let request = open(&state).request;
+    let stack = Stack {
+        checkout: CommitId::new("current"),
+        current: 2,
+        levels: ["base", "auth", "api"]
+            .into_iter()
+            .map(|name| StackLevel {
+                commit: CommitId::new(name),
+                label: name.into(),
+                description: String::new(),
+            })
+            .collect(),
+    };
+    let reply = Msg::StackLoaded {
+        request,
+        stack: Some(stack),
+    };
+    assert!(update(&mut state, reply.clone()).is_empty());
+    assert_eq!(open(&state).comparison, Comparison::Task);
+    let select = Msg::SelectComparison(Comparison::Range {
+        base: CommitId::new("auth"),
+        head: None,
+    });
+    let mut refresh = state.clone();
+    update(&mut refresh, Msg::Reload);
+    let next = open(&refresh).request;
+    assert!(open(&refresh).stack.is_none());
+    assert!(open(&refresh).diff.ready().is_some());
+    assert!(update(&mut refresh, select.clone()).is_empty());
+    assert_eq!(open(&refresh).request, next);
+    update(
+        &mut refresh,
+        Msg::DiffLoaded {
+            request: next,
+            result: Ok(diff_of(&["b.rs"], "rebased")),
+        },
+    );
+    assert!(open(&refresh).stack.is_none());
+    assert!(update(&mut refresh, select.clone()).is_empty());
+    let Msg::StackLoaded { stack, .. } = reply.clone() else {
+        unreachable!()
+    };
+    update(
+        &mut refresh,
+        Msg::StackLoaded {
+            request: next,
+            stack,
+        },
+    );
+    assert!(open(&refresh).stack.is_none());
+    assert!(
+        matches!(update(&mut state,select.clone()).as_slice(),[Effect::LoadComparison {base,head:None,..}] if base.as_str()=="auth")
+    );
+    assert_eq!(open(&state).comparison, Comparison::Task);
+    update(&mut state, Msg::GoHome);
+    open_diff(&mut state, "b", diff_of(&["b.rs"], "other"));
+    update(&mut state, reply);
+    assert!(open(&state).stack.is_none());
+    assert!(update(&mut state, select).is_empty());
+}
+
+#[test]
+fn refreshing_a_task_preserves_picker_history_requested_during_the_refresh() {
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", diff_of(&["one.rs"], "before"));
+    update(&mut state, Msg::Reload);
+    let refresh = open(&state).request;
+    update(&mut state, Msg::ListRevisions);
+    let request = open(&state).revisions_request.expect("list");
+    let revisions = vec![ws("a", "after").head];
+    update(
+        &mut state,
+        Msg::RevisionsLoaded {
+            request,
+            result: Ok(revisions.clone()),
+        },
+    );
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request: refresh,
+            result: Ok(diff_of(&["one.rs"], "after")),
+        },
+    );
+    assert_eq!(open(&state).revisions, Load::Ready(revisions));
 }

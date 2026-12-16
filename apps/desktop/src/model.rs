@@ -91,25 +91,54 @@ fn comparison_value(state: &AppState) -> Value {
         Load::Ready(_) => "ready",
         Load::Failed(_) => "failed",
     };
-    let revisions: Vec<_> = open
-        .revisions
-        .ready()
-        .into_iter()
-        .flatten()
-        .map(|rev| {
-            Value::record([
-                ("commit", Value::from(rev.commit.as_str())),
-                ("short", Value::from(rev.commit.short().as_str())),
-                ("description", Value::from(rev.description.as_str())),
-            ])
-        })
-        .collect();
+    let mut revisions = Vec::new();
+    let mut listed = std::collections::BTreeSet::new();
+    let mut add_revision = |id: &reviu_core::domain::workspace::CommitId, title: &str| {
+        if listed.insert(id.clone()) {
+            revisions.push(Value::record([
+                ("commit", Value::from(id.as_str())),
+                ("short", Value::from(id.short().as_str())),
+                ("description", Value::from(title)),
+            ]));
+        }
+    };
+    let stack = open.stack.as_ref().map_or(Value::Nil, |stack| {
+        let total = stack.levels.len() - 1;
+        let mut rows = Vec::with_capacity(total + 1);
+        for (index, level) in stack.levels.iter().enumerate().rev() {
+            let (from, to) = stack.suggested_range(index);
+            let mut title = level.label.clone();
+            if !level.description.is_empty() && level.description != title {
+                title.push_str("  ");
+                title.push_str(&level.description);
+            }
+            add_revision(&level.commit, &title);
+            rows.push(Value::record([
+                ("index", count(index)),
+                ("title", Value::from(title.as_str())),
+                ("active", Value::Bool(index == stack.current)),
+                ("base", Value::from(from.as_str())),
+                ("head", optional_text(to.map(|id| id.as_str()))),
+            ]));
+        }
+        Value::record([
+            (
+                "label",
+                Value::from(format!("{} de {total}", stack.current).as_str()),
+            ),
+            ("levels", Value::List(rows.into())),
+        ])
+    });
+    for revision in open.revisions.ready().into_iter().flatten() {
+        add_revision(&revision.commit, &revision.description);
+    }
     Value::record([
         ("kind", Value::from(kind)),
         ("base", optional_text(base)),
         ("head", optional_text(head)),
         ("reviewed_at", optional_text(reviewed.map(|id| id.as_str()))),
         ("loading", Value::Bool(open.pending_comparison.is_some())),
+        ("stack", stack),
         ("revisions_state", Value::from(history)),
         ("revisions", Value::List(revisions.into())),
     ])

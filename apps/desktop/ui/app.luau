@@ -49,6 +49,7 @@ end
 
 local comparison_open = ui.state("comparison.open", false)
 local comparison_workspace = ""
+local comparison_preset: comparison.Choice? = nil
 ui.effect(function()
 	if comparison_open:get() then
 		local snapshot = model:get()
@@ -102,6 +103,7 @@ local function dispatch(kind: string, value: any?)
 			return
 		end
 		comparison_workspace = snapshot.code.workspace_key
+		comparison_preset = value
 		comparison_open:set(true)
 	elseif kind == "palette_open" or kind == "go_home" or kind == "open_workspace" then
 		comparison_open:set(false)
@@ -239,7 +241,9 @@ return ui.overlay {
 	},
 	palette.view(model, dispatch, settings_open),
 	settings.view(model, dispatch, settings_open, close_settings),
-	comparison.view(model, dispatch, comparison_open, function(): boolean
+	comparison.view(model, dispatch, comparison_open, function(): comparison.Choice?
+		return comparison_preset
+	end, function(): boolean
 		local snapshot = model:get()
 		return settings_open:get() or (snapshot ~= nil and snapshot.palette ~= nil)
 	end),

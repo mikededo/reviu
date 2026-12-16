@@ -6,7 +6,7 @@ use crate::domain::diff::Diff;
 use crate::domain::guide::Guide;
 use crate::domain::review::WorkspaceReview;
 use crate::domain::settings::Settings;
-use crate::domain::workspace::{CommitId, Repo, RepoPath, Revision, Workspace};
+use crate::domain::workspace::{CommitId, Repo, RepoPath, Revision, StackGraph, Workspace};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Snapshot {
@@ -37,6 +37,9 @@ pub trait Vcs: Send + Sync {
         _path: &RepoPath,
     ) -> Result<String, PortError> {
         Err(PortError::InvalidData("file content unavailable".into()))
+    }
+    fn stack_graph(&self, _ws: &Workspace) -> Result<Option<StackGraph>, PortError> {
+        Ok(None)
     }
     fn list_revisions(&self, _ws: &Workspace) -> Result<Vec<Revision>, PortError> {
         Err(PortError::InvalidData(

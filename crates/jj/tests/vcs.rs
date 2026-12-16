@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use reviu_core::domain::diff::{Diff, LineKind};
-use reviu_core::domain::workspace::Workspace;
+use reviu_core::domain::workspace::{CommitId, Workspace};
 use reviu_core::ports::{PortError, Snapshot, Vcs};
 use reviu_jj::JjCli;
 use tempfile::TempDir;
@@ -100,6 +100,14 @@ fn setup() -> Fixture {
         second,
         main_commit,
     }
+}
+
+fn commit_with_file(root: &Path, file: &str, content: &str, description: &str) -> String {
+    fs::write(root.join(file), content).expect("write fixture file");
+    run_jj(root, &["describe", "-m", description]);
+    run_jj(root, &["log", "-r", "@", "--no-graph", "-T", "commit_id"])
+        .trim()
+        .to_string()
 }
 
 fn find_workspace<'a>(workspaces: &'a [Workspace], name: &str) -> &'a Workspace {
@@ -352,4 +360,195 @@ fn historical_range_uses_only_listed_commits_and_skip_does_not_snapshot() {
                 .is_err()
         );
     }
+}
+
+#[test]
+fn stack_graph_includes_middle_workspace_descendants_and_local_refs() {
+    if !jj_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    run_jj(temp.path(), &["git", "init", "repo"]);
+    let root = temp.path().join("repo");
+
+    fs::write(root.join("base.txt"), "base\n").expect("write base");
+    run_jj(&root, &["commit", "-m", "base"]);
+    run_jj(&root, &["bookmark", "create", "main", "-r", "@-"]);
+    publish_main(temp.path(), &root);
+    let main_commit = run_jj(
+        &root,
+        &["log", "-r", "main", "--no-graph", "-T", "commit_id"],
+    )
+    .trim()
+    .to_string();
+
+    run_jj(&root, &["new", "main"]);
+    let a = commit_with_file(&root, "a.txt", "a\n", "A first line\nA body");
+    run_jj(&root, &["new"]);
+    let b = commit_with_file(&root, "b.txt", "b\n", "B first line");
+    run_jj(&root, &["bookmark", "create", "middle-bm", "-r", &b]);
+    run_jj(&root, &["new"]);
+    let c = commit_with_file(&root, "c.txt", "c\n", "C first line");
+    run_jj(&root, &["bookmark", "create", "top", "-r", &c]);
+    run_jj(&root, &["git", "push", "--bookmark", "top"]);
+
+    run_jj(&root, &["new", "main"]);
+    let unrelated = commit_with_file(&root, "unrelated.txt", "u\n", "Unrelated branch");
+    run_jj(
+        &root,
+        &["bookmark", "create", "unrelated", "-r", &unrelated],
+    );
+
+    let middle_path = temp.path().join("middle");
+    run_jj(
+        &root,
+        &[
+            "workspace",
+            "add",
+            "--name",
+            "middle",
+            "-r",
+            &b,
+            middle_path.to_str().expect("utf-8 path"),
+        ],
+    );
+
+    let cli = JjCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let middle = find_workspace(&workspaces, "middle").clone();
+    let middle_head = middle.head.commit.clone();
+    fs::write(middle_path.join("unrecorded.txt"), "later\n").expect("write unrecorded");
+
+    let graph = cli
+        .stack_graph(&middle)
+        .expect("stack graph")
+        .expect("stack graph is available");
+
+    assert_eq!(graph.base.as_str(), main_commit);
+    assert_eq!(graph.base_name, "main");
+    assert_eq!(graph.head, middle_head);
+    assert_ne!(graph.head.as_str(), b);
+    assert_eq!(
+        run_jj(
+            &middle_path,
+            &[
+                "log",
+                "--ignore-working-copy",
+                "-r",
+                "@",
+                "--no-graph",
+                "-T",
+                "commit_id",
+            ],
+        )
+        .trim(),
+        middle_head.as_str()
+    );
+
+    let commits: Vec<&str> = graph
+        .nodes
+        .iter()
+        .map(|node| node.commit.as_str())
+        .collect();
+    assert!(commits.contains(&a.as_str()));
+    assert!(commits.contains(&b.as_str()));
+    assert!(commits.contains(&c.as_str()));
+    assert!(commits.contains(&middle_head.as_str()));
+    assert!(!commits.contains(&main_commit.as_str()));
+    assert!(!commits.contains(&unrelated.as_str()));
+    assert_eq!(graph.nodes.len(), 4);
+
+    let node = |id: &str| {
+        graph
+            .nodes
+            .iter()
+            .find(|node| node.commit.as_str() == id)
+            .unwrap_or_else(|| panic!("missing stack node {id}"))
+    };
+    let a_node = node(&a);
+    assert_eq!(a_node.parents, vec![CommitId::new(main_commit.clone())]);
+    assert_eq!(a_node.description, "A first line");
+    assert!(a_node.refs.is_empty());
+    assert!(a_node.workspaces.is_empty());
+    assert!(!a_node.empty);
+
+    let b_node = node(&b);
+    assert_eq!(b_node.parents, vec![CommitId::new(a.clone())]);
+    assert_eq!(b_node.description, "B first line");
+    assert_eq!(b_node.refs, vec!["middle-bm"]);
+    assert!(!b_node.empty);
+
+    let c_node = node(&c);
+    assert_eq!(c_node.parents, vec![CommitId::new(b.clone())]);
+    assert_eq!(c_node.description, "C first line");
+    assert_eq!(c_node.refs, vec!["top"]);
+
+    let head_node = node(middle_head.as_str());
+    assert_eq!(head_node.parents, vec![CommitId::new(b.clone())]);
+    assert_eq!(head_node.description, "");
+    assert!(head_node.refs.is_empty());
+    assert_eq!(head_node.workspaces, vec!["middle"]);
+    assert!(head_node.empty);
+
+    let stack = reviu_core::app::stack::Stack::from_graph(graph).expect("stack");
+    assert_eq!(stack.current, 1);
+    assert_eq!(stack.levels.len(), 3);
+    assert_eq!(stack.levels[1].label, "middle-bm");
+    assert_eq!(stack.levels[2].label, "top");
+    let (from, to) = stack.suggested_range(2);
+    assert_eq!(from.as_str(), b);
+    assert_eq!(to.expect("upper bookmark").as_str(), c);
+    let after = cli.workspaces(&repo).expect("workspaces after");
+    assert_eq!(find_workspace(&after, "middle").head.commit, middle_head);
+}
+
+#[test]
+fn stack_graph_uses_fallback_trunk_name_and_active_history_without_bookmarks() {
+    if !jj_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    run_jj(temp.path(), &["git", "init", "repo"]);
+    let root = temp.path().join("repo");
+
+    let base = commit_with_file(&root, "base.txt", "base\n", "base");
+    run_jj(&root, &["new"]);
+    let head = commit_with_file(
+        &root,
+        "feature.txt",
+        "feature\n",
+        "Feature first line\nbody",
+    );
+
+    let cli = JjCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let default = find_workspace(&workspaces, "default");
+    let graph = cli
+        .stack_graph(default)
+        .expect("stack graph")
+        .expect("stack graph is available");
+
+    assert_eq!(graph.base_name, "trunk");
+    assert_eq!(graph.head.as_str(), head);
+    assert_eq!(graph.base.as_str().len(), 40);
+    assert_ne!(graph.base.as_str(), head);
+    assert_eq!(graph.nodes.len(), 2);
+    let base_node = graph
+        .nodes
+        .iter()
+        .find(|node| node.commit.as_str() == base)
+        .expect("base node");
+    assert_eq!(base_node.parents, vec![graph.base.clone()]);
+    assert_eq!(base_node.description, "base");
+    assert!(!base_node.empty);
+    let head_node = graph
+        .nodes
+        .iter()
+        .find(|node| node.commit.as_str() == head)
+        .expect("head node");
+    assert_eq!(head_node.parents, vec![CommitId::new(base.clone())]);
+    assert_eq!(head_node.description, "Feature first line");
+    assert_eq!(head_node.workspaces, vec!["default"]);
 }

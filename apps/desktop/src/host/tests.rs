@@ -11,7 +11,9 @@ use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::guide::Guide;
 use reviu_core::domain::review::WorkspaceReview;
 use reviu_core::domain::settings::Settings;
-use reviu_core::domain::workspace::{ChangeId, CommitId, DiffRange, Repo, Revision, Workspace};
+use reviu_core::domain::workspace::{
+    ChangeId, CommitId, DiffRange, Repo, Revision, StackGraph, StackNode, Workspace,
+};
 use reviu_core::ports::{
     GuideStore, PortError, ReviewStore, SettingsStore, Snapshot, Threads, Vcs,
 };
@@ -382,6 +384,37 @@ struct FakeVcs {
 }
 
 impl Vcs for FakeVcs {
+    fn stack_graph(&self, ws: &Workspace) -> Result<Option<StackGraph>, PortError> {
+        if ws.name != "stacked" {
+            return Ok(None);
+        }
+        let base = CommitId::new("aaaaaaaaaaaa1111");
+        let mut parent = base.clone();
+        let mut nodes = vec![];
+        for (commit, name) in [
+            ("1111111111111111", "auth"),
+            ("bbbbbbbbbbbb2222", "api"),
+            ("3333333333333333", "docs"),
+        ] {
+            let commit = CommitId::new(commit);
+            nodes.push(StackNode {
+                commit: commit.clone(),
+                parents: vec![parent],
+                description: format!("feat({name}) change the product name for all users"),
+                refs: vec![name.into()],
+                workspaces: vec![],
+                empty: false,
+            });
+            parent = commit;
+        }
+        Ok(Some(StackGraph {
+            base,
+            base_name: "main".into(),
+            head: CommitId::new("bbbbbbbbbbbb2222"),
+            nodes,
+        }))
+    }
+
     fn list_revisions(&self, _: &Workspace) -> Result<Vec<Revision>, PortError> {
         Ok(vec![
             workspace("second", "2222222222222222").head,
@@ -2648,4 +2681,113 @@ fn the_picker_uses_the_saved_review_and_closes_when_its_workspace_disappears() {
     assert!(app.wait_until(|app| app.shown("comparison-panel")));
     desktop.apply(Msg::GoHome);
     assert!(app.wait_until(|app| !app.shown("comparison-panel") && app.shown("home")));
+}
+
+#[test]
+fn stack_picker_confirms_named_levels_and_the_current_working_copy() {
+    use reviu_core::app::state::Comparison;
+    let mut harness = harness();
+    Arc::get_mut(&mut harness.vcs).expect("fixture").workspaces =
+        Ok(vec![workspace("stacked", "bbbbbbbbbbbb2222")]);
+    let (desktop, mut app) = mount_shell_at(&harness, Some((760., 500.)));
+    app.ui.scene.borrow_mut().resize(760., 500.);
+    assert!(
+        app.wait_until(|app| app.shown("workspace-stacked")),
+        "{:?}",
+        app.error()
+    );
+    app.click("workspace-stacked");
+    assert!(
+        app.wait_until(|app| app.shown("workspace-stack")),
+        "{:?}",
+        app.error()
+    );
+    let displayed = || {
+        desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .expect("active")
+            .comparison
+            .clone()
+    };
+    assert_eq!(displayed(), Comparison::Task);
+    assert!(app.text("workspace-stack").contains("2 de 3"));
+    app.click("workspace-stack");
+    assert!(app.wait_until(|app| app.shown("stack-level-3")));
+    app.keys("Escape");
+    assert!(app.wait_until(|app| !app.shown("stack-level-3")));
+    assert_eq!(displayed(), Comparison::Task);
+    for (index, expected) in [
+        (1, None),
+        (
+            3,
+            Some(Comparison::Range {
+                base: CommitId::new("bbbbbbbbbbbb2222"),
+                head: Some(CommitId::new("3333333333333333")),
+            }),
+        ),
+        (
+            2,
+            Some(Comparison::Range {
+                base: CommitId::new("1111111111111111"),
+                head: None,
+            }),
+        ),
+        (
+            0,
+            Some(Comparison::Range {
+                base: CommitId::new("aaaaaaaaaaaa1111"),
+                head: None,
+            }),
+        ),
+    ] {
+        let before = displayed();
+        app.frames(16);
+        app.click("workspace-stack");
+        assert!(
+            app.wait_until(|app| app.shown("stack-level-0")),
+            "{:?}",
+            app.error()
+        );
+        app.frames(16);
+        assert!(app.bounds("stack-level-3").y < app.bounds("stack-level-0").y);
+        app.click(&format!("stack-level-{index}"));
+        assert!(
+            app.wait_until(|app| app.shown("comparison-head-3333333333333333")),
+            "{:?}",
+            app.error()
+        );
+        app.frames(16);
+        assert_eq!(displayed(), before);
+        if let Some(expected) = expected {
+            app.click("comparison-apply");
+            assert!(
+                app.wait_until(|app| !app.shown("comparison-panel") && displayed() == expected),
+                "{:?} {:?} expected {expected:?}",
+                app.error(),
+                displayed()
+            );
+        } else {
+            app.click("comparison-close");
+            assert!(app.wait_until(|app| !app.shown("comparison-panel")));
+            assert_eq!(displayed(), before);
+        }
+    }
+    app.click("workspace-stack");
+    assert!(app.wait_until(|app| app.shown("stack-level-3")));
+    app.frames(16);
+    app.click("stack-level-3");
+    assert!(app.wait_until(|app| app.shown("comparison-base-1111111111111111")));
+    app.frames(16);
+    app.click("comparison-base-1111111111111111");
+    app.frames(2);
+    app.click("comparison-apply");
+    let custom = Comparison::Range {
+        base: CommitId::new("1111111111111111"),
+        head: Some(CommitId::new("3333333333333333")),
+    };
+    assert!(app.wait_until(|app| !app.shown("comparison-panel") && displayed() == custom));
+    assert_eq!(app.error(), None);
 }

@@ -1477,3 +1477,287 @@ fn dirty_range_falls_back_to_index_attributes_when_deleted_on_disk() {
     assert_eq!(paths(&diff), [".gitattributes", "task.txt"]);
     assert!(!diff.files[1].hunks.is_empty());
 }
+
+#[test]
+fn stack_graph_includes_middle_and_descendants_without_unrelated_or_remote() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, "base.txt", "base\n");
+    let base_sha = commit_all(&root, "base");
+
+    run_git(&root, &["switch", "-q", "-c", "middle"]);
+    write_file(&root, "middle.txt", "middle\n");
+    let middle_sha = commit_all(&root, "middle commit");
+
+    run_git(&root, &["switch", "-q", "-c", "next"]);
+    write_file(&root, "next.txt", "next\n");
+    let next_sha = commit_all(&root, "next commit");
+
+    run_git(&root, &["switch", "-q", "-c", "temp-remote"]);
+    write_file(&root, "remote.txt", "remote\n");
+    let remote_sha = commit_all(&root, "remote only");
+    run_git(&root, &["switch", "-q", "middle"]);
+    run_git(&root, &["branch", "-D", "temp-remote"]);
+    run_git(
+        &root,
+        &[
+            "update-ref",
+            "refs/remotes/origin/temp-remote",
+            remote_sha.as_str(),
+        ],
+    );
+    run_git(
+        &root,
+        &["update-ref", "refs/remotes/origin/next", next_sha.as_str()],
+    );
+
+    run_git(&root, &["switch", "-q", "-c", "unrelated", "main"]);
+    write_file(&root, "unrelated.txt", "unrelated\n");
+    let unrelated_sha = commit_all(&root, "unrelated commit");
+    run_git(&root, &["switch", "-q", "middle"]);
+
+    let later = temp.path().join("later");
+    run_git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            later.to_str().expect("later path"),
+            "next",
+        ],
+    );
+    let side = temp.path().join("side");
+    run_git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            side.to_str().expect("side path"),
+            "unrelated",
+        ],
+    );
+
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let ws = find_workspace(&workspaces, &root);
+    let graph = cli
+        .stack_graph(ws)
+        .expect("stack graph")
+        .expect("stack graph result");
+
+    assert_eq!(graph.base.as_str(), base_sha);
+    assert_eq!(graph.base_name, "main");
+    assert_eq!(graph.head.as_str(), middle_sha);
+    let commits: BTreeSet<&str> = graph
+        .nodes
+        .iter()
+        .map(|node| node.commit.as_str())
+        .collect();
+    assert_eq!(
+        commits,
+        BTreeSet::from([middle_sha.as_str(), next_sha.as_str()])
+    );
+    assert!(
+        graph
+            .nodes
+            .iter()
+            .all(|node| node.commit.as_str() != unrelated_sha.as_str())
+    );
+    assert!(
+        graph
+            .nodes
+            .iter()
+            .all(|node| node.commit.as_str() != remote_sha.as_str())
+    );
+
+    let middle = graph
+        .nodes
+        .iter()
+        .find(|node| node.commit.as_str() == middle_sha)
+        .expect("middle node");
+    assert_eq!(
+        middle
+            .parents
+            .iter()
+            .map(|parent| parent.as_str())
+            .collect::<Vec<_>>(),
+        vec![base_sha.as_str()]
+    );
+    assert_eq!(middle.description, "middle commit");
+    assert_eq!(middle.refs, vec!["middle"]);
+    assert_eq!(middle.workspaces, vec!["default"]);
+    assert!(!middle.empty);
+
+    let next = graph
+        .nodes
+        .iter()
+        .find(|node| node.commit.as_str() == next_sha)
+        .expect("next node");
+    assert_eq!(
+        next.parents
+            .iter()
+            .map(|parent| parent.as_str())
+            .collect::<Vec<_>>(),
+        vec![middle_sha.as_str()]
+    );
+    assert_eq!(next.description, "next commit");
+    assert_eq!(next.refs, vec!["next"]);
+    assert_eq!(next.workspaces, vec!["later"]);
+    assert!(!next.empty);
+}
+
+#[test]
+fn stack_graph_uses_real_head_and_leaves_repository_untouched() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, "base.txt", "base\n");
+    let base_sha = commit_all(&root, "base");
+
+    run_git(&root, &["switch", "-q", "-c", "feature"]);
+    write_file(&root, "feature.txt", "feature\n");
+    let feature_sha = commit_all(&root, "feature commit");
+    write_file(&root, "base.txt", "dirty\n");
+    write_file(&root, "untracked.txt", "untracked\n");
+
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let ws = find_workspace(&workspaces, &root);
+    let git_snapshot = snapshot_tree(&root.join(".git"));
+    let git_mtimes = snapshot_mtimes(&root.join(".git"));
+    std::thread::sleep(Duration::from_millis(20));
+
+    let graph = cli
+        .stack_graph(ws)
+        .expect("stack graph")
+        .expect("stack graph result");
+    assert_eq!(graph.base.as_str(), base_sha);
+    assert_eq!(graph.base_name, "main");
+    assert_eq!(graph.head.as_str(), feature_sha);
+    assert!(!graph.head.as_str().starts_with("worktree:"));
+    assert_eq!(graph.nodes.len(), 1);
+    assert_eq!(graph.nodes[0].commit.as_str(), feature_sha);
+    assert_eq!(graph.nodes[0].description, "feature commit");
+    assert_eq!(graph.nodes[0].refs, vec!["feature"]);
+    assert_eq!(graph.nodes[0].workspaces, vec!["default"]);
+    assert_eq!(snapshot_tree(&root.join(".git")), git_snapshot);
+    assert_eq!(snapshot_mtimes(&root.join(".git")), git_mtimes);
+}
+
+#[test]
+fn stack_graph_is_none_for_trunk_and_unborn_workspace() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, "base.txt", "base\n");
+    let base_sha = commit_all(&root, "base");
+
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let ws = find_workspace(&workspaces, &root);
+    assert!(cli.stack_graph(ws).expect("trunk stack").is_none());
+    run_git(&root, &["switch", "-q", "--detach", base_sha.as_str()]);
+    let workspaces = cli.workspaces(&repo).expect("detached workspaces");
+    let detached = find_workspace(&workspaces, &root);
+    assert!(cli.stack_graph(detached).expect("detached stack").is_none());
+
+    let unborn_temp = tempfile::tempdir().expect("unborn temp dir");
+    let unborn_root = init_repo(&unborn_temp, "unborn", "main");
+    let repo = cli.repo(&unborn_root).expect("unborn repo");
+    let workspaces = cli.workspaces(&repo).expect("unborn workspaces");
+    let ws = &workspaces[0];
+    assert!(cli.stack_graph(ws).expect("unborn stack").is_none());
+}
+
+#[test]
+fn detached_worktree_tip_is_available_above_the_current_branch() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, "base", "base");
+    commit_all(&root, "base");
+    run_git(&root, &["switch", "-c", "first"]);
+    write_file(&root, "one", "first");
+    let first = commit_all(&root, "first");
+    let later = temp.path().join("later");
+    run_git(
+        &root,
+        &["worktree", "add", "--detach", later.to_str().expect("path")],
+    );
+    write_file(&later, "two", "second");
+    let second = commit_all(&later, "second");
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let graph = cli
+        .stack_graph(find_workspace(&workspaces, &root))
+        .expect("graph")
+        .expect("history");
+    let stack = reviu_core::app::stack::Stack::from_graph(graph).expect("stack");
+    assert_eq!(stack.current, 1);
+    assert_eq!(stack.levels[2].label, "later");
+    let (from, to) = stack.suggested_range(2);
+    assert_eq!(from.as_str(), first);
+    assert_eq!(to.expect("fixed tip").as_str(), second);
+}
+
+#[test]
+fn unrelated_history_does_not_spend_the_stack_budget() {
+    use std::io::Write;
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, "base", "base");
+    let base = commit_all(&root, "base");
+    run_git(&root, &["switch", "-c", "first"]);
+    write_file(&root, "one", "first");
+    commit_all(&root, "first");
+    run_git(&root, &["switch", "-c", "second"]);
+    write_file(&root, "two", "second");
+    commit_all(&root, "second");
+    let mut import = Command::new("git")
+        .current_dir(&root)
+        .args(["fast-import", "--quiet"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("start fast-import");
+    let mut stream = import.stdin.take().expect("import stdin");
+    for i in 0..4100 {
+        writeln!(
+            stream,
+            "commit refs/heads/other\ncommitter Test <test@example.test> {} +0000\ndata 2\nok",
+            1_700_000_000 + i
+        )
+        .expect("commit");
+        if i == 0 {
+            writeln!(stream, "from {base}").expect("parent");
+        }
+        writeln!(stream).expect("separator");
+    }
+    drop(stream);
+    assert!(import.wait().expect("import").success());
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let graph = cli
+        .stack_graph(find_workspace(&workspaces, &root))
+        .expect("graph")
+        .expect("stack");
+    assert_eq!(graph.nodes.len(), 2);
+}
