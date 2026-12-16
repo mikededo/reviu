@@ -4,12 +4,18 @@ Updated 2026-12-16. This page records what each check established, where it ran 
 
 ## Open
 
-- [ ] **Performance (IN-09).** Compare idle and scrolling cost on the Mac with the sampler on and off. The pinned renderer exposes no passive application counters for presented frames, missed presents, input-to-display latency or GPU use. These fields stay unavailable.
+- [ ] **File tree (DI-04).** The pinned header followed scrolling to the last file in both native runs. The tree stayed at the first file, leaving the current file out of view. Check that following the reader preserves explicit multi-selection.
+- [ ] **Wrapped lines (DI-10).** A first round trip with large scroll deltas at 760 × 500 ended near line 51. See the [reproduction](#diff-scrolling-di-10). Verify a fix with both synthetic input and trackpad inertia.
+- [ ] **Resume from Home (DI-12).** The reported freeze did not recur in 20 offscreen opens. Check focus with two visible project windows.
+- [ ] **Native UI and motion.** Compare entry, exit and reversal side by side with the reference app. Check menu motion, native focus, font weights, live system appearance changes and selection and copy across wrapped lines.
+- [ ] **Performance (IN-09).** Check the release build on a physical display. The pinned renderer exposes no passive application counters for presented frames, missed presents, input-to-display latency or GPU use.
 
-- [ ] **Native UI.** Compare Home, sidebar, tree, tabs, guide and the comment panel with the [mockup](../mockups/reviu-mockup.html) and [design corrections](DESIGN.md) at compact and wide sizes. Check card hover, focus, clipping and font weights. Check switching system appearance while following the OS.
-- [ ] **Motion.** Compare dialog entry, exit and reversal side by side with the reference app. Check the comment panel, menus, compact headers and switches with reduced motion and both themes.
-- [ ] **Resume from Home (DI-12).** Investigate the reported freeze in a native window and check window focus with a second project open. A headless run of Continue review with 14,000 added Rust lines kept the code visible after scrolling, switching layouts, returning from Guide and filtering to zero matches.
-- [ ] **Long reviews.** Check trackpad scrolling, sticky headers, active file visibility, selection and copy across wrapped lines, cold opens and displayed frame rate on a large diff. A warm frame-preparation measurement alone cannot establish 120 Hz.
+## Native offscreen checks
+
+A temporary macOS debug build of `722a9aa` enabled the zgx inspector and used `ZGX_OFFSCREEN=1`, isolated settings and synthetic events. Snapshots came from the app renderer. These windows never took desktop focus.
+
+- **Resume.** Opened 35 Rust files with 14,000 added lines ten times per backend via *Continuar revisión*. Git ran at 760 × 500 and jj at 1490 × 900. All 20 opens reached the diff. In both runs, a comment on lines 1–3 kept its text and input focus after Guide → Code. The composer actions and comments panel fit at both widths. Scrolling to the end showed `mod_34.rs` above the code while the tree still started at `mod_00.rs`.
+- **Appearance.** At 760 × 500, checked Home card hover, the palette, Settings, compact controls and the file header in light and dark. Toggled the compact switch and opened and closed comments with reduced motion on and off. Escape shortly after opening Settings left it closed in all four combinations. These checks cover final states, not perceived animation timing.
 
 ## Checked on macOS
 
@@ -66,9 +72,13 @@ Software renders at 1100 × 720 points covered square file row highlights and th
 
 ## Performance bar (IN-09)
 
+In the native offscreen build at 1100 × 720, ran four trials with sampling off, on, on and off. Each trial included 4.5 seconds idle followed by 90 synthetic scroll events at 50 ms intervals. With sampling off, the inspector recorded zero active idle frames and the process used 0.01 CPU seconds in each idle interval. With sampling on, it recorded one or two active idle frames and 0.03–0.04 CPU seconds. Median frame work during scrolling was 3.85 and 4.58 ms with sampling off, 4.46 and 4.41 ms with it on. The ranges overlap. Two runs per setting cannot isolate a scrolling penalty.
+
 A temporary debug test scrolled 200 lines in an 1100 × 720 headless window for eight batches of 50 steps. The list kept its identity. Mean time per step was 1.18 ms with fixed readings and 1.24 ms when publishing CPU and memory on every step. The ranges overlapped. Eight process reads took 6.71 ms each on average. Production reads run off the UI thread every two seconds. This test exercises updates under load. It does not measure display cadence, input latency or idle power.
 
 ## Diff scrolling (DI-10)
+
+In a fresh native offscreen Git review at 760 × 500, keep the sidebar open and use unified layout with 400 added lines per file, each like `pub fn item_0(x: u32) -> u32 { x + 0 }`. Scroll the diff 12 times by +880 pt and 12 times by −880 pt, about 115 ms apart. The first return showed line 51 partially under the pinned header. Scroll fully to the top and repeat over the same rows. Both repeats returned to line 1. A separate fresh run with 240 steps of 44 pt each way also returned to line 1. The large-step failure did not occur at 1490 × 900 with unwrapped lines.
 
 A temporary release-mode zgx test scrolled 14,000 added Rust lines in an 1800 × 1000 point viewport. Each run used 180 steps at +8, +76 and −65 points in each layout, with spare work enabled. We alternated three runs of the previous and updated builds. The measurements below exclude spare work, GPU presentation and input latency.
 
