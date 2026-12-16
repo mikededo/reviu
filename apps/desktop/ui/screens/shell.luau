@@ -18,7 +18,7 @@ end
 
 -- 26 holds the icon-only layout switch and centres the 22 px revision box; fixed
 -- so loading or error labels never change the header height.
-local HEADER_META_HEIGHT = 26
+local HEADER_LINE = 40
 
 export type SidebarItem = {
 	name: string,
@@ -213,7 +213,7 @@ local function tab_button(
 			absolute = true,
 			left = ui.raw(6, "mockup .tab::after side inset"),
 			w = "calc(100% + 6px)",
-			bottom = ui.raw(-1, "mockup .tab::after bottom -1px overlaps the strip border"),
+			bottom = 0,
 			h = 2,
 			rounded = ui.raw(2, "mockup .tab underline radius 2px"),
 			bg = "$text.primary",
@@ -222,65 +222,22 @@ local function tab_button(
 	}
 end
 
-local function tabs_info(read: () -> Model): Node
-	return ui.row {
-		id = "workspace-tabs-info",
-		grow = 1,
-		shrink = 1,
-		min_w = 0,
-		h_full = true,
-		items = "center",
-		justify = "end",
-		gap = "$space.5",
-		ui.show(function(): boolean
-			return draft_count(read) > 0
-		end, ui.rich {
-			id = "workspace-drafts-info",
-			truncate = true,
-			font = "$font.sans",
-			text_size = "$font.size.sm",
-			ui.span {
-				function(): string
-					return tostring(draft_count(read))
-				end,
-				color = "$text.secondary",
-				weight = function(): number
-					return ui.theme.get("font.weight.medium") :: number
-				end,
-			},
-			ui.span {
-				function(): string
-					local n = draft_count(read)
-					return if n == 1 then " borrador" else " borradores"
-				end,
-				color = "$text.tertiary",
-			},
-		}),
-	}
-end
-
 local function workspace_tabs(read: () -> Model, dispatch: (kind: string, value: any?) -> ()): Node
 	return ui.row {
 		id = "workspace-tabs",
 		role = "tablist",
 		label = "Vistas",
-		w_full = true,
-		h = Metrics.bar,
+		h = HEADER_LINE,
 		shrink = 0,
 		items = "stretch",
 		gap = "$space.2",
-		pl = "$space.3",
-		pr = "$space.6",
-		bg = "$surface.base",
-		border_sides = { 0, 0, 1, 0 },
-		border_color = "$border",
+		bg = TRANSPARENT,
 		tab_button("tab-code", "Código", "code", "code", function(): boolean
 			return current_tab(read) == "code"
 		end, dispatch, false),
 		tab_button("tab-guide", "Guía", "guide", "guide", function(): boolean
 			return current_tab(read) == "guide"
 		end, dispatch, true),
-		tabs_info(read),
 	}
 end
 
@@ -373,7 +330,7 @@ local function change_counts(read: () -> Model, id: string): Node
 		invisible = function(): boolean
 			return not loaded(read)
 		end,
-		min_w = if id == "workspace-counts" then ui.raw(56, "reserves the add and delete counts so the meta row does not move while loading") else nil,
+		min_w = 0,
 		shrink = 0,
 		font = "$font.mono",
 		weight = "$font.weight.light",
@@ -539,52 +496,6 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 		comments_toggle,
 	}
 
-	local title_row = ui.row {
-		id = "workspace-title-row",
-		w_full = true,
-		h = "$control.height",
-		shrink = 0,
-		items = "center",
-		gap = "$space.6",
-		ui.row {
-			grow = 1,
-			shrink = 1,
-			min_w = 0,
-			items = "center",
-			gap = "$space.4",
-			title,
-			Stack.view(function(): Stack.Model?
-				local data = read().comparison
-				return if data then data.stack else nil
-			end, dispatch),
-			chip,
-		},
-		actions,
-	}
-
-	local repo_item = ui.row {
-		id = "workspace-repo",
-		shrink = 1,
-		min_w = 0,
-		items = "center",
-		gap = "$space.3",
-		color = "$text.tertiary",
-		Icon.view("folder", 12),
-		ui.text {
-			function(): string
-				local h = read().header
-				return if h == nil then "" else h.repo
-			end,
-			literal = true,
-			font = "$font.mono",
-			weight = "$font.weight.light",
-			text_size = Metrics.body,
-			color = "$text.secondary",
-			truncate = true,
-			min_w = 0,
-		},
-	}
-
 	local range = ui.show(function(): boolean
 		return loaded(read)
 	end, Button {
@@ -635,83 +546,46 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 		color = "$text.secondary",
 	}
 
-	local counts = change_counts(read, "workspace-counts")
-
-	local blocks = function(): number
-		local h = read().header
-		if h == nil then
-			return 0
-		end
-		local total = h.additions + h.deletions
-		if total <= 0 then
-			return 0
-		end
-		return math.floor(5 * h.additions / total + 0.5)
-	end
-
-	local ratio_cells: { Node } = {}
-	for i = 1, 5 do
-		local index = i
-		table.insert(
-			ratio_cells,
-			ui.div {
-				w = 6,
-				h = 6,
-				shrink = 0,
-				rounded = ui.raw(1, "mockup ratio blocks are 6-point squares rounded 1"),
-				opacity = 0.85,
-				bg = function(): string
-					return if index <= blocks() then "$success" else "$danger"
-				end,
-			}
-		)
-	end
-
-	local ratio = ui.row {
-		id = "workspace-ratio",
-		invisible = function(): boolean
-			return not loaded(read)
-		end,
-		shrink = 0,
-		items = "center",
-		gap = "$space.1",
-		ratio_cells,
-	}
-
-	local meta = ui.row {
-		id = "workspace-meta",
+	local title_row = ui.row {
+		id = "workspace-title-row",
 		w_full = true,
-		h = HEADER_META_HEIGHT,
+		h = HEADER_LINE,
 		shrink = 0,
 		items = "center",
 		gap = "$space.4",
+		pl = "$reviu.size.contentInset",
+		pr = "$space.6",
 		min_w = 0,
-		overflow = "hidden",
-		repo_item,
 		ui.row {
-			shrink = 0,
+			shrink = 1,
+			min_w = 0,
 			items = "center",
-			gap = "$space.1",
-			ui.div { w = 1, h = 12, shrink = 0, bg = "$border.strong" },
-			range,
+			gap = "$space.4",
+			title,
+			chip,
+			workspace_tabs(read, dispatch),
 		},
+		ui.show(function(): boolean
+			return not loaded(read)
+		end, files_count),
+		range,
+		Stack.view(function(): Stack.Model?
+			local data = read().comparison
+			return if data then data.stack else nil
+		end, dispatch),
 		ui.div { grow = 1, min_w = 0 },
-		files_count,
-		counts,
-		ratio,
 		layout_control(read, dispatch),
+		actions,
 	}
 
 	return ui.column {
 		id = "workspace-header",
 		w_full = true,
 		shrink = 0,
-		gap = "$space.3",
-		pl = "$reviu.size.contentInset",
-		pr = "$space.6",
-		py = Metrics.compact,
+		gap = 0,
+		border_sides = { 0, 0, 1, 0 },
+		border_color = "$border",
 		title_row,
-		meta,
 	}
 end
 
@@ -728,7 +602,6 @@ local function workspace_view(read: () -> Model, peek: () -> Model, dispatch: (k
 		min_h = 0,
 		gap = 0,
 		header_view(read, peek, dispatch),
-		workspace_tabs(read, dispatch),
 		ui.row {
 			id = "workspace-body",
 			relative = true,

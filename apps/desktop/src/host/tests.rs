@@ -1020,11 +1020,6 @@ struct HeaderBoxes {
     title: Rect,
     title_chip: Rect,
     title_row: Rect,
-    meta: Rect,
-    repo: Rect,
-    files: Rect,
-    counts: Rect,
-    ratio: Rect,
     mark_done: Rect,
     comments: Rect,
     layout: Rect,
@@ -1033,7 +1028,6 @@ struct HeaderBoxes {
     tab_guide: Rect,
     tab_dot: Rect,
     tab_underline: Rect,
-    tabs_info: Rect,
 }
 
 fn header_boxes(app: &mut TestApp) -> HeaderBoxes {
@@ -1042,11 +1036,6 @@ fn header_boxes(app: &mut TestApp) -> HeaderBoxes {
         title: app.bounds("workspace-title"),
         title_chip: app.bounds("workspace-status"),
         title_row: app.bounds("workspace-title-row"),
-        meta: app.bounds("workspace-meta"),
-        repo: app.bounds("workspace-repo"),
-        files: app.bounds("workspace-files"),
-        counts: app.bounds("workspace-counts"),
-        ratio: app.bounds("workspace-ratio"),
         mark_done: app.bounds("mark-done"),
         comments: app.bounds("comments-toggle"),
         layout: app.bounds("workspace-layout"),
@@ -1055,8 +1044,17 @@ fn header_boxes(app: &mut TestApp) -> HeaderBoxes {
         tab_guide: app.bounds("tab-guide"),
         tab_dot: app.bounds("tab-guide-dot"),
         tab_underline: app.bounds("tab-code-underline"),
-        tabs_info: app.bounds("workspace-tabs-info"),
     }
+}
+
+fn assert_same_size(what: &str, expected: Rect, actual: Rect) {
+    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
+    assert!(
+        near(expected.y, actual.y)
+            && near(expected.width, actual.width)
+            && near(expected.height, actual.height),
+        "{what}: {actual:?} differs from {expected:?}"
+    );
 }
 
 fn assert_same_rect(what: &str, expected: Rect, actual: Rect) {
@@ -1077,55 +1075,37 @@ fn assert_same_header_line(what: &str, expected: HeaderBoxes, actual: HeaderBoxe
         expected.title_row,
         actual.title_row,
     );
-    assert_same_rect(&format!("{what}: meta"), expected.meta, actual.meta);
-    assert_same_rect(&format!("{what}: repo"), expected.repo, actual.repo);
-    assert_same_rect(&format!("{what}: counts"), expected.counts, actual.counts);
-    assert_same_rect(&format!("{what}: ratio"), expected.ratio, actual.ratio);
     assert_same_rect(
         &format!("{what}: comments"),
         expected.comments,
         actual.comments,
     );
     assert_same_rect(&format!("{what}: layout"), expected.layout, actual.layout);
-    let near_edge = |a: f32, b: f32| (a - b).abs() < 0.01;
-    assert!(
-        near_edge(
-            expected.files.x + expected.files.width,
-            actual.files.x + actual.files.width
-        ) && near_edge(expected.files.y, actual.files.y)
-            && near_edge(expected.files.height, actual.files.height),
-        "{what}: files {actual:?} differs from {expected:?}"
-    );
     assert_same_rect(
         &format!("{what}: mark done"),
         expected.mark_done,
         actual.mark_done,
     );
-    assert_same_rect(&format!("{what}: tabs"), expected.tabs, actual.tabs);
-    assert_same_rect(
+    assert_same_size(&format!("{what}: tabs"), expected.tabs, actual.tabs);
+    assert_same_size(
         &format!("{what}: tab code"),
         expected.tab_code,
         actual.tab_code,
     );
-    assert_same_rect(
+    assert_same_size(
         &format!("{what}: tab guide"),
         expected.tab_guide,
         actual.tab_guide,
     );
-    assert_same_rect(
+    assert_same_size(
         &format!("{what}: tab dot"),
         expected.tab_dot,
         actual.tab_dot,
     );
-    assert_same_rect(
+    assert_same_size(
         &format!("{what}: tab underline"),
         expected.tab_underline,
         actual.tab_underline,
-    );
-    assert_same_rect(
-        &format!("{what}: tabs info"),
-        expected.tabs_info,
-        actual.tabs_info,
     );
     assert_same_rect(
         &format!("{what}: status chip relative to title"),
@@ -1158,19 +1138,11 @@ fn bottom_edge(rect: Rect) -> f32 {
 
 fn assert_header_layout(app: &mut TestApp, boxes: HeaderBoxes) {
     let near = |a: f32, b: f32| (a - b).abs() < 0.02;
-    assert!(near(boxes.header.height, 80.), "{:?}", boxes.header);
-    assert!(near(boxes.title_row.x, boxes.header.x + 14.));
-    assert!(near(boxes.title_row.y, boxes.header.y + 10.));
-    assert!(near(boxes.title_row.width, boxes.header.width - 30.));
-    assert!(near(boxes.title_row.height, 28.));
-    assert!(near(boxes.meta.x, boxes.title_row.x));
-    assert!(near(boxes.meta.width, boxes.title_row.width));
-    assert!(near(boxes.meta.y, bottom_edge(boxes.title_row) + 6.));
-    assert!(near(boxes.meta.height, 26.));
-    assert!(near(
-        bottom_edge(boxes.meta) + 10.,
-        bottom_edge(boxes.header)
-    ));
+    assert!(near(boxes.header.height, 41.), "{:?}", boxes.header);
+    assert!(near(boxes.title_row.x, boxes.header.x));
+    assert!(near(boxes.title_row.y, boxes.header.y));
+    assert!(near(boxes.title_row.width, boxes.header.width));
+    assert!(near(boxes.title_row.height, 40.));
 
     let title_mid = center_y(boxes.title_row);
     for (name, rect) in [
@@ -1193,33 +1165,22 @@ fn assert_header_layout(app: &mut TestApp, boxes: HeaderBoxes) {
     assert!(boxes.comments.x >= right_edge(boxes.mark_done) + 0.02);
     assert!(right_edge(boxes.comments) <= right_edge(boxes.title_row) + 0.02);
 
-    let meta_mid = center_y(boxes.meta);
-    for (name, rect) in [
-        ("repo", boxes.repo),
-        ("files", boxes.files),
-        ("counts", boxes.counts),
-        ("ratio", boxes.ratio),
-        ("layout", boxes.layout),
-    ] {
-        assert!(
-            near(center_y(rect), meta_mid),
-            "{name} {rect:?} is not centred on the meta row {meta_mid}"
-        );
-    }
-    assert!(near(boxes.layout.height, 26.));
+    assert!(
+        near(center_y(boxes.layout), title_mid),
+        "layout {:?} is not centred on the title row {title_mid}",
+        boxes.layout
+    );
     assert!(app.find("view-unified").is_some());
     assert!(app.find("view-split").is_some());
 
-    assert!(near(boxes.tabs.x, boxes.header.x));
-    assert!(near(boxes.tabs.width, boxes.header.width));
-    assert!(near(boxes.tabs.y, bottom_edge(boxes.header)));
-    assert!(near(boxes.tabs.height, 36.));
+    assert!(near(boxes.tabs.y, boxes.title_row.y));
+    assert!(near(boxes.tabs.height, boxes.title_row.height));
+    assert!(boxes.tabs.x >= right_edge(boxes.title_chip) - 0.02);
     assert!(near(boxes.tab_code.y, boxes.tabs.y));
-    assert!(near(boxes.tab_code.height, 35.));
-    assert!(near(boxes.tab_guide.height, 35.));
-    assert!(near(center_y(boxes.tab_code), boxes.tabs.y + 17.5));
-    assert!(near(center_y(boxes.tab_guide), boxes.tabs.y + 17.5));
-    assert!(near(boxes.tab_code.x + 8., boxes.title.x));
+    assert!(near(boxes.tab_code.height, boxes.tabs.height));
+    assert!(near(boxes.tab_guide.height, boxes.tabs.height));
+    assert!(near(center_y(boxes.tab_code), title_mid));
+    assert!(near(center_y(boxes.tab_guide), title_mid));
     assert!(near(boxes.tab_guide.x, right_edge(boxes.tab_code) + 4.));
     assert!(near(boxes.tab_dot.width, 6.));
     assert!(near(boxes.tab_dot.height, 6.));
@@ -1235,11 +1196,7 @@ fn assert_header_layout(app: &mut TestApp, boxes: HeaderBoxes) {
         bottom_edge(boxes.tab_underline),
         bottom_edge(boxes.tabs)
     ));
-    assert!(near(center_y(boxes.tabs_info), boxes.tabs.y + 17.5));
-    assert!(near(
-        right_edge(boxes.tabs_info),
-        right_edge(boxes.tabs) - 16.
-    ));
+    assert!(boxes.tabs.x + 8. < boxes.layout.x);
 }
 
 fn quad_style(app: &mut TestApp, id: &str) -> Option<zgx::scene::QuadStyle> {
@@ -1286,9 +1243,9 @@ fn assert_single_borders(app: &mut TestApp) {
         left: 0.,
     };
     assert_eq!(
-        border_sides(app, "workspace-tabs"),
+        border_sides(app, "workspace-header"),
         bottom_only,
-        "the tab strip has exactly one 1pt border below it"
+        "the header has exactly one 1pt border below it"
     );
     assert_eq!(
         border_sides(app, "filter"),
@@ -1308,7 +1265,7 @@ fn assert_single_borders(app: &mut TestApp) {
     assert_eq!(filter.y, header.y);
     assert_eq!(filter.height, header.height);
     assert_eq!(filter.height, app.bounds("diff-sticky").height);
-    for id in ["main-panel", "workspace-tabs", "filter", "tree-footer"] {
+    for id in ["main-panel", "workspace-header", "filter", "tree-footer"] {
         assert_no_shadow(app, id);
     }
 }
@@ -1982,9 +1939,9 @@ fn header_geometry_stays_fixed_across_loading_ready_empty_failed_and_long_names(
         "revision box {range:?} is not the compact 22pt box"
     );
     assert!(
-        (center_y(range) - center_y(ready.meta)).abs() < 0.02,
-        "revision box {range:?} is not centred on the meta row {:?}",
-        ready.meta
+        (center_y(range) - center_y(ready.title_row)).abs() < 0.02,
+        "revision box {range:?} is not centred on the header {:?}",
+        ready.title_row
     );
 
     app.click("inicio");
@@ -2040,10 +1997,10 @@ fn header_geometry_stays_fixed_across_loading_ready_empty_failed_and_long_names(
     app.frames(2);
     let narrow = header_boxes(&mut app);
     assert_header_layout(&mut app, narrow);
-    assert!(narrow.layout.x >= narrow.meta.x);
+    assert!(narrow.layout.x >= narrow.title_row.x);
     assert!(
-        right_edge(narrow.layout) <= right_edge(narrow.meta) + 0.02,
-        "layout switch {narrow:?} spills past the meta row"
+        right_edge(narrow.layout) <= right_edge(narrow.title_row) + 0.02,
+        "layout switch {narrow:?} spills past the header"
     );
     assert!(
         narrow.layout.width > 0.
@@ -2051,7 +2008,6 @@ fn header_geometry_stays_fixed_across_loading_ready_empty_failed_and_long_names(
             && app.find("view-split").is_some(),
         "the icon-only layout switch hid a button at 760pt"
     );
-    assert!(right_edge(narrow.tabs_info) <= right_edge(narrow.tabs) - 16. + 0.02);
     assert!(right_edge(narrow.comments) <= right_edge(narrow.title_row) + 0.02);
     assert_eq!(app.error(), None);
 }
