@@ -106,7 +106,9 @@ return ui.component(function(props: Props): Node
 					right = 0,
 					bg = "$reviu.scrim",
 					opacity = opacity,
-					on_press = props.close,
+					on_press = function(_: PointerEvent)
+						props.close()
+					end,
 				},
 				props.body(opacity, scale),
 			}

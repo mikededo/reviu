@@ -12,8 +12,6 @@ end
 
 local BODY_SIZE = app_number("reviu.font.size.12")
 local TAB_BAR_HEIGHT = app_number("reviu.size.bar")
-local SPACE_9 = app_number("reviu.space.9")
-local SPACE_10 = app_number("reviu.space.10")
 
 local SECTIONS: { string } = {
 	"Intención",

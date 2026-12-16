@@ -38,6 +38,8 @@ type Snapshot = {
 }
 
 local TRANSPARENT = "#00000000"
+local HOVER_STYLE: Styles = { bg = "$hover" }
+local PRESSED_STYLE: Styles = { bg = "$pressed" }
 
 local STATUS_LABEL: { [string]: string } = {
 	new = "Sin revisar",
@@ -155,10 +157,9 @@ local function context_items(
 	}
 end
 
-local function reader(model: any): (() -> Snapshot, () -> Snapshot)
+local function reader(model: any): () -> Snapshot
 	if type(model) == "function" then
-		local read = model :: () -> Snapshot
-		return read, read
+		return model :: () -> Snapshot
 	end
 	local is_state = false
 	if type(model) == "userdata" then
@@ -173,15 +174,13 @@ local function reader(model: any): (() -> Snapshot, () -> Snapshot)
 		local state = model :: any
 		return function(): Snapshot
 			return state:get()
-		end, function(): Snapshot
-			return state:peek()
 		end
 	end
 	local fixed = model :: Snapshot
 	local function same(): Snapshot
 		return fixed
 	end
-	return same, same
+	return same
 end
 
 local function workspace_row(item: Item, dispatch: (kind: string, value: any?) -> ()): Node
@@ -192,12 +191,8 @@ local function workspace_row(item: Item, dispatch: (kind: string, value: any?) -
 			dispatch("open_workspace", item.name)
 		end
 	end
-	local hover: Styles? = nil
-	local active: Styles? = nil
-	if not item.working then
-		hover = if item.active then { bg = "$pressed" } else { bg = "$hover" }
-		active = { bg = "$pressed" }
-	end
+	local hover: Styles? = if item.working then nil elseif item.active then PRESSED_STYLE else HOVER_STYLE
+	local active: Styles? = if item.working then nil else PRESSED_STYLE
 	return Button {
 		id = `workspace-{item.name}`,
 		w_full = true,
@@ -311,7 +306,7 @@ local function restore_focus()
 end
 
 local function view(model: any, dispatch: (kind: string, value: any?) -> (), opts: Options): Node
-	local read, peek = reader(model)
+	local read = reader(model)
 	local on_collapse = opts.on_collapse
 	local function is_collapsed(): boolean
 		return opts.collapse:get() >= 1
@@ -515,7 +510,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 			items = "stretch",
 			shrink = 0,
 			invisible = is_collapsed,
-			pointer_events = function(): string
+			pointer_events = function(): "none" | "auto"
 				return if is_collapsed() then "none" else "auto"
 			end,
 			opacity = reveal,

@@ -3,6 +3,14 @@ require("./theme")
 
 local HOVER_INITIAL_PROGRESS = 0.1
 
+type Transition = { any }
+
+export type Transitions = {
+	bg: Transition?,
+	opacity: Transition?,
+	border_color: Transition?,
+}
+
 local function resolve(value: any): any
 	if value == "transparent" then
 		return "#00000000"
@@ -13,7 +21,7 @@ local function resolve(value: any): any
 	return value
 end
 
-local function motion(ref: any, transitions: { [string]: { any } }, selected: (() -> boolean)?): (boolean) -> ()
+local function motion(ref: Ref, transitions: Transitions, selected: (() -> boolean)?): (boolean) -> ()
 	local clip: any = nil
 	local function stop()
 		if clip then
@@ -37,27 +45,31 @@ local function motion(ref: any, transitions: { [string]: { any } }, selected: ((
 			clip:alternate()
 			return
 		end
-		local params: any = {
-			duration = ui.theme.get("motion.duration.fast"),
+		local function frames(pair: Transition): { any }
+			local base = resolve(if type(pair[1]) == "function" then pair[1]() else pair[1])
+			local hot = resolve(pair[2])
+			return if inside then { base, hot } else { hot, base }
+		end
+		local duration = ui.theme.get("motion.duration.fast") :: number
+		local params: ElementParams = {
+			duration = duration,
 			ease = ui.theme.get("motion.ease.standard"),
 			onComplete = function()
 				anime.utils.cleanInlineStyles(clip)
 				clip = nil
 			end,
+			bg = if transitions.bg then frames(transitions.bg) else nil,
+			opacity = if transitions.opacity then frames(transitions.opacity) else nil,
+			border_color = if transitions.border_color then frames(transitions.border_color) else nil,
 		}
-		for key, pair in transitions do
-			local base = resolve(if type(pair[1]) == "function" then pair[1]() else pair[1])
-			local hot = resolve(pair[2])
-			params[key] = if inside then { base, hot } else { hot, base }
-		end
 		clip = anime.animate(el, params)
 		if inside then
-			clip:seek(params.duration * HOVER_INITIAL_PROGRESS)
+			clip:seek(duration * HOVER_INITIAL_PROGRESS)
 		end
 	end
 end
 
-local function row(ref: any, selected: () -> boolean): (() -> string, (boolean) -> ())
+local function row(ref: Ref, selected: () -> boolean): (() -> string, (boolean) -> ())
 	local over = ui.use_state(false)
 	local animate = motion(ref, { bg = { "transparent", "$hover" } }, selected)
 	local function background(): string

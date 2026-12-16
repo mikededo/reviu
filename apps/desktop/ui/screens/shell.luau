@@ -246,7 +246,9 @@ local function tabs_info(read: () -> Model): Node
 					return tostring(draft_count(read))
 				end,
 				color = "$text.secondary",
-				weight = "$font.weight.medium",
+				weight = function(): number
+					return ui.theme.get("font.weight.medium") :: number
+				end,
 			},
 			ui.span {
 				function(): string

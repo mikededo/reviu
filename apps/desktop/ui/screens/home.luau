@@ -354,14 +354,6 @@ local function hero_title(home: HomeModel): string
 	return `{left} {unit} para revisar`
 end
 
-local function ratio_blocks(home: HomeModel): number
-	local total = home.additions + home.deletions
-	if total <= 0 then
-		return 0
-	end
-	return math.floor(5 * home.additions / total + 0.5)
-end
-
 local function card_node(card: Card, dispatch: (kind: string, value: any?) -> ()): Node
 	local key = Sidebar.status_key(card.status, card.working)
 	local reviewed = key == "done"

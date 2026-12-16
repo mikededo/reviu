@@ -3,6 +3,8 @@ require("./theme")
 
 type Props = Merge<ContainerProps, { [number]: Child }>
 
+type StyleBase = string | number | (() -> string | number) | nil
+
 local Hover = require("./hover")
 
 local Control = ui.component(function(props: { control: Props }): Node
@@ -35,12 +37,19 @@ local Control = ui.component(function(props: { control: Props }): Node
 	p.ref = ref
 	local over = ui.use_state(false)
 	local hover = table.clone(p.hover)
-	local transitions: { [string]: { any } } = {}
-	local function bind(key: string, base: any, hot: any)
+	local transitions: Hover.Transitions = {}
+	local function bind(key: "bg" | "opacity" | "border_color", base: StyleBase, hot: any)
 		if hot == nil or base == hot or base == nil then
 			return
 		end
-		transitions[key] = { base, hot }
+		local pair = { base, hot }
+		if key == "bg" then
+			transitions.bg = pair
+		elseif key == "opacity" then
+			transitions.opacity = pair
+		else
+			transitions.border_color = pair
+		end
 		hover[key] = nil
 		p[key] = function(): any
 			if over:get() then
@@ -53,7 +62,7 @@ local Control = ui.component(function(props: { control: Props }): Node
 	bind("opacity", p.opacity or 1, hover.opacity)
 	bind("border_color", p.border_color, hover.border_color)
 	p.hover = hover
-	if next(transitions) then
+	if transitions.bg or transitions.opacity or transitions.border_color then
 		local animate = Hover.motion(ref, transitions, nil)
 		p.on_hover = function(inside: boolean)
 			if inside ~= over:peek() then

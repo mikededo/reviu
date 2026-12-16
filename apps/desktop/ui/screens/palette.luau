@@ -172,25 +172,28 @@ local function build_rows(palette: PaletteState?): { Row }
 				headers += 1
 				local gap = if headers == 1 then 0 else GROUP_GAP
 				local label = GROUP_LABEL[item.group] or string.upper(item.group)
-				table.insert(rows, {
+				local header: Row = {
 					kind = "header",
 					key = `head:{i}`,
 					h = GROUP_H + gap,
 					label = label,
 					pad_top = gap,
-				})
+				}
+				table.insert(rows, header)
 				last_group = item.group
 			end
-			table.insert(rows, {
+			local entry: Row = {
 				kind = "item",
 				key = `item:{i}:{item.group}:{item.title}`,
 				h = ITEM_H,
 				item = item,
 				index = i - 1,
-			})
+			}
+			table.insert(rows, entry)
 		end
 	end
-	table.insert(rows, { kind = "pad", key = "pad:bottom", h = BOTTOM_PAD })
+	local bottom: Row = { kind = "pad", key = "pad:bottom", h = BOTTOM_PAD }
+	table.insert(rows, bottom)
 	return rows
 end
 
