@@ -6,6 +6,7 @@
 local _theme = require("../ds/theme")
 local Button = require("../ds/button")
 local IconAction = require("../ds/icon_action")
+local Seen = require("../ds/seen")
 local Tooltip = require("../ds/tooltip")
 local icon = require("../ds/icon")
 local FileIcon = require("./file_icon")
@@ -102,38 +103,20 @@ end
 local function seen_button(
 	payload: FileHeader,
 	dispatch: Dispatch,
+	disabled: (() -> boolean)?,
 	on_focus: (() -> ())?,
 	on_blur: (() -> ())?
 ): Node
-	local seen = payload.seen
-	local title = if seen then "Marcar como no visto" else "Marcar como visto"
-	return ui.button {
-		w = 14,
-		h = 14,
-		p = 0,
-		items = "center",
-		justify = "center",
-		shrink = 0,
-		rounded = "$radius.sm",
-		border = 1,
-		border_color = if seen then "$reviu.add.line" else "$reviu.line.strong",
-		bg = if seen then "$reviu.add.gut" else "transparent",
-		color = if seen then "$reviu.add" else "transparent",
-		hover = { border_color = if seen then "$reviu.add.line" else "$text.tertiary" },
-		focus = { outline = 2, outline_offset = 0, outline_color = "$focus.ring" },
-		cursor = "pointer",
-		selectable = false,
-		pressed = seen,
-		label = title,
-		description = title,
-		tooltip = Tooltip.view(title),
-		tooltip_delay = Tooltip.delay,
+	local title = if payload.seen then "Marcar como no visto" else "Marcar como visto"
+	return Seen {
+		seen = payload.seen,
+		tooltip = title,
+		disabled = disabled,
 		on_focus = on_focus,
 		on_blur = on_blur,
-		on_click = function()
+		on_toggle = function()
 			dispatch("toggle_seen", payload.file)
 		end,
-		icon.view("check", 10),
 	}
 end
 
@@ -322,7 +305,7 @@ local Header = ui.component(function(props: { payload: FileHeader, env: Env }): 
 				x = actions_slide,
 				compact_collapse_button(payload, dispatch, focus_on, focus_off),
 				comment_button(),
-				seen_button(payload, dispatch, focus_on, focus_off),
+				seen_button(payload, dispatch, env.comment_disabled, focus_on, focus_off),
 			},
 			Button {
 				w = 20,
@@ -410,7 +393,7 @@ local Header = ui.component(function(props: { payload: FileHeader, env: Env }): 
 			items = "center",
 			gap = "$space.3",
 			comment_button(),
-			seen_button(payload, dispatch),
+			seen_button(payload, dispatch, env.comment_disabled),
 		}
 	end))
 	return ui.row(row_props)

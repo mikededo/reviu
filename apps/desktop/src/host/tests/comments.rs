@@ -1862,3 +1862,79 @@ fn reselecting_a_file_after_a_refresh_preserves_the_composer_body() {
             && review.drafts[0].body == "Sigue pendiente"
     });
 }
+
+#[test]
+fn tree_and_header_share_the_seen_checkbox_and_toggle_once() {
+    for compact_headers in [false, true] {
+        let harness = code_harness(Settings {
+            compact_headers,
+            ..Settings::default()
+        });
+        let (desktop, mut app) = open_shell(&harness);
+        let tree = r#"role:treeitem "a.rs" >> role:checkbox"#;
+        let header = r#"#diff-sticky >> role:checkbox "Marcar como visto""#;
+        let node = app.find(header).expect("header checkbox");
+        app.ui.input.focus(&app.ui.scene, Some(node));
+        settle_motion(&mut app);
+        assert_eq!(app.ui.input.focused(), Some(node));
+        app.ui.dispatch(InputEvent::KeyDown {
+            key: zgx::input::Key::Space,
+            modifiers: Modifiers::default(),
+            repeat: false,
+        });
+        app.frames(2);
+        assert!(desktop.state.borrow().workspaces[0].review.seen.is_empty());
+        app.keys("Tab");
+        app.ui.dispatch(InputEvent::KeyUp {
+            key: zgx::input::Key::Space,
+            modifiers: Modifiers::default(),
+        });
+        app.frames(2);
+        assert!(desktop.state.borrow().workspaces[0].review.seen.is_empty());
+        app.ui.input.focus(&app.ui.scene, Some(node));
+        settle_motion(&mut app);
+        assert!(app.shown(tree) && app.shown(header));
+        let name = r#"role:treeitem "a.rs" >> "a.rs""#;
+        let before = app.bounds(name);
+        for id in [tree, header] {
+            let rect = app.bounds(id);
+            assert_eq!((rect.width, rect.height), (14., 14.));
+        }
+        if compact_headers {
+            app.keys("space");
+        } else {
+            app.click(header);
+        }
+        wait_saved(&harness, &mut app, |review| review.seen.len() == 1);
+        assert_rect_close("seen file name", before, app.bounds(name));
+        app.click(tree);
+        wait_saved(&harness, &mut app, |review| review.seen.is_empty());
+        assert_eq!(app.ui.input.focused(), app.find(tree));
+        app.keys("space");
+        wait_saved(&harness, &mut app, |review| review.seen.len() == 1);
+        assert_rect_close("seen file name", before, app.bounds(name));
+        assert_eq!(app.error(), None);
+    }
+}
+
+#[test]
+fn an_unreadable_review_blocks_both_seen_checkboxes() {
+    let mut harness = code_harness(Settings::default());
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Err("unreadable".to_string());
+    let (desktop, mut app) = open_shell(&harness);
+    for id in [
+        r#"role:treeitem "a.rs" >> role:checkbox"#,
+        "#diff-sticky >> role:checkbox",
+    ] {
+        assert!(app.shown(id));
+        let node = app.find(id).expect("checkbox");
+        assert!(!app.ui.input.is_enabled(&app.ui.scene.borrow(), node));
+        app.click(id);
+        app.frames(2);
+        assert!(desktop.state.borrow().workspaces[0].review.seen.is_empty());
+    }
+    assert!(harness.reviews.saved.lock().expect("saved").is_empty());
+    assert_eq!(app.error(), None);
+}

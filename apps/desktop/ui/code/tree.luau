@@ -6,6 +6,7 @@ require("../ds/theme")
 local Width = require("../ds/width")
 local Hover = require("../ds/hover")
 local Button = require("../ds/button")
+local Seen = require("../ds/seen")
 local Icon = require("../ds/icon")
 local Empty = require("../ds/empty")
 local FileIcon = require("./file_icon")
@@ -337,7 +338,6 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch }): N
 	end
 
 	local function build_row(item: TreeRowView, index: State<number>, row_state: State<TreeRowView>): Node
-		local check_hovered = ui.use_state(false)
 		local focus_ref = ui.ref()
 		row_refs[item.path] = focus_ref
 		local function selected(): boolean
@@ -438,54 +438,14 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch }): N
 					toggle = e ~= nil and e.cmd == true,
 				})
 			end,
-			ui.div {
-				w = ICON,
-				h = ICON,
-				shrink = 0,
-				items = "center",
-				justify = "center",
-				rounded = "$radius.sm",
-				border = 1,
-				role = "checkbox",
-				label = "Marcar como visto",
-				checked = function(): boolean
+			Seen {
+				seen = function(): boolean
 					return row_state:get().seen
 				end,
-				focusable = true,
-				cursor = "pointer",
-				opacity = function(): number
-					return if has_review_error() then 0.45 else 1
-				end,
-				focus = { outline = 1, outline_color = "$focus.ring", outline_offset = -1 },
-				bg = function(): string
-					return if row_state:get().seen then "$reviu.add.gut" else "#00000000"
-				end,
-				border_color = function(): string
-					if row_state:get().seen then
-						return "$reviu.add.line"
-					end
-					return if check_hovered:get() then "$text.tertiary" else "$border.strong"
-				end,
-				color = "$success",
-				on_hover = function(inside: boolean)
-					check_hovered:set(inside)
-				end,
-				on_click = function()
+				disabled = has_review_error,
+				on_toggle = function()
 					toggle_seen(row_state:peek().file)
 				end,
-				on_key = function(e: any): boolean?
-					if e.key == " " then
-						toggle_seen(row_state:peek().file)
-						return true
-					end
-					return nil
-				end,
-				ui.div {
-					opacity = function(): number
-						return if row_state:get().seen then 1 else 0
-					end,
-					Icon.view("check", CHEVRON),
-				},
 			},
 			ui.div {
 				w = ICON,

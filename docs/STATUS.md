@@ -23,7 +23,7 @@ Updated 2026-12-16. This page records what each check established, where it ran 
 
 ## Automated checks
 
-`./check.sh` passed formatting, Clippy with warnings denied and 383 tests. Both `zgx lint` and `zgx check` with luau-lsp 1.70.1 reported zero errors and zero warnings across all 29 UI files. The previous type check had 22 errors and 6 warnings.
+`./check.sh` passed formatting, Clippy with warnings denied and 385 tests. Both `zgx lint` and `zgx check` with luau-lsp 1.70.1 reported zero errors and zero warnings across all 30 UI files. The previous type check had 22 errors and 6 warnings.
 
 | Interaction | What to check | Regression tests |
 | --- | --- | --- |
@@ -34,6 +34,7 @@ Updated 2026-12-16. This page records what each check established, where it ran 
 | Typography | Home title and summary prose request Inter Variable. Project names, signed totals and highlighted Rust spans in both layouts request OpenMono Nerd. | [Home](../apps/desktop/src/host/tests.rs), [diff](../apps/desktop/src/host/tests/syntax.rs) |
 | Syntax highlighting | Rust tokens have distinct colors in unified and split views. Unsupported, binary and oversized inputs fall back to plain text. Resolved lines keep their text nodes when another highlight finishes. | [Rendered colors](../apps/desktop/src/host/tests/syntax.rs), [fallbacks](../apps/desktop/src/syntax.rs) |
 | File context | Expand before a hunk, between hunks or to EOF. Read the base version even after new local edits. Check the preceding line stays fixed when opening a visible gap. Scroll into a wrapped line during an 80-line expansion and check the same vertical position in both layouts and after returning from Guide. Keep anchors, numbering, navigation and seen state. Read literal jj paths containing fileset operators, quotes and backslashes. When the tail control disappears, the first revealed line takes its place in both layouts. | [Core](../crates/core/tests/drafts.rs), [Git](../crates/git/tests/vcs.rs), [jj](../crates/jj/tests/vcs.rs), [reading position](../apps/desktop/src/host/tests.rs), [both layouts](../apps/desktop/src/host/tests/comments.rs) |
+| Seen checkbox | Both header layouts and the tree use the same 14 pt checkbox. Toggle with click or Space without moving the file name. Block changes for unreadable reviews. | [Interactions](../apps/desktop/src/host/tests/comments.rs) |
 | Local comments | Save a whole-file comment from normal and compact headers and edit or delete it from the panel. Check the tree indicator. Use either number column or the sign in a unified change. Drag up or down within the same side and hunk. Clear the preview on exit and invalidate it on layout changes. Edit a saved draft in Guide and recover unfinished text in Code. Shift-click also extends a selection. Save, edit and delete drafts. Keep active compositions when another edit is requested. Trim Unicode spaces consistently on save. | [Comments](../apps/desktop/src/host/tests/comments.rs), [anchors](../crates/core/tests/drafts.rs) |
 | Workspace continuity | Switch back with the filter and scroll position intact. After narrowing the window and scrolling inside the final wrapped line, returning from Guide restores the same position. Reject Home reloads before reading stale data after a failed draft write. Keep the current project until a recovery save succeeds. Drain queued writes at shutdown. | [Navigation](../apps/desktop/src/host/tests.rs), [reload](../apps/desktop/src/host/reload_tests.rs), [projects](../apps/desktop/src/host/project_tests.rs), [shutdown](../apps/desktop/src/host/shutdown_tests.rs) |
 | Comparisons | Choose a range, the last review or the full task. Keep task selection, reject superseded loads and preserve workspace drafts. Changing the base alone invalidates guide freshness and pending context. | [Picker](../apps/desktop/src/host/tests.rs), [core](../crates/core/tests/state_update.rs), [anchors](../crates/core/tests/drafts.rs) |
@@ -54,6 +55,10 @@ Release executables include the UI from the same build. The previous installatio
 A temporary headless test dragged through 30 lines and back three times in a 2,500-line Rust diff at 1800 × 1000 points. With a frame after each of 180 pointer moves, zgx recorded 66,107 calls into scripts before the change and 11,759 after. The starting line stayed highlighted on reversal. A separate 180-step scroll in the same debug test used 7,006 calls before and 7,724 after. Keep trackpad smoothness open.
 
 Software renders at 1100 × 720 points covered square file row highlights and the centered dark layout tooltip in both themes. The filter fills the same 36 pt height as the file header. Renders in both themes showed the bottom divider aligned with the header and the caret visible on focus without a background change. Earlier renders covered the borderless editor and empty results in dark mode and the Guide and comments panel in light mode. Native font rendering, display latency and animation timing still need checking.
+
+## Performance bar (IN-09)
+
+A temporary debug test scrolled 200 lines in an 1100 × 720 headless window for eight batches of 50 steps. The list kept its identity. Mean time per step was 1.18 ms with fixed readings and 1.24 ms when publishing CPU and memory on every step. The ranges overlapped. Eight process reads took 6.71 ms each on average. Production reads run off the UI thread every two seconds. This test exercises updates under load. It does not measure display cadence, input latency or idle power.
 
 ## Diff scrolling (DI-10)
 
