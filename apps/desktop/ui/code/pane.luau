@@ -19,6 +19,7 @@ export type ScrollTo = {
 export type Snapshot = {
 	workspace: string,
 	workspace_key: string,
+	reading_key: string?,
 	head: string?,
 	base: string?,
 	drafts: { any }?,
@@ -411,6 +412,7 @@ local function diff_model(snapshot: Snapshot): any
 	return {
 		workspace = snapshot.workspace,
 		workspace_key = snapshot.workspace_key,
+		reading_key = snapshot.reading_key,
 		head = snapshot.head,
 		base = snapshot.base,
 		drafts = snapshot.drafts,
@@ -431,7 +433,7 @@ local function ready_content(read: () -> Snapshot, dispatch: Dispatch): Node
 	end
 	local diff = ui.presence(function(): string
 		local snapshot = read()
-		return `{snapshot.workspace_key}:{snapshot.rows_version}`
+		return `{snapshot.reading_key or snapshot.workspace_key}:{snapshot.rows_version}`
 	end, function(_key: string): Node
 		return Diff.view(read_diff, dispatch)
 	end)

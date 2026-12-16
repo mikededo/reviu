@@ -1,7 +1,8 @@
 use std::path::PathBuf;
 
 use reviu_core::app::state::{
-    AppState, DiffLayout, DiffStats, Load, Msg, Route, Settings, Tab, WorkspaceEntry, update,
+    AppState, DiffLayout, DiffStats, Effect, Load, Msg, Route, Settings, Tab, WorkspaceEntry,
+    update,
 };
 use reviu_core::app::view::{
     RowView, SideLine, header, hidden_files, home, needs_project, row_count, row_view, seen_count,
@@ -436,6 +437,7 @@ fn header_is_none_at_home_and_reads_open_diff_when_ready() {
 
     update(&mut state, Msg::OpenWorkspace("a".to_string()));
     let loading = header(&state).expect("header while loading");
+    assert!(!loading.can_review);
     assert_eq!(loading.name, "a");
     assert_eq!(loading.repo, "reviu");
     assert_eq!(loading.status, ReviewStatus::Unreviewed);
@@ -456,6 +458,7 @@ fn header_is_none_at_home_and_reads_open_diff_when_ready() {
         },
     );
     let ready = header(&state).expect("header with diff");
+    assert!(ready.can_review);
     assert_eq!(ready.name, "a");
     assert_eq!(ready.repo, "reviu");
     assert_eq!(ready.base, "aaaaaaaaaaaa");
@@ -535,6 +538,84 @@ fn header_shows_sin_commits_for_unborn_git_worktree() {
     let model = header(&state).expect("header with diff");
     assert_eq!(model.base, "4b825dc642cb");
     assert_eq!(model.head, "Sin commits");
+}
+
+#[test]
+fn header_totals_and_status_follow_the_accepted_range_while_home_and_sidebar_keep_task_head() {
+    use reviu_core::app::state::Comparison;
+
+    let latest = "c".repeat(40);
+    let base = "a".repeat(40);
+    let past = "b".repeat(40);
+    let mut state = state_with_entries(vec![WorkspaceEntry {
+        workspace: ws("a", &latest),
+        review: WorkspaceReview {
+            reviewed_at: Some(CommitId::new(&past)),
+            ..WorkspaceReview::default()
+        },
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    }]);
+    let task = diff_of(&["one.rs", "two.rs"], &latest);
+    open_diff(&mut state, "a", task);
+
+    let task_header = header(&state).expect("task header");
+    assert_eq!(task_header.head, "cccccccccccc");
+    assert_eq!(task_header.files, 2);
+    assert_eq!(task_header.additions, 2);
+    assert_eq!(task_header.deletions, 0);
+    assert_eq!(task_header.status, ReviewStatus::NewChanges);
+    assert_eq!(sidebar(&state)[0].status, ReviewStatus::NewChanges);
+    assert_eq!(home(&state).cards[0].status, ReviewStatus::NewChanges);
+    assert_eq!(home(&state).additions, 2);
+
+    let history_request = match update(&mut state, Msg::ListRevisions).as_slice() {
+        [Effect::LoadRevisions { request, .. }] => *request,
+        other => panic!("missing history request {other:?}"),
+    };
+    update(
+        &mut state,
+        Msg::RevisionsLoaded {
+            request: history_request,
+            result: Ok(vec![ws("a", &past).head, ws("a", &base).head]),
+        },
+    );
+    let choice = Comparison::Range {
+        base: CommitId::new(&base),
+        head: Some(CommitId::new(&past)),
+    };
+    let comparison_request = match update(&mut state, Msg::SelectComparison(choice)).as_slice() {
+        [Effect::LoadComparison { request, .. }] => *request,
+        other => panic!("missing comparison request {other:?}"),
+    };
+    let patch = "diff --git a/old.rs b/old.rs\n--- a/old.rs\n+++ b/old.rs\n@@ -1,2 +1,2 @@\n-old\n+new\n keep\n";
+    let historical = Diff {
+        range: DiffRange {
+            base: CommitId::new(&base),
+            head: CommitId::new(&past),
+        },
+        files: parse_git_patch(patch).expect("fixture patch parses"),
+    };
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request: comparison_request,
+            result: Ok(historical),
+        },
+    );
+    let range_header = header(&state).expect("range header");
+    assert_eq!(range_header.base, "aaaaaaaaaaaa");
+    assert_eq!(range_header.head, "bbbbbbbbbbbb");
+    assert_eq!(range_header.files, 1);
+    assert_eq!(range_header.additions, 1);
+    assert_eq!(range_header.deletions, 1);
+    assert_eq!(range_header.status, ReviewStatus::Reviewed);
+    assert_eq!(sidebar(&state)[0].status, ReviewStatus::NewChanges);
+    let home_model = home(&state);
+    assert_eq!(home_model.cards[0].status, ReviewStatus::NewChanges);
+    assert_eq!(home_model.additions, 2);
+    assert_eq!(home_model.deletions, 0);
 }
 
 #[test]

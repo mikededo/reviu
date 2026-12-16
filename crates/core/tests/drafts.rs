@@ -2044,6 +2044,94 @@ fn tree_counts_file_and_line_drafts_by_exact_path_including_outdated_anchors() {
 }
 
 #[test]
+fn changing_only_the_base_updates_old_side_anchor_validity_and_restores_the_original() {
+    let mut state = state_with_workspaces(&["a"]);
+    let original = rich_diff("a-head");
+    open_diff(&mut state, "a", original.clone());
+
+    for (id, side, start, end) in [
+        ("old-context", Side::Old, 1, 1),
+        ("old-removed", Side::Old, 2, 2),
+        ("new-added", Side::New, 2, 2),
+    ] {
+        assert_eq!(
+            update(
+                &mut state,
+                Msg::AddDraft {
+                    id: id.to_string(),
+                    workspace: "a".to_string(),
+                    base: CommitId::new("base"),
+                    head: CommitId::new("a-head"),
+                    path: RepoPath::new("src/a.rs"),
+                    side,
+                    start,
+                    end,
+                    body: id.to_string(),
+                },
+            )
+            .len(),
+            1
+        );
+    }
+    assert_eq!(
+        update(
+            &mut state,
+            Msg::AddFileDraft {
+                id: "file-a".to_string(),
+                workspace: "a".to_string(),
+                base: CommitId::new("base"),
+                head: CommitId::new("a-head"),
+                path: RepoPath::new("src/a.rs"),
+                body: "file".to_string(),
+            },
+        )
+        .len(),
+        1
+    );
+    let stored = state.workspaces[0].review.drafts.clone();
+    let outdated = |state: &AppState, id: &str| {
+        drafts(state)
+            .into_iter()
+            .find(|view| view.id == id)
+            .expect("draft view")
+            .outdated
+    };
+    for id in ["old-context", "old-removed", "new-added", "file-a"] {
+        assert!(!outdated(&state, id), "{id}");
+    }
+
+    let mut changed_base = rich_diff("a-head");
+    changed_base.range.base = CommitId::new("changed-base");
+    changed_base.files[0].hunks[0].lines[1].text = "replaced".to_string();
+    let request = open(&state).request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(changed_base),
+        },
+    );
+    assert!(!outdated(&state, "old-context"));
+    assert!(outdated(&state, "old-removed"));
+    assert!(!outdated(&state, "new-added"));
+    assert!(!outdated(&state, "file-a"));
+    assert_eq!(state.workspaces[0].review.drafts, stored);
+
+    let request = open(&state).request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(original),
+        },
+    );
+    for id in ["old-context", "old-removed", "new-added", "file-a"] {
+        assert!(!outdated(&state, id), "{id}");
+    }
+    assert_eq!(state.workspaces[0].review.drafts, stored);
+}
+
+#[test]
 fn view_drafts_marks_removed_file_target_outdated_and_keeps_it_filtered() {
     let mut state = state_with_workspaces(&["a"]);
     open_diff(&mut state, "a", rich_diff("a-head"));
@@ -2148,4 +2236,32 @@ fn file_draft_persists_and_reconciles_pending_edits_on_repo_reload() {
         Target::File(RepoPath::new("src/a.rs"))
     );
     assert_eq!(state.workspaces[0].review, saves[0].1);
+}
+
+#[test]
+fn a_new_base_invalidates_pending_context_even_when_the_patch_is_identical() {
+    use reviu_core::app::state::Comparison;
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", context_diff("current"));
+    let old = context_reply(&mut state, 1, "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n");
+    let base = CommitId::new("a".repeat(40));
+    state.workspaces[0].review.reviewed_at = Some(base.clone());
+    update(
+        &mut state,
+        Msg::SelectComparison(Comparison::SinceReview { base: base.clone() }),
+    );
+    let request = open(&state).request;
+    let mut diff = context_diff("current");
+    diff.range.base = base.clone();
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(diff),
+        },
+    );
+    update(&mut state, old);
+    assert!(open(&state).rows.expanded.is_empty());
+    let request = update(&mut state, Msg::ExpandContext { row: 1 });
+    assert!(matches!(request.as_slice(),[Effect::LoadContext {diff,..}] if diff.range.base==base));
 }

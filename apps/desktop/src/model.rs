@@ -178,6 +178,18 @@ pub(crate) fn workspace_key(state: &AppState) -> String {
     workspace_identity(&repo.root, &open.name)
 }
 
+pub(crate) fn reading_key(state: &AppState) -> String {
+    let key = workspace_key(state);
+    let Some(open) = &state.open else { return key };
+    if key.is_empty() || matches!(open.comparison, reviu_core::app::state::Comparison::Task) {
+        return key;
+    }
+    let Some(diff) = open.diff.ready() else {
+        return key;
+    };
+    format!("{key}:{}:{}", diff.range.base, diff.range.head)
+}
+
 fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
     let open = state.open.as_ref();
     let workspace = open.map_or("", |open| open.name.as_str());
@@ -273,6 +285,7 @@ fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
     Value::record([
         ("workspace", Value::from(workspace)),
         ("workspace_key", Value::from(workspace_key.as_str())),
+        ("reading_key", Value::from(reading_key(state).as_str())),
         ("head", Value::from(head)),
         ("base", Value::from(base)),
         ("drafts", Value::List(drafts.into())),
@@ -512,6 +525,7 @@ fn header_value(state: &AppState) -> Value {
         return Value::Nil;
     };
     Value::record([
+        ("can_review", Value::Bool(header.can_review)),
         ("name", Value::from(header.name.as_str())),
         ("repo", Value::from(header.repo.as_str())),
         ("status", Value::from(status_name(header.status))),

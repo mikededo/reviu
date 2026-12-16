@@ -48,7 +48,7 @@ pub enum GuideResponse { Ok, Comment(String), Question(String) }
 - **A section kind fixes the detail of its items**: `Decisions` holds `Decision`, `Patterns` holds `Pattern`, `Concerns` holds `Concern`, `Removals` holds `Removal`, `Groups` holds `Group`, `OutOfScope` and `Notes` hold `Note`. Validation rejects a mismatch.
 - **Item ids are unique** and stay the same when the guide is regenerated for the same point, so the reviewer's responses survive.
 - **Anchors must match the diff** of `source.base..source.head`: the path is in the diff, the lines exist on that side, and `excerpt` equals the first anchored line. Validation reports each anchor that does not.
-- **A guide is stale** when `source.head` differs from the workspace's current head. Reviu still shows it, says so, and offers to regenerate. Anchors that no longer match are shown as outdated, never moved.
+- **A guide is stale** when either `source.base` or `source.head` differs from the corresponding endpoint of the accepted comparison. Reviu still shows it, says so, and offers to regenerate. Anchors that no longer match are shown as outdated, never moved.
 - **Decisions with anchors appear in the Code tab** as annotations on those lines, linking back to the guide.
 - **Responses are the reviewer's, not part of the guide.** They are stored in `WorkspaceReview.guide_responses` and sent with the review. `Ok` tells the agent the decision was accepted.
 - An empty section is omitted. A guide with no sections is valid: `intent` and `approach` alone are a guide for a small change.

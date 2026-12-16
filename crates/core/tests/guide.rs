@@ -110,10 +110,21 @@ fn parses_and_validates_the_documented_example() {
 }
 
 #[test]
-fn detects_a_stale_guide() {
+fn detects_a_stale_guide_for_both_range_endpoints() {
     let guide = example_guide();
-    assert!(!guide.is_stale(&CommitId::new("d0e4e9949159abcd")));
-    assert!(guide.is_stale(&CommitId::new("ffffffffffffffff")));
+    let current = DiffRange {
+        base: CommitId::new("55288dad2665abcd"),
+        head: CommitId::new("d0e4e9949159abcd"),
+    };
+    assert!(!guide.is_stale_for(&current));
+    assert!(guide.is_stale_for(&DiffRange {
+        base: CommitId::new("ffffffffffffffff"),
+        head: CommitId::new("d0e4e9949159abcd"),
+    }));
+    assert!(guide.is_stale_for(&DiffRange {
+        base: CommitId::new("55288dad2665abcd"),
+        head: CommitId::new("ffffffffffffffff"),
+    }));
 }
 
 #[test]

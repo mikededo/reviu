@@ -3983,3 +3983,108 @@ fn home_reload_keeps_pending_comparison_paired_with_its_request() {
         |e| matches!(e, Effect::LoadComparison {request,base:id,..} if *request==after && id==&base)
     ));
 }
+
+#[test]
+fn historical_review_targets_the_visible_head_and_invalidates_old_navigation() {
+    use reviu_core::app::state::Comparison;
+    let mut state = state_with_workspaces(&["a"]);
+    let past = "b".repeat(40);
+    let base = "a".repeat(40);
+    let current = "c".repeat(40);
+    open_diff(&mut state, "a", diff_of(&["one.rs", "two.rs"], &current));
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 1,
+            shift: false,
+            toggle: false,
+        },
+    );
+    let old_rows = open(&state).rows.clone();
+    assert!(open(&state).scroll_to.is_some());
+    let [Effect::LoadRevisions { request, .. }] = update(&mut state, Msg::ListRevisions)[..] else {
+        panic!("missing history")
+    };
+    update(
+        &mut state,
+        Msg::RevisionsLoaded {
+            request,
+            result: Ok(vec![ws("a", &past).head, ws("a", &base).head]),
+        },
+    );
+    update(
+        &mut state,
+        Msg::SelectComparison(Comparison::Range {
+            base: CommitId::new(&base),
+            head: Some(CommitId::new(&past)),
+        }),
+    );
+    let request = open(&state).request;
+    let mut historical = diff_of(&["one.rs", "two.rs"], &past);
+    historical.range.base = CommitId::new(&base);
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(historical),
+        },
+    );
+    assert!(open(&state).scroll_to.is_none());
+    assert!(!Arc::ptr_eq(&old_rows, &open(&state).rows));
+    update(&mut state, Msg::ToggleDisplayedReview);
+    let entry = &state.workspaces[0];
+    assert_eq!(entry.review.reviewed_at, Some(CommitId::new(&past)));
+    assert_eq!(entry.workspace.head.commit.as_str(), current);
+    assert_eq!(
+        entry.review.status(&entry.workspace.head.commit),
+        ReviewStatus::NewChanges
+    );
+    assert!(
+        palette_items(&state, "")
+            .iter()
+            .any(|item| item.command == PaletteCommand::ToggleReviewed
+                && item.title == "Quitar la marca de revisado")
+    );
+    update(
+        &mut state,
+        Msg::SetReviewed {
+            workspace: "a".into(),
+            reviewed: true,
+        },
+    );
+    assert_eq!(
+        state.workspaces[0].review.reviewed_at,
+        Some(CommitId::new(&current))
+    );
+}
+
+#[test]
+fn failed_cold_open_cannot_mark_an_undisplayed_revision_reviewed() {
+    let mut state = state_with_workspaces(&["a"]);
+    update(&mut state, Msg::OpenWorkspace("a".into()));
+    let request = open(&state).request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Err("missing".into()),
+        },
+    );
+    assert!(update(&mut state, Msg::ToggleDisplayedReview).is_empty());
+    assert!(state.workspaces[0].review.reviewed_at.is_none());
+    assert!(
+        !palette_items(&state, "")
+            .iter()
+            .any(|item| item.command == PaletteCommand::ToggleReviewed)
+    );
+    assert!(
+        !update(
+            &mut state,
+            Msg::SetReviewed {
+                workspace: "a".into(),
+                reviewed: true
+            }
+        )
+        .is_empty()
+    );
+}

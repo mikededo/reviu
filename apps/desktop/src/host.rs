@@ -475,7 +475,24 @@ impl Desktop {
         let effects = {
             let mut state = self.state.borrow_mut();
             let previous = state.route.clone();
+            let historical = state
+                .open
+                .as_ref()
+                .filter(|open| open.comparison != Comparison::Task)
+                .map(|_| model::reading_key(&state));
             let effects = update(&mut state, msg);
+            // The task keeps its expanded rows in the cache. A historical
+            // projection only lasts while that comparison stays open.
+            if let Some(key) = historical
+                && !key.is_empty()
+                && key != model::reading_key(&state)
+                && let Ok(rows) = self
+                    .reading_rows
+                    .get()
+                    .set_path(&[PathKey::Key(key.into())], Value::Nil)
+            {
+                self.reading_rows.set(rows);
+            }
             let workspace_changed = match (&previous, &state.route) {
                 (Route::Home, Route::Home) => false,
                 (Route::Workspace { name: from, .. }, Route::Workspace { name: to, .. }) => {
@@ -504,7 +521,7 @@ impl Desktop {
         if before.workspace != open.name || Arc::ptr_eq(&before.rows, &open.rows) {
             return;
         }
-        let key = model::workspace_key(state);
+        let key = model::reading_key(state);
         let positions = self.reading_rows.get();
         let Some(row) = positions.field(&key).and_then(one_based_index) else {
             return;
@@ -762,6 +779,7 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "set_hide_generated" => Some(Msg::SetHideGenerated(as_bool(value?)?)),
         "set_hide_lockfiles" => Some(Msg::SetHideLockfiles(as_bool(value?)?)),
         "set_hide_empty" => Some(Msg::SetHideEmpty(as_bool(value?)?)),
+        "toggle_displayed_review" => Some(Msg::ToggleDisplayedReview),
         "set_reviewed" => {
             let value = value?;
             Some(Msg::SetReviewed {

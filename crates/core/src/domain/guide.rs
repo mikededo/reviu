@@ -5,7 +5,7 @@ use serde::{Deserialize, Deserializer, Serialize};
 use thiserror::Error;
 
 use crate::domain::review::{Anchor, AnchorState};
-use crate::domain::workspace::{CommitId, RepoPath};
+use crate::domain::workspace::{CommitId, DiffRange, RepoPath};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -366,8 +366,8 @@ impl Guide {
         problems
     }
 
-    pub fn is_stale(&self, head: &CommitId) -> bool {
-        self.source.head != *head
+    pub fn is_stale_for(&self, range: &DiffRange) -> bool {
+        self.source.base != range.base || self.source.head != range.head
     }
 }
 

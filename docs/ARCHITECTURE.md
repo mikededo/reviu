@@ -213,7 +213,7 @@ pub enum Msg {
     ExpandContext { row: usize }, ContextLoaded { request: u64, file: usize, result: Result<ExpandedFile, String> },
     ToggleSeen(usize), MarkSelectedSeen, NextChange { from_row: usize }, PrevChange { from_row: usize },
     NextFile { from_row: usize }, PrevFile { from_row: usize }, ScrollApplied(u64),
-    SetReviewed { workspace: String, reviewed: bool }, SetHidden { workspace: String, hidden: bool }, ShowHidden(bool),
+    ToggleDisplayedReview, SetReviewed { workspace: String, reviewed: bool }, SetHidden { workspace: String, hidden: bool }, ShowHidden(bool),
     Palette(PaletteMsg), Saved(Result<(), String>), DismissNotice,
 }
 pub enum Effect {
@@ -249,7 +249,7 @@ pub fn sidebar(state: &AppState) -> Vec<SidebarItem>;
 pub struct HomeModel { pub reviewed: u32, pub total: u32, pub additions: u32, pub deletions: u32, pub drafts: u32, pub has_hidden: bool, pub next: Option<String>, pub cards: Vec<HomeCard> }
 pub struct HomeCard { pub name: String, pub repo: String, pub title: String, pub status: ReviewStatus, pub working: bool, pub drafts: u32, pub stats: Load<DiffStats> }
 pub fn home(state: &AppState) -> HomeModel;
-pub struct HeaderModel { pub name: String, pub repo: String, pub status: ReviewStatus, pub working: bool, pub base: String, pub head: String, pub files: u32, pub additions: u32, pub deletions: u32, pub drafts: u32 }
+pub struct HeaderModel { pub can_review: bool, pub name: String, pub repo: String, pub status: ReviewStatus, pub working: bool, pub base: String, pub head: String, pub files: u32, pub additions: u32, pub deletions: u32, pub drafts: u32 }
 pub fn header(state: &AppState) -> Option<HeaderModel>;       // base/head are short commit ids
 ```
 
@@ -320,6 +320,12 @@ The desktop view remembers the top visible diff row per workspace. When a contex
 - **Where state lives.** Outside the reviewed repos: `<data dir>/reviu/repos/<repo key>/<workspace key>/review.json` and `.../guides/<head commit>.json`. Each key uses a sanitized name (up to 64 characters), a hyphen and a 16-digit hex FNV-1a hash of the repo root or original workspace name, respectively. `<data dir>` is `~/Library/Application Support` on macOS.
 - **One workspace at a time.** The app opens on the repo of the directory it was launched from.
 - **zgx is pinned** to the revision cloned in `.refs/zgx`, so the reference source and the dependency are the same code.
+
+### Comparison consistency
+
+The accepted `DiffRange` identifies the review surface. The header totals, Guide summary, navigation, palette, context, seen fingerprints, highlighting and line targets use the accepted diff. Invalidate in-flight work, expansion and positional state that cannot be reused when either endpoint changes. `Guide::is_stale_for(&self, range: &DiffRange) -> bool` compares both endpoints. Keep drafts in the workspace review, with their original anchors. Show missing or mismatched anchors as outdated, including old-side anchors where only the base changed. A file draft needs only its path. Reject stale composer submissions without discarding text. Reviewing a past head must never mark newer changes as reviewed.
+
+The desktop uses `code.reading_key` for scroll positions and keeps the original `workspace_key` for draft ownership. Historical positions include both endpoints and expire when leaving the interval because its expanded rows are discarded. The header only enables the review action when `can_review` indicates a ready diff and a readable review. The header and palette send `ToggleDisplayedReview` to record the displayed head. The sidebar sends `SetReviewed` for the live workspace even if a historical range is open. Home and the sidebar keep the live task status.
 
 ### Performance bar
 

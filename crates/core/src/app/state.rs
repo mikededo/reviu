@@ -392,6 +392,7 @@ pub enum Msg {
         from_row: usize,
     },
     ScrollApplied(u64),
+    ToggleDisplayedReview,
     SetReviewed {
         workspace: String,
         reviewed: bool,
@@ -820,7 +821,13 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         Msg::SetReviewed {
             workspace,
             reviewed,
-        } => set_reviewed(state, workspace, reviewed),
+        } => set_reviewed(state, workspace, reviewed, None),
+        Msg::ToggleDisplayedReview => {
+            let Some((workspace, head, reviewed)) = open_reviewed(state) else {
+                return Vec::new();
+            };
+            set_reviewed(state, workspace, !reviewed, Some(head))
+        }
         Msg::SetHidden { workspace, hidden } => set_hidden(state, workspace, hidden),
         Msg::AddFileDraft {
             id,
@@ -1603,6 +1610,11 @@ fn install_open_diff(
         _ => None,
     };
     let layout = state.settings.layout;
+    if old_diff.as_ref().is_some_and(|old| old.range != diff.range)
+        && let Some(open) = state.open.as_mut()
+    {
+        open.scroll_to = None;
+    }
     if let Some(old) = &old_diff
         && old.files.eq(&diff.files)
     {
@@ -1611,9 +1623,8 @@ fn install_open_diff(
         {
             open.pending_context.clear();
             open.diff = Load::Ready(Arc::new(diff));
-            if !open.rows.expanded.is_empty() {
-                rebuild_with_context(state, BTreeMap::new());
-            }
+            // Even equal patches can have different context, line targets and in-flight work.
+            rebuild_with_context(state, BTreeMap::new());
         }
         refresh_palette_preserving(state, palette_selection);
         return;
@@ -2217,7 +2228,12 @@ fn scroll_applied(state: &mut AppState, id: u64) {
     }
 }
 
-fn set_reviewed(state: &mut AppState, workspace: String, reviewed: bool) -> Vec<Effect> {
+fn set_reviewed(
+    state: &mut AppState,
+    workspace: String,
+    reviewed: bool,
+    displayed: Option<CommitId>,
+) -> Vec<Effect> {
     let Some(repo) = state.repo.ready().cloned() else {
         return Vec::new();
     };
@@ -2233,7 +2249,7 @@ fn set_reviewed(state: &mut AppState, workspace: String, reviewed: bool) -> Vec<
             return Vec::new();
         }
         let edit = if reviewed {
-            let head = entry.workspace.head.commit.clone();
+            let head = displayed.unwrap_or_else(|| entry.workspace.head.commit.clone());
             entry.review.mark_reviewed(&head);
             ReviewEdit::Reviewed(Some(head))
         } else {
@@ -2603,18 +2619,7 @@ fn palette_update(state: &mut AppState, msg: PaletteMsg) -> Vec<Effect> {
                 Command::SetTheme(theme) => update(state, Msg::SetTheme(theme)),
                 Command::MarkSelectedSeen => update(state, Msg::MarkSelectedSeen),
                 Command::ShowHidden(show) => update(state, Msg::ShowHidden(show)),
-                Command::ToggleReviewed => {
-                    let Some((workspace, reviewed)) = open_reviewed(state) else {
-                        return Vec::new();
-                    };
-                    update(
-                        state,
-                        Msg::SetReviewed {
-                            workspace,
-                            reviewed: !reviewed,
-                        },
-                    )
-                }
+                Command::ToggleReviewed => update(state, Msg::ToggleDisplayedReview),
             }
         }
     }
@@ -2677,14 +2682,24 @@ fn refresh_palette_preserving(state: &mut AppState, selection: Option<PaletteSel
     }
 }
 
-fn open_reviewed(state: &AppState) -> Option<(String, bool)> {
-    let name = state.open.as_ref()?.name.clone();
+pub(super) fn open_reviewed(state: &AppState) -> Option<(String, CommitId, bool)> {
+    let Route::Workspace { name, .. } = &state.route else {
+        return None;
+    };
     let entry = state
         .workspaces
         .iter()
-        .find(|entry| entry.workspace.name == name)?;
-    let reviewed = entry.review.status(&entry.workspace.head.commit) == ReviewStatus::Reviewed;
-    Some((name, reviewed))
+        .find(|entry| entry.workspace.name == *name)?;
+    if entry.review_error.is_some() {
+        return None;
+    }
+    let open = state.open.as_ref().filter(|open| open.name == *name)?;
+    let head = &open.diff.ready()?.range.head;
+    Some((
+        name.clone(),
+        head.clone(),
+        entry.review.status(head) == ReviewStatus::Reviewed,
+    ))
 }
 
 fn rebuild_rows(state: &mut AppState) {

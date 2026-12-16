@@ -112,6 +112,7 @@ pub fn home(state: &AppState) -> HomeModel {
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct HeaderModel {
+    pub can_review: bool,
     pub name: String,
     pub repo: String,
     pub status: ReviewStatus,
@@ -132,12 +133,13 @@ pub fn header(state: &AppState) -> Option<HeaderModel> {
         .workspaces
         .iter()
         .find(|entry| entry.workspace.name == *name)?;
-    let (base, head, files, additions, deletions) = state
+    let displayed = state
         .open
         .as_ref()
         .filter(|open| open.name == *name)
-        .and_then(|open| open.diff.ready())
-        .map(|diff| {
+        .and_then(|open| open.diff.ready());
+    let (base, head, files, additions, deletions, status) = match displayed {
+        Some(diff) => {
             let stats = DiffStats::of(diff);
             (
                 diff.range.base.short(),
@@ -145,13 +147,16 @@ pub fn header(state: &AppState) -> Option<HeaderModel> {
                 stats.files,
                 stats.additions,
                 stats.deletions,
+                entry.review.status(&diff.range.head),
             )
-        })
-        .unwrap_or_default();
+        }
+        None => (String::new(), String::new(), 0, 0, 0, status_of(entry)),
+    };
     Some(HeaderModel {
+        can_review: displayed.is_some() && entry.review_error.is_none(),
         name: entry.workspace.name.clone(),
         repo: repo_name(state),
-        status: status_of(entry),
+        status,
         working: working(entry),
         base,
         head,

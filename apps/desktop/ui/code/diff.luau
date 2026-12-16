@@ -19,6 +19,7 @@ export type ScrollTo = {
 export type Model = {
 	workspace: string,
 	workspace_key: string,
+	reading_key: string?,
 	head: string?,
 	base: string?,
 	drafts: { any }?,
@@ -108,7 +109,7 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		return sticky_before(sticky_rows, top)
 	end
 
-	local workspace_key = model.workspace_key
+	local workspace_key = model.reading_key or model.workspace_key
 	local saved_row: number? = if workspace_key ~= ""
 		then row_by_key:peek()[workspace_key]
 		else nil

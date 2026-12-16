@@ -203,7 +203,7 @@ fn candidates(state: &AppState) -> Vec<PaletteItem> {
             ));
         }
     }
-    if let Some((_, reviewed)) = open_workspace_reviewed(state) {
+    if let Some((_, _, reviewed)) = super::state::open_reviewed(state) {
         let title = if reviewed {
             "Quitar la marca de revisado"
         } else {
@@ -240,21 +240,6 @@ fn action(command: Command, title: impl Into<String>) -> PaletteItem {
         detail: String::new(),
         command,
     }
-}
-
-fn open_workspace_reviewed(state: &AppState) -> Option<(&str, bool)> {
-    let Route::Workspace { name, .. } = &state.route else {
-        return None;
-    };
-    let entry = state
-        .workspaces
-        .iter()
-        .find(|entry| entry.workspace.name == *name)?;
-    if entry.review_error.is_some() {
-        return None;
-    }
-    let reviewed = entry.review.status(&entry.workspace.head.commit) == ReviewStatus::Reviewed;
-    Some((name.as_str(), reviewed))
 }
 
 fn open_review_available(state: &AppState) -> bool {

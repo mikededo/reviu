@@ -22,6 +22,7 @@ See [status](STATUS.md) for verification and known limits.
 - Highlight syntax in the diff and support local draft comments on files, lines and ranges. A file comment belongs to its path, even when the file is folded or binary. Drafts are local until T3 delivery is implemented. Keep the current project and its drafts available if a draft write fails. A project switch or Home reload can finish once the affected review saves successfully.
 - Show a Guide tab with an honest unavailable state. Do not start a generation job.
 - Open the header range to compare two of the latest 100 ancestors or compare against the working copy. Start each visit with the whole task. Keep the chosen base on reload. If a saved review cannot be resolved, explain the problem and keep the last successful comparison visible.
+- Review the displayed comparison. Marking a historical endpoint reviewed leaves newer work pending. Keep local drafts on the workspace and show outdated anchors when their lines no longer match.
 - Expand omitted context above, between and below changed blocks, up to the whole file. Use the same revisions as the displayed comparison in Git and jj. Keep the visible line in place and preserve draft anchors and seen state. Folding a file is a separate action.
 
 ## Next

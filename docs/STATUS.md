@@ -23,7 +23,7 @@ Updated 2026-12-16. This page records what each check established, where it ran 
 
 ## Automated checks
 
-`./check.sh` passed formatting, Clippy with warnings denied and 346 tests. Both `zgx lint` and `zgx check` with luau-lsp 1.70.1 reported zero errors and zero warnings across all 25 UI files. The previous type check had 22 errors and 6 warnings.
+`./check.sh` passed formatting, Clippy with warnings denied and 383 tests. Both `zgx lint` and `zgx check` with luau-lsp 1.70.1 reported zero errors and zero warnings across all 29 UI files. The previous type check had 22 errors and 6 warnings.
 
 | Interaction | What to check | Regression tests |
 | --- | --- | --- |
@@ -36,6 +36,7 @@ Updated 2026-12-16. This page records what each check established, where it ran 
 | File context | Expand before a hunk, between hunks or to EOF. Read the base version even after new local edits. Check the preceding line stays fixed when opening a visible gap. Scroll into a wrapped line during an 80-line expansion and check the same vertical position in both layouts and after returning from Guide. Keep anchors, numbering, navigation and seen state. Read literal jj paths containing fileset operators, quotes and backslashes. When the tail control disappears, the first revealed line takes its place in both layouts. | [Core](../crates/core/tests/drafts.rs), [Git](../crates/git/tests/vcs.rs), [jj](../crates/jj/tests/vcs.rs), [reading position](../apps/desktop/src/host/tests.rs), [both layouts](../apps/desktop/src/host/tests/comments.rs) |
 | Local comments | Save a whole-file comment from normal and compact headers and edit or delete it from the panel. Check the tree indicator. Use either number column or the sign in a unified change. Drag up or down within the same side and hunk. Clear the preview on exit and invalidate it on layout changes. Edit a saved draft in Guide and recover unfinished text in Code. Shift-click also extends a selection. Save, edit and delete drafts. Keep active compositions when another edit is requested. Trim Unicode spaces consistently on save. | [Comments](../apps/desktop/src/host/tests/comments.rs), [anchors](../crates/core/tests/drafts.rs) |
 | Workspace continuity | Switch back with the filter and scroll position intact. After narrowing the window and scrolling inside the final wrapped line, returning from Guide restores the same position. Reject Home reloads before reading stale data after a failed draft write. Keep the current project until a recovery save succeeds. Drain queued writes at shutdown. | [Navigation](../apps/desktop/src/host/tests.rs), [reload](../apps/desktop/src/host/reload_tests.rs), [projects](../apps/desktop/src/host/project_tests.rs), [shutdown](../apps/desktop/src/host/shutdown_tests.rs) |
+| Comparisons | Choose a range, the last review or the full task. Keep task selection, reject superseded loads and preserve workspace drafts. Changing the base alone invalidates guide freshness and pending context. | [Picker](../apps/desktop/src/host/tests.rs), [core](../crates/core/tests/state_update.rs), [anchors](../crates/core/tests/drafts.rs) |
 | Guide data | Parse the example, validate anchors and section types, reject unknown fields and detect stale guides. The desktop still shows the unavailable tab. | [Guide](../crates/core/tests/guide.rs) |
 
 ## Known limits

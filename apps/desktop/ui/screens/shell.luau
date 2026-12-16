@@ -63,6 +63,7 @@ export type HomeModel = {
 }
 
 export type HeaderModel = {
+	can_review: boolean,
 	name: string,
 	repo: string,
 	status: string,
@@ -448,6 +449,10 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 
 	local mark_done = Button {
 		id = "mark-done",
+		disabled = function(): boolean
+			local h = read().header
+			return h == nil or not h.can_review
+		end,
 		h = "$control.height",
 		px = ui.raw(10, "mockup button inset"),
 		py = 0,
@@ -464,12 +469,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 		active = { bg = "$pressed", color = "$text.primary" },
 		focus = Sidebar.RING,
 		on_click = function()
-			local h = peek().header
-			if h == nil then
-				return
-			end
-			local reviewed = Sidebar.status_key(h.status, h.working) == "done"
-			dispatch("set_reviewed", { workspace = h.name, reviewed = not reviewed })
+			dispatch("toggle_displayed_review")
 		end,
 		Icon.view("check", 14),
 		ui.text {

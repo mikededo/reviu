@@ -2572,6 +2572,25 @@ fn the_revision_picker_compares_two_commits_and_returns_to_the_full_task() {
             head: CommitId::new("2222222222222222")
         })
     );
+    let range_key = crate::model::reading_key(&desktop.state.borrow());
+    let owner = crate::model::workspace_key(&desktop.state.borrow());
+    assert_ne!(range_key, owner);
+    let positions = desktop
+        .reading_rows
+        .get()
+        .set_path(
+            &[zgx_script::PathKey::Key(range_key.as_str().into())],
+            zgx_script::Value::Num(80.),
+        )
+        .expect("historical position");
+    desktop.reading_rows.set(positions);
+    app.click("mark-done");
+    assert!(app.wait_until(|_| {
+        desktop.state.borrow().workspaces.iter().any(|entry| {
+            entry.workspace.name == "a"
+                && entry.review.reviewed_at == Some(CommitId::new("2222222222222222"))
+        })
+    }));
     app.click("workspace-range");
     assert!(app.wait_until(|app| app.shown("comparison-task")));
     app.frames(16);
@@ -2582,6 +2601,9 @@ fn the_revision_picker_compares_two_commits_and_returns_to_the_full_task() {
         "{:?}",
         app.error()
     );
+    assert!(desktop.reading_rows.get().field(&range_key).is_none());
+    assert_eq!(owner, crate::model::workspace_key(&desktop.state.borrow()));
+    assert_eq!(owner, crate::model::reading_key(&desktop.state.borrow()));
     assert_eq!(
         displayed().expect("task restored").head.as_str(),
         "bbbbbbbbbbbb2222"
