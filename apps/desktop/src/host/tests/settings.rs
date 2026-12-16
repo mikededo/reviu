@@ -435,12 +435,12 @@ fn model_publishes_tab_settings_hidden_counts_and_filtered_indices() {
 
     app.click("hide-empty");
     assert_eq!(app.text("hide_empty"), "true");
-    assert!(harness.saved().iter().any(|settings| {
+    wait_saved(&mut app, &harness, |settings| {
         settings.hide_generated
             && settings.hide_lockfiles
             && settings.hide_empty
             && !settings.compact_headers
-    }));
+    });
     assert_eq!(app.error(), None);
 }
 

@@ -17,10 +17,25 @@ export type Env = {
 	on_visible: ((boolean) -> ())?,
 }
 
+local syntax_version = ui.shared("app.syntax.version", 0)
+
 local LINE_H = "$reviu.font.line.code"
 local CODE_SIZE = "$reviu.font.size.12"
 local GUTTER_W = "$reviu.size.gutter"
 local CODE_PAD_R = "$space.6"
+local TEXT_COLOR = "$reviu.syntax.text"
+
+local TOKEN_COLOR: { [string]: string } = {
+	["keyword"] = "$reviu.syntax.keyword",
+	["string"] = "$reviu.syntax.string",
+	["type"] = "$reviu.syntax.type",
+	["function"] = "$reviu.syntax.function",
+	["number"] = "$reviu.syntax.number",
+	["comment"] = "$reviu.syntax.comment",
+	["tag"] = "$reviu.syntax.tag",
+	["attribute"] = "$reviu.syntax.attribute",
+	["property"] = "$reviu.syntax.property",
+}
 
 local function kind_colors(kind: rv.LineKind): (string?, string?, string)
 	local bg: string? = nil
@@ -38,9 +53,15 @@ local function kind_colors(kind: rv.LineKind): (string?, string?, string)
 	return bg, gut, ink
 end
 
-local function code_text(text: string, bg: string?, pl: number?): Node
-	return ui.text {
-		rv.expand_tabs(text),
+local function token_color(token: string?): string
+	if token then
+		return TOKEN_COLOR[token] or TEXT_COLOR
+	end
+	return TEXT_COLOR
+end
+
+local function code_props(bg: string?, pl: number?): { [any]: any }
+	return {
 		literal = true,
 		grow = 1,
 		shrink = 1,
@@ -52,9 +73,95 @@ local function code_text(text: string, bg: string?, pl: number?): Node
 		font = "$font.mono",
 		text_size = CODE_SIZE,
 		line_height = LINE_H,
-		color = "$reviu.syntax.text",
+		color = TEXT_COLOR,
 		wrap = true,
 	}
+end
+
+local function render_code(
+	text: string,
+	spans: { rv.SyntaxSpan }?,
+	bg: string?,
+	pl: number?
+): Node
+	local display = rv.expand_tabs(text)
+	if not spans or #spans == 0 or #display == 0 then
+		local props = code_props(bg, pl)
+		props[1] = display
+		return ui.text(props)
+	end
+	local props = code_props(bg, pl)
+	local at = 1
+	for _, span in spans do
+		local token = span.token or ""
+		local start = math.floor(span.start) + 1
+		local finish = math.floor(span.finish)
+		if start < 1 then
+			start = 1
+		end
+		if start > #display + 1 then
+			start = #display + 1
+		end
+		if finish > #display then
+			finish = #display
+		end
+		local from = math.max(start, at)
+		if from > at then
+			table.insert(props, ui.span { string.sub(display, at, from - 1), literal = true })
+			at = from
+		end
+		if finish >= from and from <= #display then
+			table.insert(props, ui.span {
+				string.sub(display, from, finish),
+				literal = true,
+				color = token_color(token),
+				italic = token == "comment",
+			})
+			at = finish + 1
+		end
+	end
+	if at <= #display then
+		table.insert(props, ui.span { string.sub(display, at), literal = true })
+	end
+	return ui.rich(props)
+end
+
+local function code_text(
+	text: string,
+	spans: { rv.SyntaxSpan }?,
+	bg: string?,
+	pl: number?,
+	row: rv.RowView?,
+	side: string?
+): Node
+	local row_number = if row then row.row else nil
+	if row_number == nil or (spans ~= nil and #spans > 0) then
+		return render_code(text, spans, bg, pl)
+	end
+	local built_version = syntax_version:peek()
+	local function spans_of(payload: any): { rv.SyntaxSpan }?
+		if type(payload) ~= "table" then
+			return nil
+		end
+		if side == nil then
+			return payload.spans
+		end
+		local part = payload[side]
+		if type(part) == "table" then
+			return part.spans
+		end
+		return nil
+	end
+	return ui.presence(function(): number
+		return syntax_version:get()
+	end, function(version: number): Node
+		if version == built_version then
+			return render_code(text, spans, bg, pl)
+		end
+		local fresh = ui.call_sync("diff.row", row_number)
+		local updated = spans_of(fresh)
+		return render_code(text, updated or spans, bg, pl)
+	end)
 end
 
 local function hunk(row: HunkHeader, env: Env): Node
@@ -116,7 +223,7 @@ local function line(row: Line, env: Env): Node
 			selectable = false,
 		}
 	end
-	local code = code_text(row.text, nil, nil)
+	local code = code_text(row.text, row.spans, nil, nil, row, nil)
 	return ui.row {
 		w_full = true,
 		min_h = LINE_H,
@@ -170,7 +277,7 @@ local function side_gutter(side: SideLine?, right_side: boolean, bg: string?): N
 	}
 end
 
-local function side_code(side: SideLine?): Node
+local function side_code(side: SideLine?, row: SplitLine, side_name: string): Node
 	if not side then
 		return ui.div {
 			grow = 1,
@@ -181,7 +288,7 @@ local function side_code(side: SideLine?): Node
 		}
 	end
 	local bg = kind_colors(side.kind)
-	return code_text(side.text, bg, ui.raw(10, "mockup .sl .c padding-left 10px"))
+	return code_text(side.text, side.spans, bg, ui.raw(10, "mockup .sl .c padding-left 10px"), row, side_name)
 end
 
 local function split(row: SplitLine, env: Env): Node
@@ -193,9 +300,9 @@ local function split(row: SplitLine, env: Env): Node
 		items = "stretch",
 		on_visible = env.on_visible,
 		side_gutter(row.left, false, left_gut),
-		side_code(row.left),
+		side_code(row.left, row, "left"),
 		side_gutter(row.right, true, right_gut),
-		side_code(row.right),
+		side_code(row.right, row, "right"),
 	}
 end
 

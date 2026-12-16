@@ -5,14 +5,22 @@ export type LineKind = "context" | "added" | "removed"
 export type FileStatus = "added" | "modified" | "deleted" | "renamed" | "copied"
 export type FileNote = "binary" | "mode_only" | "renamed_only" | "empty"
 
+export type SyntaxSpan = {
+	start: number,
+	finish: number,
+	token: string,
+}
+
 export type SideLine = {
 	kind: LineKind,
 	no: number,
 	text: string,
+	spans: { SyntaxSpan }?,
 }
 
 export type FileHeader = {
 	type: "file_header",
+	row: number?,
 	file: number,
 	path: string,
 	old_path: string?,
@@ -26,25 +34,30 @@ export type FileHeader = {
 
 export type HunkHeader = {
 	type: "hunk_header",
+	row: number?,
 	text: string,
 }
 
 export type Line = {
 	type: "line",
+	row: number?,
 	kind: LineKind,
 	old_no: number?,
 	new_no: number?,
 	text: string,
+	spans: { SyntaxSpan }?,
 }
 
 export type SplitLine = {
 	type: "split_line",
+	row: number?,
 	left: SideLine?,
 	right: SideLine?,
 }
 
 export type Note = {
 	type: "note",
+	row: number?,
 	note: FileNote,
 }
 

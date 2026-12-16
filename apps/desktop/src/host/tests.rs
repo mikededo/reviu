@@ -1977,3 +1977,5 @@ fn going_home_and_reopening_a_workspace_keeps_the_visible_diff_row() {
 
 #[path = "tests/settings.rs"]
 mod settings;
+#[path = "tests/syntax.rs"]
+mod syntax;

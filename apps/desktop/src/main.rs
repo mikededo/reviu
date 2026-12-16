@@ -13,6 +13,7 @@ use zgx_script::ScriptHost;
 mod host;
 mod model;
 mod repository;
+mod syntax;
 
 use host::{NoThreads, install};
 

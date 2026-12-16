@@ -1,5 +1,5 @@
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
@@ -7,17 +7,19 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Poll, Waker};
 use std::thread::JoinHandle;
 
-use reviu_core::app::diff_rows::DiffRows;
+use reviu_core::app::diff_rows::{DiffRows, Row};
 use reviu_core::app::palette::PaletteMsg;
 use reviu_core::app::state::{
     AppState, DiffLayout, Effect, Msg, Ports, Tab, ThemeChoice, run_effect, update,
 };
 use reviu_core::app::view;
+use reviu_core::domain::diff::{Diff, LineKind};
 use reviu_core::domain::workspace::RepoPath;
 use reviu_core::ports::{PortError, ThreadInfo, Threads};
 use zgx_script::{ScriptHost, Shared, Value};
 
 use crate::model;
+use crate::syntax::{self, FileHighlight, FileKey, HighlightedFile, RowSyntax, SyntaxCache};
 
 const DISPATCH_ACTION: &str = "app.dispatch";
 
@@ -49,6 +51,13 @@ pub(crate) fn install(
         code_version: Cell::new(0),
         rows_version: Cell::new(0),
         code_presentation: RefCell::new(None),
+        syntax: RefCell::new(SyntaxCache::default()),
+        syntax_in_flight: RefCell::new(HashMap::new()),
+        syntax_generation: Cell::new(0),
+        syntax_open: RefCell::new(None),
+        syntax_jobs: Cell::new(0),
+        syntax_version: Cell::new(0),
+        syntax_signal: host.shared(syntax::VERSION_KEY, Value::Num(0.)),
     });
     desktop.publish();
     let dispatch = desktop.clone();
@@ -72,6 +81,13 @@ pub(crate) struct Desktop {
     code_version: Cell<u64>,
     rows_version: Cell<u64>,
     code_presentation: RefCell<Option<CodePresentation>>,
+    syntax: RefCell<SyntaxCache>,
+    syntax_in_flight: RefCell<HashMap<FileKey, (u64, u64)>>,
+    syntax_generation: Cell<u64>,
+    syntax_open: RefCell<Option<(String, Arc<DiffRows>)>>,
+    syntax_jobs: Cell<u64>,
+    syntax_version: Cell<u64>,
+    syntax_signal: Shared,
 }
 
 struct CodePresentation {
@@ -115,6 +131,7 @@ impl Desktop {
                     self.apply(msg);
                 }
             }
+            Reply::Syntax(completion) => self.complete_syntax(completion),
         }
     }
 
@@ -149,7 +166,128 @@ impl Desktop {
             return Value::Nil;
         };
         let state = self.state.borrow();
-        view::row_view(&state, row).map_or(Value::Nil, |row| model::row_view_value(&row))
+        let syntax = self.row_syntax(&state, row);
+        view::row_view(&state, row).map_or(Value::Nil, |view| {
+            model::row_view_value(&view, &syntax, row + 1)
+        })
+    }
+
+    fn row_syntax(&self, state: &AppState, row: usize) -> RowSyntax {
+        let Some(open) = state.open.as_ref() else {
+            return RowSyntax::default();
+        };
+        let Some(diff) = open.diff.ready() else {
+            return RowSyntax::default();
+        };
+        let Some(row) = open.rows.rows.get(row).copied() else {
+            return RowSyntax::default();
+        };
+        match row {
+            Row::Line { file, hunk, line } => {
+                let Some(highlight) = self.highlight_for(diff, file) else {
+                    return RowSyntax::default();
+                };
+                let Some(file) = diff.files.get(file) else {
+                    return RowSyntax::default();
+                };
+                let removed = file
+                    .hunks
+                    .get(hunk)
+                    .and_then(|hunk| hunk.lines.get(line))
+                    .is_some_and(|line| matches!(line.kind, LineKind::Removed));
+                let spans = if removed {
+                    highlight.old_spans(hunk, line)
+                } else {
+                    highlight.new_spans(hunk, line)
+                };
+                RowSyntax {
+                    line: spans.to_vec(),
+                    ..RowSyntax::default()
+                }
+            }
+            Row::SplitLine {
+                file,
+                hunk,
+                left,
+                right,
+            } => {
+                let Some(highlight) = self.highlight_for(diff, file) else {
+                    return RowSyntax::default();
+                };
+                RowSyntax {
+                    left: left
+                        .map_or_else(Vec::new, |line| highlight.old_spans(hunk, line).to_vec()),
+                    right: right
+                        .map_or_else(Vec::new, |line| highlight.new_spans(hunk, line).to_vec()),
+                    ..RowSyntax::default()
+                }
+            }
+            Row::FileHeader { .. } | Row::HunkHeader { .. } | Row::Note { .. } => {
+                RowSyntax::default()
+            }
+        }
+    }
+
+    fn highlight_for(&self, diff: &Arc<Diff>, file_index: usize) -> Option<Arc<FileHighlight>> {
+        let file = diff.files.get(file_index)?;
+        if file.binary {
+            return None;
+        }
+        let key = FileKey::from_file(file);
+        let cached = self.syntax.borrow_mut().get(&key);
+        if let Some(entry) = cached {
+            return match entry {
+                HighlightedFile::Highlighted(highlight) => Some(highlight),
+                HighlightedFile::Plain => None,
+            };
+        }
+        self.schedule_highlight(key, Arc::clone(diff), file_index);
+        None
+    }
+
+    fn schedule_highlight(&self, key: FileKey, diff: Arc<Diff>, file_index: usize) {
+        const MAX_IN_FLIGHT: usize = 2;
+        let generation = self.syntax_generation.get();
+        {
+            let in_flight = self.syntax_in_flight.borrow();
+            if in_flight.contains_key(&key) || in_flight.len() >= MAX_IN_FLIGHT {
+                return;
+            }
+        }
+        let job = self.syntax_jobs.get().saturating_add(1);
+        self.syntax_jobs.set(job);
+        self.syntax_in_flight
+            .borrow_mut()
+            .insert(key.clone(), (job, generation));
+        let results = self.results.clone();
+        std::thread::spawn(move || {
+            let highlighted = diff
+                .files
+                .get(file_index)
+                .map_or(HighlightedFile::Plain, syntax::highlight_file);
+            results.push(Reply::Syntax(SyntaxCompletion {
+                key,
+                generation,
+                job,
+                highlighted,
+            }));
+        });
+    }
+
+    fn complete_syntax(&self, completion: SyntaxCompletion) {
+        {
+            let mut in_flight = self.syntax_in_flight.borrow_mut();
+            if in_flight.get(&completion.key) != Some(&(completion.job, completion.generation)) {
+                return;
+            }
+            in_flight.remove(&completion.key);
+        }
+        self.syntax
+            .borrow_mut()
+            .insert(completion.key, completion.highlighted);
+        let version = self.syntax_version.get().saturating_add(1);
+        self.syntax_version.set(version);
+        let _ = self.syntax_signal.set(Value::Num(version as f64));
     }
 
     fn sync_code_version(&self, state: &AppState) {
@@ -187,11 +325,35 @@ impl Desktop {
         self.spawn_effects(effects);
     }
 
+    fn sync_syntax_generation(&self, state: &AppState) {
+        let current = state
+            .open
+            .as_ref()
+            .map(|open| (open.name.clone(), open.rows.clone()));
+        let changed = {
+            let previous = self.syntax_open.borrow();
+            match (previous.as_ref(), current.as_ref()) {
+                (None, None) => false,
+                (Some((name, rows)), Some((next_name, next_rows))) => {
+                    name != next_name || !Arc::ptr_eq(rows, next_rows)
+                }
+                _ => true,
+            }
+        };
+        if changed {
+            *self.syntax_open.borrow_mut() = current;
+            self.syntax_generation
+                .set(self.syntax_generation.get().saturating_add(1));
+            self.syntax_in_flight.borrow_mut().clear();
+        }
+    }
+
     fn publish(&self) {
         let system_dark = (self.system_dark)();
         let value = {
             let state = self.state.borrow();
             self.sync_code_version(&state);
+            self.sync_syntax_generation(&state);
             model::value(
                 &state,
                 system_dark,
@@ -288,9 +450,17 @@ impl Desktop {
     }
 }
 
+struct SyntaxCompletion {
+    key: FileKey,
+    generation: u64,
+    job: u64,
+    highlighted: HighlightedFile,
+}
+
 enum Reply {
     Msg(Msg),
     Repo { generation: u64, msg: Msg },
+    Syntax(SyntaxCompletion),
 }
 
 fn is_save(effect: &Effect) -> bool {

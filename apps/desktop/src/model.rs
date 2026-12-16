@@ -211,7 +211,12 @@ fn tree_value(row: &TreeRowView) -> Value {
     ])
 }
 
-pub(crate) fn row_view_value(row: &RowView) -> Value {
+pub(crate) fn row_view_value(
+    row: &RowView,
+    syntax: &crate::syntax::RowSyntax,
+    row_number: usize,
+) -> Value {
+    let row_field = ("row", count(row_number));
     match row {
         RowView::FileHeader {
             file,
@@ -225,6 +230,7 @@ pub(crate) fn row_view_value(row: &RowView) -> Value {
             selected,
         } => Value::record([
             ("type", Value::from("file_header")),
+            row_field,
             ("file", count(*file)),
             ("path", Value::from(path.as_str())),
             ("old_path", optional_text(old_path.as_deref())),
@@ -237,6 +243,7 @@ pub(crate) fn row_view_value(row: &RowView) -> Value {
         ]),
         RowView::HunkHeader { text } => Value::record([
             ("type", Value::from("hunk_header")),
+            row_field,
             ("text", Value::from(text.as_str())),
         ]),
         RowView::Line {
@@ -246,29 +253,57 @@ pub(crate) fn row_view_value(row: &RowView) -> Value {
             text,
         } => Value::record([
             ("type", Value::from("line")),
+            row_field,
             ("kind", Value::from(line_kind_name(*kind))),
             ("old_no", old_no.map_or(Value::Nil, number)),
             ("new_no", new_no.map_or(Value::Nil, number)),
             ("text", Value::from(text.as_str())),
+            ("spans", spans_value(&syntax.line)),
         ]),
         RowView::SplitLine { left, right } => Value::record([
             ("type", Value::from("split_line")),
-            ("left", left.as_ref().map_or(Value::Nil, side_line_value)),
-            ("right", right.as_ref().map_or(Value::Nil, side_line_value)),
+            row_field,
+            (
+                "left",
+                left.as_ref()
+                    .map_or(Value::Nil, |line| side_line_value(line, &syntax.left)),
+            ),
+            (
+                "right",
+                right
+                    .as_ref()
+                    .map_or(Value::Nil, |line| side_line_value(line, &syntax.right)),
+            ),
         ]),
         RowView::Note { note } => Value::record([
             ("type", Value::from("note")),
+            row_field,
             ("note", Value::from(file_note_name(*note))),
         ]),
     }
 }
 
-fn side_line_value(line: &SideLine) -> Value {
+fn side_line_value(line: &SideLine, spans: &[crate::syntax::SyntaxSpan]) -> Value {
     Value::record([
         ("kind", Value::from(line_kind_name(line.kind))),
         ("no", number(line.no)),
         ("text", Value::from(line.text.as_str())),
+        ("spans", spans_value(spans)),
     ])
+}
+
+fn spans_value(spans: &[crate::syntax::SyntaxSpan]) -> Value {
+    let items: Vec<Value> = spans
+        .iter()
+        .map(|span| {
+            Value::record([
+                ("start", count(span.start)),
+                ("finish", count(span.end)),
+                ("token", Value::from(span.token.as_str())),
+            ])
+        })
+        .collect();
+    Value::List(items.into())
 }
 
 fn file_status_name(status: FileStatus) -> &'static str {
