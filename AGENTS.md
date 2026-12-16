@@ -12,7 +12,7 @@ Reviu is a desktop app (Rust, zgx) to review the code agents wrote in a jj works
 - **Record decisions where they belong.** A design correction updates `docs/DESIGN.md` in the same change. A product choice updates `docs/PRODUCT.md`. A choice that is hard to reverse, surprising and a real trade-off gets a short ADR in `docs/adr/`. Subagents report candidates; the lead writes them.
 - **The bar for UI work** is in `docs/DESIGN.md`: exact against the mockup, interactions at the level of Linear.
 - Comments say why, not what. No dead code, no `todo!()`, no `unwrap()` outside tests.
-- Do not commit. Do not add dependencies beyond the ones your brief names; ask in your report instead.
+- Do not add dependencies beyond the ones your brief names; ask in your report instead.
 
 ## Check
 
