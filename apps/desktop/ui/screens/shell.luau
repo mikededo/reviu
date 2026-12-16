@@ -1,5 +1,7 @@
 --!strict
 local Button = require("../ds/button")
+local Action = require("../ds/action")
+local IconAction = require("../ds/icon_action")
 local Icon = require("../ds/icon")
 local Home = require("./home")
 local Sidebar = require("./sidebar")
@@ -782,31 +784,13 @@ local function notice_text(read: () -> Model, project_error: any): string
 end
 
 local function error_view(read: () -> Model, dispatch: (kind: string, value: any?) -> ()): Node
-	local retry = Button {
+	local retry = Action {
+		tone = "raised",
 		id = "repo-retry",
-		h = "$control.height",
-		px = ui.raw(10, "mockup button inset"),
-		py = 0,
-		gap = "$space.3",
-		shrink = 0,
-		items = "center",
-		justify = "center",
-		border = 1,
-		border_color = "$border.strong",
-		bg = "$surface.raised",
-		color = "$text.primary",
-		cursor = "pointer",
-		hover = { bg = "$pressed" },
-		active = { bg = "$selection.item" },
-		focus = Sidebar.RING,
+		text = "Reintentar",
 		on_click = function()
 			dispatch("reload")
 		end,
-		ui.text {
-			"Reintentar",
-			text_size = BODY_SIZE,
-			weight = "$font.weight.medium",
-		},
 	}
 
 	local detail = ui.show(function(): boolean
@@ -908,20 +892,11 @@ local Shell = ui.component(function(props: ShellProps): Node
 				text_size = BODY_SIZE,
 				color = "$text.primary",
 			},
-			Button {
-				w = 20,
-				h = 20,
-				p = 0,
-				gap = 0,
-				shrink = 0,
-				items = "center",
-				justify = "center",
-				bg = TRANSPARENT,
-				color = "$text.tertiary",
-				cursor = "pointer",
-				hover = { bg = "$hover", color = "$text.primary" },
-				active = { bg = "$pressed", color = "$text.primary" },
-				focus = Sidebar.RING,
+			IconAction {
+				id = "notice-dismiss",
+				label = "Cerrar aviso",
+				size = 20,
+				icon = Icon.view("x", 12),
 				on_click = function()
 					local own = if project_error ~= nil then project_error:peek() else ""
 					if type(own) == "string" and own ~= "" then
@@ -930,7 +905,6 @@ local Shell = ui.component(function(props: ShellProps): Node
 						dispatch("dismiss_notice")
 					end
 				end,
-				Icon.view("x", 12),
 			},
 		},
 	})

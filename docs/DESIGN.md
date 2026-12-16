@@ -43,6 +43,8 @@ The bar: visually exact against the mockup, and small interactions at the level 
 
 ## Interaction
 
+- **Shared controls.** Use `ds/action` for standard text actions and `ds/icon_action` for standalone icon actions. Screens supply the content and command. Keep radius, focus, hover, pressed and disabled styles in the component. Use `ds/button` directly for composed surfaces such as cards and tabs. Use `ds/dialog` for modal surfaces and `ds/empty` for empty-state decoration.
+
 - **Navigation.** Workspace changes stay immediate without page transitions. Give the command palette a brief entrance and clear pointer hover, distinct from keyboard selection. Respect reduced motion.
 - **Buttons.** All design-system action buttons use the full radius, including icon buttons. Round the layout switch enclosure and its buttons together. List rows, cards, text fields, tabs and checkboxes keep their own shapes.
 - **Tooltips.** Use a near-black background with centered off-white text in both themes. Allow 6 pt on each side and 4 pt above and below. Wait 600 ms on first hover. Keep the native timing when moving directly between tooltips.

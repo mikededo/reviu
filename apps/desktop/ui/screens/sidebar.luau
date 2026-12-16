@@ -2,6 +2,7 @@
 require("../ds/theme")
 local Button = require("../ds/button")
 local Icon = require("../ds/icon")
+local IconAction = require("../ds/icon_action")
 
 local function app_color(name: string): string
 	return ui.raw(ui.theme.get(name) :: string, `theme token {name} has no standard alias`)
@@ -235,36 +236,6 @@ local function titlebar_inset(): number
 	return if area then area.x + SPACE_5 else ui.raw(14, "mockup sidebar top left inset")
 end
 
-local function icon_button(
-	id: string,
-	label: string,
-	glyph: Node,
-	on_click: (() -> ())?,
-	description: any?
-): Node
-	return Button {
-		id = id,
-		w = 24,
-		h = 24,
-		p = 0,
-		gap = 0,
-		shrink = 0,
-		items = "center",
-		justify = "center",
-		bg = TRANSPARENT,
-		color = "$text.tertiary",
-		cursor = "pointer",
-		hover = { bg = "$hover", color = "$text.primary" },
-		active = { bg = "$pressed", color = "$text.primary" },
-		focus = RING,
-		label = label,
-		tooltip = label,
-		description = description,
-		on_click = on_click,
-		glyph,
-	}
-end
-
 local function collapsed_titlebar(collapse: State<number>, on_reopen: () -> ()): Node
 	return ui.row {
 		id = "collapsed-titlebar",
@@ -280,12 +251,13 @@ local function collapsed_titlebar(collapse: State<number>, on_reopen: () -> ()):
 		gap = "$space.5",
 		items = "center",
 		window_drag = true,
-		icon_button(
-			"sidebar-reopen",
-			"Expandir barra lateral",
-			Icon.view("sidebar-simple", 14),
-			on_reopen
-		),
+		IconAction {
+			id = "sidebar-reopen",
+			label = "Expandir barra lateral",
+			tooltip = "Expandir barra lateral",
+			icon = Icon.view("sidebar-simple", 14),
+			on_click = on_reopen,
+		},
 		ui.div { grow = 1 },
 	}
 end
@@ -322,23 +294,24 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 		return workspace_row(item, dispatch)
 	end
 
-	local theme_button = icon_button(
-		"theme-btn",
-		"Tema",
-		ui.row {
+	local theme_button = IconAction {
+		id = "theme-btn",
+		label = "Tema",
+		tooltip = "Tema",
+		icon = ui.row {
 			items = "center",
 			ui.show(function(): boolean
 				return ui.theme.kind() == "light"
 			end, Icon.view("sun", 14), Icon.view("moon", 14)),
 		},
-		function()
+		on_click = function()
 			local mode = ui.theme.kind()
 			dispatch("set_theme", if mode == "light" then "dark" else "light")
 		end,
-		function(): string
+		description = function(): string
 			return if ui.theme.kind() == "light" then "Tema: GitHub Light" else "Tema: Zeron Dark"
-		end
-	)
+		end,
+	}
 
 	local top_props: { [any]: any } = {
 		w_full = true,
@@ -355,12 +328,13 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 	if on_collapse ~= nil then
 		table.insert(
 			top_props,
-			icon_button(
-				"sidebar-collapse",
-				"Contraer barra lateral",
-				Icon.view("sidebar-simple", 14),
-				on_collapse
-			)
+			IconAction {
+				id = "sidebar-collapse",
+				label = "Contraer barra lateral",
+				tooltip = "Contraer barra lateral",
+				icon = Icon.view("sidebar-simple", 14),
+				on_click = on_collapse,
+			}
 		)
 	end
 	local top = ui.row(top_props)
@@ -466,14 +440,15 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 		},
 	}
 
-	local settings_button = icon_button(
-		"settings-btn",
-		"Ajustes",
-		Icon.view("gear", 14),
-		function()
+	local settings_button = IconAction {
+		id = "settings-btn",
+		label = "Ajustes",
+		tooltip = "Ajustes",
+		icon = Icon.view("gear", 14),
+		on_click = function()
 			dispatch("open_settings")
-		end
-	)
+		end,
+	}
 
 	local footer = ui.row {
 		id = "sidebar-footer",

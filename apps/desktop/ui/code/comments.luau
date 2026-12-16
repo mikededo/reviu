@@ -3,6 +3,8 @@
 -- panel listing every draft, and one docked composer for new and edited text.
 
 local Icon = require("../ds/icon")
+local Action = require("../ds/action")
+local IconAction = require("../ds/icon_action")
 local Empty = require("../ds/empty")
 require("../ds/theme")
 
@@ -18,19 +20,10 @@ export type Target = {
 	line: number,
 }
 
-local RING: Styles = {
-	outline = 2,
-	outline_color = "$focus.ring",
-	outline_offset = 1,
-	border = 0,
-}
-
-local BUTTON_PX = ui.raw(10, "button horizontal inset shared with the app's header actions")
 local COMPOSER_W = ui.raw(720, "maximum width of the docked comment editor")
 local COMPOSER_INPUT_H = ui.raw(72, "compact multi-line composer field")
 local COMPOSER_RISE: number = 8
 local PANEL_W: number = (ui.theme.get("reviu.size.panel") :: number?) or 448
-local Button = require("../ds/button")
 local progress = require("../ds/progress")
 local panel_progress = ui.state("comments.panel_progress", 0)
 local composer_progress = ui.state("comments.composer_progress", 0)
@@ -451,79 +444,6 @@ local function pending_matches_composer(pending: any): boolean
 		and current["end"] == pending["end"]
 end
 
-local function text_button(
-	id: string,
-	text: string,
-	accessible: string,
-	color: string,
-	on_click: () -> ()
-): Node
-	return Button {
-		id = id,
-		label = accessible,
-		h = "$control.height",
-		px = BUTTON_PX,
-		py = 0,
-		gap = 0,
-		shrink = 0,
-		items = "center",
-		justify = "center",
-		border = 1,
-		border_color = "transparent",
-		bg = "transparent",
-		color = color,
-		cursor = "pointer",
-		hover = { bg = "$hover" },
-		active = { bg = "$pressed" },
-		focus = RING,
-		on_click = on_click,
-		ui.text {
-			text,
-			literal = true,
-			text_size = "$font.size.sm",
-			weight = "$font.weight.medium",
-			color = color,
-		},
-	}
-end
-
-local function primary_button(
-	id: string,
-	text: string,
-	accessible: string,
-	on_click: () -> (),
-	disabled: (() -> boolean)?
-): Node
-	return Button {
-		id = id,
-		label = accessible,
-		h = "$control.height",
-		px = BUTTON_PX,
-		py = 0,
-		gap = 0,
-		shrink = 0,
-		items = "center",
-		justify = "center",
-		border = 1,
-		border_color = "$reviu.mine.line",
-		bg = "$reviu.mine.bg",
-		color = "$reviu.mine.text",
-		cursor = "pointer",
-		disabled = disabled,
-		hover = { bg = "$reviu.mine.line", border_color = "$reviu.mine" },
-		active = { bg = "$pressed", border_color = "$reviu.mine", scale = 0.97 },
-		focus = RING,
-		on_click = on_click,
-		ui.text {
-			text,
-			literal = true,
-			text_size = "$font.size.sm",
-			weight = "$font.weight.medium",
-			color = "$reviu.mine.text",
-		},
-	}
-end
-
 local function close_list()
 	if not list_open:peek() then
 		return
@@ -534,30 +454,6 @@ local function close_list()
 	if snapshot ~= nil then
 		snapshot:restore()
 	end
-end
-
-local function close_button(): Node
-	return Button {
-		id = "comments-close",
-		label = "Cerrar comentarios",
-		w = "$control.height",
-		h = "$control.height",
-		p = 0,
-		gap = 0,
-		shrink = 0,
-		items = "center",
-		justify = "center",
-		border = 1,
-		border_color = "transparent",
-		bg = "transparent",
-		color = "$text.tertiary",
-		cursor = "pointer",
-		hover = { bg = "$hover", color = "$text.primary" },
-		active = { bg = "$pressed", color = "$text.primary" },
-		focus = RING,
-		on_click = close_list,
-		Icon.view("x", 12),
-	}
 end
 
 local function inline_card(draft: any, indent: string, read: () -> any, dispatch: Dispatch): Node
@@ -592,24 +488,26 @@ local function inline_card(draft: any, indent: string, read: () -> any, dispatch
 					color = "$reviu.mine.text",
 				},
 				ui.div { grow = 1, min_w = 0 },
-				text_button(
-					`comment-edit-{id}`,
-					"Editar",
-					"Editar comentario",
-					"$reviu.mine.text",
-					function()
+				Action {
+					tone = "inline",
+					id = `comment-edit-{id}`,
+					label = "Editar comentario",
+					text = "Editar",
+					color = "$reviu.mine.text",
+					on_click = function()
 						edit_draft(draft, read)
-					end
-				),
-				text_button(
-					`comment-delete-{id}`,
-					"Eliminar",
-					"Eliminar comentario",
-					"$text.tertiary",
-					function()
+					end,
+				},
+				Action {
+					tone = "inline",
+					id = `comment-delete-{id}`,
+					label = "Eliminar comentario",
+					text = "Eliminar",
+					color = "$text.tertiary",
+					on_click = function()
 						delete_draft(draft, read, dispatch)
-					end
-				),
+					end,
+				},
 			},
 			ui.text {
 				body,
@@ -689,24 +587,26 @@ local function list_card(draft: any, read: () -> any, dispatch: Dispatch): Node
 				}
 			end),
 			ui.div { grow = 1, min_w = 0 },
-			text_button(
-				`comment-list-edit-{id}`,
-				"Editar",
-				"Editar comentario",
-				"$reviu.mine.text",
-				function()
+			Action {
+				tone = "inline",
+				id = `comment-list-edit-{id}`,
+				label = "Editar comentario",
+				text = "Editar",
+				color = "$reviu.mine.text",
+				on_click = function()
 					edit_draft(draft, read)
-				end
-			),
-			text_button(
-				`comment-list-delete-{id}`,
-				"Eliminar",
-				"Eliminar comentario",
-				"$text.tertiary",
-				function()
+				end,
+			},
+			Action {
+				tone = "inline",
+				id = `comment-list-delete-{id}`,
+				label = "Eliminar comentario",
+				text = "Eliminar",
+				color = "$text.tertiary",
+				on_click = function()
 					delete_draft(draft, read, dispatch)
-				end
-			),
+				end,
+			},
 		},
 	}
 end
@@ -769,7 +669,13 @@ local function panel_body(read: () -> any, dispatch: Dispatch): Node
 				text_size = "$font.size.sm",
 				color = "$text.tertiary",
 			},
-			close_button(),
+			IconAction {
+				id = "comments-close",
+				label = "Cerrar comentarios",
+				size = "$control.height",
+				icon = Icon.view("x", 12),
+				on_click = close_list,
+			},
 		},
 		ui.show(function(): boolean
 			return #drafts:get() == 0
@@ -928,24 +834,26 @@ local function composer_body(read: () -> any, dispatch: Dispatch, in_code: () ->
 			items = "center",
 			gap = "$space.2",
 			ui.div { grow = 1, min_w = 0 },
-			text_button(
-				"comment-composer-cancel",
-				"Cancelar",
-				"Cancelar comentario",
-				"$text.secondary",
-				close_composer
-			),
-			primary_button(
-				"comment-composer-save",
-				"Guardar",
-				"Guardar comentario",
-				function()
+			Action {
+				tone = "inline",
+				id = "comment-composer-cancel",
+				label = "Cancelar comentario",
+				text = "Cancelar",
+				color = "$text.secondary",
+				on_click = close_composer,
+			},
+			Action {
+				tone = "primary",
+				id = "comment-composer-save",
+				label = "Guardar comentario",
+				text = "Guardar",
+				on_click = function()
 					try_save(read, dispatch)
 				end,
-				function(): boolean
+				disabled = function(): boolean
 					return trim_body(body_state:get()) == ""
-				end
-			),
+				end,
+			},
 		},
 	}
 end

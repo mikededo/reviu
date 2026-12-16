@@ -1856,6 +1856,17 @@ fn header_geometry_stays_fixed_across_loading_ready_empty_failed_and_long_names(
         app.error()
     );
 
+    let raised = quad_style(&mut app, "home-open-project").expect("raised project action");
+    let action_height = app.bounds("home-open-project").height;
+    let check_action = |app: &mut TestApp, id: &str| {
+        let style = quad_style(app, id).expect("raised action");
+        assert_eq!(style.fill, raised.fill, "{id}");
+        assert_eq!(style.border_color, raised.border_color, "{id}");
+        assert_eq!(style.radius, raised.radius, "{id}");
+        assert_eq!(app.bounds(id).height, action_height, "{id}");
+    };
+    check_action(&mut app, "home-search");
+
     app.click("workspace-pending");
     assert!(app.wait_until(|app| {
         app.error().is_none()
@@ -1895,6 +1906,7 @@ fn header_geometry_stays_fixed_across_loading_ready_empty_failed_and_long_names(
             && app.find("code-empty").is_some()
             && app.text("workspace-title") == "empty"
     }));
+    check_action(&mut app, "code-reload");
     let empty = header_boxes(&mut app);
     assert_same_header_line("empty", loading, empty);
 
@@ -1906,6 +1918,7 @@ fn header_geometry_stays_fixed_across_loading_ready_empty_failed_and_long_names(
             && app.find("code-error").is_some()
             && app.text("workspace-title") == "fail"
     }));
+    check_action(&mut app, "code-retry");
     let failed = header_boxes(&mut app);
     assert_same_header_line("failed", loading, failed);
     assert_eq!(app.text("workspace-files"), "Sin datos");

@@ -3,7 +3,7 @@
 -- loading, failure, empty and ready states driven by model.code.
 
 local _theme = require("../ds/theme")
-local Button = require("../ds/button")
+local Action = require("../ds/action")
 local Empty = require("../ds/empty")
 local Width = require("../ds/width")
 local Tree = require("./tree")
@@ -70,13 +70,6 @@ local SPACE_10 = ui.raw(
 	ui.theme.get("reviu.space.10") :: number,
 	"theme token reviu.space.10 is not in the standard scale aliases"
 )
-
-local RING: Styles = {
-	outline = 2,
-	outline_color = "$focus.ring",
-	outline_offset = 1,
-	border = 0,
-}
 
 local function is_state(value: unknown): boolean
 	if type(value) == "userdata" then
@@ -286,39 +279,6 @@ local function loading_view(): Node
 	}
 end
 
-local function action_button(id: string, label: string, kind: string, dispatch: Dispatch): Node
-	return Button {
-		id = id,
-		h = "$control.height",
-		px = ui.raw(10, "mockup button inset"),
-		py = 0,
-		gap = "$space.3",
-		shrink = 0,
-		items = "center",
-		justify = "center",
-		border = 1,
-		border_color = "$border.strong",
-		bg = "$surface.raised",
-		color = "$text.primary",
-		cursor = "pointer",
-		hover = { bg = "$pressed" },
-		active = { bg = "$selection.item" },
-		focus = RING,
-		on_click = function()
-			dispatch(kind)
-		end,
-		ui.text {
-			label,
-			text_size = BODY_SIZE,
-			weight = "$font.weight.medium",
-		},
-	}
-end
-
-local function retry_button(id: string, label: string, dispatch: Dispatch): Node
-	return action_button(id, label, "reload", dispatch)
-end
-
 local function error_view(read: () -> Snapshot, dispatch: Dispatch): Node
 	local detail = ui.show(function(): boolean
 		local text = read().error
@@ -355,7 +315,14 @@ local function error_view(read: () -> Snapshot, dispatch: Dispatch): Node
 			color = "$text.primary",
 		},
 		detail,
-		retry_button("code-retry", "Reintentar", dispatch),
+		Action {
+			tone = "raised",
+			id = "code-retry",
+			text = "Reintentar",
+			on_click = function()
+				dispatch("reload")
+			end,
+		},
 	}
 end
 
@@ -389,7 +356,14 @@ local function empty_view(dispatch: Dispatch): Node
 			text_size = BODY_SIZE,
 			color = "$text.tertiary",
 		},
-		retry_button("code-reload", "Recargar", dispatch),
+		Action {
+			tone = "raised",
+			id = "code-reload",
+			text = "Recargar",
+			on_click = function()
+				dispatch("reload")
+			end,
+		},
 	}
 end
 
@@ -422,7 +396,14 @@ local function hidden_view(read: () -> Snapshot, dispatch: Dispatch): Node
 			text_size = BODY_SIZE,
 			color = "$text.tertiary",
 		},
-		action_button("code-open-settings", "Abrir ajustes", "open_settings", dispatch),
+		Action {
+			tone = "raised",
+			id = "code-open-settings",
+			text = "Abrir ajustes",
+			on_click = function()
+				dispatch("open_settings")
+			end,
+		},
 	}
 end
 

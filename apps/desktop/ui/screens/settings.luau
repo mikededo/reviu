@@ -6,6 +6,7 @@
 require("../ds/theme")
 local Dialog = require("../ds/dialog")
 local Button = require("../ds/button")
+local IconAction = require("../ds/icon_action")
 
 local Icon = require("../ds/icon")
 local Sidebar = require("./sidebar")
@@ -371,27 +372,14 @@ local SettingsBody = ui.component(function(props: BodyProps): Node
 			color = "$text.primary",
 		},
 		ui.div { grow = 1, min_w = "$space.4" },
-		Button {
+		IconAction {
 			id = "settings-close",
-			w = 24,
-			h = 24,
-			p = 0,
-			gap = 0,
-			shrink = 0,
-			items = "center",
-			justify = "center",
-			bg = TRANSPARENT,
-			color = "$text.tertiary",
-			cursor = "pointer",
-			hover = { bg = "$hover", color = "$text.primary" },
-			active = { bg = "$pressed", color = "$text.primary" },
-			focus = Sidebar.RING,
 			label = "Cerrar ajustes",
 			tooltip = "Cerrar",
+			icon = Icon.view("x", 14),
 			on_click = function()
 				props.close()
 			end,
-			Icon.view("x", 14),
 		},
 	}
 

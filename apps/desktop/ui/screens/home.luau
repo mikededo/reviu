@@ -1,6 +1,7 @@
 --!strict
 require("../ds/theme")
 local Button = require("../ds/button")
+local Action = require("../ds/action")
 local Icon = require("../ds/icon")
 local Sidebar = require("./sidebar")
 
@@ -721,88 +722,34 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 		Icon.view("arrow", 13),
 	}
 
-	local open_project = Button {
+	local open_project = Action {
+		tone = "raised",
 		id = "home-open-project",
-		h = "$control.height",
-		px = ui.raw(10, "mockup button inset"),
-		py = 0,
-		gap = "$space.3",
-		shrink = 0,
-		items = "center",
-		justify = "center",
-		border = 1,
-		border_color = "$border.strong",
-		bg = "$surface.raised",
-		color = "$text.primary",
-		cursor = "pointer",
-		hover = { bg = "$pressed" },
-		active = { bg = "$selection.item" },
-		focus = Sidebar.RING,
 		label = "Abrir proyecto…",
+		text = "Abrir proyecto…",
 		on_click = function()
 			dispatch("open_project")
 		end,
-		ui.text {
-			"Abrir proyecto…",
-			text_size = BODY_SIZE,
-			weight = "$font.weight.medium",
-		},
 	}
 
-	local search = Button {
+	local search = Action {
+		tone = "raised",
 		id = "home-search",
-		h = "$control.height",
-		px = ui.raw(10, "mockup button inset"),
-		py = 0,
-		gap = "$space.3",
-		shrink = 0,
-		items = "center",
-		justify = "center",
-		border = 1,
-		border_color = "$border.strong",
-		bg = "$surface.raised",
-		color = "$text.primary",
-		cursor = "pointer",
-		hover = { bg = "$pressed" },
-		active = { bg = "$selection.item" },
-		focus = Sidebar.RING,
+		text = "Buscar workspace",
 		on_click = function()
 			dispatch("palette_open")
 		end,
-		ui.text {
-			"Buscar workspace",
-			text_size = BODY_SIZE,
-			weight = "$font.weight.medium",
-		},
 	}
 
-	local show_hidden = Button {
+	local show_hidden = Action {
 		id = "home-show-hidden",
-		h = "$control.height",
-		px = ui.raw(10, "mockup button inset"),
-		py = 0,
-		gap = "$space.3",
-		shrink = 0,
-		items = "center",
-		justify = "center",
-		border = 1,
-		border_color = TRANSPARENT,
-		bg = TRANSPARENT,
-		color = "$text.secondary",
-		cursor = "pointer",
-		hover = { bg = "$hover", color = "$text.primary" },
-		active = { bg = "$pressed", color = "$text.primary" },
-		focus = Sidebar.RING,
+		tone = "ghost",
+		text = function(): string
+			return if read().show_hidden then "Ocultar ocultos" else "Mostrar ocultos"
+		end,
 		on_click = function()
 			dispatch("show_hidden", not peek().show_hidden)
 		end,
-		ui.text {
-			function(): string
-				return if read().show_hidden then "Ocultar ocultos" else "Mostrar ocultos"
-			end,
-			text_size = BODY_SIZE,
-			weight = "$font.weight.medium",
-		},
 	}
 
 	local cta = ui.row {
