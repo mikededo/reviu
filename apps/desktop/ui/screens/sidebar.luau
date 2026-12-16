@@ -1,5 +1,6 @@
 --!strict
 require("../ds/theme")
+local Button = require("../ds/button")
 local Icon = require("../ds/icon")
 
 local function app_color(name: string): string
@@ -11,10 +12,9 @@ local function app_number(name: string): number
 end
 
 local BODY_SIZE = app_number("reviu.font.size.12")
-local SIDEBAR_WIDTH = app_number("reviu.size.sidebar")
+local Width = require("../ds/width")
+local SPACE_4 = ui.theme.get("reviu.space.4") :: number
 local SPACE_5 = ui.theme.get("reviu.space.5") :: number
-local MOTION_FAST = (ui.theme.get("motion.duration.fast") :: number?) or 120
-local MOTION_EASE = ui.theme.get("motion.ease.standard") :: string
 
 export type Item = {
 	name: string,
@@ -25,7 +25,7 @@ export type Item = {
 }
 
 export type Options = {
-	collapsed: State<boolean>?,
+	collapse: State<number>,
 	on_collapse: (() -> ())?,
 }
 
@@ -195,10 +195,10 @@ local function workspace_row(item: Item, dispatch: (kind: string, value: any?) -
 	local hover: Styles? = nil
 	local active: Styles? = nil
 	if not item.working then
-		hover = if item.active then { bg = "$selection.item" } else { bg = "$hover" }
+		hover = if item.active then { bg = "$pressed" } else { bg = "$hover" }
 		active = { bg = "$pressed" }
 	end
-	return ui.button {
+	return Button {
 		id = `workspace-{item.name}`,
 		w_full = true,
 		h = 30,
@@ -247,7 +247,7 @@ local function icon_button(
 	on_click: (() -> ())?,
 	description: any?
 ): Node
-	return ui.button {
+	return Button {
 		id = id,
 		w = 24,
 		h = 24,
@@ -256,7 +256,6 @@ local function icon_button(
 		shrink = 0,
 		items = "center",
 		justify = "center",
-		rounded = "$radius.md",
 		bg = TRANSPARENT,
 		color = "$text.tertiary",
 		cursor = "pointer",
@@ -271,11 +270,15 @@ local function icon_button(
 	}
 end
 
-local function collapsed_titlebar(on_reopen: () -> ()): Node
+local function collapsed_titlebar(collapse: State<number>, on_reopen: () -> ()): Node
 	return ui.row {
 		id = "collapsed-titlebar",
 		w_full = true,
-		h = 44,
+		h = function(): number
+			return 44 * collapse:get()
+		end,
+		opacity = collapse,
+		overflow = "hidden",
 		shrink = 0,
 		pl = titlebar_inset,
 		pr = "$space.5",
@@ -292,14 +295,12 @@ local function collapsed_titlebar(on_reopen: () -> ()): Node
 	}
 end
 
-local function view(model: any, dispatch: (kind: string, value: any?) -> (), opts: Options?): Node
+local function view(model: any, dispatch: (kind: string, value: any?) -> (), opts: Options): Node
 	local read, peek = reader(model)
-	local collapsed = if opts ~= nil then opts.collapsed else nil
-	local on_collapse = if opts ~= nil then opts.on_collapse else nil
+	local on_collapse = opts.on_collapse
 	local function is_collapsed(): boolean
-		return collapsed ~= nil and collapsed:get()
+		return opts.collapse:get() >= 1
 	end
-	local motion_ms = if ui.prefers.reduced_motion:get() then 0 else MOTION_FAST
 
 	local items = ui.computed(function(): { Item }
 		local m = read()
@@ -377,45 +378,43 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 	end
 	local top = ui.row(top_props)
 
-	local search = ui.row {
-		w_full = true,
-		shrink = 0,
-		px = "$space.4",
+	local search = Button {
+		id = "sidebar-search",
+		ref = search_ref,
+		w = function(): number
+			return Width.sidebar() - SPACE_4 * 2
+		end,
+		mx = "$space.4",
 		mb = "$space.4",
-		ui.button {
-			id = "sidebar-search",
-			ref = search_ref,
-			w_full = true,
-			h = "$control.height",
-			py = 0,
-			pl = "$space.4",
-			pr = "$space.3",
-			gap = "$space.3",
-			items = "center",
-			justify = "start",
-			shrink = 0,
-			rounded = "$radius.md",
-			border = 1,
-			border_color = "$border",
-			bg = "$hover",
+		h = "$control.height",
+		py = 0,
+		pl = "$space.4",
+		pr = "$space.3",
+		gap = "$space.3",
+		items = "center",
+		justify = "start",
+		shrink = 0,
+		rounded = "$radius.md",
+		border = 1,
+		border_color = "$border",
+		bg = "$hover",
+		color = "$text.tertiary",
+		cursor = "pointer",
+		hover = { bg = "$pressed", border_color = "$border.strong", color = "$text.secondary" },
+		active = { bg = "$pressed", border_color = "$border.strong", color = "$text.secondary" },
+		focus = RING,
+		tooltip = "Abrir la paleta de comandos",
+		on_click = function()
+			dispatch("palette_open")
+		end,
+		Icon.view("search", 14),
+		ui.text {
+			"Buscar…",
+			grow = 1,
+			min_w = 0,
+			text_size = BODY_SIZE,
 			color = "$text.tertiary",
-			cursor = "pointer",
-			hover = { bg = "$hover", border_color = "$border.strong", color = "$text.secondary" },
-			active = { bg = "$pressed", border_color = "$border.strong", color = "$text.secondary" },
-			focus = RING,
-			tooltip = "Abrir la paleta de comandos",
-			on_click = function()
-				dispatch("palette_open")
-			end,
-			Icon.view("search", 14),
-			ui.text {
-				"Buscar…",
-				grow = 1,
-				min_w = 0,
-				text_size = BODY_SIZE,
-				color = "$text.tertiary",
-				truncate = true,
-			},
+			truncate = true,
 		},
 	}
 
@@ -439,7 +438,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 		},
 	}
 
-	local inicio = ui.button {
+	local inicio = Button {
 		id = "inicio",
 		ref = inicio_ref,
 		grow = 1,
@@ -503,14 +502,14 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 		settings_button,
 	}
 
-	local reveal = ui.computed(function(): number
-		return if is_collapsed() then 0 else 1
-	end)
+	local function reveal(): number
+		return 1 - opts.collapse:get()
+	end
 
 	return ui.column {
 		id = "sidebar",
 		w = function(): number
-			return if is_collapsed() then 0 else SIDEBAR_WIDTH
+			return Width.sidebar() * reveal()
 		end,
 		shrink = 0,
 		h_full = true,
@@ -518,7 +517,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 		items = "stretch",
 		overflow = "hidden",
 		ui.column {
-			w = SIDEBAR_WIDTH,
+			w = Width.sidebar,
 			h_full = true,
 			gap = 0,
 			items = "stretch",
@@ -527,7 +526,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 			pointer_events = function(): string
 				return if is_collapsed() then "none" else "auto"
 			end,
-			opacity = ui.tween(reveal, { from = 0.6, to = 1, duration = motion_ms, ease = MOTION_EASE }),
+			opacity = reveal,
 			top,
 			search,
 			list,

@@ -24,6 +24,8 @@ use crate::syntax::{self, FileHighlight, FileKey, HighlightedFile, RowSyntax, Sy
 
 const DISPATCH_ACTION: &str = "app.dispatch";
 
+mod drafts;
+
 pub(crate) struct NoThreads;
 
 impl Threads for NoThreads {
@@ -66,6 +68,8 @@ pub(crate) fn install(
     host.action(DISPATCH_ACTION, move |arg| dispatch.dispatch(arg));
     let rows = desktop.clone();
     host.function("diff.row", move |arg| rows.row(arg));
+    let targets = desktop.clone();
+    host.function("diff.target", move |arg| drafts::target(&targets, arg));
     desktop
 }
 
@@ -628,6 +632,9 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         }
         "click_file" => Some(parse_click_file(state, value?)?),
         "mark_selected_seen" => Some(Msg::MarkSelectedSeen),
+        "add_draft" => drafts::parse_add_draft(state, value?),
+        "edit_draft" => drafts::parse_edit_draft(state, value?),
+        "delete_draft" => drafts::parse_delete_draft(state, value?),
         _ => None,
     }
 }

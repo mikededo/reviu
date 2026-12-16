@@ -127,6 +127,31 @@ fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
     let open = state.open.as_ref();
     let workspace = open.map_or("", |open| open.name.as_str());
     let workspace_key = workspace_key(state);
+    let head = open
+        .and_then(|open| open.diff.ready())
+        .map_or("", |diff| diff.range.head.as_str());
+    let drafts: Vec<Value> = view::drafts(state)
+        .into_iter()
+        .map(|draft| {
+            Value::record([
+                ("id", Value::from(draft.id.as_str())),
+                ("body", Value::from(draft.body.as_str())),
+                ("path", Value::from(draft.path.as_str())),
+                (
+                    "side",
+                    draft.side.map_or(Value::Nil, |side| {
+                        Value::from(match side {
+                            reviu_core::domain::review::Side::Old => "old",
+                            reviu_core::domain::review::Side::New => "new",
+                        })
+                    }),
+                ),
+                ("start", draft.start.map_or(Value::Nil, number)),
+                ("end", draft.end.map_or(Value::Nil, number)),
+                ("outdated", Value::Bool(draft.outdated)),
+            ])
+        })
+        .collect();
     let (load_state, error) = match open.map(|open| &open.diff) {
         None | Some(Load::Idle) => ("idle", None),
         Some(Load::Loading) => ("loading", None),
@@ -190,6 +215,8 @@ fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
     Value::record([
         ("workspace", Value::from(workspace)),
         ("workspace_key", Value::from(workspace_key.as_str())),
+        ("head", Value::from(head)),
+        ("drafts", Value::List(drafts.into())),
         ("state", Value::from(load_state)),
         ("error", optional_text(error)),
         ("layout", Value::from(layout)),

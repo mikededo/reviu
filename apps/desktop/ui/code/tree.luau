@@ -3,6 +3,9 @@
 
 require("../ds/theme")
 
+local Width = require("../ds/width")
+local Hover = require("../ds/hover")
+local Button = require("../ds/button")
 local Icon = require("../ds/icon")
 local FileIcon = require("./file_icon")
 
@@ -332,10 +335,14 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch }): N
 	end
 
 	local function build_row(item: TreeRowView, index: State<number>, row_state: State<TreeRowView>): Node
-		local row_hovered = ui.use_state(false)
 		local check_hovered = ui.use_state(false)
 		local focus_ref = ui.ref()
 		row_refs[item.path] = focus_ref
+		local function selected(): boolean
+			local row = row_state:get()
+			return not row.dir and (row.selected or row.current) == true
+		end
+		local background, on_hover = Hover.row(focus_ref, selected)
 
 		if item.dir then
 			return ui.row {
@@ -360,13 +367,9 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch }): N
 				color = "$text.secondary",
 				cursor = "pointer",
 				overflow = "hidden",
-				bg = function(): string
-					return if row_hovered:get() then "$hover" else "#00000000"
-				end,
+				bg = background,
 				focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2 },
-				on_hover = function(inside: boolean)
-					row_hovered:set(inside)
-				end,
+				on_hover = on_hover,
 				on_focus = function()
 					cursor:set(item.path)
 				end,
@@ -409,24 +412,13 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch }): N
 			label = function(): string
 				return row_state:get().name
 			end,
-			selected = function(): boolean
-				local row = row_state:get()
-				return row.selected or row.current
-			end,
+			selected = selected,
 			cursor = "default",
 			relative = true,
 			overflow = "hidden",
-			bg = function(): string
-				local row = row_state:get()
-				if row.selected or row.current then
-					return "$selection.item"
-				end
-				return if row_hovered:get() then "$hover" else "#00000000"
-			end,
+			bg = background,
 			focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2 },
-			on_hover = function(inside: boolean)
-				row_hovered:set(inside)
-			end,
+			on_hover = on_hover,
 			on_focus = function()
 				cursor:set(item.path)
 			end,
@@ -562,7 +554,9 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch }): N
 					tabular = true,
 					shrink = 0,
 				}),
-				ui.text {
+				ui.show(function(): boolean
+					return not Width.compact()
+				end, ui.text {
 					function(): string
 						return status_letter(row_state:get().status)
 					end,
@@ -576,17 +570,16 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch }): N
 						return status_color(row_state:get().status)
 					end,
 					tabular = true,
-				},
+				}),
 			},
 		}
 	end
 
-	local batch_button = ui.button {
+	local batch_button = Button {
 		h = 24,
 		px = "$space.4",
 		py = 0,
 		shrink = 0,
-		rounded = "$radius.md",
 		border = 1,
 		border_color = "$border.strong",
 		bg = "$surface.raised",
@@ -608,12 +601,11 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch }): N
 	}
 
 	local footer = ui.column {
+		id = "tree-footer",
 		w_full = true,
 		shrink = 0,
 		px = ui.raw(10, "the mockup's footer padding is 10px horizontally"),
 		py = "$space.4",
-		border_sides = { 1, 0, 0, 0 },
-		border_color = "$border",
 		ui.show(function(): boolean
 			return selected_count:get() > 1
 		end, ui.row {
@@ -675,7 +667,7 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch }): N
 	}
 
 	return ui.column {
-		w = "$reviu.size.files",
+		w = Width.files,
 		shrink = 0,
 		h_full = true,
 		min_h = 0,
@@ -691,11 +683,14 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch }): N
 		end,
 		on_key = on_tree_key,
 		ui.row {
+			id = "tree-filter",
 			w_full = true,
 			shrink = 0,
 			px = ui.raw(10, "the mockup's filter padding is 10px horizontally"),
 			py = "$space.4",
 			items = "center",
+			border_sides = { 0, 0, 1, 0 },
+			border_color = "$border",
 			ui.input {
 				id = "filter",
 				ref = filter_ref,

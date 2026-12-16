@@ -15,6 +15,8 @@ export type Env = {
 	layout: Layout,
 	attach_top: boolean,
 	on_visible: ((boolean) -> ())?,
+	on_gutter: ((row: number?, side: string, shift: boolean) -> ())?,
+	gutter_selected: ((side: string, line: number) -> (() -> boolean))?,
 }
 
 local syntax_version = ui.shared("app.syntax.version", 0)
@@ -207,20 +209,71 @@ local function line(row: Line, env: Env): Node
 	local sign_ink = if row.kind == "added"
 		then "$reviu.add"
 		elseif row.kind == "removed" then "$reviu.del" else "$text.tertiary"
-	local function gutter(no: number?): Node
-		return ui.text {
-			if no then tostring(no) else "",
+	local function gutter(no: number?, side: string): Node
+		if not no then
+			return ui.text {
+				"",
+				w = GUTTER_W,
+				shrink = 0,
+				align = "right",
+				pr = ui.raw(9, "mockup .g padding-right 9px"),
+				bg = gut_bg,
+				font = "$font.mono",
+				text_size = "$font.size.sm",
+				line_height = LINE_H,
+				color = gutter_ink,
+				tabular = true,
+				selectable = false,
+			}
+		end
+		local selected = if env.gutter_selected ~= nil then env.gutter_selected(side, no) else nil
+		local function is_selected(): boolean
+			return selected ~= nil and selected()
+		end
+		local row_number = row.row
+		return ui.button {
+			id = if row_number ~= nil then `line-gutter-{side}-{row_number}` else nil,
+			label = `Comentar línea {no} ({if side == "old" then "anterior" else "nueva"})`,
 			w = GUTTER_W,
+			h = LINE_H,
 			shrink = 0,
-			align = "right",
+			pl = 0,
+			pt = 0,
+			pb = 0,
 			pr = ui.raw(9, "mockup .g padding-right 9px"),
-			bg = gut_bg,
-			font = "$font.mono",
-			text_size = "$font.size.sm",
-			line_height = LINE_H,
-			color = gutter_ink,
-			tabular = true,
-			selectable = false,
+			gap = 0,
+			items = "center",
+			justify = "end",
+			rounded = 0,
+			bg = function(): string
+				if is_selected() then
+					return "$reviu.mine.bg"
+				end
+				return if gut_bg ~= nil then gut_bg else "$reviu.surface"
+			end,
+			color = function(): string
+				if is_selected() then
+					return "$reviu.mine.text"
+				end
+				return gutter_ink
+			end,
+			cursor = "pointer",
+			hover = { bg = "$reviu.mine.bg", color = "$reviu.mine.text" },
+			active = { bg = "$reviu.mine.line", color = "$reviu.mine.text" },
+			focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2, border = 0 },
+			on_click = function(e: ClickEvent)
+				if env.on_gutter ~= nil and row_number ~= nil then
+					env.on_gutter(row_number, side, e.shift == true)
+				end
+			end,
+			ui.text {
+				tostring(no),
+				font = "$font.mono",
+				text_size = "$font.size.sm",
+				line_height = LINE_H,
+				tabular = true,
+				selectable = false,
+			},
 		}
 	end
 	local code = code_text(row.text, row.spans, nil, nil, row, nil)
@@ -230,8 +283,8 @@ local function line(row: Line, env: Env): Node
 		items = "stretch",
 		bg = bg,
 		on_visible = env.on_visible,
-		gutter(row.old_no),
-		gutter(row.new_no),
+		gutter(row.old_no, "old"),
+		gutter(row.new_no, "new"),
 		ui.text {
 			sign,
 			w = ui.raw(20, "mockup .dl sign column 20px"),
@@ -247,7 +300,14 @@ local function line(row: Line, env: Env): Node
 	}
 end
 
-local function side_gutter(side: SideLine?, right_side: boolean, bg: string?): Node
+local function side_gutter(
+	side: SideLine?,
+	right_side: boolean,
+	bg: string?,
+	row_index: number?,
+	side_name: string,
+	env: Env
+): Node
 	local border_sides = if right_side then { 0, 0, 0, 1 } else { 0, 0, 0, 0 }
 	if not side then
 		return ui.div {
@@ -259,21 +319,55 @@ local function side_gutter(side: SideLine?, right_side: boolean, bg: string?): N
 		}
 	end
 	local _, _, gutter_ink = kind_colors(side.kind)
-	return ui.text {
-		tostring(side.no),
+	local selected = if env.gutter_selected ~= nil then env.gutter_selected(side_name, side.no) else nil
+	local function is_selected(): boolean
+		return selected ~= nil and selected()
+	end
+	return ui.button {
+		id = if row_index ~= nil then `line-gutter-{side_name}-{row_index}` else nil,
+		label = `Comentar línea {side.no} ({if side_name == "old" then "anterior" else "nueva"})`,
 		w = GUTTER_W,
+		h = LINE_H,
 		shrink = 0,
-		bg = bg,
+		pl = 0,
+		pt = 0,
+		pb = 0,
+		pr = ui.raw(9, "mockup .g padding-right 9px"),
+		gap = 0,
+		items = "center",
+		justify = "end",
+		rounded = 0,
 		border_sides = border_sides,
 		border_color = "$reviu.line",
-		align = "right",
-		pr = ui.raw(9, "mockup .g padding-right 9px"),
-		font = "$font.mono",
-		text_size = "$font.size.sm",
-		line_height = LINE_H,
-		color = gutter_ink,
-		tabular = true,
-		selectable = false,
+		bg = function(): string
+			if is_selected() then
+				return "$reviu.mine.bg"
+			end
+			return if bg ~= nil then bg else "$reviu.surface"
+		end,
+		color = function(): string
+			if is_selected() then
+				return "$reviu.mine.text"
+			end
+			return gutter_ink
+		end,
+		cursor = "pointer",
+		hover = { bg = "$reviu.mine.bg", color = "$reviu.mine.text" },
+		active = { bg = "$reviu.mine.line", color = "$reviu.mine.text" },
+		focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2, border = 0 },
+		on_click = function(e: ClickEvent)
+			if env.on_gutter ~= nil and row_index ~= nil then
+				env.on_gutter(row_index, side_name, e.shift == true)
+			end
+		end,
+		ui.text {
+			tostring(side.no),
+			font = "$font.mono",
+			text_size = "$font.size.sm",
+			line_height = LINE_H,
+			tabular = true,
+			selectable = false,
+		},
 	}
 end
 
@@ -299,9 +393,9 @@ local function split(row: SplitLine, env: Env): Node
 		min_h = LINE_H,
 		items = "stretch",
 		on_visible = env.on_visible,
-		side_gutter(row.left, false, left_gut),
+		side_gutter(row.left, false, left_gut, row.row, "old", env),
 		side_code(row.left, row, "left"),
-		side_gutter(row.right, true, right_gut),
+		side_gutter(row.right, true, right_gut, row.row, "new", env),
 		side_code(row.right, row, "right"),
 	}
 end

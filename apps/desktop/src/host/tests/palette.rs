@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use zgx::input::{InputEvent, Key, Modifiers, PointerButton};
 use zgx::reactive::Signal;
-use zgx::scene::{Color, NodeKind};
-use zgx::theme::Appearance;
+use zgx::scene::{Color, NodeKind, Rect};
+use zgx::theme::{Appearance, SystemPreferences};
 use zgx_script::testing::TestApp;
 
 use super::{Harness, code_diff, harness, mount_real_shell};
@@ -50,6 +50,49 @@ fn wait_item(app: &mut TestApp, index: usize, title: &str) {
     assert!(ok, "`{id}` did not show {title:?}: {}", app.tree());
 }
 
+fn wait_palette_motion(app: &mut TestApp) {
+    for _ in 0..30 {
+        if !app.clock.wants_frame() {
+            return;
+        }
+        app.frame();
+    }
+    assert!(
+        !app.clock.wants_frame(),
+        "palette motion did not settle: {}",
+        app.tree()
+    );
+}
+
+fn box_fill(app: &mut TestApp, id: &str) -> Color {
+    let node = app.find(id).unwrap_or_else(|| panic!("no node `{id}`"));
+    app.ui.prepare_frame();
+    app.ui.scene.borrow_mut().flush();
+    match app.ui.scene.borrow().kind(node) {
+        NodeKind::Panel { quad, .. } | NodeKind::Quad(quad) => quad.fill,
+        NodeKind::Container(_) => Color(0, 0, 0, 0),
+        other => panic!("`{id}` is not a box: {other:?}"),
+    }
+}
+
+fn first_text_color(app: &mut TestApp, id: &str) -> Color {
+    let node = app.find(id).unwrap_or_else(|| panic!("no node `{id}`"));
+    app.ui.prepare_frame();
+    let scene = app.ui.scene.borrow();
+    let mut stack = vec![node];
+    while let Some(current) = stack.pop() {
+        if let NodeKind::Text { color, .. } = scene.kind(current) {
+            return *color;
+        }
+        stack.extend(scene.children(current).iter().rev());
+    }
+    panic!("no text in `{id}`");
+}
+
+fn move_pointer(app: &mut TestApp, x: f32, y: f32) {
+    app.ui.dispatch(InputEvent::PointerMove { x, y });
+}
+
 fn primary_modifiers() -> Modifiers {
     if cfg!(target_os = "macos") {
         Modifiers {
@@ -62,6 +105,35 @@ fn primary_modifiers() -> Modifiers {
             ..Default::default()
         }
     }
+}
+
+#[test]
+fn search_hover_eases_in_and_out_without_moving_the_hit_area() {
+    let harness = harness();
+    let mut app = ready_shell(&harness);
+    let id = "sidebar-search";
+    let bounds = app.bounds(id);
+    let rest = box_fill(&mut app, id);
+    app.hover(id);
+    app.frames(3);
+    let entering = box_fill(&mut app, id);
+    app.frames(10);
+    let hot = box_fill(&mut app, id);
+    assert!(
+        rest.3 < entering.3 && entering.3 < hot.3,
+        "{rest:?} → {entering:?} → {hot:?}"
+    );
+    assert_eq!(bounds, app.bounds(id));
+    move_pointer(&mut app, 0., 0.);
+    app.frames(3);
+    let leaving = box_fill(&mut app, id);
+    assert!(
+        rest.3 < leaving.3 && leaving.3 < hot.3,
+        "{hot:?} → {leaving:?} → {rest:?}"
+    );
+    app.frames(10);
+    assert_eq!(box_fill(&mut app, id), rest);
+    assert_eq!(app.error(), None);
 }
 
 #[test]
@@ -399,6 +471,248 @@ fn cmd_k_closes_the_modal_focused_palette_and_option_clicks_still_confirm() {
         opened,
         "clicking a palette option did not open the default workspace: {}",
         app.tree()
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn pointer_hover_covers_only_the_clickable_row_without_moving_selection_or_focus() {
+    let harness = harness();
+    let mut app = ready_shell(&harness);
+    app.keys("cmd+k");
+    wait_palette_open(&mut app);
+    wait_item(&mut app, 0, "a");
+    wait_item(&mut app, 1, "default");
+    wait_palette_motion(&mut app);
+
+    let input = app.find("palette-input").expect("palette input");
+    let transparent = Color(0, 0, 0, 0);
+    let selected_fill = box_fill(&mut app, "palette-item-0");
+    assert_ne!(selected_fill, transparent);
+    assert_eq!(box_fill(&mut app, "palette-item-1"), transparent);
+    let title_color = first_text_color(&mut app, "palette-item-1");
+
+    let row = app.bounds("palette-item-1");
+    let middle_y = row.y + row.height / 2.;
+    move_pointer(&mut app, row.x - 3., middle_y);
+    assert_eq!(
+        box_fill(&mut app, "palette-item-1"),
+        transparent,
+        "hover covered the row's outer padding instead of the clickable bounds"
+    );
+
+    move_pointer(&mut app, row.x + row.width / 2., middle_y);
+    let hovered_fill = box_fill(&mut app, "palette-item-1");
+    assert_ne!(
+        hovered_fill, transparent,
+        "pointer over the clickable row showed no hover"
+    );
+    assert_ne!(
+        hovered_fill, selected_fill,
+        "pointer hover was not distinct from keyboard selection"
+    );
+    assert_eq!(
+        box_fill(&mut app, "palette-item-0"),
+        selected_fill,
+        "pointer hover moved keyboard selection"
+    );
+    assert_eq!(
+        first_text_color(&mut app, "palette-item-1"),
+        title_color,
+        "pointer hover mutated the row's inherited text colour"
+    );
+    assert_eq!(
+        app.ui.input.focused(),
+        Some(input),
+        "pointer hover moved focus out of the palette input"
+    );
+
+    move_pointer(&mut app, row.x - 3., middle_y);
+    app.frames(8);
+    assert_eq!(
+        box_fill(&mut app, "palette-item-1"),
+        transparent,
+        "hover stayed after the pointer left the clickable row"
+    );
+
+    let selected_row = app.bounds("palette-item-0");
+    move_pointer(
+        &mut app,
+        selected_row.x + selected_row.width / 2.,
+        selected_row.y + selected_row.height / 2.,
+    );
+    assert_eq!(
+        box_fill(&mut app, "palette-item-0"),
+        selected_fill,
+        "pointer hover restyled the keyboard-selected row"
+    );
+
+    app.click("palette-item-1");
+    let opened = app.wait_until(|app| {
+        app.error().is_none()
+            && !app.shown("command-palette")
+            && app.find("workspace-title").is_some()
+            && app.text("workspace-title") == "default"
+    });
+    assert!(
+        opened,
+        "clicking an option after hovering another confirmed the wrong item: {}",
+        app.tree()
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn scrolling_keeps_working_and_hovering_a_clipped_row_never_scrolls_it() {
+    let harness = harness();
+    let (mut app, viewport) = ready_shell_at(&harness, 1100., 720.);
+    viewport.set((1100., 320.));
+    app.ui.scene.borrow_mut().resize(1100., 320.);
+    app.frames(2);
+    assert!(app.wait_until(|app| {
+        app.error().is_none() && app.find("workspace-a").is_some() && app.find("home").is_some()
+    }));
+
+    app.keys("cmd+k");
+    wait_palette_open(&mut app);
+    wait_item(&mut app, 0, "a");
+    wait_palette_motion(&mut app);
+    let input = app.find("palette-input").expect("palette input");
+    let selected_fill = box_fill(&mut app, "palette-item-0");
+    assert_ne!(selected_fill, Color(0, 0, 0, 0));
+
+    let before = app.bounds("palette-item-0");
+    app.scroll("palette-list", 30.);
+    app.frames(3);
+    let scrolled = app.bounds("palette-item-0");
+    assert!(
+        scrolled.y < before.y - 1.,
+        "palette list did not scroll: {before:?} -> {scrolled:?}"
+    );
+
+    let list = app.bounds("palette-list");
+    let bottom = list.y + list.height;
+    let mut target: Option<(String, Rect)> = None;
+    for _ in 0..12 {
+        for index in 1..8 {
+            let id = format!("palette-item-{index}");
+            if app.find(&id).is_none() {
+                continue;
+            }
+            let rect = app.bounds(&id);
+            if rect.y + 4. < bottom && rect.y + rect.height > bottom + 4. {
+                target = Some((id, rect));
+                break;
+            }
+        }
+        if target.is_some() {
+            break;
+        }
+        app.scroll("palette-list", 11.);
+        app.frames(1);
+    }
+    let (target_id, target_rect) = target.expect("no partially visible row after scrolling");
+    let visible_top = target_rect.y.max(list.y);
+    let target_y = (visible_top + bottom) / 2.;
+    let target_x = target_rect.x + target_rect.width / 2.;
+    let target_before = app.bounds(&target_id);
+    move_pointer(&mut app, target_x, target_y);
+    let hovered_fill = box_fill(&mut app, &target_id);
+    assert_ne!(
+        hovered_fill,
+        Color(0, 0, 0, 0),
+        "pointer over a clipped row showed no hover"
+    );
+    assert_ne!(hovered_fill, selected_fill);
+    assert_eq!(
+        app.bounds(&target_id),
+        target_before,
+        "hovering a clipped row scrolled the list"
+    );
+    assert_eq!(
+        box_fill(&mut app, "palette-item-0"),
+        selected_fill,
+        "hovering a scrolled row moved keyboard selection"
+    );
+    assert_eq!(
+        app.ui.input.focused(),
+        Some(input),
+        "hovering a scrolled row moved focus out of the palette input"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn palette_entrance_motion_is_short_and_skipped_for_reduced_motion() {
+    let harness = harness();
+    let mut app = ready_shell(&harness);
+    app.keys("cmd+k");
+    wait_palette_open(&mut app);
+    wait_item(&mut app, 0, "a");
+
+    let input = app.find("palette-input").expect("palette input");
+    assert_eq!(
+        app.ui.input.focused(),
+        Some(input),
+        "palette focus waited for the entrance"
+    );
+    assert!(
+        app.clock.wants_frame(),
+        "opening the palette did not request an entrance frame"
+    );
+    app.frame();
+    let entering = app.opacity("palette-panel");
+    assert!(
+        entering > 0. && entering < 1.,
+        "palette entrance started at opacity {entering}"
+    );
+    let modal = app.bounds("command-palette");
+    wait_palette_motion(&mut app);
+    let settled = app.opacity("palette-panel");
+    assert!(
+        (settled - 1.).abs() < 0.001,
+        "palette entrance did not settle at full opacity: {settled}"
+    );
+    assert_eq!(
+        app.bounds("command-palette"),
+        modal,
+        "palette entrance moved the modal geometry"
+    );
+    assert_eq!(
+        app.bounds("palette-panel"),
+        modal,
+        "palette panel did not fill the modal geometry"
+    );
+    assert_eq!(
+        app.ui.input.focused(),
+        Some(input),
+        "palette entrance moved focus out of the input"
+    );
+
+    app.keys("cmd+k");
+    wait_palette_closed(&mut app);
+    app.ui.theme().set_system_preferences(SystemPreferences {
+        reduced_motion: true,
+        increased_contrast: false,
+        reduced_transparency: false,
+    });
+    app.frames(1);
+    app.keys("cmd+k");
+    wait_palette_open(&mut app);
+    wait_item(&mut app, 0, "a");
+    assert_eq!(
+        app.opacity("palette-panel"),
+        1.,
+        "reduced motion animated the palette entrance"
+    );
+    assert!(
+        !app.clock.wants_frame(),
+        "reduced motion still requested entrance frames"
+    );
+    assert_eq!(
+        app.ui.input.focused(),
+        app.find("palette-input"),
+        "reduced-motion open lost the palette input focus"
     );
     assert_eq!(app.error(), None);
 }

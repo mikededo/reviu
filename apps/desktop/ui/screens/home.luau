@@ -1,5 +1,6 @@
 --!strict
 require("../ds/theme")
+local Button = require("../ds/button")
 local Icon = require("../ds/icon")
 local Sidebar = require("./sidebar")
 
@@ -412,7 +413,7 @@ local function card_node(card: Card, dispatch: (kind: string, value: any?) -> ()
 		}
 	end
 
-	return ui.button {
+	return Button {
 		id = `workspace-card-{card.name}`,
 		w_full = true,
 		p = 0,
@@ -426,8 +427,8 @@ local function card_node(card: Card, dispatch: (kind: string, value: any?) -> ()
 		shadow = "$shadow.md",
 		opacity = if reviewed then 0.78 else 1,
 		cursor = "pointer",
-		hover = { y = -1, border_color = "$border.strong", shadow = "$shadow.lg", opacity = 1 },
-		active = { y = 0, border_color = "$border.strong" },
+		hover = { border_color = "$border.strong", shadow = "$shadow.lg", opacity = 1 },
+		active = { border_color = "$border.strong" },
 		focus = Sidebar.RING,
 		context_menu = function()
 			return Sidebar.context_items(card.name, card.status, card.working, false, dispatch)
@@ -705,7 +706,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> ()): No
 		return read().home.total > 0
 	end, summary, empty_sub)
 
-	local primary = ui.button {
+	local primary = Button {
 		id = "home-continue",
 		h = "$control.height",
 		px = ui.raw(10, "mockup button inset"),
@@ -714,7 +715,6 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> ()): No
 		shrink = 0,
 		items = "center",
 		justify = "center",
-		rounded = "$radius.md",
 		border = 1,
 		border_color = TRANSPARENT,
 		bg = "$text.primary",
@@ -740,7 +740,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> ()): No
 		Icon.view("arrow", 13),
 	}
 
-	local open_project = ui.button {
+	local open_project = Button {
 		id = "home-open-project",
 		h = "$control.height",
 		px = ui.raw(10, "mockup button inset"),
@@ -749,7 +749,6 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> ()): No
 		shrink = 0,
 		items = "center",
 		justify = "center",
-		rounded = "$radius.md",
 		border = 1,
 		border_color = "$border.strong",
 		bg = "$surface.raised",
@@ -769,7 +768,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> ()): No
 		},
 	}
 
-	local search = ui.button {
+	local search = Button {
 		id = "home-search",
 		h = "$control.height",
 		px = ui.raw(10, "mockup button inset"),
@@ -778,7 +777,6 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> ()): No
 		shrink = 0,
 		items = "center",
 		justify = "center",
-		rounded = "$radius.md",
 		border = 1,
 		border_color = "$border.strong",
 		bg = "$surface.raised",
@@ -797,7 +795,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> ()): No
 		},
 	}
 
-	local show_hidden = ui.button {
+	local show_hidden = Button {
 		id = "home-show-hidden",
 		h = "$control.height",
 		px = ui.raw(10, "mockup button inset"),
@@ -806,7 +804,6 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> ()): No
 		shrink = 0,
 		items = "center",
 		justify = "center",
-		rounded = "$radius.md",
 		border = 1,
 		border_color = TRANSPARENT,
 		bg = TRANSPARENT,

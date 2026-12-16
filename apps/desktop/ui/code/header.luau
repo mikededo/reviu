@@ -4,6 +4,7 @@
 -- hover and keyboard focus.
 
 local _theme = require("../ds/theme")
+local Button = require("../ds/button")
 local icon = require("../ds/icon")
 local FileIcon = require("./file_icon")
 local rv = require("./row_view")
@@ -132,7 +133,7 @@ end
 
 local function file_collapse_button(payload: FileHeader, dispatch: Dispatch): Node
 	local collapse_label = if payload.collapsed then "Expandir archivo" else "Colapsar archivo"
-	return ui.button {
+	return Button {
 		w = 14,
 		h = 14,
 		p = 0,
@@ -141,7 +142,8 @@ local function file_collapse_button(payload: FileHeader, dispatch: Dispatch): No
 		items = "center",
 		justify = "center",
 		bg = "transparent",
-		rounded = "$radius.sm",
+		hover = { bg = "$hover" },
+		active = { bg = "$pressed" },
 		focus = { outline = 2, outline_offset = 0, outline_color = "$focus.ring" },
 		cursor = "pointer",
 		selectable = false,
@@ -173,14 +175,13 @@ local function compact_collapse_button(
 	on_blur: () -> ()
 ): Node
 	local collapse_label = if payload.collapsed then "Expandir archivo" else "Colapsar archivo"
-	return ui.button {
+	return Button {
 		w = 20,
 		h = 20,
 		p = 0,
 		items = "center",
 		justify = "center",
 		shrink = 0,
-		rounded = "$radius.sm",
 		bg = "transparent",
 		color = "$text.tertiary",
 		hover = { bg = "$hover", color = "$text.primary" },
@@ -220,10 +221,69 @@ local Header = ui.component(function(props: { payload: FileHeader, env: Env }): 
 		local reveal = ui.computed(function(): boolean
 			return hovered:get() or focused:get() or pinned:get()
 		end)
-		local reduced = ui.prefers.reduced_motion:peek() == true
-		local duration = if reduced then 1 else FAST_MS
-		local actions_opacity = ui.tween(reveal, { from = 0, to = 1, duration = duration })
-		local actions_slide = ui.tween(reveal, { from = 4, to = 0, duration = duration })
+		local function actions_opacity(): number
+			return if reveal:get() then 1 else 0
+		end
+		local function actions_slide(): number
+			return if reveal:get() then 0 else 4
+		end
+		local actions_ref = ui.ref()
+		local actions_animation: any = nil
+		local shown = reveal:get()
+		local function stop_actions()
+			if actions_animation ~= nil then
+				anime.utils.cleanInlineStyles(actions_animation)
+				actions_animation:cancel()
+				actions_animation = nil
+			end
+		end
+		ui.effect(function()
+			local reduced = ui.prefers.reduced_motion:get()
+			local on = reveal:get()
+			if reduced then
+				stop_actions()
+				shown = on
+				return
+			end
+			if on == shown then
+				return
+			end
+			local before = shown
+			shown = on
+			local el = actions_ref:get()
+			if el == nil then
+				return
+			end
+			stop_actions()
+			local clip: any
+			clip = anime.animate(el, {
+				opacity = {
+					from = if before then 1 else 0,
+					to = if on then 1 else 0,
+					duration = FAST_MS,
+					ease = "out(3)",
+				},
+				x = {
+					from = if before then 0 else 4,
+					to = if on then 0 else 4,
+					duration = FAST_MS,
+					ease = "out(3)",
+				},
+				onComplete = function()
+					if actions_animation == clip then
+						anime.utils.cleanInlineStyles(clip)
+						actions_animation = nil
+					end
+				end,
+			})
+			actions_animation = clip
+		end)
+		ui.on_cleanup(function()
+			if actions_animation ~= nil then
+				actions_animation:cancel()
+				actions_animation = nil
+			end
+		end)
 		return ui.row {
 			shrink = 0,
 			relative = true,
@@ -231,6 +291,7 @@ local Header = ui.component(function(props: { payload: FileHeader, env: Env }): 
 			justify = "end",
 			w = COMPACT_W,
 			ui.row {
+				ref = actions_ref,
 				absolute = true,
 				right = ui.raw(24, "clear of the dots-three affordance"),
 				top = 0,
@@ -242,14 +303,13 @@ local Header = ui.component(function(props: { payload: FileHeader, env: Env }): 
 				compact_collapse_button(payload, dispatch, focus_on, focus_off),
 				seen_button(payload, dispatch, focus_on, focus_off),
 			},
-			ui.button {
+			Button {
 				w = 20,
 				h = 20,
 				p = 0,
 				items = "center",
 				justify = "center",
 				shrink = 0,
-				rounded = "$radius.sm",
 				bg = "transparent",
 				color = "$text.tertiary",
 				hover = { bg = "$hover", color = "$text.primary" },

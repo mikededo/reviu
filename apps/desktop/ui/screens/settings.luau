@@ -4,6 +4,7 @@
 -- real core action through dispatch.
 
 require("../ds/theme")
+local Button = require("../ds/button")
 
 local Icon = require("../ds/icon")
 local Sidebar = require("./sidebar")
@@ -100,13 +101,6 @@ local function hidden_files(read: () -> any): number
 	return 0
 end
 
-local function motion_ms(ms: number): number
-	if ui.prefers.reduced_motion:peek() == true then
-		return 0
-	end
-	return ms
-end
-
 local function section_label(label: string): Node
 	return ui.text {
 		label,
@@ -190,20 +184,98 @@ local function switch_row(props: SwitchProps): Node
 	local on_state = ui.computed(function(): boolean
 		return props.on()
 	end)
-	local duration = motion_ms(MOTION_FAST)
-	local track_bg = ui.tween(on_state, {
-		from = "$surface.sunken",
-		to = "$accent",
-		duration = duration,
-		ease = MOTION_EASE,
-	})
-	local knob_x = ui.tween(on_state, {
-		from = 0,
-		to = SWITCH_TRAVEL,
-		duration = duration,
-		ease = MOTION_EASE,
-	})
-	return ui.button {
+	local function track_bg(): string
+		return if on_state:get() then "$accent" else "$surface.sunken"
+	end
+	local function knob_x(): number
+		return if on_state:get() then SWITCH_TRAVEL else 0
+	end
+	local track_ref = ui.ref()
+	local knob_ref = ui.ref()
+	local track_animation: any = nil
+	local knob_animation: any = nil
+	local shown = on_state:get()
+	local function stop_track()
+		if track_animation ~= nil then
+			anime.utils.cleanInlineStyles(track_animation)
+			track_animation:cancel()
+			track_animation = nil
+		end
+	end
+	local function stop_knob()
+		if knob_animation ~= nil then
+			anime.utils.cleanInlineStyles(knob_animation)
+			knob_animation:cancel()
+			knob_animation = nil
+		end
+	end
+	ui.effect(function()
+		local reduced = ui.prefers.reduced_motion:get()
+		local on = on_state:get()
+		if reduced then
+			stop_track()
+			stop_knob()
+			shown = on
+			return
+		end
+		if on == shown then
+			return
+		end
+		local before = shown
+		shown = on
+		local track = track_ref:get()
+		local knob = knob_ref:get()
+		if track == nil or knob == nil then
+			return
+		end
+		stop_track()
+		stop_knob()
+		local from_color = ui.theme.get(if before then "accent" else "surface.sunken") :: string
+		local to_color = ui.theme.get(if on then "accent" else "surface.sunken") :: string
+		local track_clip: any
+		track_clip = anime.animate(track, {
+			backgroundColor = {
+				from = from_color,
+				to = to_color,
+				duration = MOTION_FAST,
+				ease = MOTION_EASE,
+			},
+			onComplete = function()
+				if track_animation == track_clip then
+					anime.utils.cleanInlineStyles(track_clip)
+					track_animation = nil
+				end
+			end,
+		})
+		track_animation = track_clip
+		local knob_clip: any
+		knob_clip = anime.animate(knob, {
+			x = {
+				from = if before then SWITCH_TRAVEL else 0,
+				to = if on then SWITCH_TRAVEL else 0,
+				duration = MOTION_FAST,
+				ease = MOTION_EASE,
+			},
+			onComplete = function()
+				if knob_animation == knob_clip then
+					anime.utils.cleanInlineStyles(knob_clip)
+					knob_animation = nil
+				end
+			end,
+		})
+		knob_animation = knob_clip
+	end)
+	ui.on_cleanup(function()
+		if track_animation ~= nil then
+			track_animation:cancel()
+			track_animation = nil
+		end
+		if knob_animation ~= nil then
+			knob_animation:cancel()
+			knob_animation = nil
+		end
+	end)
+	return Button {
 		id = props.id,
 		role = "switch",
 		label = props.label,
@@ -236,6 +308,7 @@ local function switch_row(props: SwitchProps): Node
 			color = "$text.primary",
 		},
 		ui.row {
+			ref = track_ref,
 			w = SWITCH_W,
 			h = SWITCH_H,
 			shrink = 0,
@@ -247,6 +320,7 @@ local function switch_row(props: SwitchProps): Node
 			end,
 			bg = track_bg,
 			ui.div {
+				ref = knob_ref,
 				absolute = true,
 				top = SWITCH_INSET,
 				left = SWITCH_INSET,
@@ -271,26 +345,50 @@ type BodyProps = {
 local SettingsBody = ui.component(function(props: BodyProps): Node
 	local read = props.read
 	local dispatch = props.dispatch
-	local reduced = ui.prefers.reduced_motion:peek() == true
-	local shown = ui.use_state(reduced)
-	if not reduced then
-		ui.after(0, function()
-			shown:set(true)
-		end)
+	local panel_ref = ui.ref()
+	local entrance: any = nil
+	local entered = false
+	local function stop_entrance()
+		if entrance ~= nil then
+			anime.utils.cleanInlineStyles(entrance)
+			entrance:cancel()
+			entrance = nil
+		end
 	end
-	local duration = motion_ms(MOTION_FAST)
-	local enter_y = ui.tween(shown, {
-		from = 6,
-		to = 0,
-		duration = duration,
-		ease = MOTION_EASE,
-	})
-	local enter_opacity = ui.tween(shown, {
-		from = 0.7,
-		to = 1,
-		duration = duration,
-		ease = MOTION_EASE,
-	})
+	ui.effect(function()
+		local reduced = ui.prefers.reduced_motion:get()
+		if reduced then
+			stop_entrance()
+			entered = true
+			return
+		end
+		if entered then
+			return
+		end
+		local el = panel_ref:get()
+		if el == nil then
+			return
+		end
+		entered = true
+		local clip: any
+		clip = anime.animate(el, {
+			y = { from = 6, to = 0, duration = MOTION_FAST, ease = MOTION_EASE },
+			opacity = { from = 0.7, to = 1, duration = MOTION_FAST, ease = MOTION_EASE },
+			onComplete = function()
+				if entrance == clip then
+					anime.utils.cleanInlineStyles(clip)
+					entrance = nil
+				end
+			end,
+		})
+		entrance = clip
+	end)
+	ui.on_cleanup(function()
+		if entrance ~= nil then
+			entrance:cancel()
+			entrance = nil
+		end
+	end)
 
 	local header = ui.row {
 		w_full = true,
@@ -310,7 +408,7 @@ local SettingsBody = ui.component(function(props: BodyProps): Node
 			color = "$text.primary",
 		},
 		ui.div { grow = 1, min_w = "$space.4" },
-		ui.button {
+		Button {
 			id = "settings-close",
 			w = 24,
 			h = 24,
@@ -319,7 +417,6 @@ local SettingsBody = ui.component(function(props: BodyProps): Node
 			shrink = 0,
 			items = "center",
 			justify = "center",
-			rounded = "$radius.md",
 			bg = TRANSPARENT,
 			color = "$text.tertiary",
 			cursor = "pointer",
@@ -431,11 +528,12 @@ local SettingsBody = ui.component(function(props: BodyProps): Node
 
 	return ui.column {
 		id = "settings-panel",
+		ref = panel_ref,
 		w_full = true,
 		gap = 0,
 		items = "stretch",
-		y = enter_y,
-		opacity = enter_opacity,
+		y = 0,
+		opacity = 1,
 		header,
 		body,
 	}

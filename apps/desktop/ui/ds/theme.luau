@@ -252,6 +252,8 @@ ui.theme.tokens {
 		["space.9"] = 32,
 		["space.10"] = 48,
 		["size.sidebar"] = 288,
+		["size.sidebarCompact"] = 232,
+		["size.filesCompact"] = 264,
 		["size.files"] = 320,
 		["size.panel"] = 448,
 		["size.gutter"] = 46,

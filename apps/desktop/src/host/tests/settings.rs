@@ -11,7 +11,8 @@ use reviu_core::domain::settings::{DiffLayout, Settings, ThemeChoice};
 use reviu_core::domain::workspace::{ChangeId, CommitId, DiffRange, Repo, Revision, Workspace};
 use reviu_core::ports::{GuideStore, PortError, ReviewStore, SettingsStore, Snapshot, Vcs};
 use zgx::reactive::Signal;
-use zgx::scene::{Color, NodeKind};
+use zgx::scene::{Color, NodeId, NodeKind};
+use zgx::theme::{SystemPreferences, Themes};
 use zgx_script::ScriptHost;
 use zgx_script::testing::TestApp;
 
@@ -214,12 +215,18 @@ fn harness() -> Harness {
     harness_with(Settings::default())
 }
 
-fn mount_real_shell(harness: &Harness) -> (Rc<Desktop>, TestApp) {
+fn mount_real_shell_with(harness: &Harness, reduced_motion: bool) -> (Rc<Desktop>, TestApp) {
     let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/app.luau");
     let slot: Rc<RefCell<Option<Rc<Desktop>>>> = Rc::new(RefCell::new(None));
     let set = slot.clone();
     let ports = harness.ports();
+    let preferences = SystemPreferences {
+        reduced_motion,
+        increased_contrast: false,
+        reduced_transparency: false,
+    };
     let app = TestApp::new(move |runtime| {
+        Themes::of(runtime).set_system_preferences(preferences);
         let host = ScriptHost::new(runtime, entry.clone());
         let desktop = install(&host, ports, PathBuf::from("/work/repo"), || true);
         *set.borrow_mut() = Some(desktop);
@@ -232,8 +239,21 @@ fn mount_real_shell(harness: &Harness) -> (Rc<Desktop>, TestApp) {
     (desktop, app)
 }
 
-fn ready_shell(harness: &Harness) -> (Rc<Desktop>, TestApp) {
-    let (desktop, mut app) = mount_real_shell(harness);
+fn mount_real_shell(harness: &Harness) -> (Rc<Desktop>, TestApp) {
+    mount_real_shell_with(harness, false)
+}
+
+fn set_reduced_motion(app: &mut TestApp, reduced: bool) {
+    Themes::of(&app.ui.runtime).set_system_preferences(SystemPreferences {
+        reduced_motion: reduced,
+        increased_contrast: false,
+        reduced_transparency: false,
+    });
+    app.frames(1);
+}
+
+fn ready_shell_with(harness: &Harness, reduced_motion: bool) -> (Rc<Desktop>, TestApp) {
+    let (desktop, mut app) = mount_real_shell_with(harness, reduced_motion);
     app.ui.scene.borrow_mut().resize(1100., 720.);
     app.frames(2);
     let ready = app.wait_until(|app| {
@@ -244,6 +264,10 @@ fn ready_shell(harness: &Harness) -> (Rc<Desktop>, TestApp) {
     });
     assert!(ready, "real shell did not render home: {:?}", app.error());
     (desktop, app)
+}
+
+fn ready_shell(harness: &Harness) -> (Rc<Desktop>, TestApp) {
+    ready_shell_with(harness, false)
 }
 
 fn open_workspace(app: &mut TestApp, id: &str, title: &str) {
@@ -676,7 +700,8 @@ fn tabs_navigate_via_shell_buttons_and_number_keys_outside_fields() {
         app.error().is_none()
             && app.find("guide").is_some()
             && app.find("code-ready").is_none()
-            && app.text("guide") == "Guía no disponible"
+            && app.text("guide-title") == "Esta tarea no tiene guía"
+            && app.text("guide-unavailable") == "No disponible"
     }));
     app.click("tab-code");
     assert!(app.wait_until(|app| {
@@ -734,5 +759,312 @@ fn loaded_settings_apply_to_the_shell_and_next_toggle_persists() {
     wait_settings_closed(&mut app);
     assert!(app.find(r#"role:treeitem "dist""#).is_some());
     assert!(app.find(r#"role:treeitem "Cargo.lock""#).is_none());
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn reduced_motion_starts_shell_and_settings_and_sidebar_do_not_tween() {
+    let harness = harness();
+    let (_, mut app) = ready_shell_with(&harness, true);
+    assert_eq!(app.error(), None);
+    assert!(
+        !app.clock.wants_frame(),
+        "reduced-motion shell startup requested animation frames"
+    );
+    open_workspace(&mut app, "workspace-a", "a");
+
+    app.keys("cmd+,");
+    wait_settings_open(&mut app);
+    assert_eq!(
+        app.opacity("settings-panel"),
+        1.,
+        "reduced-motion settings entrance did not start at its final opacity"
+    );
+    assert!(
+        !app.clock.wants_frame(),
+        "reduced-motion settings entrance requested animation frames"
+    );
+    wait_text(&mut app, "settings-hidden-files", "0 archivos ocultos");
+    app.click("settings-hide-lockfiles");
+    wait_saved(&mut app, &harness, |s| s.hide_lockfiles);
+    wait_text(&mut app, "settings-hidden-files", "1 archivo oculto");
+    assert!(
+        !app.clock.wants_frame(),
+        "reduced-motion switch toggle requested animation frames"
+    );
+    app.click("settings-hide-lockfiles");
+    wait_saved(&mut app, &harness, |s| !s.hide_lockfiles);
+    wait_text(&mut app, "settings-hidden-files", "0 archivos ocultos");
+    assert!(
+        !app.clock.wants_frame(),
+        "reduced-motion switch untoggle requested animation frames"
+    );
+    app.keys("Escape");
+    wait_settings_closed(&mut app);
+    assert!(
+        !app.clock.wants_frame(),
+        "closing reduced-motion settings requested animation frames"
+    );
+
+    app.click("sidebar-collapse");
+    let collapsed = app.wait_until(|app| {
+        app.error().is_none()
+            && app.bounds("sidebar").width == 0.
+            && app.find("sidebar-reopen").is_some()
+    });
+    assert!(collapsed, "sidebar did not collapse: {}", app.tree());
+    assert!(
+        !app.clock.wants_frame(),
+        "reduced-motion sidebar collapse requested animation frames"
+    );
+    app.click("sidebar-reopen");
+    let reopened = app.wait_until(|app| {
+        app.error().is_none()
+            && app.bounds("sidebar").width > 0.
+            && app.find("sidebar-reopen").is_none()
+    });
+    assert!(reopened, "sidebar did not reopen: {}", app.tree());
+    assert!(
+        !app.clock.wants_frame(),
+        "reduced-motion sidebar reopen requested animation frames"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn resizing_across_the_mockup_breakpoint_recovers_space_for_the_diff() {
+    let harness = harness();
+    let (_, mut app) = ready_shell(&harness);
+    let viewport = app.ui.runtime.signal((1440., 720.));
+    app.host.window_size(viewport.clone());
+    open_workspace(&mut app, "workspace-a", "a");
+    for (width, sidebar, files) in [(1260., 232., 264.), (760., 232., 264.), (1261., 288., 320.)] {
+        viewport.set((width, 720.));
+        app.ui.scene.borrow_mut().resize(width, 720.);
+        app.frames(2);
+        assert_eq!(app.bounds("sidebar").width, sidebar);
+        assert_eq!(app.bounds("sidebar-search").width, sidebar - 16.);
+        assert_eq!(app.bounds("role:tree").width, files);
+        let diff = app.bounds("diff-list");
+        assert!(
+            diff.width >= 250. && diff.x + diff.width <= width,
+            "{diff:?} at {width}"
+        );
+    }
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn sidebar_search_fits_between_gutters_and_collapsed_controls_leave_tab_order() {
+    let harness = harness();
+    let (_, mut app) = ready_shell(&harness);
+    let sidebar = app.bounds("sidebar");
+    let search = app.bounds("sidebar-search");
+    let gutter = 8.;
+    assert_eq!(sidebar.width, 288.);
+    assert_eq!(search.x, sidebar.x + gutter);
+    assert_eq!(search.width, sidebar.width - gutter * 2.);
+    assert_eq!(search.x + search.width, sidebar.x + sidebar.width - gutter);
+
+    let hidden_ids = [
+        "sidebar-search",
+        "inicio",
+        "settings-btn",
+        "workspace-a",
+        "workspace-default",
+    ];
+    let hidden: Vec<(NodeId, &str)> = hidden_ids
+        .iter()
+        .map(|id| {
+            let node = app.find(id).unwrap_or_else(|| panic!("no `{id}`"));
+            (node, *id)
+        })
+        .collect();
+    for &(node, id) in &hidden {
+        assert!(
+            app.ui.scene.borrow().layout_visible(node),
+            "`{id}` was hidden while the sidebar was expanded"
+        );
+    }
+
+    app.click("sidebar-collapse");
+    app.frames(3);
+    let mid = app.bounds("sidebar");
+    assert!(mid.width > 0. && mid.width < sidebar.width);
+    let progress = 1. - mid.width / sidebar.width;
+    assert!((app.bounds("collapsed-titlebar").height - 44. * progress).abs() < 0.1);
+    let collapsed = app.wait_until(|app| {
+        app.error().is_none()
+            && app.bounds("sidebar").width == 0.
+            && app.find("sidebar-reopen").is_some()
+    });
+    assert!(collapsed, "sidebar did not collapse: {}", app.tree());
+    for &(node, id) in &hidden {
+        assert!(
+            !app.ui.scene.borrow().layout_visible(node),
+            "`{id}` stayed laid out while the sidebar was collapsed"
+        );
+    }
+    for _ in 0..20 {
+        app.keys("Tab");
+        if let Some(focused) = app.ui.input.focused() {
+            for &(node, id) in &hidden {
+                assert_ne!(
+                    focused, node,
+                    "Tab reached `{id}` while the sidebar was collapsed"
+                );
+            }
+        }
+    }
+
+    app.click("sidebar-reopen");
+    let reopened = app.wait_until(|app| {
+        app.error().is_none()
+            && app.bounds("sidebar").width == 288.
+            && app.find("sidebar-reopen").is_none()
+    });
+    assert!(reopened, "sidebar did not reopen: {}", app.tree());
+    for &(node, id) in &hidden {
+        assert!(
+            app.ui.scene.borrow().layout_visible(node),
+            "`{id}` stayed hidden after reopening the sidebar"
+        );
+    }
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn reduced_motion_toggled_after_mount_stops_existing_shell_and_settings_motion() {
+    let initial = Settings {
+        compact_headers: true,
+        ..Settings::default()
+    };
+    let harness = harness_with(initial);
+    let (_, mut app) = ready_shell_with(&harness, false);
+    open_workspace(&mut app, "workspace-a", "a");
+
+    app.keys("cmd+,");
+    wait_settings_open(&mut app);
+    assert!(
+        app.clock.wants_frame(),
+        "non-reduced settings entrance should be animating"
+    );
+
+    set_reduced_motion(&mut app, true);
+    assert!(
+        !app.clock.wants_frame(),
+        "toggling reduced motion on did not stop the existing settings entrance animation"
+    );
+    wait_text(&mut app, "settings-hidden-files", "0 archivos ocultos");
+    app.click("settings-hide-lockfiles");
+    wait_saved(&mut app, &harness, |s| s.hide_lockfiles);
+    wait_text(&mut app, "settings-hidden-files", "1 archivo oculto");
+    assert!(
+        !app.clock.wants_frame(),
+        "switch toggle requested frames after reduced motion was toggled on"
+    );
+
+    app.keys("Escape");
+    wait_settings_closed(&mut app);
+    assert!(
+        !app.clock.wants_frame(),
+        "closing settings requested frames after reduced motion was toggled on"
+    );
+
+    app.click(r#"#diff-list row 1 >> role:button "Acciones del archivo""#);
+    app.frames(1);
+    assert!(
+        !app.clock.wants_frame(),
+        "compact file actions requested frames after reduced motion was toggled on"
+    );
+
+    app.click("sidebar-collapse");
+    let collapsed = app.wait_until(|app| {
+        app.error().is_none()
+            && app.bounds("sidebar").width == 0.
+            && app.find("sidebar-reopen").is_some()
+    });
+    assert!(collapsed, "sidebar did not collapse: {}", app.tree());
+    assert!(
+        !app.clock.wants_frame(),
+        "sidebar collapse requested frames after reduced motion was toggled on"
+    );
+    app.click("sidebar-reopen");
+    let reopened = app.wait_until(|app| {
+        app.error().is_none()
+            && app.bounds("sidebar").width > 0.
+            && app.find("sidebar-reopen").is_none()
+    });
+    assert!(reopened, "sidebar did not reopen: {}", app.tree());
+    assert!(
+        !app.clock.wants_frame(),
+        "sidebar reopen requested frames after reduced motion was toggled on"
+    );
+
+    set_reduced_motion(&mut app, false);
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    assert!(
+        app.clock.wants_frame(),
+        "settings entrance did not animate after reduced motion turned off"
+    );
+    app.frames(10);
+    assert!(
+        !app.clock.wants_frame(),
+        "settings entrance did not settle: {}",
+        app.tree()
+    );
+    app.click("settings-hide-lockfiles");
+    wait_saved(&mut app, &harness, |s| !s.hide_lockfiles);
+    wait_text(&mut app, "settings-hidden-files", "0 archivos ocultos");
+    assert!(
+        app.clock.wants_frame(),
+        "switch toggle did not animate after reduced motion turned off"
+    );
+    app.frames(10);
+    assert!(
+        !app.clock.wants_frame(),
+        "switch toggle did not settle after reduced motion turned off"
+    );
+    app.ui
+        .dispatch(zgx::input::InputEvent::PointerMove { x: 0., y: 0. });
+    app.frames(10);
+    app.keys("Escape");
+    wait_settings_closed(&mut app);
+    assert!(
+        !app.clock.wants_frame(),
+        "closing settings left frames requested"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn reduced_motion_compact_file_actions_reveal_without_animation_frames() {
+    let initial = Settings {
+        theme: ThemeChoice::System,
+        layout: DiffLayout::Unified,
+        compact_headers: true,
+        hide_generated: false,
+        hide_lockfiles: false,
+        hide_empty: false,
+    };
+    let harness = harness_with(initial);
+    let (_, mut app) = ready_shell_with(&harness, true);
+    open_workspace(&mut app, "workspace-a", "a");
+    assert!(
+        app.find(r#"#diff-list row 1 >> role:button "Acciones del archivo""#)
+            .is_some(),
+        "compact file actions did not render: {}",
+        app.tree()
+    );
+    assert!(
+        !app.clock.wants_frame(),
+        "compact file actions waited for a reveal frame at rest"
+    );
+    app.click(r#"#diff-list row 1 >> role:button "Acciones del archivo""#);
+    assert!(
+        !app.clock.wants_frame(),
+        "reduced-motion compact file actions requested animation frames"
+    );
     assert_eq!(app.error(), None);
 }

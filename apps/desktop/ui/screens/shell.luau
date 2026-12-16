@@ -1,9 +1,12 @@
 --!strict
+local Button = require("../ds/button")
 local Icon = require("../ds/icon")
 local Home = require("./home")
 local Sidebar = require("./sidebar")
+local progress = require("../ds/progress")
 local Guide = require("./guide")
 local Pane = require("../code/pane")
+local Comments = require("../code/comments")
 
 local function app_color(name: string): string
 	return ui.raw(ui.theme.get(name) :: string, `theme token {name} has no standard alias`)
@@ -16,7 +19,9 @@ end
 local BODY_SIZE = app_number("reviu.font.size.12")
 local SPACE_9 = app_number("reviu.space.9")
 local SPACE_10 = app_number("reviu.space.10")
--- Fits the 24 px revision box with breathing room so mounting it never changes the header height.
+local TAB_BAR_HEIGHT = app_number("reviu.size.bar")
+-- 26 holds the icon-only layout switch and centres the 22 px revision box; fixed
+-- so loading or error labels never change the header height.
 local HEADER_META_HEIGHT = 26
 
 export type SidebarItem = {
@@ -126,18 +131,42 @@ local function current_layout(read: () -> Model): string
 	return "unified"
 end
 
+local function draft_count(read: () -> Model): number
+	local snapshot = read()
+	local code = snapshot.code
+	if type(code) == "table" and type(code.drafts) == "table" then
+		return Comments.count(code)
+	end
+	local h = snapshot.header
+	if h ~= nil and type(h.drafts) == "number" then
+		return math.max(0, math.floor(h.drafts))
+	end
+	return 0
+end
+
+local function draft_label(n: number): string
+	if n == 1 then
+		return "Comentarios, 1 borrador"
+	end
+	return `Comentarios, {n} borradores`
+end
+
 local function tab_button(
 	id: string,
 	label: string,
 	icon_name: Icon.Name,
 	value: "code" | "guide",
 	active: () -> boolean,
-	dispatch: (kind: string, value: any?) -> ()
+	dispatch: (kind: string, value: any?) -> (),
+	empty_dot: boolean
 ): Node
-	return ui.button {
+	local function ink(): string
+		return if active() then "$text.primary" else "$text.tertiary"
+	end
+	return Button {
 		id = id,
 		relative = true,
-		h = "$control.height",
+		h_full = true,
 		pl = "$space.4",
 		pr = ui.raw(10, "mockup .tab padding-right 10px"),
 		py = 0,
@@ -147,16 +176,15 @@ local function tab_button(
 		justify = "center",
 		rounded = "$radius.md",
 		bg = TRANSPARENT,
-		color = function(): string
-			return if active() then "$text.primary" else "$text.tertiary"
-		end,
+		color = ink,
 		cursor = "pointer",
-		hover = { color = "$text.primary" },
-		active = { color = "$text.primary" },
+		hover = { bg = "$hover", color = "$text.primary" },
+		active = { bg = "$pressed", color = "$text.primary" },
 		focus = Sidebar.RING,
 		role = "tab",
 		selected = active,
 		label = label,
+		description = if empty_dot then "Sin guía" else nil,
 		on_click = function()
 			dispatch("set_tab", value)
 		end,
@@ -165,15 +193,67 @@ local function tab_button(
 			label,
 			text_size = "$font.size.md",
 			weight = "$font.weight.medium",
+			color = ink,
 		},
-		ui.show(active, ui.div {
+		ui.show(empty_dot, ui.div {
+			id = "tab-guide-dot",
+			w = 6,
+			h = 6,
+			shrink = 0,
+			rounded = "$radius.full",
+			border = 1.5,
+			border_color = "$text.disabled",
+			bg = TRANSPARENT,
+			aria_hidden = true,
+		}),
+		ui.div {
+			id = `{id}-underline`,
+			hidden = function(): boolean
+				return not active()
+			end,
 			absolute = true,
-			left = "$space.3",
-			right = "$space.3",
-			bottom = 0,
+			left = ui.raw(6, "mockup .tab::after side inset"),
+			w = "calc(100% + 6px)",
+			bottom = ui.raw(-1, "mockup .tab::after bottom -1px overlaps the strip border"),
 			h = 2,
 			rounded = ui.raw(2, "mockup .tab underline radius 2px"),
 			bg = "$text.primary",
+			aria_hidden = true,
+		},
+	}
+end
+
+local function tabs_info(read: () -> Model): Node
+	return ui.row {
+		id = "workspace-tabs-info",
+		grow = 1,
+		shrink = 1,
+		min_w = 0,
+		h_full = true,
+		items = "center",
+		justify = "end",
+		gap = "$space.5",
+		ui.show(function(): boolean
+			return draft_count(read) > 0
+		end, ui.rich {
+			id = "workspace-drafts-info",
+			truncate = true,
+			font = "$font.sans",
+			text_size = "$font.size.sm",
+			ui.span {
+				function(): string
+					return tostring(draft_count(read))
+				end,
+				color = "$text.secondary",
+				weight = "$font.weight.medium",
+			},
+			ui.span {
+				function(): string
+					local n = draft_count(read)
+					return if n == 1 then " borrador" else " borradores"
+				end,
+				color = "$text.tertiary",
+			},
 		}),
 	}
 end
@@ -183,15 +263,22 @@ local function workspace_tabs(read: () -> Model, dispatch: (kind: string, value:
 		id = "workspace-tabs",
 		role = "tablist",
 		label = "Vistas",
-		items = "center",
-		gap = "$space.2",
+		w_full = true,
+		h = TAB_BAR_HEIGHT,
 		shrink = 0,
+		items = "stretch",
+		gap = "$space.2",
+		px = "$space.6",
+		bg = "$surface.base",
+		border_sides = { 0, 0, 1, 0 },
+		border_color = "$border",
 		tab_button("tab-code", "Código", "code", "code", function(): boolean
 			return current_tab(read) == "code"
-		end, dispatch),
+		end, dispatch, false),
 		tab_button("tab-guide", "Guía", "guide", "guide", function(): boolean
 			return current_tab(read) == "guide"
-		end, dispatch),
+		end, dispatch, true),
+		tabs_info(read),
 	}
 end
 
@@ -203,7 +290,7 @@ local function layout_button(
 	active: () -> boolean,
 	dispatch: (kind: string, value: any?) -> ()
 ): Node
-	return ui.button {
+	return Button {
 		id = id,
 		w = 20,
 		h = 20,
@@ -212,7 +299,6 @@ local function layout_button(
 		shrink = 0,
 		items = "center",
 		justify = "center",
-		rounded = "$radius.sm",
 		border = 1,
 		border_color = function(): string
 			return if active() then "$border.strong" else TRANSPARENT
@@ -251,13 +337,59 @@ local function layout_control(read: () -> Model, dispatch: (kind: string, value:
 		border = 1,
 		border_color = "$border",
 		rounded = "$radius.md",
-		bg = "$background",
+		bg = "$surface.sunken",
 		shrink = 0,
 		selectable = false,
 		role = "group",
 		label = "Vista",
 		layout_button("view-unified", "Unificado", "unified", "unified", active("unified"), dispatch),
 		layout_button("view-split", "Dividido", "split", "split", active("split"), dispatch),
+	}
+end
+
+local function loaded(read: () -> Model): boolean
+	local h = read().header
+	return h ~= nil and h.base ~= "" and h.head ~= ""
+end
+
+local function files_label(read: () -> Model): string
+	local model = read()
+	local h = model.header
+	if h == nil then
+		return ""
+	end
+	if not loaded(read) then
+		return if model.code and model.code.state == "failed" then "Sin datos" else "Cargando…"
+	end
+	local unit = if h.files == 1 then "archivo" else "archivos"
+	return `{h.files} {unit}`
+end
+
+local function change_counts(read: () -> Model, id: string): Node
+	return ui.rich {
+		id = id,
+		invisible = function(): boolean
+			return not loaded(read)
+		end,
+		min_w = if id == "workspace-counts" then ui.raw(56, "reserves the add and delete counts so the meta row does not move while loading") else nil,
+		shrink = 0,
+		font = "$font.mono",
+		text_size = "$font.size.sm",
+		ui.span {
+			function(): string
+				local h = read().header
+				return `+{if h == nil then 0 else h.additions}`
+			end,
+			color = "$success",
+		},
+		ui.span { " " },
+		ui.span {
+			function(): string
+				local h = read().header
+				return `−{if h == nil then 0 else h.deletions}`
+			end,
+			color = "$danger",
+		},
 	}
 end
 
@@ -268,19 +400,6 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 			return "new"
 		end
 		return Sidebar.status_key(h.status, h.working)
-	end
-
-	local function loaded(): boolean
-		local h = read().header
-		return h ~= nil and h.base ~= "" and h.head ~= ""
-	end
-
-	local function code_state(): string
-		local code = read().code
-		if code == nil or type(code.state) ~= "string" then
-			return "idle"
-		end
-		return code.state
 	end
 
 	local title = ui.text {
@@ -300,6 +419,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 	}
 
 	local chip = ui.row {
+		id = "workspace-status",
 		items = "center",
 		gap = "$space.3",
 		h = 20,
@@ -319,7 +439,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 		},
 	}
 
-	local mark_done = ui.button {
+	local mark_done = Button {
 		id = "mark-done",
 		h = "$control.height",
 		px = ui.raw(10, "mockup button inset"),
@@ -328,7 +448,6 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 		shrink = 0,
 		items = "center",
 		justify = "center",
-		rounded = "$radius.md",
 		border = 1,
 		border_color = TRANSPARENT,
 		bg = TRANSPARENT,
@@ -352,6 +471,60 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 			end,
 			text_size = BODY_SIZE,
 			weight = "$font.weight.medium",
+			color = "$text.secondary",
+		},
+	}
+
+	local function comments_ink(): string
+		return if Comments.is_list_open() then "$reviu.mine.text" else "$text.secondary"
+	end
+
+	local comments_toggle = Button {
+		id = "comments-toggle",
+		label = function(): string
+			return draft_label(draft_count(read))
+		end,
+		h = "$control.height",
+		px = ui.raw(10, "mockup button inset"),
+		py = 0,
+		gap = "$space.3",
+		shrink = 0,
+		items = "center",
+		justify = "center",
+		border = 1,
+		border_color = function(): string
+			return if Comments.is_list_open() then "$reviu.mine.line" else TRANSPARENT
+		end,
+		bg = function(): string
+			return if Comments.is_list_open() then "$reviu.mine.bg" else TRANSPARENT
+		end,
+		color = function(): string
+			return if Comments.is_list_open() then "$reviu.mine.text" else "$text.secondary"
+		end,
+		cursor = "pointer",
+		hover = { bg = "$hover", color = "$text.primary" },
+		active = { bg = "$pressed", color = "$text.primary" },
+		focus = Sidebar.RING,
+		pressed = function(): boolean
+			return Comments.is_list_open()
+		end,
+		expanded = function(): boolean
+			return Comments.is_list_open()
+		end,
+		on_click = function()
+			Comments.toggle_list()
+		end,
+		Icon.view("chat-circle", 14),
+		ui.text {
+			id = "comments-toggle-count",
+			function(): string
+				return tostring(draft_count(read))
+			end,
+			shrink = 0,
+			min_w = ui.raw(7, "reserves the draft count width so the header action row stays aligned"),
+			text_size = BODY_SIZE,
+			weight = "$font.weight.medium",
+			color = comments_ink,
 		},
 	}
 
@@ -361,7 +534,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 		items = "center",
 		gap = "$space.4",
 		mark_done,
-		workspace_tabs(read, dispatch),
+		comments_toggle,
 	}
 
 	local title_row = ui.row {
@@ -384,6 +557,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 	}
 
 	local repo_item = ui.row {
+		id = "workspace-repo",
 		shrink = 1,
 		min_w = 0,
 		items = "center",
@@ -403,7 +577,9 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 		},
 	}
 
-	local range = ui.show(loaded, ui.row {
+	local range = ui.show(function(): boolean
+		return loaded(read)
+	end, ui.row {
 		id = "workspace-range",
 		shrink = 0,
 		px = ui.raw(3, "mockup revision box inset"),
@@ -420,7 +596,9 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 				end
 				return `{h.base} → {h.head}`
 			end,
-			text_size = "$font.size.sm",
+			font = "$font.mono",
+			text_size = "$font.size.xs",
+			line_height = 14,
 			color = "$text.secondary",
 		},
 	})
@@ -428,44 +606,14 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 	local files_count = ui.text {
 		id = "workspace-files",
 		function(): string
-			local h = read().header
-			if h == nil then
-				return ""
-			end
-			if h.base == "" or h.head == "" then
-				return if code_state() == "failed" then "Sin datos" else "Cargando…"
-			end
-			local unit = if h.files == 1 then "archivo" else "archivos"
-			return `{h.files} {unit}`
+			return files_label(read)
 		end,
+		shrink = 0,
 		text_size = BODY_SIZE,
 		color = "$text.secondary",
 	}
 
-	local counts = ui.rich {
-		id = "workspace-counts",
-		invisible = function(): boolean
-			return not loaded()
-		end,
-		min_w = ui.raw(56, "reserves the add and delete counts so the meta row does not move while loading"),
-		font = "$font.mono",
-		text_size = "$font.size.sm",
-		ui.span {
-			function(): string
-				local h = read().header
-				return `+{if h == nil then 0 else h.additions}`
-			end,
-			color = "$success",
-		},
-		ui.span { " " },
-		ui.span {
-			function(): string
-				local h = read().header
-				return `−{if h == nil then 0 else h.deletions}`
-			end,
-			color = "$danger",
-		},
-	}
+	local counts = change_counts(read, "workspace-counts")
 
 	local blocks = function(): number
 		local h = read().header
@@ -500,7 +648,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 	local ratio = ui.row {
 		id = "workspace-ratio",
 		invisible = function(): boolean
-			return not loaded()
+			return not loaded(read)
 		end,
 		shrink = 0,
 		items = "center",
@@ -518,6 +666,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 		min_w = 0,
 		overflow = "hidden",
 		repo_item,
+		ui.div { w = 1, h = 12, shrink = 0, bg = "$border.strong" },
 		range,
 		ui.div { grow = 1, min_w = 0 },
 		files_count,
@@ -552,16 +701,43 @@ local function workspace_view(read: () -> Model, peek: () -> Model, dispatch: (k
 		min_h = 0,
 		gap = 0,
 		header_view(read, peek, dispatch),
-		ui.switch(function(): string
-			return current_tab(read)
-		end, {
-			guide = function(): Node
-				return Guide.view()
-			end,
-			code = function(): Node
-				return Pane.view(read_code, dispatch)
-			end,
-		}),
+		workspace_tabs(read, dispatch),
+		ui.row {
+			id = "workspace-body",
+			relative = true,
+			w_full = true,
+			grow = 1,
+			basis = 0,
+			min_h = 0,
+			items = "stretch",
+			gap = 0,
+			ui.column {
+				id = "workspace-content",
+				relative = true,
+				grow = 1,
+				shrink = 1,
+				basis = 0,
+				min_w = 0,
+				min_h = 0,
+				gap = 0,
+				ui.switch(function(): string
+					return current_tab(read)
+				end, {
+					guide = function(): Node
+						return Guide.view(function(): string
+							return files_label(read)
+						end, ui.show(function(): boolean
+							return loaded(read)
+						end, change_counts(read, "guide-counts")))
+					end,
+					code = function(): Node
+						return Pane.view(read_code, dispatch)
+					end,
+				}),
+			},
+			Comments.panel(read_code, dispatch),
+			Comments.composer(read_code, dispatch),
+		},
 	}
 end
 
@@ -593,7 +769,7 @@ local function not_a_repository(read: () -> Model): boolean
 end
 
 local function open_project_button(dispatch: (kind: string, value: any?) -> ()): Node
-	return ui.button {
+	return Button {
 		id = "repo-open-project",
 		h = "$control.height",
 		px = ui.raw(10, "mockup button inset"),
@@ -602,7 +778,6 @@ local function open_project_button(dispatch: (kind: string, value: any?) -> ()):
 		shrink = 0,
 		items = "center",
 		justify = "center",
-		rounded = "$radius.md",
 		border = 1,
 		border_color = TRANSPARENT,
 		bg = "$text.primary",
@@ -663,7 +838,7 @@ local function notice_text(read: () -> Model, project_error: any): string
 end
 
 local function error_view(read: () -> Model, dispatch: (kind: string, value: any?) -> ()): Node
-	local retry = ui.button {
+	local retry = Button {
 		id = "repo-retry",
 		h = "$control.height",
 		px = ui.raw(10, "mockup button inset"),
@@ -672,7 +847,6 @@ local function error_view(read: () -> Model, dispatch: (kind: string, value: any
 		shrink = 0,
 		items = "center",
 		justify = "center",
-		rounded = "$radius.md",
 		border = 1,
 		border_color = "$border.strong",
 		bg = "$surface.raised",
@@ -740,6 +914,10 @@ local Shell = ui.component(function(props: ShellProps): Node
 	local project_error = props.project_error
 	local read, peek = reader(model)
 	local collapsed = ui.use_state(false)
+	local collapse = ui.use_state(0)
+	progress(collapse, function(): boolean
+		return collapsed:get()
+	end)
 
 	local failed = function(): boolean
 		return read().repo_state == "failed"
@@ -786,7 +964,7 @@ local Shell = ui.component(function(props: ShellProps): Node
 				text_size = BODY_SIZE,
 				color = "$text.primary",
 			},
-			ui.button {
+			Button {
 				w = 20,
 				h = 20,
 				p = 0,
@@ -794,7 +972,6 @@ local Shell = ui.component(function(props: ShellProps): Node
 				shrink = 0,
 				items = "center",
 				justify = "center",
-				rounded = "$radius.md",
 				bg = TRANSPARENT,
 				color = "$text.tertiary",
 				cursor = "pointer",
@@ -834,7 +1011,7 @@ local Shell = ui.component(function(props: ShellProps): Node
 			pb = "$space.4",
 			gap = 0,
 			Sidebar.view(model, dispatch, {
-				collapsed = collapsed,
+				collapse = collapse,
 				on_collapse = function()
 					collapsed:set(true)
 				end,
@@ -847,8 +1024,8 @@ local Shell = ui.component(function(props: ShellProps): Node
 				h_full = true,
 				gap = 0,
 				ui.show(function(): boolean
-					return collapsed:get()
-				end, Sidebar.collapsed_titlebar(function()
+					return collapse:get() > 0
+				end, Sidebar.collapsed_titlebar(collapse, function()
 					collapsed:set(false)
 				end)),
 				ui.column {

@@ -3,6 +3,8 @@
 -- loading, failure, empty and ready states driven by model.code.
 
 local _theme = require("../ds/theme")
+local Button = require("../ds/button")
+local Width = require("../ds/width")
 local Tree = require("./tree")
 local Diff = require("./diff")
 
@@ -15,6 +17,10 @@ export type ScrollTo = {
 
 export type Snapshot = {
 	workspace: string,
+	workspace_key: string,
+	head: string?,
+	base: string?,
+	drafts: { any }?,
 	state: string,
 	error: string?,
 	layout: string,
@@ -34,6 +40,10 @@ export type Snapshot = {
 
 local EMPTY: Snapshot = {
 	workspace = "",
+	workspace_key = "",
+	head = nil,
+	base = nil,
+	drafts = {},
 	state = "loading",
 	error = nil,
 	layout = "unified",
@@ -150,7 +160,7 @@ local function loading_tree(): Node
 
 	return ui.column {
 		id = "code-loading-tree",
-		w = "$reviu.size.files",
+		w = Width.files,
 		shrink = 0,
 		h_full = true,
 		min_h = 0,
@@ -197,8 +207,6 @@ local function loading_tree(): Node
 			shrink = 0,
 			px = ui.raw(10, "the mockup's footer padding is 10px horizontally"),
 			py = "$space.4",
-			border_sides = { 1, 0, 0, 0 },
-			border_color = "$border",
 			ui.row {
 				w_full = true,
 				h = "$font.line.sm",
@@ -287,7 +295,7 @@ local function loading_view(): Node
 end
 
 local function action_button(id: string, label: string, kind: string, dispatch: Dispatch): Node
-	return ui.button {
+	return Button {
 		id = id,
 		h = "$control.height",
 		px = ui.raw(10, "mockup button inset"),
@@ -296,7 +304,6 @@ local function action_button(id: string, label: string, kind: string, dispatch: 
 		shrink = 0,
 		items = "center",
 		justify = "center",
-		rounded = "$radius.md",
 		border = 1,
 		border_color = "$border.strong",
 		bg = "$surface.raised",
@@ -427,6 +434,11 @@ end
 local function diff_model(snapshot: Snapshot): any
 	return {
 		workspace = snapshot.workspace,
+		workspace_key = snapshot.workspace_key,
+		head = snapshot.head,
+		base = snapshot.base,
+		drafts = snapshot.drafts,
+		review_error = snapshot.review_error,
 		layout = snapshot.layout,
 		compact_headers = snapshot.compact_headers == true,
 		count = snapshot.count,
@@ -443,7 +455,7 @@ local function ready_content(read: () -> Snapshot, dispatch: Dispatch): Node
 	end
 	local diff = ui.presence(function(): string
 		local snapshot = read()
-		return `{snapshot.workspace}:{snapshot.rows_version}`
+		return `{snapshot.workspace_key}:{snapshot.rows_version}`
 	end, function(_key: string): Node
 		return Diff.view(read_diff, dispatch)
 	end)

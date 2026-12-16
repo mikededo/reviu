@@ -6,6 +6,7 @@ local _theme = require("../ds/theme")
 local header = require("./header")
 local rows = require("./rows")
 local rv = require("./row_view")
+local Comments = require("./comments")
 
 type Layout = "split" | "unified"
 type Dispatch = (string, any) -> ()
@@ -17,6 +18,11 @@ export type ScrollTo = {
 
 export type Model = {
 	workspace: string,
+	workspace_key: string,
+	head: string?,
+	base: string?,
+	drafts: { any }?,
+	review_error: string?,
 	layout: Layout,
 	compact_headers: boolean?,
 	count: number,
@@ -30,16 +36,16 @@ local LINE_ESTIMATE = 19
 
 -- View state survives tab switches, workspace switches and model rebuilds.
 local scroll_offset = ui.state("diff.scroll", 0)
-local row_by_workspace = ui.state("diff.row_by_workspace", {} :: { [string]: number })
-local active_workspace = ui.state("diff.active_workspace", "")
+local row_by_key = ui.state("diff.row_by_workspace_key", {} :: { [string]: number })
+local active_key = ui.state("diff.active_workspace_key", "")
 local top_row = ui.state("diff.top_row", 0)
 local applied_scroll = ui.state("diff.applied_scroll", 0)
 local sticky_shift = ui.state("diff.sticky_shift", 0)
 local header_tick = ui.state("diff.header_tick", 0)
 local jump = ui.state(
-	"diff.jump",
-	{ workspace = "", version = 0, row = 0, offset = -1 } :: {
-		workspace: string,
+	"diff.jump_key",
+	{ key = "", version = 0, row = 0, offset = -1 } :: {
+		key: string,
 		version: number,
 		row: number,
 		offset: number,
@@ -69,21 +75,6 @@ local function sticky_before(rows_sorted: { number }, row: number): number?
 		end
 	end
 	return found
-end
-
-local function sticky_index_of(rows_sorted: { number }, row: number): number?
-	local lo, hi = 1, #rows_sorted
-	while lo <= hi do
-		local mid = (lo + hi) // 2
-		if rows_sorted[mid] == row then
-			return mid
-		elseif rows_sorted[mid] < row then
-			lo = mid + 1
-		else
-			hi = mid - 1
-		end
-	end
-	return nil
 end
 
 local function view(read: () -> Model, dispatch: Dispatch): Node
@@ -117,8 +108,10 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		return sticky_before(sticky_rows, top)
 	end
 
-	local workspace = model.workspace
-	local saved_row: number? = row_by_workspace:peek()[workspace]
+	local workspace_key = model.workspace_key
+	local saved_row: number? = if workspace_key ~= ""
+		then row_by_key:peek()[workspace_key]
+		else nil
 	local restore_row: number? = if model.scroll_to == nil and saved_row ~= nil and saved_row > 1
 		then math.floor(saved_row)
 		else nil
@@ -143,8 +136,8 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 			top_row:set(current)
 		end
 		if not restoring and not tearing_down and current >= 1 and current <= count then
-			if row_by_workspace:peek()[workspace] ~= current then
-				row_by_workspace:set_key(workspace, current)
+			if workspace_key ~= "" and row_by_key:peek()[workspace_key] ~= current then
+				row_by_key:set_key(workspace_key, current)
 			end
 		end
 	end
@@ -162,11 +155,11 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 	end
 
 	ui.effect(function()
-		active_workspace:set(workspace)
+		active_key:set(workspace_key)
 		scroll_offset:set(0)
 		top_row:set(0)
 		sticky_shift:set(0)
-		jump:set({ workspace = "", version = 0, row = 0, offset = -1 })
+		jump:set({ key = "", version = 0, row = 0, offset = -1 })
 		ui.on_cleanup(function()
 			tearing_down = true
 			if cancel_sticky_shift then
@@ -182,7 +175,7 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		end
 		local pending = jump:peek()
 		if
-			pending.workspace == model.workspace
+			pending.key == workspace_key
 			and pending.version == version
 			and pending.row >= 1
 			and pending.row <= count
@@ -208,11 +201,11 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		if not index then
 			return nil
 		end
-		local ordinal = sticky_index_of(sticky_rows, index)
-		if not ordinal then
-			return nil
+		local payload = fetch_row(index)
+		if payload and payload.type == "file_header" then
+			return math.floor(payload.file)
 		end
-		return ordinal - 1
+		return nil
 	end
 
 	local function on_key(e: KeyEvent): boolean
@@ -377,13 +370,57 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 			})
 		end
 		local attach_top = index > 1 and sticky_set[index - 1] == true
-		local node = rows.render(payload, {
-			layout = layout,
-			attach_top = attach_top,
-			on_visible = on_row_visible,
-		})
-		if node then
-			return node
+		if payload.type == "line" or payload.type == "split_line" then
+			local meta: any = { old = nil, new = nil }
+			if payload.type == "line" then
+				if payload.old_no ~= nil then
+					meta.old = Comments.target_at(index, "old")
+				end
+				if payload.new_no ~= nil then
+					meta.new = Comments.target_at(index, "new")
+				end
+			else
+				if payload.left ~= nil then
+					meta.old = Comments.target_at(index, "old")
+				end
+				if payload.right ~= nil then
+					meta.new = Comments.target_at(index, "new")
+				end
+			end
+			local gutter_selected: ((string, number) -> (() -> boolean))? = nil
+			if meta.old ~= nil or meta.new ~= nil then
+				gutter_selected = function(side: string, line: number): () -> boolean
+					local target = if side == "old" then meta.old else meta.new
+					if target == nil then
+						return function(): boolean
+							return false
+						end
+					end
+					return Comments.selected_reader(target, line)
+				end
+			end
+			local node = rows.render(payload, {
+				layout = layout,
+				attach_top = attach_top,
+				on_visible = on_row_visible,
+				on_gutter = function(_row: number?, side: string, shift: boolean)
+					Comments.gutter_click(index, side, shift)
+				end,
+				gutter_selected = gutter_selected,
+			})
+			if node then
+				local inline = Comments.inline(read, meta, layout, dispatch)
+				return ui.column { w_full = true, gap = 0, node, inline }
+			end
+		else
+			local node = rows.render(payload, {
+				layout = layout,
+				attach_top = attach_top,
+				on_visible = on_row_visible,
+			})
+			if node then
+				return node
+			end
 		end
 		return ui.div { w_full = true, min_h = "$reviu.font.line.code", on_visible = on_row_visible }
 	end
@@ -450,13 +487,12 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 			dispatch("scroll_applied", id)
 			return
 		end
-		local ws = model.workspace
 		ui.after(0, function()
 			if applied_scroll:peek() ~= id then
 				return
 			end
 			local now = list_ref:peek()
-			if not now or active_workspace:peek() ~= ws then
+			if not now or active_key:peek() ~= workspace_key then
 				dispatch("scroll_applied", id)
 				return
 			end
@@ -466,10 +502,15 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 					if applied_scroll:peek() ~= id then
 						return
 					end
-					if active_workspace:peek() == ws then
+					if active_key:peek() == workspace_key then
 						local next_offset = math.max(0, scroll_offset:peek() - HEADER_H)
 						scroll_offset:set(next_offset)
-						jump:set({ workspace = ws, version = version, row = row, offset = next_offset })
+						jump:set({
+							key = workspace_key,
+							version = version,
+							row = row,
+							offset = next_offset,
+						})
 					end
 					dispatch("scroll_applied", id)
 				end)
@@ -501,7 +542,7 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 			return
 		end
 		ui.after(0, function()
-			if active_workspace:peek() ~= workspace then
+			if active_key:peek() ~= workspace_key then
 				restoring = false
 				return
 			end

@@ -3,6 +3,7 @@
 -- interaction back as a palette message through app.dispatch.
 
 require("../ds/theme")
+local Hover = require("../ds/hover")
 
 local Icon = require("../ds/icon")
 local FileIcon = require("../code/file_icon")
@@ -51,6 +52,8 @@ local GROUP_GAP = 12
 local TOP_PAD = 4
 local BOTTOM_PAD = 6
 local EMPTY_PAD_Y = ui.raw(28, "mockup palette empty state vertical padding is 28px")
+local MOTION_NORMAL = (ui.theme.get("motion.duration.normal") :: number?) or 180
+local MOTION_EASE = (ui.theme.get("motion.ease.enter") :: string?) or "out(3)"
 
 local GROUP_LABEL: { [string]: string } = {
 	workspaces = "WORKSPACES",
@@ -276,6 +279,21 @@ local Body = ui.component(function(props: BodyProps): Node
 	local read = props.read
 	local dispatch = props.dispatch
 	local list_ref = ui.ref()
+	local opening: any = nil
+
+	local function stop_opening()
+		if opening ~= nil then
+			opening:revert()
+			opening = nil
+		end
+	end
+
+	ui.effect(function()
+		if ui.prefers.reduced_motion:get() then
+			stop_opening()
+		end
+	end)
+	ui.on_cleanup(stop_opening)
 
 	local rows = ui.computed(function(): { Row }
 		return build_rows(read().palette)
@@ -368,10 +386,12 @@ local Body = ui.component(function(props: BodyProps): Node
 	local function item_row(row: Row): Node
 		local item = row.item :: Item
 		local index = row.index :: number
+		local ref = ui.ref()
 		local function selected(): boolean
 			local palette = read().palette
 			return palette ~= nil and palette.selected == index
 		end
+		local background, on_hover = Hover.row(ref, selected)
 		local text_props: { [any]: any } = {
 			grow = 1,
 			shrink = 1,
@@ -417,6 +437,7 @@ local Body = ui.component(function(props: BodyProps): Node
 			px = "$space.3",
 			ui.row {
 				id = `palette-item-{index}`,
+				ref = ref,
 				w_full = true,
 				h_full = true,
 				pl = "$space.4",
@@ -424,9 +445,7 @@ local Body = ui.component(function(props: BodyProps): Node
 				gap = ITEM_GAP,
 				items = "center",
 				rounded = "$radius.lg",
-				bg = function(): string
-					return if selected() then "$selection.item" else "transparent"
-				end,
+				bg = background,
 				color = function(): string
 					return if selected() then "$text.primary" else "$text.secondary"
 				end,
@@ -434,6 +453,7 @@ local Body = ui.component(function(props: BodyProps): Node
 				role = "option",
 				selected = selected,
 				label = item.title,
+				on_hover = on_hover,
 				on_click = function()
 					dispatch("palette_click", index)
 				end,
@@ -465,7 +485,7 @@ local Body = ui.component(function(props: BodyProps): Node
 		end,
 		heights = heights,
 		row = build_row,
-		scrollbar = true,
+		scrollbar = false,
 		overscroll = "contain",
 		overscan = 4,
 	}
@@ -568,11 +588,27 @@ local Body = ui.component(function(props: BodyProps): Node
 		id = "palette-panel",
 		w_full = true,
 		gap = 0,
+		bg = "$surface.overlay",
+		rounded = PANEL_RADIUS,
+		border = 1,
+		border_color = "$border.strong",
+		shadow = "$shadow.lg",
 		overflow = "hidden",
 		color = "$text.primary",
 		font = "$font.sans",
 		text_size = "$font.size.md",
 		on_key = on_key,
+		on_mount = function(el: any)
+			if ui.prefers.reduced_motion:peek() then
+				return
+			end
+			opening = anime.animate(el, {
+				opacity = { 0.7, 1 },
+				scale = { 0.97, 1 },
+				duration = MOTION_NORMAL,
+				ease = MOTION_EASE,
+			})
+		end,
 		header,
 		ui.show(has_items, list, empty),
 	}
@@ -607,12 +643,8 @@ local function view(model: any, dispatch: Dispatch): Node
 		end,
 		p = 0,
 		gap = 0,
-		bg = "$surface.overlay",
-		rounded = PANEL_RADIUS,
-		border = 1,
-		border_color = "$border.strong",
-		shadow = "$shadow.lg",
-		overflow = "hidden",
+		bg = "transparent",
+		border = 0,
 		color = "$text.primary",
 		font = "$font.sans",
 		text_size = "$font.size.md",

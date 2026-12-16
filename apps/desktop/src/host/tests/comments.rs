@@ -1,0 +1,1310 @@
+use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use reviu_core::app::state::Msg;
+use reviu_core::domain::diff::{Diff, parse_git_patch};
+use reviu_core::domain::review::{Anchor, Comment, Side, Target, WorkspaceReview};
+use reviu_core::domain::settings::Settings;
+use reviu_core::domain::workspace::{CommitId, DiffRange, RepoPath, Workspace};
+use reviu_core::ports::Snapshot;
+use zgx::input::{InputEvent, Modifiers, PointerButton};
+use zgx::scene::{Color, NodeKind, Rect};
+use zgx::theme::SystemPreferences;
+use zgx_script::driver::first_value;
+use zgx_script::testing::TestApp;
+
+use crate::host::Desktop;
+
+fn base_harness(
+    settings: Settings,
+    diff: impl Fn(&Workspace, Snapshot) -> Result<Diff, String> + Send + Sync + 'static,
+) -> super::Harness {
+    let mut harness = super::harness();
+    let vcs = Arc::get_mut(&mut harness.vcs).expect("unique vcs");
+    vcs.workspaces = Ok(vec![super::workspace("a", "bbbbbbbbbbbb2222")]);
+    vcs.diff = Box::new(diff);
+    Arc::get_mut(&mut harness.settings)
+        .expect("unique settings")
+        .load = Ok(settings);
+    harness
+}
+
+fn code_harness(settings: Settings) -> super::Harness {
+    base_harness(settings, |_, _| Ok(super::code_diff()))
+}
+
+fn open_shell(harness: &super::Harness) -> (Rc<Desktop>, TestApp) {
+    let (desktop, mut app) = super::mount_real_shell_with_desktop(harness);
+    app.ui.scene.borrow_mut().resize(1100., 720.);
+    app.frames(2);
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.find("workspace-a").is_some()),
+        "real shell did not render home: {:?}",
+        app.error()
+    );
+    app.click("workspace-a");
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.find("code-ready").is_some()),
+        "real shell did not open workspace a: {:?}",
+        app.error()
+    );
+    (desktop, app)
+}
+
+fn drafts_of(desktop: &Desktop) -> Vec<Comment> {
+    desktop
+        .state
+        .borrow()
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == "a")
+        .map(|entry| entry.review.drafts.clone())
+        .unwrap_or_default()
+}
+
+fn wait_draft_count(desktop: &Desktop, app: &mut TestApp, count: usize) {
+    assert!(
+        app.wait_until(|_| drafts_of(desktop).len() == count),
+        "expected {count} drafts, got {:?}",
+        drafts_of(desktop)
+    );
+}
+
+fn wait_saved(
+    harness: &super::Harness,
+    app: &mut TestApp,
+    check: impl Fn(&WorkspaceReview) -> bool,
+) {
+    let saved = harness.reviews.saved.clone();
+    assert!(
+        app.wait_until(|_| {
+            let saved = saved.lock().expect("saved lock");
+            saved
+                .iter()
+                .rev()
+                .find(|(workspace, _)| workspace == "a")
+                .is_some_and(|(_, review)| check(review))
+        }),
+        "review was not saved as expected: {:?}",
+        saved.lock().expect("saved lock")
+    );
+}
+
+fn wait_composer(app: &mut TestApp, expected: &str) {
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none()
+                && app.shown("comment-composer")
+                && app.text("comment-composer-target") == expected
+        }),
+        "composer target was {:?}, expected {expected:?}; error {:?}",
+        if app.find("comment-composer-target").is_some() {
+            app.text("comment-composer-target")
+        } else {
+            String::new()
+        },
+        app.error()
+    );
+}
+
+fn wait_composer_closed(app: &mut TestApp) {
+    assert!(
+        app.wait_until(|app| app.error().is_none() && !app.shown("comment-composer")),
+        "composer stayed open after saving: {:?}",
+        app.error()
+    );
+}
+
+fn shift_click(app: &mut TestApp, id: &str) {
+    let bounds = app.bounds(id);
+    let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+    let held = Modifiers {
+        shift: true,
+        ..Modifiers::default()
+    };
+    let button = PointerButton::Primary;
+    app.ui
+        .dispatch_with_modifiers(InputEvent::PointerMove { x, y }, held);
+    app.ui
+        .dispatch_with_modifiers(InputEvent::PointerDown { x, y, button }, held);
+    app.ui
+        .dispatch_with_modifiers(InputEvent::PointerUp { x, y, button }, held);
+    app.settle();
+    app.frames(2);
+}
+
+#[test]
+fn gutter_clicks_save_single_and_range_drafts_across_unified_and_split() {
+    let harness = code_harness(Settings::default());
+    let (desktop, mut app) = open_shell(&harness);
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none()
+                && app.find("line-gutter-new-5").is_some()
+                && app.find("line-gutter-new-6").is_some()
+        }),
+        "unified gutters did not render: {:?}",
+        app.error()
+    );
+
+    app.click("line-gutter-new-5");
+    wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2");
+    app.fill("comment-composer-input", "Comentario simple");
+    app.click("comment-composer-save");
+    wait_draft_count(&desktop, &mut app, 1);
+    let mut initial_drafts = drafts_of(&desktop);
+    let single = initial_drafts.remove(0);
+    assert!(single.id.starts_with("draft-"));
+    assert_eq!(single.body, "Comentario simple");
+    assert_eq!(
+        single.target,
+        Target::Lines(Anchor {
+            path: RepoPath::new("src/a.rs"),
+            side: Side::New,
+            start: 2,
+            end: 2,
+            excerpt: "new".to_string(),
+        })
+    );
+    wait_saved(&harness, &mut app, |review| {
+        review.drafts.len() == 1
+            && review.drafts[0].body == "Comentario simple"
+            && review.drafts[0].target == single.target
+    });
+    wait_composer_closed(&mut app);
+    let single_card = format!("comment-card-{}", single.id);
+    assert!(
+        app.wait_until(|app| {
+            app.shown(&format!("#diff-list row 5 >> #{single_card}"))
+                && app
+                    .find(&format!("#{single_card} >> \"Comentario simple\""))
+                    .is_some()
+        }),
+        "single-line draft did not render inline in unified: {}",
+        app.tree()
+    );
+    assert_eq!(app.text("comments-toggle-count"), "1");
+
+    app.click("line-gutter-new-5");
+    wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2");
+    shift_click(&mut app, "line-gutter-new-6");
+    wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2–L3");
+    app.fill("comment-composer-input", "Comentario de rango");
+    app.click("comment-composer-save");
+    wait_draft_count(&desktop, &mut app, 2);
+    let range = drafts_of(&desktop)
+        .into_iter()
+        .find(|draft| draft.body == "Comentario de rango")
+        .expect("range draft");
+    assert_eq!(
+        range.target,
+        Target::Lines(Anchor {
+            path: RepoPath::new("src/a.rs"),
+            side: Side::New,
+            start: 2,
+            end: 3,
+            excerpt: "new".to_string(),
+        })
+    );
+    wait_saved(&harness, &mut app, |review| {
+        review.drafts.len() == 2
+            && review.drafts.iter().any(|draft| {
+                draft.body == "Comentario de rango"
+                    && draft.target
+                        == Target::Lines(Anchor {
+                            path: RepoPath::new("src/a.rs"),
+                            side: Side::New,
+                            start: 2,
+                            end: 3,
+                            excerpt: "new".to_string(),
+                        })
+            })
+    });
+    wait_composer_closed(&mut app);
+    let range_card = format!("comment-card-{}", range.id);
+    assert!(
+        app.wait_until(|app| {
+            app.shown(&format!("#diff-list row 6 >> #{range_card}"))
+                && app
+                    .find(&format!("#{range_card} >> \"Comentario de rango\""))
+                    .is_some()
+                && app.text("comments-toggle-count") == "2"
+        }),
+        "range draft did not render inline in unified: {}",
+        app.tree()
+    );
+
+    app.click("view-split");
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none()
+                && app.shown(&format!("#diff-list row 4 >> #{single_card}"))
+                && app.shown(&format!("#diff-list row 5 >> #{range_card}"))
+        }),
+        "drafts did not stay anchored after switching to split: {}",
+        app.tree()
+    );
+    assert!(
+        app.find(&format!("#{single_card} >> \"Comentario simple\""))
+            .is_some()
+            && app
+                .find(&format!("#{range_card} >> \"Comentario de rango\""))
+                .is_some()
+    );
+
+    app.click("view-unified");
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none()
+                && app.shown(&format!("#diff-list row 5 >> #{single_card}"))
+                && app.shown(&format!("#diff-list row 6 >> #{range_card}"))
+        }),
+        "drafts did not return to unified rows: {}",
+        app.tree()
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn persisted_draft_edits_and_deletes_via_comments_list_in_split_and_unified() {
+    let mut harness = code_harness(Settings::default());
+    let expected_target = Target::Lines(Anchor {
+        path: RepoPath::new("src/a.rs"),
+        side: Side::New,
+        start: 2,
+        end: 3,
+        excerpt: "new".to_string(),
+    });
+    let initial = Comment {
+        id: "draft-loaded".to_string(),
+        target: expected_target.clone(),
+        body: "Borrador inicial".to_string(),
+        made_at: CommitId::new("bbbbbbbbbbbb2222"),
+    };
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(WorkspaceReview {
+        drafts: vec![initial],
+        ..Default::default()
+    });
+    let (desktop, mut app) = open_shell(&harness);
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none()
+                && app.shown("#diff-list row 6 >> #comment-card-draft-loaded")
+                && app
+                    .find(r##"#comment-card-draft-loaded >> "Borrador inicial""##)
+                    .is_some()
+                && app.text("comments-toggle-count") == "1"
+        }),
+        "persisted draft did not render in unified: {}",
+        app.tree()
+    );
+
+    app.click("view-split");
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none()
+                && app.shown("#diff-list row 5 >> #comment-card-draft-loaded")
+                && app
+                    .find(r##"#comment-card-draft-loaded >> "Borrador inicial""##)
+                    .is_some()
+        }),
+        "persisted draft did not render in split: {}",
+        app.tree()
+    );
+
+    app.click("comments-toggle");
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none()
+                && app.shown("comments-panel")
+                && app.shown("#comment-list-card-draft-loaded")
+                && app
+                    .find(r##"#comment-list-card-draft-loaded >> "Borrador inicial""##)
+                    .is_some()
+                && app
+                    .find(r##"#comment-list-card-draft-loaded >> "src/a.rs""##)
+                    .is_some()
+                && app
+                    .find(r##"#comment-list-card-draft-loaded >> "L2–L3""##)
+                    .is_some()
+        }),
+        "comments list did not show the persisted draft: {}",
+        app.tree()
+    );
+    for _ in 0..30 {
+        if !app.clock.wants_frame() {
+            break;
+        }
+        app.frame();
+    }
+    assert!(
+        !app.clock.wants_frame(),
+        "comments panel motion did not settle: {}",
+        app.tree()
+    );
+
+    app.click("comment-list-edit-draft-loaded");
+    wait_composer(&mut app, "Editar comentario · src/a.rs · L2–L3");
+    assert!(
+        app.wait_until(|app| {
+            let Some(input) = app.find("comment-composer-input") else {
+                return false;
+            };
+            first_value(&app.ui, input).as_deref() == Some("Borrador inicial")
+        }),
+        "edit composer did not prefill the saved body: {}",
+        app.tree()
+    );
+    app.fill("comment-composer-input", "Cuerpo editado");
+    app.click("comment-composer-save");
+    wait_saved(&harness, &mut app, |review| {
+        review.drafts.len() == 1
+            && review.drafts[0].id == "draft-loaded"
+            && review.drafts[0].body == "Cuerpo editado"
+            && review.drafts[0].target == expected_target
+    });
+    wait_composer_closed(&mut app);
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none()
+                && app.shown("#comment-list-card-draft-loaded")
+                && app
+                    .find(r##"#comment-list-card-draft-loaded >> "Cuerpo editado""##)
+                    .is_some()
+                && app
+                    .find(r##"#comment-list-card-draft-loaded >> "Borrador inicial""##)
+                    .is_none()
+                && app
+                    .find(r##"#diff-list row 5 >> "Cuerpo editado""##)
+                    .is_some()
+        }),
+        "edited draft did not update in split: {}",
+        app.tree()
+    );
+    let edited = drafts_of(&desktop);
+    assert_eq!(edited.len(), 1);
+    assert_eq!(edited[0].id, "draft-loaded");
+    assert_eq!(edited[0].body, "Cuerpo editado");
+    assert_eq!(edited[0].target, expected_target);
+
+    app.click("view-unified");
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none()
+                && app.shown("#diff-list row 6 >> #comment-card-draft-loaded")
+                && app
+                    .find(r##"#comment-card-draft-loaded >> "Cuerpo editado""##)
+                    .is_some()
+        }),
+        "edited draft did not return to unified: {}",
+        app.tree()
+    );
+
+    app.click("comment-list-delete-draft-loaded");
+    wait_draft_count(&desktop, &mut app, 0);
+    wait_saved(&harness, &mut app, |review| review.drafts.is_empty());
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none()
+                && !app.shown("#comment-list-card-draft-loaded")
+                && !app.shown("#comment-card-draft-loaded")
+                && app.shown("comments-empty")
+                && app.text("comments-toggle-count") == "0"
+        }),
+        "deleted draft stayed visible: {}",
+        app.tree()
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn stale_composer_target_is_rejected_without_saving_a_draft() {
+    let refresh_calls = Arc::new(AtomicUsize::new(0));
+    let calls = refresh_calls.clone();
+    let new_head = CommitId::new("cccccccccccc3333");
+    let head_for_diff = new_head.clone();
+    let harness = base_harness(Settings::default(), move |_, snapshot| {
+        let mut diff = super::code_diff();
+        if snapshot == Snapshot::Refresh && calls.fetch_add(1, Ordering::SeqCst) > 0 {
+            diff.range.head = head_for_diff.clone();
+        }
+        Ok(diff)
+    });
+    let (desktop, mut app) = open_shell(&harness);
+    assert!(
+        app.wait_until(|_| refresh_calls.load(Ordering::SeqCst) >= 1),
+        "opening the workspace did not refresh its diff"
+    );
+    assert!(
+        app.wait_until(|app| app.find("line-gutter-new-5").is_some()),
+        "gutter did not render: {:?}",
+        app.error()
+    );
+
+    app.click("line-gutter-new-5");
+    wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2");
+    app.fill("comment-composer-input", "Comentario obsoleto");
+    desktop.apply(Msg::Reload);
+    assert!(
+        app.wait_until(|app| app.text("workspace-range") == "aaaaaaaaaaaa → cccccccccccc"),
+        "reload did not update the displayed range: {:?}",
+        app.error()
+    );
+    assert!(
+        app.shown("comment-composer"),
+        "the composer closed before saving the stale target"
+    );
+
+    app.click("comment-composer-save");
+    assert!(
+        app.wait_until(|app| {
+            app.texts()
+                .iter()
+                .any(|text| text == "El diff ha cambiado; vuelve a seleccionar las líneas")
+        }),
+        "stale draft did not show the rejection notice: {}",
+        app.tree()
+    );
+    assert!(
+        drafts_of(&desktop).is_empty(),
+        "stale draft was added: {:?}",
+        drafts_of(&desktop)
+    );
+    assert!(
+        harness.reviews.saved.lock().expect("saved lock").is_empty(),
+        "stale draft wrote a review: {:?}",
+        harness.reviews.saved.lock().expect("saved lock")
+    );
+    assert!(!harness.log.contains("review.save"));
+    assert_eq!(app.error(), None);
+}
+
+fn tall_added_patch(path: &str, label: &str, lines: usize) -> String {
+    let mut patch = format!(
+        "diff --git a/{path} b/{path}\n\
+new file mode 100644\n\
+--- /dev/null\n\
++++ b/{path}\n\
+@@ -0,0 +1,{lines} @@\n"
+    );
+    for index in 0..lines {
+        patch.push_str(&format!("+{label} {index}\n"));
+    }
+    patch
+}
+
+fn vkey_diff() -> Diff {
+    let patch = format!(
+        "{}{}{}",
+        super::added_patch("Cargo.lock"),
+        tall_added_patch("src/first.rs", "first", 40),
+        tall_added_patch("src/last.rs", "last", 40),
+    );
+    Diff {
+        range: DiffRange {
+            base: CommitId::new("aaaaaaaaaaaa1111"),
+            head: CommitId::new("bbbbbbbbbbbb2222"),
+        },
+        files: parse_git_patch(&patch).expect("vkey fixture patch parses"),
+    }
+}
+
+#[test]
+fn v_on_last_file_after_a_hidden_lockfile_marks_that_raw_path_seen() {
+    let settings = Settings {
+        hide_lockfiles: true,
+        ..Settings::default()
+    };
+    let diff = vkey_diff();
+    let expected = diff.clone();
+    let harness = base_harness(settings, move |_, _| Ok(diff.clone()));
+    let (desktop, mut app) = open_shell(&harness);
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none()
+                && app.find(r#"role:treeitem "last.rs""#).is_some()
+                && app.find("diff-list").is_some()
+        }),
+        "last file did not render with the hidden lockfile: {:?}",
+        app.error()
+    );
+    assert!(app.find(r#"role:treeitem "Cargo.lock""#).is_none());
+
+    let open_paths = desktop
+        .state
+        .borrow()
+        .open
+        .as_ref()
+        .and_then(|open| open.diff.ready())
+        .map(|diff| {
+            diff.files
+                .iter()
+                .map(|file| file.path.as_str().to_string())
+                .collect::<Vec<_>>()
+        })
+        .expect("open diff");
+    assert_eq!(
+        open_paths,
+        vec![
+            "Cargo.lock".to_string(),
+            "src/first.rs".to_string(),
+            "src/last.rs".to_string()
+        ]
+    );
+    let last_fingerprint = expected.files[2].fingerprint;
+
+    app.click(r#"role:treeitem "last.rs""#);
+    assert!(
+        app.wait_until(|app| {
+            app.find(r#"#diff-list >> "last.rs""#).is_some()
+                && app.find(r#"#diff-list >> "last 0""#).is_some()
+        }),
+        "last file did not scroll into view: {}",
+        app.tree()
+    );
+    app.click(r#"#diff-list >> "last 0""#);
+    app.frames(2);
+    assert!(
+        app.ui.input.focused().is_some(),
+        "diff did not take keyboard focus"
+    );
+
+    app.keys("v");
+    assert!(
+        app.wait_until(|_| {
+            desktop
+                .state
+                .borrow()
+                .workspaces
+                .iter()
+                .find(|entry| entry.workspace.name == "a")
+                .is_some_and(|entry| !entry.review.seen.is_empty())
+        }),
+        "V key did not mark a file seen"
+    );
+    let seen: Vec<(String, u64)> = desktop
+        .state
+        .borrow()
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == "a")
+        .expect("workspace a")
+        .review
+        .seen
+        .iter()
+        .map(|(path, fingerprint)| (path.as_str().to_string(), *fingerprint))
+        .collect();
+    assert_eq!(
+        seen,
+        vec![("src/last.rs".to_string(), last_fingerprint)],
+        "V key marked the wrong raw path seen"
+    );
+    wait_saved(&harness, &mut app, |review| {
+        review.seen.len() == 1
+            && review.seen.get(&RepoPath::new("src/last.rs")) == Some(&last_fingerprint)
+    });
+    assert_eq!(app.error(), None);
+}
+
+const PANEL_WIDTH: f32 = 448.;
+
+fn settle_motion(app: &mut TestApp) {
+    for _ in 0..40 {
+        if !app.clock.wants_frame() {
+            return;
+        }
+        app.frame();
+    }
+    assert!(
+        !app.clock.wants_frame(),
+        "motion did not settle: {}",
+        app.tree()
+    );
+}
+
+fn assert_close(what: &str, expected: f32, actual: f32) {
+    assert!(
+        (expected - actual).abs() < 0.05,
+        "{what}: expected {expected}, got {actual}"
+    );
+}
+
+fn assert_rect_close(what: &str, expected: Rect, actual: Rect) {
+    assert!(
+        (expected.x - actual.x).abs() < 0.05
+            && (expected.y - actual.y).abs() < 0.05
+            && (expected.width - actual.width).abs() < 0.05
+            && (expected.height - actual.height).abs() < 0.05,
+        "{what}: expected {expected:?}, got {actual:?}"
+    );
+}
+
+fn box_style(app: &mut TestApp, id: &str) -> (Color, f32) {
+    let node = app.find(id).unwrap_or_else(|| panic!("no node `{id}`"));
+    app.ui.prepare_frame();
+    app.ui.scene.borrow_mut().flush();
+    let scene = app.ui.scene.borrow();
+    match scene.kind(node) {
+        NodeKind::Panel { quad, .. } | NodeKind::Quad(quad) => (quad.fill, quad.radius),
+        other => panic!("`{id}` is not a box: {other:?}"),
+    }
+}
+
+fn box_fill(app: &mut TestApp, id: &str) -> Color {
+    box_style(app, id).0
+}
+
+fn first_text_color(app: &mut TestApp, id: &str) -> Color {
+    let node = app.find(id).unwrap_or_else(|| panic!("no node `{id}`"));
+    app.ui.prepare_frame();
+    let scene = app.ui.scene.borrow();
+    let mut stack = vec![node];
+    while let Some(current) = stack.pop() {
+        if let NodeKind::Text { color, .. } = scene.kind(current) {
+            return *color;
+        }
+        stack.extend(scene.children(current).iter().rev().copied());
+    }
+    panic!("no text in `{id}`");
+}
+
+fn first_svg_color(app: &mut TestApp, id: &str) -> Color {
+    let node = app.find(id).unwrap_or_else(|| panic!("no node `{id}`"));
+    app.ui.prepare_frame();
+    app.ui.scene.borrow_mut().flush();
+    let scene = app.ui.scene.borrow();
+    let mut stack = vec![node];
+    while let Some(current) = stack.pop() {
+        if let NodeKind::Svg(svg) = scene.kind(current)
+            && let Some(color) = svg.color().or_else(|| svg.tint())
+        {
+            return color;
+        }
+        stack.extend(scene.children(current).iter().rev().copied());
+    }
+    panic!("no svg color in `{id}`");
+}
+
+fn move_pointer(app: &mut TestApp, x: f32, y: f32) {
+    app.ui.dispatch(InputEvent::PointerMove { x, y });
+    app.settle();
+}
+
+fn button_center(app: &mut TestApp, id: &str) -> (f32, f32) {
+    let b = app.bounds(id);
+    (b.x + b.width / 2., b.y + b.height / 2.)
+}
+
+fn harness_with_draft() -> super::Harness {
+    let mut harness = code_harness(Settings::default());
+    let initial = Comment {
+        id: "draft-loaded".to_string(),
+        target: Target::Lines(Anchor {
+            path: RepoPath::new("src/a.rs"),
+            side: Side::New,
+            start: 2,
+            end: 3,
+            excerpt: "new".to_string(),
+        }),
+        body: "Borrador inicial".to_string(),
+        made_at: CommitId::new("bbbbbbbbbbbb2222"),
+    };
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(WorkspaceReview {
+        drafts: vec![initial],
+        ..Default::default()
+    });
+    harness
+}
+
+#[test]
+fn comments_panel_reveals_over_the_diff_without_reflowing_content() {
+    let harness = harness_with_draft();
+    let (_desktop, mut app) = open_shell(&harness);
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none()
+                && app.find("comments-toggle").is_some()
+                && app.find("line-gutter-new-5").is_some()
+        }),
+        "workspace did not render: {:?}",
+        app.error()
+    );
+    let toggle = app.find("comments-toggle").expect("comments toggle");
+    let body = app.bounds("workspace-body");
+    let content_before = app.bounds("workspace-content");
+    let diff_before = app.bounds("diff-list");
+    let closed_slot = app.bounds("comments-panel-slot");
+    assert_close("panel width", PANEL_WIDTH, closed_slot.width);
+    assert_close(
+        "closed panel sits past the right edge",
+        body.x + body.width,
+        closed_slot.x,
+    );
+    assert!(!app.shown("comments-panel"));
+
+    app.click("comments-toggle");
+    assert_eq!(
+        app.ui.input.focused(),
+        Some(toggle),
+        "opening the panel moved focus"
+    );
+    assert_close(
+        "panel moved before the first frame",
+        closed_slot.x,
+        app.bounds("comments-panel-slot").x,
+    );
+    assert!(
+        app.clock.wants_frame(),
+        "opening the panel did not start a frame"
+    );
+    assert_rect_close(
+        "content moved on open start",
+        content_before,
+        app.bounds("workspace-content"),
+    );
+    assert_rect_close(
+        "diff moved on open start",
+        diff_before,
+        app.bounds("diff-list"),
+    );
+
+    app.frame();
+    let opening_slot = app.bounds("comments-panel-slot");
+    let opening_opacity = app.opacity("comments-panel");
+    let open_x = body.x + body.width - PANEL_WIDTH;
+    assert!(
+        opening_slot.x > open_x && opening_slot.x < closed_slot.x,
+        "opening x {} is not between {open_x} and {}",
+        opening_slot.x,
+        closed_slot.x
+    );
+    assert!(
+        opening_opacity > 0. && opening_opacity < 1.,
+        "opening opacity {opening_opacity} is not intermediate"
+    );
+    assert_close(
+        "opening reveal and opacity",
+        (closed_slot.x - opening_slot.x) / PANEL_WIDTH,
+        opening_opacity,
+    );
+    assert_close("opening panel width", PANEL_WIDTH, opening_slot.width);
+    assert_close(
+        "opening inner width",
+        PANEL_WIDTH,
+        app.bounds("comments-panel").width,
+    );
+    assert_rect_close(
+        "content moved during open",
+        content_before,
+        app.bounds("workspace-content"),
+    );
+    assert_rect_close(
+        "diff moved during open",
+        diff_before,
+        app.bounds("diff-list"),
+    );
+    assert!(
+        app.shown("comment-list-card-draft-loaded"),
+        "panel content did not mount with the panel"
+    );
+
+    settle_motion(&mut app);
+    assert_close("open panel x", open_x, app.bounds("comments-panel-slot").x);
+    assert_close("open opacity", 1., app.opacity("comments-panel"));
+    assert_close(
+        "open inner width",
+        PANEL_WIDTH,
+        app.bounds("comments-panel").width,
+    );
+    assert_rect_close(
+        "content moved after open",
+        content_before,
+        app.bounds("workspace-content"),
+    );
+    assert_rect_close(
+        "diff moved after open",
+        diff_before,
+        app.bounds("diff-list"),
+    );
+
+    let close_button = app.find("comments-close").expect("comments close");
+    let close_center = button_center(&mut app, "comments-close");
+    let panel_card = app
+        .find("comment-list-card-draft-loaded")
+        .expect("panel card");
+    app.click("comments-close");
+    assert_close(
+        "panel moved before close frame",
+        open_x,
+        app.bounds("comments-panel-slot").x,
+    );
+    assert_close("close start opacity", 1., app.opacity("comments-panel"));
+    assert!(
+        app.clock.wants_frame(),
+        "closing the panel did not start a frame"
+    );
+    app.frames(3);
+    let closing_slot = app.bounds("comments-panel-slot");
+    let closing_opacity = app.opacity("comments-panel");
+    assert!(
+        closing_slot.x > open_x && closing_slot.x < closed_slot.x,
+        "closing x {} is not between {open_x} and {}",
+        closing_slot.x,
+        closed_slot.x
+    );
+    assert!(
+        closing_opacity > 0. && closing_opacity < 1.,
+        "closing opacity {closing_opacity} is not intermediate"
+    );
+    assert_close(
+        "closing reveal and opacity",
+        (closed_slot.x - closing_slot.x) / PANEL_WIDTH,
+        closing_opacity,
+    );
+    assert_rect_close(
+        "content moved during close",
+        content_before,
+        app.bounds("workspace-content"),
+    );
+    assert_rect_close(
+        "diff moved during close",
+        diff_before,
+        app.bounds("diff-list"),
+    );
+
+    settle_motion(&mut app);
+    assert_close(
+        "closed panel x",
+        closed_slot.x,
+        app.bounds("comments-panel-slot").x,
+    );
+    assert_eq!(app.opacity("comments-panel"), 0.);
+    assert!(!app.shown("comments-panel"));
+    assert!(!app.ui.scene.borrow().layout_visible(panel_card));
+    assert_rect_close(
+        "content changed after close",
+        content_before,
+        app.bounds("workspace-content"),
+    );
+    assert_rect_close(
+        "diff changed after close",
+        diff_before,
+        app.bounds("diff-list"),
+    );
+    app.ui.prepare_frame();
+    let hit = app
+        .ui
+        .scene
+        .borrow()
+        .hit_test(close_center.0, close_center.1);
+    assert!(hit.is_some(), "closed panel left a hole in hit testing");
+    assert_ne!(
+        hit,
+        Some(close_button),
+        "closed close button still received hits"
+    );
+    assert_eq!(
+        app.ui.input.focused(),
+        Some(toggle),
+        "closing the panel lost keyboard focus"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn comments_panel_reverses_from_the_presented_frame() {
+    let harness = code_harness(Settings::default());
+    let (_desktop, mut app) = open_shell(&harness);
+    assert!(
+        app.wait_until(|app| { app.error().is_none() && app.find("comments-toggle").is_some() }),
+        "workspace did not render: {:?}",
+        app.error()
+    );
+    let body = app.bounds("workspace-body");
+    let content_before = app.bounds("workspace-content");
+    let diff_before = app.bounds("diff-list");
+    let open_x = body.x + body.width - PANEL_WIDTH;
+
+    app.click("comments-toggle");
+    app.frame();
+    let opening = app.bounds("comments-panel-slot");
+    let opening_opacity = app.opacity("comments-panel");
+    assert!(opening.x > open_x && opening_opacity > 0. && opening_opacity < 1.);
+    app.click("comments-toggle");
+    assert_close(
+        "close reversal jumped before frame",
+        opening.x,
+        app.bounds("comments-panel-slot").x,
+    );
+    assert_close(
+        "close reversal opacity jumped",
+        opening_opacity,
+        app.opacity("comments-panel"),
+    );
+    app.frame();
+    let reversing = app.bounds("comments-panel-slot");
+    let reversing_opacity = app.opacity("comments-panel");
+    assert!(reversing.x > opening.x, "reversal did not move right");
+    assert!(reversing_opacity < opening_opacity);
+    assert_rect_close(
+        "content moved during reversal",
+        content_before,
+        app.bounds("workspace-content"),
+    );
+    assert_rect_close(
+        "diff moved during reversal",
+        diff_before,
+        app.bounds("diff-list"),
+    );
+    app.click("comments-toggle");
+    assert_close(
+        "open reversal jumped before frame",
+        reversing.x,
+        app.bounds("comments-panel-slot").x,
+    );
+    assert_close(
+        "open reversal opacity jumped",
+        reversing_opacity,
+        app.opacity("comments-panel"),
+    );
+    app.frame();
+    let reopening = app.bounds("comments-panel-slot");
+    let reopening_opacity = app.opacity("comments-panel");
+    assert!(reopening.x < reversing.x, "reopen did not move left");
+    assert!(reopening_opacity > reversing_opacity);
+    settle_motion(&mut app);
+    assert_close(
+        "reversed open x",
+        open_x,
+        app.bounds("comments-panel-slot").x,
+    );
+    assert_close("reversed open opacity", 1., app.opacity("comments-panel"));
+    assert!(!app.clock.wants_frame());
+    assert_rect_close(
+        "content moved after reversal",
+        content_before,
+        app.bounds("workspace-content"),
+    );
+    assert_rect_close(
+        "diff moved after reversal",
+        diff_before,
+        app.bounds("diff-list"),
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn comments_panel_respects_live_reduced_motion() {
+    let harness = code_harness(Settings::default());
+    let (_desktop, mut app) = open_shell(&harness);
+    assert!(
+        app.wait_until(|app| { app.error().is_none() && app.find("comments-toggle").is_some() }),
+        "workspace did not render: {:?}",
+        app.error()
+    );
+    let body = app.bounds("workspace-body");
+    let content_before = app.bounds("workspace-content");
+    let closed_slot = app.bounds("comments-panel-slot");
+    let open_x = body.x + body.width - PANEL_WIDTH;
+    app.click("comments-toggle");
+    app.frame();
+    assert!(app.clock.wants_frame());
+    app.ui.theme().set_system_preferences(SystemPreferences {
+        reduced_motion: true,
+        increased_contrast: false,
+        reduced_transparency: false,
+    });
+    app.frames(1);
+    assert_close(
+        "reduced motion did not snap open",
+        open_x,
+        app.bounds("comments-panel-slot").x,
+    );
+    assert_close("reduced open opacity", 1., app.opacity("comments-panel"));
+    assert!(
+        !app.clock.wants_frame(),
+        "reduced motion kept frames after snapping"
+    );
+
+    app.click("comments-close");
+    assert_close(
+        "reduced close did not snap closed",
+        closed_slot.x,
+        app.bounds("comments-panel-slot").x,
+    );
+    assert_eq!(app.opacity("comments-panel"), 0.);
+    assert!(!app.shown("comments-panel"));
+    assert!(!app.clock.wants_frame(), "reduced close requested frames");
+
+    app.ui.theme().set_system_preferences(SystemPreferences {
+        reduced_motion: false,
+        increased_contrast: false,
+        reduced_transparency: false,
+    });
+    app.frames(1);
+    app.click("comments-toggle");
+    assert_eq!(app.opacity("comments-panel"), 0.);
+    assert!(app.clock.wants_frame(), "motion did not resume");
+    app.frames(3);
+    let resumed = app.bounds("comments-panel-slot");
+    let resumed_opacity = app.opacity("comments-panel");
+    assert!(resumed.x > open_x && resumed.x < closed_slot.x);
+    assert!(resumed_opacity > 0. && resumed_opacity < 1.);
+    settle_motion(&mut app);
+    assert_close(
+        "resumed open x",
+        open_x,
+        app.bounds("comments-panel-slot").x,
+    );
+    assert_rect_close(
+        "content moved with reduced motion",
+        content_before,
+        app.bounds("workspace-content"),
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn comments_panel_fits_a_narrow_workspace_without_overflow() {
+    let harness = code_harness(Settings::default());
+    let (_desktop, mut app) = open_shell(&harness);
+    assert!(
+        app.wait_until(|app| { app.error().is_none() && app.find("comments-toggle").is_some() }),
+        "workspace did not render: {:?}",
+        app.error()
+    );
+    app.click("comments-toggle");
+    settle_motion(&mut app);
+    app.ui.scene.borrow_mut().resize(720., 720.);
+    app.frames(2);
+    assert_eq!(app.error(), None);
+    let body = app.bounds("workspace-body");
+    let content = app.bounds("workspace-content");
+    let slot = app.bounds("comments-panel-slot");
+    let panel = app.bounds("comments-panel");
+    assert!(body.width > 0., "workspace body collapsed");
+    assert!(
+        body.width < PANEL_WIDTH,
+        "test viewport did not narrow the workspace: {}",
+        body.width
+    );
+    assert_close("narrow body width", body.width, slot.width);
+    assert_close("narrow inner width", slot.width, panel.width);
+    assert_close("narrow content keeps full width", body.width, content.width);
+    assert_close("narrow panel starts at body left", body.x, slot.x);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn composer_opens_and_closes_coherently_and_restores_focus() {
+    let harness = code_harness(Settings::default());
+    let (_desktop, mut app) = open_shell(&harness);
+    assert!(
+        app.wait_until(|app| { app.error().is_none() && app.find("line-gutter-new-5").is_some() }),
+        "workspace did not render: {:?}",
+        app.error()
+    );
+    let gutter = app.find("line-gutter-new-5").expect("gutter");
+    let content_before = app.bounds("workspace-content");
+    let diff_before = app.bounds("diff-list");
+    app.click("line-gutter-new-5");
+    assert!(!app.shown("comment-composer"));
+    assert!(app.clock.wants_frame());
+    app.frame();
+    let opening_opacity = app.opacity("comment-composer");
+    let opening_bounds = app.bounds("comment-composer");
+    assert!(opening_opacity > 0. && opening_opacity < 1.);
+    assert_rect_close(
+        "content moved while composer opened",
+        content_before,
+        app.bounds("workspace-content"),
+    );
+    assert_rect_close(
+        "diff moved while composer opened",
+        diff_before,
+        app.bounds("diff-list"),
+    );
+    settle_motion(&mut app);
+    assert_close("composer open opacity", 1., app.opacity("comment-composer"));
+    let open_bounds = app.bounds("comment-composer");
+    assert_close(
+        "composer width flicker",
+        open_bounds.width,
+        opening_bounds.width,
+    );
+    assert!(
+        open_bounds.y < opening_bounds.y,
+        "composer did not rise into place: open {open_bounds:?}, mid {opening_bounds:?}"
+    );
+    let input = app.find("comment-composer-input").expect("composer input");
+    assert_eq!(app.ui.input.focused(), Some(input));
+    let input_center = button_center(&mut app, "comment-composer-input");
+    let label = app.text("comment-composer-target");
+    app.fill("comment-composer-input", "Comentario");
+    app.keys("Escape");
+    assert_close(
+        "composer snapped before close frame",
+        1.,
+        app.opacity("comment-composer"),
+    );
+    assert!(app.clock.wants_frame(), "closing composer did not animate");
+    app.frames(3);
+    let closing_opacity = app.opacity("comment-composer");
+    let closing_bounds = app.bounds("comment-composer");
+    assert_eq!(app.text("comment-composer-target"), label);
+    assert_eq!(first_value(&app.ui, input).as_deref(), Some("Comentario"));
+    assert!(closing_opacity > 0. && closing_opacity < 1.);
+    assert!(
+        closing_bounds.y > open_bounds.y,
+        "composer did not move down while closing: {} vs {}",
+        closing_bounds.y,
+        open_bounds.y
+    );
+    assert_rect_close(
+        "content moved while composer closed",
+        content_before,
+        app.bounds("workspace-content"),
+    );
+    settle_motion(&mut app);
+    assert_eq!(app.opacity("comment-composer"), 0.);
+    assert!(!app.shown("comment-composer"));
+    assert!(!app.ui.scene.borrow().layout_visible(input));
+    app.ui.prepare_frame();
+    let hit = app
+        .ui
+        .scene
+        .borrow()
+        .hit_test(input_center.0, input_center.1);
+    assert_ne!(hit, Some(input), "closed composer input still got hits");
+    assert_eq!(
+        app.ui.input.focused(),
+        Some(gutter),
+        "closing the composer lost keyboard focus"
+    );
+    assert_rect_close(
+        "diff changed after composer closed",
+        diff_before,
+        app.bounds("diff-list"),
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn comment_action_buttons_are_pill_shaped_with_immediate_hover_and_press() {
+    let harness = harness_with_draft();
+    let (_desktop, mut app) = open_shell(&harness);
+    assert!(
+        app.wait_until(|app| { app.error().is_none() && app.find("comments-toggle").is_some() }),
+        "workspace did not render: {:?}",
+        app.error()
+    );
+    app.click("comments-toggle");
+    settle_motion(&mut app);
+    app.click("comment-list-edit-draft-loaded");
+    settle_motion(&mut app);
+
+    for id in [
+        "comments-close",
+        "comment-list-edit-draft-loaded",
+        "comment-list-delete-draft-loaded",
+        "comment-composer-cancel",
+        "comment-composer-save",
+    ] {
+        let (_, radius) = box_style(&mut app, id);
+        assert!(radius >= 999., "`{id}` is not pill-shaped: radius {radius}");
+    }
+
+    move_pointer(&mut app, 10., 10.);
+    settle_motion(&mut app);
+    let (close_x, close_y) = button_center(&mut app, "comments-close");
+    let close_rest = box_fill(&mut app, "comments-close");
+    let close_icon_rest = first_svg_color(&mut app, "comments-close");
+    move_pointer(&mut app, close_x, close_y);
+    let close_hover = box_fill(&mut app, "comments-close");
+    let close_icon_hover = first_svg_color(&mut app, "comments-close");
+    assert_ne!(close_hover, close_rest, "close hover did not change fill");
+    assert_ne!(
+        close_icon_hover, close_icon_rest,
+        "close hover did not change its icon"
+    );
+    app.ui.dispatch(InputEvent::PointerDown {
+        x: close_x,
+        y: close_y,
+        button: PointerButton::Primary,
+    });
+    app.settle();
+    let close_pressed = box_fill(&mut app, "comments-close");
+    assert_ne!(
+        close_pressed, close_hover,
+        "close press did not change fill"
+    );
+    assert_ne!(close_pressed, close_rest);
+    app.ui.dispatch(InputEvent::PointerCancel);
+    app.settle();
+
+    move_pointer(&mut app, 10., 10.);
+    settle_motion(&mut app);
+    let (edit_x, edit_y) = button_center(&mut app, "comment-list-edit-draft-loaded");
+    let edit_rest_fill = box_fill(&mut app, "comment-list-edit-draft-loaded");
+    let edit_rest_text = first_text_color(&mut app, "comment-list-edit-draft-loaded");
+    move_pointer(&mut app, edit_x, edit_y);
+    let edit_hover_fill = box_fill(&mut app, "comment-list-edit-draft-loaded");
+    assert_ne!(edit_hover_fill, edit_rest_fill, "edit hover has no fill");
+    assert_eq!(
+        first_text_color(&mut app, "comment-list-edit-draft-loaded"),
+        edit_rest_text,
+        "hover mutated the edit label colour"
+    );
+    app.ui.dispatch(InputEvent::PointerDown {
+        x: edit_x,
+        y: edit_y,
+        button: PointerButton::Primary,
+    });
+    app.settle();
+    let edit_pressed_fill = box_fill(&mut app, "comment-list-edit-draft-loaded");
+    assert_ne!(edit_pressed_fill, edit_hover_fill, "edit press has no fill");
+    assert_ne!(edit_pressed_fill, edit_rest_fill);
+    assert_eq!(
+        first_text_color(&mut app, "comment-list-edit-draft-loaded"),
+        edit_rest_text,
+        "press mutated the edit label colour"
+    );
+    app.ui.dispatch(InputEvent::PointerCancel);
+    app.settle();
+
+    move_pointer(&mut app, 10., 10.);
+    settle_motion(&mut app);
+    let (save_x, save_y) = button_center(&mut app, "comment-composer-save");
+    let save_rest = box_fill(&mut app, "comment-composer-save");
+    let save_text = first_text_color(&mut app, "comment-composer-save");
+    move_pointer(&mut app, save_x, save_y);
+    let save_hover = box_fill(&mut app, "comment-composer-save");
+    assert_ne!(save_hover, save_rest, "save hover has no fill");
+    assert_eq!(
+        first_text_color(&mut app, "comment-composer-save"),
+        save_text,
+        "hover mutated the save label colour"
+    );
+    app.ui.dispatch(InputEvent::PointerDown {
+        x: save_x,
+        y: save_y,
+        button: PointerButton::Primary,
+    });
+    app.settle();
+    let save_pressed = box_fill(&mut app, "comment-composer-save");
+    assert_ne!(save_pressed, save_hover, "save press has no fill");
+    assert_ne!(save_pressed, save_rest);
+    assert_eq!(
+        first_text_color(&mut app, "comment-composer-save"),
+        save_text,
+        "press mutated the save label colour"
+    );
+    app.ui.dispatch(InputEvent::PointerCancel);
+    app.settle();
+    assert_eq!(app.error(), None);
+}

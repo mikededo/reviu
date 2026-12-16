@@ -33,17 +33,21 @@ The bar: visually exact against the mockup, and small interactions at the level 
   - Right click: mark reviewed, unmark, hide.
 - **Home.** The session header with its actions, then every workspace as a card, two columns. Behind, a faint ghost diff that fades toward the content. Decoration never competes with text.
 - **Code.** A tree of the changed files only, as on GitHub, with a filter on top. All files in one scroll; the header of the file being read stays pinned and is replaced by the next one as it arrives. Unified or split. Seen is a check, with no label. Shift-click selects a range of files.
-- **Tree.** Borderless filter. Align folder icons and checkboxes to a consistent depth grid. Hover covers exactly one row, with no tooltip repeating its label. Show file addition and deletion counts.
+- **Tree.** A single divider below the filter row. No inset border around the input. Align folder icons and checkboxes to a consistent depth grid. Hover covers exactly one row, with no tooltip repeating its label. Show file addition and deletion counts.
+- **Widths.** At window widths up to 1260 pt, use the mockup’s compact sidebar and file tree (232 and 264 pt, without file status letters). Above that, use 288 and 320 pt. Loading and loaded views reserve the same widths.
 - **Workspace header.** Show the workspace name once. The repo folder identifies the project. Do not present a workspace name as a bookmark. Use smaller monospaced revision IDs. Put the global icon-only layout switch here, never in every file. Sticky file headers push one another out of view. Compact controls reveal on hover and keyboard focus.
-- **Guide.** Uses the full width. Until generation exists, show an unavailable state without a fake action.
+- **Tabs and Guide.** Match the mockup: put Código and Guía in a separate 36 pt row below the metadata, with an active underline, draft count at right and a single border above the content. Use the full-width empty guide layout, actual change counts and section list. Generation is visibly unavailable, never a fake action.
 - **Settings.** `⌘,` opens a modal for theme, diff layout, compact controls and visibility. Hiding generated files, lockfiles or unchanged workspaces is opt-in.
 - **Command palette.** `⌘K` from anywhere: workspaces, files, guide, actions.
 
 ## Interaction
 
 - **Navigation.** Workspace changes stay immediate without page transitions. Give the command palette a brief entrance and clear pointer hover, distinct from keyboard selection. Respect reduced motion.
+- **Buttons.** All design-system action buttons use the full radius, including icon buttons. List rows, cards, text fields, tabs and checkboxes keep their own shapes.
+- **Comments.** Slide the 448 pt panel over the workspace body, never through the layout. Keep the diff, tree and scroll position fixed. The panel and all its contents move and fade together in 180 ms. Preserve the composer text until its exit ends.
+- **Interaction review.** Specify hover, press, keyboard focus, opening, closing and reversal before building each control. Check actual start, intermediate and end frames. A panel moves as one surface: width, border, background, child content and adjacent layout share one timeline with no stagger. Check reduced motion and both themes. A static screenshot or lint pass alone cannot verify this.
 - **Immediate.** Hover and pressed states show on the same frame as the pointer. Nothing waits for IO: a click changes the UI first, and the work follows off the UI thread.
-- **Motion is short and has a reason.** 120 ms (`--t-fast`) for state changes, 180 ms (`--t-med`) for things that appear or move, ease-out. No motion on hover colour. Nothing bounces.
+- **Motion is short and has a reason.** 120 ms (`--t-fast`) for state changes, 180 ms (`--t-med`) for things that appear or move, ease-out. Hover feedback starts immediately, then settles smoothly without shifting the hit area. Nothing bounces.
 - **No layout shift.** Content that loads later takes the space it was given. A scrollbar, a badge or a status never moves its neighbours.
 - **The keyboard does everything.** Vim-style movement (`j`/`k` rows, `n`/`p` changes), `1`/`2` for tabs, `⌘K`. Shortcuts are off while a text field has focus. Focus is always visible and never lost after an action.
 - **Position is kept.** Reloading, switching tabs or coming back to a workspace restores the scroll position and the selection.
