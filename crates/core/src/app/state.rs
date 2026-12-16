@@ -4,7 +4,8 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use crate::app::diff_rows::DiffRows;
+use crate::app::context::{self, ExpandedFile};
+use crate::app::diff_rows::{DiffRows, Row};
 use crate::app::file_tree::{TreeRow, file_tree_filtered};
 use crate::app::palette::{self, Command, PaletteMsg, PaletteState};
 use crate::domain::diff::{Diff, FileDiff, Line, LineKind};
@@ -110,6 +111,7 @@ struct PendingReviewEdit {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 struct CachedView {
+    expanded: BTreeMap<usize, ExpandedFile>,
     filter: String,
     collapsed: BTreeSet<RepoPath>,
     collapsed_dirs: BTreeSet<RepoPath>,
@@ -136,11 +138,12 @@ pub struct OpenWorkspace {
     pub collapsed_dirs: BTreeSet<RepoPath>,
     pub selected: BTreeSet<usize>,
     pub select_anchor: Option<usize>,
+    pending_context: BTreeMap<usize, u64>,
     pub scroll_to: Option<ScrollRequest>,
 }
 
 impl OpenWorkspace {
-    fn new(name: String, request: u64) -> Self {
+    pub fn new(name: String, request: u64) -> Self {
         Self {
             name,
             request,
@@ -152,6 +155,7 @@ impl OpenWorkspace {
             collapsed_dirs: BTreeSet::new(),
             selected: BTreeSet::new(),
             select_anchor: None,
+            pending_context: BTreeMap::new(),
             scroll_to: None,
         }
     }
@@ -184,6 +188,7 @@ enum NoticeKind {
     RepoOpen,
     ReviewLoad,
     DiffLoad,
+    ContextLoad,
     SaveFailure,
     DraftRejected,
 }
@@ -327,6 +332,14 @@ pub enum Msg {
         shift: bool,
         toggle: bool,
     },
+    ExpandContext {
+        row: usize,
+    },
+    ContextLoaded {
+        request: u64,
+        file: usize,
+        result: Result<ExpandedFile, String>,
+    },
     ToggleCollapsed(usize),
     ToggleSeen(usize),
     MarkSelectedSeen,
@@ -389,6 +402,14 @@ pub enum Effect {
         workspace: Workspace,
         request: u64,
     },
+    LoadContext {
+        request: u64,
+        workspace: Workspace,
+        diff: Arc<Diff>,
+        file: usize,
+        gap: usize,
+        previous: Option<ExpandedFile>,
+    },
     LoadDiff {
         request: u64,
         repo: Repo,
@@ -434,6 +455,36 @@ pub fn run_effect(ports: &Ports, effect: Effect) -> Msg {
             Msg::StatsLoaded {
                 workspace: workspace.name,
                 request,
+                result,
+            }
+        }
+        Effect::LoadContext {
+            request,
+            workspace,
+            diff,
+            file,
+            gap,
+            previous,
+        } => {
+            let result = diff
+                .files
+                .get(file)
+                .ok_or_else(|| "missing file".to_owned())
+                .and_then(|original| {
+                    let path = original.old_path.as_ref().unwrap_or(&original.path);
+                    let source = ports
+                        .vcs
+                        .file_at(&workspace, &diff.range.base, path)
+                        .map_err(|error| error.to_string())?;
+                    let current = previous
+                        .as_ref()
+                        .map_or(original, |entry| entry.file.as_ref());
+                    context::expand(current, gap, &source)
+                        .ok_or_else(|| "context does not match the patch".to_owned())
+                });
+            Msg::ContextLoaded {
+                request,
+                file,
                 result,
             }
         }
@@ -612,6 +663,15 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             toggle,
         } => {
             click_file(state, file, shift, toggle);
+            Vec::new()
+        }
+        Msg::ExpandContext { row } => expand_context(state, row).into_iter().collect(),
+        Msg::ContextLoaded {
+            request,
+            file,
+            result,
+        } => {
+            context_loaded(state, request, file, result);
             Vec::new()
         }
         Msg::ToggleCollapsed(file) => {
@@ -1172,7 +1232,11 @@ fn accept_diff_for_open(state: &mut AppState, diff: Diff) {
         if old.range != diff.range
             && let Some(open) = state.open.as_mut()
         {
+            open.pending_context.clear();
             open.diff = Load::Ready(Arc::new(diff));
+            if !open.rows.expanded.is_empty() {
+                rebuild_with_context(state, BTreeMap::new());
+            }
         }
         refresh_palette_preserving(state, palette_selection);
         return;
@@ -1251,6 +1315,7 @@ fn accept_diff_for_open(state: &mut AppState, diff: Diff) {
         });
     let open = state.open.as_mut().expect("open workspace");
     open.diff = Load::Ready(Arc::clone(&diff_arc));
+    open.pending_context.clear();
     open.rows = rows;
     if let Some(tree) = tree {
         open.tree = tree;
@@ -1274,6 +1339,7 @@ fn remember_open(state: &mut AppState) {
             open.name.clone(),
             Arc::clone(diff),
             CachedView {
+                expanded: open.rows.expanded.clone(),
                 filter: open.filter.clone(),
                 collapsed: open.collapsed.clone(),
                 collapsed_dirs: open.collapsed_dirs.clone(),
@@ -1349,6 +1415,7 @@ fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64
             old.as_ref(),
             cached.diff.as_ref(),
             CachedView {
+                expanded: open.rows.expanded.clone(),
                 filter: open.filter.clone(),
                 collapsed: open.collapsed.clone(),
                 collapsed_dirs: open.collapsed_dirs.clone(),
@@ -1356,6 +1423,8 @@ fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64
                 select_anchor: open.select_anchor,
             },
         );
+        open.pending_context.clear();
+        open.rows = Arc::new(DiffRows::empty());
         open.filter = view.filter;
         open.collapsed = view.collapsed;
         open.collapsed_dirs = view.collapsed_dirs;
@@ -1421,11 +1490,12 @@ fn restore_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u
         }
     }
     prune_hidden_selection(state);
-    rebuild_rows(state);
+    rebuild_with_context(state, view.expanded);
     rebuild_tree(state);
 }
 
 fn remap_view(old: &Diff, new: &Diff, mut view: CachedView) -> CachedView {
+    view.expanded.clear();
     let new_indices: BTreeMap<&str, usize> = new
         .files
         .iter()
@@ -1505,6 +1575,75 @@ fn click_file(state: &mut AppState, file: usize, shift: bool, toggle: bool) {
             row,
         });
     }
+}
+
+fn expand_context(state: &mut AppState, row: usize) -> Option<Effect> {
+    let Route::Workspace { name, .. } = &state.route else {
+        return None;
+    };
+    let open = state.open.as_mut().filter(|open| &open.name == name)?;
+    let diff = open.diff.ready()?;
+    let (file, gap) = match *open.rows.rows.get(row)? {
+        Row::HunkHeader { file, hunk } => {
+            context::gap_before(open.rows.file(diff, file)?, hunk)?;
+            (file, hunk)
+        }
+        Row::Tail { file } => (file, diff.files.get(file)?.hunks.len()),
+        _ => return None,
+    };
+    if open.pending_context.contains_key(&file) {
+        return None;
+    }
+    let entry = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == open.name)?;
+    state.next_request += 1;
+    let request = state.next_request;
+    open.pending_context.insert(file, request);
+    Some(Effect::LoadContext {
+        request,
+        workspace: entry.workspace.clone(),
+        diff: Arc::clone(diff),
+        file,
+        gap,
+        previous: open.rows.expanded.get(&file).cloned(),
+    })
+}
+
+fn context_loaded(
+    state: &mut AppState,
+    request: u64,
+    file: usize,
+    result: Result<ExpandedFile, String>,
+) {
+    let Some(open) = &mut state.open else {
+        return;
+    };
+    if open.pending_context.get(&file) != Some(&request) {
+        return;
+    }
+    open.pending_context.remove(&file);
+    let Ok(projection) = result else {
+        state.set_notice(
+            NoticeKind::ContextLoad,
+            "No se pudo cargar el contexto del archivo",
+        );
+        return;
+    };
+    let mut expanded = open.rows.expanded.clone();
+    expanded.insert(file, projection);
+    if state
+        .notice_parts
+        .iter()
+        .any(|part| part.kind == NoticeKind::ContextLoad)
+    {
+        state
+            .notice_parts
+            .retain(|part| part.kind != NoticeKind::ContextLoad);
+        state.sync_notice();
+    }
+    rebuild_with_context(state, expanded);
 }
 
 fn toggle_collapsed(state: &mut AppState, file_index: usize) {
@@ -1873,7 +2012,10 @@ fn add_draft(state: &mut AppState, draft: DraftInput) -> Vec<Effect> {
         if diff.range.head != head || diff.range.base != base {
             return reject_add_draft(state, STALE_TARGET);
         }
-        let Some(file) = diff.files.iter().find(|file| file.path == path) else {
+        let Some(file) = state.open.as_ref().and_then(|open| {
+            let index = diff.files.iter().position(|file| file.path == path)?;
+            open.rows.file(diff, index)
+        }) else {
             return reject_add_draft(state, STALE_TARGET);
         };
         let Some(excerpt) = anchor_excerpt(file, side, start, end) else {
@@ -2133,16 +2275,23 @@ fn open_reviewed(state: &AppState) -> Option<(String, bool)> {
 }
 
 fn rebuild_rows(state: &mut AppState) {
+    if let Some(open) = &state.open {
+        rebuild_with_context(state, open.rows.expanded.clone());
+    }
+}
+
+fn rebuild_with_context(state: &mut AppState, expanded: BTreeMap<usize, ExpandedFile>) {
     let AppState { open, settings, .. } = state;
     let layout = settings.layout;
     if let Some(open) = open.as_mut()
         && let Load::Ready(diff) = &open.diff
     {
-        open.rows = Arc::new(DiffRows::build_filtered(
+        open.rows = Arc::new(DiffRows::with_context(
             diff,
             layout,
             &open.collapsed,
             |file| !settings.hides_file(file.path.as_str()),
+            expanded,
         ));
     }
 }

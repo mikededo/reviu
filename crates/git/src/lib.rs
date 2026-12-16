@@ -8,7 +8,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use reviu_core::domain::diff::{Diff, fnv1a_64, parse_git_patch};
-use reviu_core::domain::workspace::{ChangeId, CommitId, DiffRange, Repo, Revision, Workspace};
+use reviu_core::domain::workspace::{
+    ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace,
+};
 use reviu_core::ports::{PortError, Snapshot, Vcs};
 
 const DIFF_CONFIG: [&str; 8] = [
@@ -22,8 +24,9 @@ const DIFF_CONFIG: [&str; 8] = [
     "diff.renames=true",
 ];
 
-const DIFF_FLAGS: [&str; 6] = [
+const DIFF_FLAGS: [&str; 7] = [
     "--no-ext-diff",
+    "--unified=3",
     "--no-textconv",
     "--no-color",
     "--src-prefix=a/",
@@ -729,6 +732,16 @@ impl Vcs for GitCli {
             });
         }
         Ok(workspaces)
+    }
+
+    fn file_at(
+        &self,
+        ws: &Workspace,
+        revision: &CommitId,
+        path: &RepoPath,
+    ) -> Result<String, PortError> {
+        let object = format!("{revision}:{path}");
+        self.run(&ws.path, &["cat-file", "blob", &object])
     }
 
     fn diff(&self, _repo: &Repo, ws: &Workspace, _snapshot: Snapshot) -> Result<Diff, PortError> {

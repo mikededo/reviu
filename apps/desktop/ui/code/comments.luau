@@ -45,6 +45,7 @@ local sessions = ui.state("comments.sessions", {} :: { [string]: any })
 local target_state = ui.state("comments.target", nil :: any)
 local closing_target = ui.state("comments.closing_target", nil :: any)
 local body_state = ui.state("comments.body", "")
+local preview = ui.state("comments.range_preview", nil :: any)
 local selection = ui.state("comments.selection", nil :: any)
 local anchor = ui.state("comments.anchor", nil :: any)
 local pending_state = ui.state("comments.pending_save", nil :: any)
@@ -190,12 +191,12 @@ local function target_label(target: any): string
 	return range
 end
 
-local function target_at(row: any, side: string): Target?
+local function target_at(row: any, side: string, origin: number?): Target?
 	if type(row) ~= "number" or (side ~= "old" and side ~= "new") then
 		return nil
 	end
 	local ok, value = pcall(function()
-		return ui.call_sync("diff.target", { row = row, side = side })
+		return ui.call_sync("diff.target", { row = row, side = side, origin = origin })
 	end)
 	if not ok or type(value) ~= "table" then
 		return nil
@@ -1017,17 +1018,12 @@ function M.target_at(row: number, side: string): Target?
 	return target_at(row, side)
 end
 
-function M.gutter_click(row: number, side: string, shift: boolean)
-	local target = target_at(row, side)
-	if target == nil then
-		return
-	end
+local function compose(target: Target, first: Target?)
 	activate_scope(target.workspace_key)
 	local current = target_state:peek()
 	if type(current) == "table" and current.mode == "edit" then
 		return
 	end
-	local anchor_value = anchor:peek()
 	local selected = {
 		workspace_key = target.workspace_key,
 		workspace = target.workspace,
@@ -1038,12 +1034,11 @@ function M.gutter_click(row: number, side: string, shift: boolean)
 		start = target.line,
 		["end"] = target.line,
 	}
-	if shift and type(anchor_value) == "table" and same_target(anchor_value, target) then
-		selected.start = math.min(anchor_value.line, target.line)
-		selected["end"] = math.max(anchor_value.line, target.line)
-	else
-		anchor:set(target)
+	if first then
+		selected.start = math.min(first.line, target.line)
+		selected["end"] = math.max(first.line, target.line)
 	end
+	anchor:set(first or target)
 	selection:set(selected)
 	if type(current) ~= "table" or current.mode ~= "create" then
 		body_state:set("")
@@ -1063,6 +1058,47 @@ function M.gutter_click(row: number, side: string, shift: boolean)
 	remember_composer_focus()
 end
 
+function M.gutter_click(row: number, side: string, shift: boolean)
+	local target = target_at(row, side)
+	if target then
+		local first = anchor:peek()
+		compose(target, if shift and same_target(first, target) then first else nil)
+	end
+end
+
+function M.drag_start(row: number?, side: string): any
+	local target = target_at(row, side)
+	local active = target_state:peek()
+	if not target or (active and active.mode == "edit") then
+		return nil
+	end
+	return { origin = row, first = target }
+end
+
+function M.clear_preview()
+	preview:set(nil)
+end
+
+function M.range_end(payload: any, row: number?, commit: boolean): boolean
+	if type(payload) ~= "table" or type(payload.first) ~= "table" then
+		return false
+	end
+	local first = payload.first
+	local target = target_at(row, first.side, payload.origin)
+	if not target or not same_target(first, target) then
+		return false
+	end
+	if commit then
+		compose(target, first)
+	else
+		local range = table.clone(first)
+		range.start = math.min(first.line, target.line)
+		range["end"] = math.max(first.line, target.line)
+		preview:set(range)
+	end
+	return true
+end
+
 function M.selected_reader(target: any, line: number): () -> boolean
 	if type(target) ~= "table" then
 		return function(): boolean
@@ -1076,7 +1112,7 @@ function M.selected_reader(target: any, line: number): () -> boolean
 	local path = target.path
 	local side = target.side
 	return function(): boolean
-		local current = selection:get()
+		local current = preview:get() or selection:get()
 		if type(current) ~= "table" then
 			return false
 		end

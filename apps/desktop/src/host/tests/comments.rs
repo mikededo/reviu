@@ -1308,3 +1308,92 @@ fn comment_action_buttons_are_pill_shaped_with_immediate_hover_and_press() {
     app.settle();
     assert_eq!(app.error(), None);
 }
+
+#[test]
+fn dragging_gutters_saves_a_range_in_either_direction_and_layout() {
+    for (layout, from, to) in [("view-unified", 5, 6), ("view-split", 5, 4)] {
+        let harness = code_harness(Settings::default());
+        let (desktop, mut app) = open_shell(&harness);
+        app.click(layout);
+        let source = format!("line-gutter-new-{from}");
+        let destination = format!("line-gutter-new-{to}");
+        assert!(app.wait_until(|app| app.shown(&source) && app.shown(&destination)));
+        app.drag(&source, &destination);
+        wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2–L3");
+        let side = if layout == "view-unified" {
+            "unified"
+        } else {
+            "right"
+        };
+        for index in [from, to] {
+            let overlay = format!("range-{side}-{index}");
+            assert_eq!(app.opacity(&overlay), 1.);
+            assert!(app.bounds(&overlay).width > app.bounds(&source).width);
+        }
+        if layout == "view-split" {
+            assert_eq!(app.opacity("range-left-4"), 0.);
+        }
+        app.fill("comment-composer-input", "Dos líneas");
+        app.click("comment-composer-save");
+        wait_draft_count(&desktop, &mut app, 1);
+        wait_saved(
+            &harness,
+            &mut app,
+            |review| matches!(&review.drafts[0].target, Target::Lines(anchor) if anchor.start == 2 && anchor.end == 3 && anchor.side == Side::New),
+        );
+    }
+}
+
+#[test]
+fn expand_context_above_and_below_in_both_layouts_and_comment_on_it() {
+    let patch = "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -3,4 +3,4 @@\n-old\n+new\n four\n five\n six\n";
+    for layout in ["view-unified", "view-split"] {
+        let mut harness = base_harness(Settings::default(), move |_, _| {
+            Ok(Diff {
+                range: DiffRange {
+                    base: CommitId::new("base"),
+                    head: CommitId::new("bbbbbbbbbbbb2222"),
+                },
+                files: parse_git_patch(patch).expect("patch"),
+            })
+        });
+        Arc::get_mut(&mut harness.vcs).expect("vcs").base_file =
+            Some("let x = 1;\ntwo\nold\nfour\nfive\nsix\nseven\neight".into());
+        let (desktop, mut app) = open_shell(&harness);
+        app.click(layout);
+        assert!(
+            app.wait_until(|app| app.shown("expand-context-2")),
+            "{:?}",
+            app.error()
+        );
+        app.click("expand-context-2");
+        assert!(
+            app.wait_until(|app| !app.shown("expand-context-2")),
+            "{:?}",
+            app.error()
+        );
+        let tail = if layout == "view-unified" {
+            "expand-context-10"
+        } else {
+            "expand-context-9"
+        };
+        assert!(app.wait_until(|app| app.shown(tail)), "{:?}", app.error());
+        app.click(tail);
+        assert!(app.wait_until(|app| !app.shown(tail)), "{:?}", app.error());
+        let last = if layout == "view-unified" {
+            "line-gutter-new-11"
+        } else {
+            "line-gutter-new-10"
+        };
+        assert!(app.wait_until(|app| app.shown(last)));
+        app.click(last);
+        wait_composer(&mut app, "Nuevo comentario · src/a.rs · L8");
+        app.fill("comment-composer-input", "Contexto");
+        app.click("comment-composer-save");
+        wait_draft_count(&desktop, &mut app, 1);
+        assert!(
+            matches!(&drafts_of(&desktop)[0].target, Target::Lines(anchor) if anchor.excerpt == "eight")
+        );
+        assert_eq!(app.error(), None);
+    }
+}

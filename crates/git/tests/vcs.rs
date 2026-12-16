@@ -1289,3 +1289,29 @@ fn trunk_follows_remote_head_then_main_then_master_then_head() {
     assert_eq!(without_trunk.range.base.as_str(), feature_sha);
     assert!(without_trunk.files.is_empty());
 }
+
+#[test]
+fn context_reads_the_original_blob_after_a_worktree_edit() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("tempdir");
+    let root = init_repo(&temp, "context", "main");
+    let name = "src/literal [1].rs";
+    write_file(&root, name, "original\n");
+    commit_all(&root, "base");
+    write_file(&root, name, "reviewed\n");
+    let git = GitCli::new();
+    let repo = git.repo(&root).expect("repo");
+    let workspaces = git.workspaces(&repo).expect("workspaces");
+    let ws = find_workspace(&workspaces, &root);
+    let diff = git.diff(&repo, ws, Snapshot::Skip).expect("diff");
+    write_file(&root, name, "later\n");
+    let before = snapshot_tree(&root);
+    assert_eq!(
+        git.file_at(ws, &diff.range.base, &diff.files[0].path)
+            .expect("base"),
+        "original\n"
+    );
+    assert_eq!(snapshot_tree(&root), before);
+}

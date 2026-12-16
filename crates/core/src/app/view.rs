@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 
 use serde::Serialize;
 
+use crate::app::context;
 use crate::app::diff_rows::{FileNote, Row};
 use crate::app::file_tree::{TreeKind, TreeRow};
 use crate::app::state::{AppState, DiffStats, Load, Route, WorkspaceEntry, workspace_visible};
@@ -58,6 +59,10 @@ pub struct HomeCard {
     pub working: bool,
     pub drafts: u32,
     pub stats: Load<DiffStats>,
+}
+
+pub fn needs_project(state: &AppState) -> bool {
+    matches!(&state.repo, Load::Failed(message) if message.starts_with("not a repository:"))
 }
 
 pub fn home(state: &AppState) -> HomeModel {
@@ -182,13 +187,12 @@ pub fn drafts(state: &AppState) -> Vec<DraftView> {
     if entry.review.drafts.is_empty() {
         return Vec::new();
     }
-    let diff = state
+    let Some((rows, diff)) = state
         .open
         .as_ref()
         .filter(|open| open.name == *name)
-        .and_then(|open| open.diff.ready())
-        .map(|diff| diff.as_ref());
-    let Some(diff) = diff else {
+        .and_then(|open| Some((&open.rows, open.diff.ready()?)))
+    else {
         return entry
             .review
             .drafts
@@ -199,7 +203,11 @@ pub fn drafts(state: &AppState) -> Vec<DraftView> {
     let files: BTreeMap<&str, &FileDiff> = diff
         .files
         .iter()
-        .map(|file| (file.path.as_str(), file))
+        .enumerate()
+        .map(|(index, file)| {
+            let displayed = rows.file(diff, index).unwrap_or(file);
+            (file.path.as_str(), displayed)
+        })
         .collect();
     let mut line_maps: BTreeMap<&str, FileLines<'_>> = BTreeMap::new();
     for draft in &entry.review.drafts {
@@ -319,6 +327,20 @@ pub struct DiffTarget {
     pub line: u32,
 }
 
+/// A drag can only extend over lines present in the same patch hunk.
+pub fn range_target(state: &AppState, start: usize, end: usize, side: Side) -> Option<DiffTarget> {
+    let rows = &state.open.as_ref()?.rows.rows;
+    let location = |index: usize| match rows.get(index)? {
+        Row::Line { file, hunk, .. } | Row::SplitLine { file, hunk, .. } => Some((*file, *hunk)),
+        _ => None,
+    };
+    if location(start)? != location(end)? {
+        return None;
+    }
+    diff_target(state, start, side)?;
+    diff_target(state, end, side)
+}
+
 pub fn diff_target(state: &AppState, row: usize, side: Side) -> Option<DiffTarget> {
     let Route::Workspace { name, .. } = &state.route else {
         return None;
@@ -339,9 +361,11 @@ pub fn diff_target(state: &AppState, row: usize, side: Side) -> Option<DiffTarge
             }?;
             (*file, *hunk, line)
         }
-        Row::FileHeader { .. } | Row::HunkHeader { .. } | Row::Note { .. } => return None,
+        Row::Tail { .. } | Row::FileHeader { .. } | Row::HunkHeader { .. } | Row::Note { .. } => {
+            return None;
+        }
     };
-    let file = diff.files.get(file)?;
+    let file = open.rows.file(diff, file)?;
     let line = file.hunks.get(hunk)?.lines.get(line)?;
     let line_number = match side {
         Side::Old => line.old_no,
@@ -371,8 +395,12 @@ pub enum RowView {
         collapsed: bool,
         selected: bool,
     },
+    Tail {
+        omitted: Option<u32>,
+    },
     HunkHeader {
         text: String,
+        omitted: Option<u32>,
     },
     Line {
         kind: LineKind,
@@ -466,14 +494,24 @@ pub fn row_view(state: &AppState, row: usize) -> Option<RowView> {
                 selected: open.selected.contains(file),
             })
         }
+        Row::Tail { file } => Some(RowView::Tail {
+            omitted: open.rows.expanded.get(file).and_then(context::tail_count),
+        }),
         Row::HunkHeader { file, hunk } => {
-            let hunk = diff.files.get(*file)?.hunks.get(*hunk)?;
+            let original = diff.files.get(*file)?.hunks.get(*hunk)?;
             Some(RowView::HunkHeader {
-                text: hunk_text(hunk),
+                omitted: context::gap_before(open.rows.file(diff, *file)?, *hunk),
+                text: hunk_text(original),
             })
         }
         Row::Line { file, hunk, line } => {
-            let line = diff.files.get(*file)?.hunks.get(*hunk)?.lines.get(*line)?;
+            let line = open
+                .rows
+                .file(diff, *file)?
+                .hunks
+                .get(*hunk)?
+                .lines
+                .get(*line)?;
             Some(RowView::Line {
                 kind: line.kind,
                 old_no: line.old_no,
@@ -487,7 +525,7 @@ pub fn row_view(state: &AppState, row: usize) -> Option<RowView> {
             left,
             right,
         } => {
-            let lines = &diff.files.get(*file)?.hunks.get(*hunk)?.lines;
+            let lines = &open.rows.file(diff, *file)?.hunks.get(*hunk)?.lines;
             let left = left.and_then(|index| lines.get(index).map(|line| side_line(line, true)));
             let right = right.and_then(|index| lines.get(index).map(|line| side_line(line, false)));
             Some(RowView::SplitLine { left, right })

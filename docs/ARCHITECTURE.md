@@ -87,6 +87,7 @@ pub trait Vcs: Send + Sync {
     fn repo(&self, cwd: &Path) -> Result<Repo, PortError>;
     fn workspaces(&self, repo: &Repo) -> Result<Vec<Workspace>, PortError>;       // never snapshots
     fn diff(&self, repo: &Repo, ws: &Workspace, snapshot: Snapshot) -> Result<Diff, PortError>;
+    fn file_at(&self, ws: &Workspace, revision: &CommitId, path: &RepoPath) -> Result<String, PortError>;
 }
 pub trait ReviewStore: Send + Sync {
     fn load(&self, repo: &Repo, workspace: &str) -> Result<WorkspaceReview, PortError>;  // missing = default
@@ -118,6 +119,14 @@ pub fn run_effect(ports: &Ports, effect: Effect) -> Msg;      // blocking
 pub struct Ports { pub vcs: Arc<dyn Vcs>, pub reviews: Arc<dyn ReviewStore>, pub guides: Arc<dyn GuideStore>, pub threads: Arc<dyn Threads>, pub settings: Arc<dyn SettingsStore> }
 ```
 
+### Expanding unchanged context
+
+A gap belongs to the hunk that follows it. Its index is the hunk index, or the hunk count for the tail. A hunk header carries the omitted line count. A tail control can appear after a full trailing window of context because a patch does not specify the final file length. Once known, use the exact count and omit empty gaps.
+
+The worker reads the original path at the immutable base commit. Every omitted line is identical on both sides, including for a dirty Git worktree. Derive new line numbers from the preceding hunk, preserving the original changes. Never read the current file from disk. Validate the base against the old side of the patch. Reject stale replies after a revision or workspace change. Allow one pending expansion per file.
+
+`DiffRows` keeps a per-file map of `ExpandedFile { file: Arc<FileDiff>, total: u32, syntax_key: u64 }`. Row rendering, navigation, syntax and draft targeting read the expanded hunks. Preserve the canonical patch, its review fingerprints and both revision IDs. Keep expansions across layout changes, folding and equal refreshes. Invalidate syntax entries when line positions change.
+
 ### Rows of a diff (`app/diff_rows.rs`)
 
 The Code tab is one virtual list over every file of the diff. Core decides the rows; the view only draws row `i`.
@@ -127,12 +136,17 @@ pub enum DiffLayout { Unified, Split }
 pub enum Row {
     FileHeader { file: usize },
     HunkHeader { file: usize, hunk: usize },
+    Tail { file: usize },
     Line { file: usize, hunk: usize, line: usize },                                   // Unified
     SplitLine { file: usize, hunk: usize, left: Option<usize>, right: Option<usize> }, // Split: indexes into hunk.lines
     Note { file: usize, note: FileNote },                                             // a file with nothing to show as lines
 }
 pub enum FileNote { Binary, ModeOnly, RenamedOnly, Empty }
-pub struct DiffRows { pub rows: Vec<Row>, pub file_starts: Vec<usize> }               // file_starts[f] = row of f's FileHeader
+pub struct DiffRows {
+    pub rows: Vec<Row>,
+    pub file_starts: Vec<usize>,
+    pub expanded: BTreeMap<usize, ExpandedFile>,
+}
 impl DiffRows {
     pub fn build(diff: &Diff, layout: DiffLayout, collapsed: &BTreeSet<RepoPath>) -> DiffRows;
     pub fn file_at(&self, row: usize) -> Option<usize>;        // file the row belongs to; binary search on file_starts
@@ -180,6 +194,7 @@ pub struct OpenWorkspace {
     pub collapsed_dirs: BTreeSet<RepoPath>,
     pub selected: BTreeSet<usize>,         // files selected in the tree
     pub select_anchor: Option<usize>,
+    pending_context: BTreeMap<usize, u64>, // file -> active request
     pub scroll_to: Option<ScrollRequest>,  // the view applies it, then sends Msg::ScrollApplied(id)
 }
 pub struct ScrollRequest { pub id: u64, pub row: usize }
@@ -195,6 +210,7 @@ pub enum Msg {
     SetTab(Tab), SetLayout(DiffLayout), SetTheme(ThemeChoice), SetFilter(String),
     SetCompactHeaders(bool), SetHideGenerated(bool), SetHideLockfiles(bool), SetHideEmpty(bool),
     ToggleDir(RepoPath), ClickFile { file: usize, shift: bool, toggle: bool }, ToggleCollapsed(usize),
+    ExpandContext { row: usize }, ContextLoaded { request: u64, file: usize, result: Result<ExpandedFile, String> },
     ToggleSeen(usize), MarkSelectedSeen, NextChange { from_row: usize }, PrevChange { from_row: usize },
     NextFile { from_row: usize }, PrevFile { from_row: usize }, ScrollApplied(u64),
     SetReviewed { workspace: String, reviewed: bool }, SetHidden { workspace: String, hidden: bool }, ShowHidden(bool),
@@ -203,6 +219,7 @@ pub enum Msg {
 pub enum Effect {
     LoadSettings, SaveSettings(Settings), LoadRepo { cwd: PathBuf }, LoadStats { repo: Repo, workspace: Workspace, request: u64 },
     LoadDiff { request: u64, repo: Repo, workspace: Workspace, snapshot: Snapshot },
+    LoadContext { request: u64, workspace: Workspace, diff: Arc<Diff>, file: usize, gap: usize, previous: Option<ExpandedFile> },
     SaveReview { repo: Repo, workspace: String, review: WorkspaceReview },
 }
 ```

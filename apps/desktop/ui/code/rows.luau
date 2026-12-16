@@ -2,7 +2,10 @@
 -- Diff row renderers: hunk headers, unified lines, split pairs and file notes.
 
 local _theme = require("../ds/theme")
+local Button = require("../ds/button")
+local Icon = require("../ds/icon")
 local rv = require("./row_view")
+local Comments = require("./comments")
 
 type HunkHeader = rv.HunkHeader
 type Line = rv.Line
@@ -14,6 +17,7 @@ type Layout = "split" | "unified"
 export type Env = {
 	layout: Layout,
 	attach_top: boolean,
+	on_expand: (() -> ())?,
 	on_visible: ((boolean) -> ())?,
 	on_gutter: ((row: number?, side: string, shift: boolean) -> ())?,
 	gutter_selected: ((side: string, line: number) -> (() -> boolean))?,
@@ -166,28 +170,61 @@ local function code_text(
 	end)
 end
 
-local function hunk(row: HunkHeader, env: Env): Node
-	local ranges, heading = rv.hunk_parts(row.text)
+local function hunk(row: HunkHeader | rv.Tail, env: Env): Node
+	local tail = row.type == "tail"
+	local expandable = tail or row.omitted ~= nil
 	local props: { [any]: any } = {
 		w_full = true,
 		h = ui.raw(28, "mockup .hk height 28px"),
 		items = "center",
 		gap = ui.raw(10, "mockup .hk gap 10px"),
-		pl = ui.raw(14, "mockup .hk-r padding-left 14px"),
+		pl = if expandable then 0 else ui.raw(14, "mockup .hk-r padding-left 14px"),
 		pr = "$space.5",
 		bg = "$reviu.hunk",
 		border_sides = { if env.attach_top then 0 else 1, 0, 1, 0 },
 		border_color = "$reviu.line",
 		on_visible = env.on_visible,
-		ui.text {
-			ranges,
-			literal = true,
-			shrink = 0,
-			font = "$font.mono",
-			text_size = "$font.size.sm",
-			color = "$text.tertiary",
-		},
+		overflow = "hidden",
 	}
+	if expandable then
+		local label = if tail then "Expandir contexto hasta el final" else "Expandir contexto"
+		local count = row.omitted
+		local detail = if count == nil then "" elseif count == 1 then "· 1 línea sin cambios" else `· {count} líneas sin cambios`
+		table.insert(props, Button {
+			id = `expand-context-{row.row}`,
+			label = label,
+			h_full = true,
+			rounded = 0,
+			gap = "$space.3",
+			pl = ui.raw(14, "mockup context action inset"),
+			pr = ui.raw(10, "mockup context action spacing"),
+			items = "center",
+			border_sides = { 0, 1, 0, 0 },
+			border_color = "$reviu.line",
+			bg = "transparent",
+			color = "$reviu.accent.ink",
+			hover = { bg = "$reviu.accent.soft" },
+			active = { bg = "$pressed" },
+			focus = { outline = 2, outline_offset = -2, outline_color = "$focus.ring" },
+			cursor = "pointer",
+			on_click = env.on_expand,
+			Icon.view("unfold", 12),
+			ui.text { label, text_size = "$font.size.sm" },
+			ui.show(count ~= nil, ui.text { detail, text_size = "$font.size.sm", color = "$text.tertiary" }),
+		})
+	end
+	if row.type == "tail" then
+		return ui.row(props)
+	end
+	local ranges, heading = rv.hunk_parts(row.text)
+	table.insert(props, ui.text {
+		ranges,
+		literal = true,
+		shrink = 0,
+		font = "$font.mono",
+		text_size = "$font.size.sm",
+		color = "$text.tertiary",
+	})
 	if heading ~= "" then
 		table.insert(props, ui.text {
 			heading,
@@ -201,6 +238,24 @@ local function hunk(row: HunkHeader, env: Env): Node
 		})
 	end
 	return ui.row(props)
+end
+
+local function selection_overlay(id: string, selected: () -> boolean): Node
+	return ui.div {
+		id = id,
+		absolute = true,
+		top = 0,
+		bottom = 0,
+		left = 0,
+		right = 0,
+		pointer_events = "none",
+		bg = "$reviu.mine.bg",
+		border_sides = { 0, 0, 0, 2 },
+		border_color = "$reviu.mine",
+		opacity = function(): number
+			return if selected() then 1 else 0
+		end,
+	}
 end
 
 local function line(row: Line, env: Env): Node
@@ -261,6 +316,8 @@ local function line(row: Line, env: Env): Node
 			hover = { bg = "$reviu.mine.bg", color = "$reviu.mine.text" },
 			active = { bg = "$reviu.mine.line", color = "$reviu.mine.text" },
 			focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2, border = 0 },
+			on_drag = function() return Comments.drag_start(row_number, side) end,
+			on_drag_end = Comments.clear_preview,
 			on_click = function(e: ClickEvent)
 				if env.on_gutter ~= nil and row_number ~= nil then
 					env.on_gutter(row_number, side, e.shift == true)
@@ -277,11 +334,17 @@ local function line(row: Line, env: Env): Node
 		}
 	end
 	local code = code_text(row.text, row.spans, nil, nil, row, nil)
+	local old = if row.old_no and env.gutter_selected then env.gutter_selected("old", row.old_no) else nil
+	local new = if row.new_no and env.gutter_selected then env.gutter_selected("new", row.new_no) else nil
 	return ui.row {
+		relative = true,
 		w_full = true,
 		min_h = LINE_H,
 		items = "stretch",
 		bg = bg,
+		on_drag_over = function(payload) Comments.range_end(payload, row.row, false) end,
+		on_drag_leave = Comments.clear_preview,
+		on_drop = function(payload) Comments.range_end(payload, row.row, true) end,
 		on_visible = env.on_visible,
 		gutter(row.old_no, "old"),
 		gutter(row.new_no, "new"),
@@ -297,6 +360,9 @@ local function line(row: Line, env: Env): Node
 			selectable = false,
 		},
 		code,
+		selection_overlay(`range-unified-{row.row}`, function(): boolean
+			return (old ~= nil and old()) or (new ~= nil and new())
+		end),
 	}
 end
 
@@ -355,6 +421,8 @@ local function side_gutter(
 		hover = { bg = "$reviu.mine.bg", color = "$reviu.mine.text" },
 		active = { bg = "$reviu.mine.line", color = "$reviu.mine.text" },
 		focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2, border = 0 },
+		on_drag = function() return Comments.drag_start(row_index, side_name) end,
+		on_drag_end = Comments.clear_preview,
 		on_click = function(e: ClickEvent)
 			if env.on_gutter ~= nil and row_index ~= nil then
 				env.on_gutter(row_index, side_name, e.shift == true)
@@ -371,7 +439,7 @@ local function side_gutter(
 	}
 end
 
-local function side_code(side: SideLine?, row: SplitLine, side_name: string): Node
+local function side_code(side: SideLine?, row: SplitLine, side_name: string, env: Env): Node
 	if not side then
 		return ui.div {
 			grow = 1,
@@ -382,7 +450,21 @@ local function side_code(side: SideLine?, row: SplitLine, side_name: string): No
 		}
 	end
 	local bg = kind_colors(side.kind)
-	return code_text(side.text, side.spans, bg, ui.raw(10, "mockup .sl .c padding-left 10px"), row, side_name)
+	local code = code_text(side.text, side.spans, bg, ui.raw(10, "mockup .sl .c padding-left 10px"), row, side_name)
+	if not env.gutter_selected then
+		return code
+	end
+	local selected = env.gutter_selected(if side_name == "left" then "old" else "new", side.no)
+	return ui.row {
+		relative = true,
+		grow = 1,
+		shrink = 1,
+		basis = 0,
+		min_w = 0,
+		items = "stretch",
+		code,
+		selection_overlay(`range-{side_name}-{row.row}`, selected),
+	}
 end
 
 local function split(row: SplitLine, env: Env): Node
@@ -392,11 +474,14 @@ local function split(row: SplitLine, env: Env): Node
 		w_full = true,
 		min_h = LINE_H,
 		items = "stretch",
+		on_drag_over = function(payload) Comments.range_end(payload, row.row, false) end,
+		on_drag_leave = Comments.clear_preview,
+		on_drop = function(payload) Comments.range_end(payload, row.row, true) end,
 		on_visible = env.on_visible,
 		side_gutter(row.left, false, left_gut, row.row, "old", env),
-		side_code(row.left, row, "left"),
+		side_code(row.left, row, "left", env),
 		side_gutter(row.right, true, right_gut, row.row, "new", env),
-		side_code(row.right, row, "right"),
+		side_code(row.right, row, "right", env),
 	}
 end
 
@@ -422,7 +507,7 @@ local function note(row: Note, env: Env): Node
 end
 
 local function render(row: rv.RowView, env: Env): Node?
-	if row.type == "hunk_header" then
+	if row.type == "hunk_header" or row.type == "tail" then
 		return hunk(row, env)
 	elseif row.type == "line" then
 		return line(row, env)

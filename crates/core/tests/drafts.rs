@@ -4,7 +4,7 @@ use std::sync::Arc;
 use reviu_core::app::state::{
     AppState, DiffLayout, Effect, Load, Msg, Settings, WorkspaceEntry, update,
 };
-use reviu_core::app::view::{DiffTarget, DraftView, diff_target, drafts};
+use reviu_core::app::view::{DiffTarget, DraftView, diff_target, drafts, range_target};
 use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::review::{Anchor, Comment, ReviewStatus, Side, Target, WorkspaceReview};
 use reviu_core::domain::workspace::{
@@ -1490,4 +1490,155 @@ fn diff_target_resolves_active_unified_and_split_rows_for_each_side() {
 
     update(&mut state, Msg::GoHome);
     assert_eq!(diff_target(&state, 2, Side::Old), None);
+}
+
+#[test]
+fn drag_range_requires_both_endpoints_in_the_same_hunk_and_side() {
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", rich_diff("a-head"));
+    assert_eq!(
+        range_target(&state, 5, 4, Side::New),
+        diff_target(&state, 4, Side::New)
+    );
+    assert!(range_target(&state, 3, 5, Side::New).is_none());
+    assert!(range_target(&state, 4, 11, Side::New).is_none());
+    assert!(range_target(&state, 5, 1, Side::Old).is_none());
+    update(&mut state, Msg::SetLayout(DiffLayout::Split));
+    assert_eq!(
+        range_target(&state, 3, 4, Side::New),
+        diff_target(&state, 4, Side::New)
+    );
+    assert!(range_target(&state, 3, 4, Side::Old).is_none());
+}
+
+fn context_diff(head: &str) -> Diff {
+    let patch = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -3,1 +3,2 @@\n-3\n+three\n+extra\n@@ -7,4 +8,4 @@\n-7\n+seven\n 8\n 9\n 10\n";
+    Diff {
+        range: DiffRange {
+            base: CommitId::new("base"),
+            head: CommitId::new(head),
+        },
+        files: parse_git_patch(patch).expect("context patch"),
+    }
+}
+
+fn context_reply(state: &mut AppState, row: usize, source: &str) -> Msg {
+    let effects = update(state, Msg::ExpandContext { row });
+    let [
+        Effect::LoadContext {
+            request,
+            file,
+            gap,
+            diff,
+            previous,
+            ..
+        },
+    ] = effects.as_slice()
+    else {
+        panic!("no context request for row {row}");
+    };
+    let current = previous
+        .as_ref()
+        .map_or(&diff.files[*file], |entry| &entry.file);
+    let result =
+        reviu_core::app::context::expand(current, *gap, source).ok_or("invalid base".into());
+    Msg::ContextLoaded {
+        request: *request,
+        file: *file,
+        result,
+    }
+}
+
+#[test]
+fn expands_between_hunks_without_changing_review_identity_or_navigation() {
+    use reviu_core::app::view::{RowView, row_view};
+    let mut state = state_with_workspaces(&["a", "b"]);
+    let diff = context_diff("a-head");
+    open_diff(&mut state, "a", diff.clone());
+    update(&mut state, Msg::ToggleSeen(0));
+    if open(&state).collapsed.contains(&diff.files[0].path) {
+        update(&mut state, Msg::ToggleCollapsed(0));
+    }
+    let review = state.workspaces[0].review.clone();
+    assert!(matches!(
+        row_view(&state, 5),
+        Some(RowView::HunkHeader {
+            omitted: Some(3),
+            ..
+        })
+    ));
+    let source = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11";
+    let reply = context_reply(&mut state, 5, source);
+    assert!(update(&mut state, Msg::ExpandContext { row: 5 }).is_empty());
+    update(&mut state, reply);
+    assert!(
+        matches!(row_view(&state, 6), Some(RowView::Line { old_no: Some(4), new_no: Some(5), ref text, .. }) if text == "4")
+    );
+    assert_eq!(diff_target(&state, 8, Side::New).expect("new").line, 7);
+    assert_eq!(open(&state).rows.next_change(&diff, 3), Some(9));
+    assert_eq!(open(&state).rows.prev_change(&diff, 9), Some(2));
+    assert_eq!(state.workspaces[0].review, review);
+    assert!(state.workspaces[0].review.is_seen(&diff.files[0]));
+    assert_eq!(open(&state).diff.ready().expect("diff").as_ref(), &diff);
+    let reply = context_reply(&mut state, 1, source);
+    update(&mut state, reply);
+    let last = open(&state).rows.rows.len() - 1;
+    assert_eq!(
+        row_view(&state, last),
+        Some(RowView::Tail { omitted: Some(1) })
+    );
+    let reply = context_reply(&mut state, last, source);
+    update(&mut state, reply);
+    let projected = &open(&state).rows.expanded[&0].file;
+    assert_eq!(projected.fingerprint, diff.files[0].fingerprint);
+    let lines: Vec<_> = projected.hunks.iter().flat_map(|h| &h.lines).collect();
+    assert!(lines.last().expect("last line").no_newline);
+    assert_eq!(
+        lines
+            .iter()
+            .filter_map(|line| line.new_no)
+            .collect::<Vec<_>>(),
+        (1..=12).collect::<Vec<_>>()
+    );
+    assert_eq!(
+        lines
+            .iter()
+            .filter_map(|line| line.old_no)
+            .collect::<Vec<_>>(),
+        (1..=11).collect::<Vec<_>>()
+    );
+    update(&mut state, Msg::SetLayout(DiffLayout::Split));
+    update(&mut state, Msg::ToggleCollapsed(0));
+    update(&mut state, Msg::ToggleCollapsed(0));
+    update(&mut state, Msg::OpenWorkspace("b".into()));
+    open_diff(&mut state, "a", diff);
+    assert_eq!(open(&state).rows.expanded.len(), 1);
+    assert_eq!(diff_target(&state, 2, Side::Old).expect("first").line, 1);
+}
+
+#[test]
+fn context_ignores_stale_replies_rejects_mismatches_and_allows_retry() {
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", context_diff("first"));
+    let source = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n";
+    let reply = context_reply(&mut state, 1, source);
+    open_diff(&mut state, "a", context_diff("second"));
+    update(&mut state, reply);
+    assert!(open(&state).rows.expanded.is_empty());
+    let mismatch = context_reply(&mut state, 1, "1\n2\nwrong");
+    update(&mut state, mismatch);
+    assert!(state.notice.is_some());
+    assert!(open(&state).rows.expanded.is_empty());
+    let reply = context_reply(&mut state, 1, source);
+    update(&mut state, reply);
+    assert!(state.notice.is_none());
+    assert!(
+        !open(&state)
+            .rows
+            .rows
+            .iter()
+            .any(|row| matches!(row, reviu_core::app::diff_rows::Row::Tail { .. }))
+    );
+    open_diff(&mut state, "a", context_diff("third"));
+    assert!(open(&state).rows.expanded.is_empty());
 }

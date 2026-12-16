@@ -7,7 +7,9 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use reviu_core::domain::diff::{Diff, parse_git_patch};
-use reviu_core::domain::workspace::{ChangeId, CommitId, DiffRange, Repo, Revision, Workspace};
+use reviu_core::domain::workspace::{
+    ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace,
+};
 use reviu_core::ports::{PortError, Snapshot, Vcs};
 
 const GLOBAL_ARGS: [&str; 2] = ["--color=never", "--no-pager"];
@@ -265,6 +267,25 @@ impl Vcs for JjCli {
         Ok(workspaces)
     }
 
+    fn file_at(
+        &self,
+        ws: &Workspace,
+        revision: &CommitId,
+        path: &RepoPath,
+    ) -> Result<String, PortError> {
+        self.run(&[
+            "--ignore-working-copy".into(),
+            "-R".into(),
+            ws.path.as_os_str().to_owned(),
+            "file".into(),
+            "show".into(),
+            "-r".into(),
+            revision.as_str().into(),
+            "--".into(),
+            format!("root-file:{path}").into(),
+        ])
+    }
+
     fn diff(&self, _repo: &Repo, ws: &Workspace, snapshot: Snapshot) -> Result<Diff, PortError> {
         let range = self.diff_range(&ws.path, snapshot)?;
         let args = vec![
@@ -273,6 +294,7 @@ impl Vcs for JjCli {
             ws.path.as_os_str().to_os_string(),
             OsString::from("diff"),
             OsString::from("--git"),
+            OsString::from("--context=3"),
             OsString::from("--from"),
             OsString::from(range.base.as_str()),
             OsString::from("--to"),

@@ -46,6 +46,7 @@ pub(crate) fn value(
         ("route", Value::from(route)),
         ("tab", Value::from(tab)),
         ("repo_state", Value::from(repo_state)),
+        ("needs_project", Value::Bool(view::needs_project(state))),
         ("error", optional_text(error)),
         ("notice", optional_text(notice)),
         ("show_hidden", Value::Bool(state.show_hidden)),
@@ -290,7 +291,13 @@ pub(crate) fn row_view_value(
             ("collapsed", Value::Bool(*collapsed)),
             ("selected", Value::Bool(*selected)),
         ]),
-        RowView::HunkHeader { text } => Value::record([
+        RowView::Tail { omitted } => Value::record([
+            ("type", Value::from("tail")),
+            row_field,
+            ("omitted", omitted.map_or(Value::Nil, number)),
+        ]),
+        RowView::HunkHeader { text, omitted } => Value::record([
+            ("omitted", omitted.map_or(Value::Nil, number)),
             ("type", Value::from("hunk_header")),
             row_field,
             ("text", Value::from(text.as_str())),

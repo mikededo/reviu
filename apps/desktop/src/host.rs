@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Poll, Waker};
 use std::thread::JoinHandle;
 
+use reviu_core::app::context::ExpandedFile;
 use reviu_core::app::diff_rows::{DiffRows, Row};
 use reviu_core::app::palette::PaletteMsg;
 use reviu_core::app::state::{
@@ -278,10 +279,11 @@ impl Desktop {
         };
         match row {
             Row::Line { file, hunk, line } => {
-                let Some(highlight) = self.highlight_for(diff, file) else {
+                let Some(highlight) = self.highlight_for(diff, file, open.rows.expanded.get(&file))
+                else {
                     return RowSyntax::default();
                 };
-                let Some(file) = diff.files.get(file) else {
+                let Some(file) = open.rows.file(diff, file) else {
                     return RowSyntax::default();
                 };
                 let removed = file
@@ -305,7 +307,8 @@ impl Desktop {
                 left,
                 right,
             } => {
-                let Some(highlight) = self.highlight_for(diff, file) else {
+                let Some(highlight) = self.highlight_for(diff, file, open.rows.expanded.get(&file))
+                else {
                     return RowSyntax::default();
                 };
                 RowSyntax {
@@ -316,18 +319,27 @@ impl Desktop {
                     ..RowSyntax::default()
                 }
             }
-            Row::FileHeader { .. } | Row::HunkHeader { .. } | Row::Note { .. } => {
-                RowSyntax::default()
-            }
+            Row::Tail { .. }
+            | Row::FileHeader { .. }
+            | Row::HunkHeader { .. }
+            | Row::Note { .. } => RowSyntax::default(),
         }
     }
 
-    fn highlight_for(&self, diff: &Arc<Diff>, file_index: usize) -> Option<Arc<FileHighlight>> {
+    fn highlight_for(
+        &self,
+        diff: &Arc<Diff>,
+        file_index: usize,
+        expanded: Option<&ExpandedFile>,
+    ) -> Option<Arc<FileHighlight>> {
         let file = diff.files.get(file_index)?;
         if file.binary {
             return None;
         }
-        let key = FileKey::from_file(file);
+        let mut key = FileKey::from_file(file);
+        if let Some(expanded) = expanded {
+            key.fingerprint = expanded.syntax_key;
+        }
         let cached = self.syntax.borrow_mut().get(&key);
         if let Some(entry) = cached {
             return match entry {
@@ -335,11 +347,17 @@ impl Desktop {
                 HighlightedFile::Plain => None,
             };
         }
-        self.schedule_highlight(key, Arc::clone(diff), file_index);
+        self.schedule_highlight(key, Arc::clone(diff), file_index, expanded.cloned());
         None
     }
 
-    fn schedule_highlight(&self, key: FileKey, diff: Arc<Diff>, file_index: usize) {
+    fn schedule_highlight(
+        &self,
+        key: FileKey,
+        diff: Arc<Diff>,
+        file_index: usize,
+        expanded: Option<ExpandedFile>,
+    ) {
         const MAX_IN_FLIGHT: usize = 2;
         let generation = self.syntax_generation.get();
         {
@@ -355,9 +373,10 @@ impl Desktop {
             .insert(key.clone(), (job, generation));
         let results = self.results.clone();
         std::thread::spawn(move || {
-            let highlighted = diff
-                .files
-                .get(file_index)
+            let highlighted = expanded
+                .as_ref()
+                .map(|value| value.file.as_ref())
+                .or_else(|| diff.files.get(file_index))
                 .map_or(HighlightedFile::Plain, syntax::highlight_file);
             results.push(Reply::Syntax(SyntaxCompletion {
                 key,
@@ -630,6 +649,9 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
             }
             Some(Msg::ToggleDir(RepoPath::new(path)))
         }
+        "expand_context" => Some(Msg::ExpandContext {
+            row: row_arg(state, value?)?,
+        }),
         "click_file" => Some(parse_click_file(state, value?)?),
         "mark_selected_seen" => Some(Msg::MarkSelectedSeen),
         "add_draft" => drafts::parse_add_draft(state, value?),

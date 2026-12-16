@@ -33,8 +33,13 @@ pub(super) fn target(desktop: &Desktop, arg: Value) -> Value {
     if workspace_key.is_empty() {
         return Value::Nil;
     }
-    view::diff_target(&state, row, side)
-        .map_or(Value::Nil, |target| target_value(target, &workspace_key))
+    let target = match arg.field("origin") {
+        Some(origin) => as_index(origin)
+            .and_then(|index| index.checked_sub(1))
+            .and_then(|index| view::range_target(&state, index, row, side)),
+        None => view::diff_target(&state, row, side),
+    };
+    target.map_or(Value::Nil, |target| target_value(target, &workspace_key))
 }
 
 fn parse_target_arg(arg: &Value) -> Option<(usize, Side)> {
@@ -169,9 +174,7 @@ fn as_u32(value: &Value) -> Option<u32> {
 #[cfg(test)]
 mod tests {
     use std::path::{Path, PathBuf};
-    use std::sync::Arc;
 
-    use reviu_core::app::diff_rows::DiffRows;
     use reviu_core::app::state::{Load, OpenWorkspace, Tab};
     use reviu_core::domain::workspace::Repo;
 
@@ -187,19 +190,7 @@ mod tests {
             name: workspace.to_string(),
             tab: Tab::Code,
         };
-        state.open = Some(OpenWorkspace {
-            name: workspace.to_string(),
-            request: 0,
-            diff: Load::Loading,
-            rows: Arc::new(DiffRows::empty()),
-            tree: Arc::new(Vec::new()),
-            filter: String::new(),
-            collapsed: Default::default(),
-            collapsed_dirs: Default::default(),
-            selected: Default::default(),
-            select_anchor: None,
-            scroll_to: None,
-        });
+        state.open = Some(OpenWorkspace::new(workspace.to_string(), 0));
         state
     }
 

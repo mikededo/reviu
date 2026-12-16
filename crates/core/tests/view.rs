@@ -4,7 +4,8 @@ use reviu_core::app::state::{
     AppState, DiffLayout, DiffStats, Load, Msg, Route, Settings, Tab, WorkspaceEntry, update,
 };
 use reviu_core::app::view::{
-    RowView, SideLine, header, hidden_files, home, row_count, row_view, seen_count, sidebar, tree,
+    RowView, SideLine, header, hidden_files, home, needs_project, row_count, row_view, seen_count,
+    sidebar, tree,
 };
 use reviu_core::domain::diff::{Diff, LineKind, parse_git_patch};
 use reviu_core::domain::review::{Comment, ReviewStatus, Target, WorkspaceReview};
@@ -573,6 +574,7 @@ fn row_view_maps_every_unified_variant_and_handles_missing_states() {
     assert_eq!(
         row_view(&state, 1),
         Some(RowView::HunkHeader {
+            omitted: Some(9),
             text: "@@ -10,2 +10,3 @@ fn main()".to_string(),
         })
     );
@@ -647,6 +649,7 @@ fn row_view_rebuilds_hunk_header_without_trailing_space() {
     assert_eq!(
         row_view(&state, 1),
         Some(RowView::HunkHeader {
+            omitted: None,
             text: "@@ -1,1 +1,1 @@".to_string(),
         })
     );
@@ -946,4 +949,14 @@ fn line_row_and_sidebar_item_json_pin_the_ui_field_names() {
             tab: Tab::Code,
         }
     );
+}
+
+#[test]
+fn only_a_missing_repository_shows_the_project_picker_on_home() {
+    let mut state = AppState::new();
+    assert!(!needs_project(&state));
+    state.repo = Load::Failed("permission denied".into());
+    assert!(!needs_project(&state));
+    state.repo = Load::Failed(reviu_core::ports::PortError::NotARepo("/tmp".into()).to_string());
+    assert!(needs_project(&state));
 }

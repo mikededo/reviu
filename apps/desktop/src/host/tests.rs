@@ -377,6 +377,7 @@ struct FakeVcs {
     repo: Result<Repo, String>,
     workspaces: Result<Vec<Workspace>, String>,
     diff: DiffFn,
+    base_file: Option<String>,
     log: Log,
 }
 
@@ -389,6 +390,18 @@ impl Vcs for FakeVcs {
     fn workspaces(&self, repo: &Repo) -> Result<Vec<Workspace>, PortError> {
         self.log.push(format!("workspaces:{}", repo.name));
         self.workspaces.clone().map_err(port_err)
+    }
+
+    fn file_at(
+        &self,
+        _ws: &Workspace,
+        revision: &CommitId,
+        path: &reviu_core::domain::workspace::RepoPath,
+    ) -> Result<String, PortError> {
+        self.log.push(format!("file:{revision}:{path}"));
+        self.base_file
+            .clone()
+            .ok_or_else(|| port_err("missing base".into()))
     }
 
     fn diff(&self, repo: &Repo, ws: &Workspace, snapshot: Snapshot) -> Result<Diff, PortError> {
@@ -599,6 +612,7 @@ fn harness() -> Harness {
     let log = Log::default();
     Harness {
         vcs: Arc::new(FakeVcs {
+            base_file: None,
             repo: Ok(repo()),
             workspaces: Ok(vec![
                 workspace("default", "bbbbbbbbbbbb2222"),

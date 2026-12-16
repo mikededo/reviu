@@ -338,7 +338,13 @@ fn large_patch_rows_match_parsed_diff() {
         .iter()
         .filter(|file| file.hunks.is_empty())
         .count();
-    let expected = diff.files.len() + hunks + lines + notes;
+    let tails = rows
+        .rows
+        .iter()
+        .filter(|row| matches!(row, Row::Tail { .. }))
+        .count();
+    assert_eq!(tails, 31);
+    let expected = diff.files.len() + hunks + lines + notes + tails;
     assert_eq!(rows.rows.len(), expected);
     assert_eq!(rows.file_starts.len(), diff.files.len());
     assert_eq!(diff.files.len(), 72);

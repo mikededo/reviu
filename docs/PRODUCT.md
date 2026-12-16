@@ -18,6 +18,7 @@ The test for every feature: does it help me find the change, understand it, or r
 - `⌘,` opens settings. The file visibility switches are independent and off by default. Following Geld's categories, distinguish dependency lockfiles from generated code and build output. Never mark hidden paths as reviewed.
 - Highlight syntax in the diff and support local draft comments on lines and ranges. Drafts are local until T3 delivery is implemented.
 - Show a Guide tab with an honest unavailable state. Do not start a generation job.
+- Expand omitted context above, between and below changed blocks, up to the whole file. Use the same revisions as the displayed comparison in Git and jj. Keep the visible line in place and preserve draft anchors and seen state. Folding a file is a separate action.
 
 ## Next
 

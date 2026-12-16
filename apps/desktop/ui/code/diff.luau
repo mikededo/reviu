@@ -417,6 +417,9 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 				layout = layout,
 				attach_top = attach_top,
 				on_visible = on_row_visible,
+				on_expand = function()
+					dispatch("expand_context", index)
+				end,
 			})
 			if node then
 				return node

@@ -1,4 +1,5 @@
-use std::collections::BTreeSet;
+use crate::app::context::{self, ExpandedFile};
+use std::collections::{BTreeMap, BTreeSet};
 
 use serde::Serialize;
 
@@ -9,6 +10,9 @@ use crate::domain::workspace::RepoPath;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Row {
     FileHeader {
+        file: usize,
+    },
+    Tail {
         file: usize,
     },
     HunkHeader {
@@ -46,6 +50,7 @@ pub struct DiffRows {
     pub rows: Vec<Row>,
     pub file_starts: Vec<usize>,
     file_indices: Vec<usize>,
+    pub expanded: BTreeMap<usize, ExpandedFile>,
 }
 
 impl DiffRows {
@@ -54,6 +59,7 @@ impl DiffRows {
             rows: Vec::new(),
             file_starts: Vec::new(),
             file_indices: Vec::new(),
+            expanded: BTreeMap::new(),
         }
     }
 
@@ -66,6 +72,23 @@ impl DiffRows {
         layout: DiffLayout,
         collapsed: &BTreeSet<RepoPath>,
         visible: impl Fn(&FileDiff) -> bool,
+    ) -> DiffRows {
+        Self::with_context(diff, layout, collapsed, visible, BTreeMap::new())
+    }
+
+    pub fn file<'a>(&'a self, diff: &'a Diff, index: usize) -> Option<&'a FileDiff> {
+        self.expanded
+            .get(&index)
+            .map(|expanded| expanded.file.as_ref())
+            .or_else(|| diff.files.get(index))
+    }
+
+    pub(crate) fn with_context(
+        diff: &Diff,
+        layout: DiffLayout,
+        collapsed: &BTreeSet<RepoPath>,
+        visible: impl Fn(&FileDiff) -> bool,
+        expanded: BTreeMap<usize, ExpandedFile>,
     ) -> DiffRows {
         let mut rows = Vec::new();
         let mut file_starts = Vec::with_capacity(diff.files.len());
@@ -87,6 +110,8 @@ impl DiffRows {
                 });
                 continue;
             }
+            let projection = expanded.get(&file_index);
+            let file = projection.map_or(file, |entry| entry.file.as_ref());
             for (hunk_index, hunk) in file.hunks.iter().enumerate() {
                 rows.push(Row::HunkHeader {
                     file: file_index,
@@ -107,8 +132,12 @@ impl DiffRows {
                     }
                 }
             }
+            if context::tail(file, projection.map(|entry| entry.total)) {
+                rows.push(Row::Tail { file: file_index });
+            }
         }
         DiffRows {
+            expanded,
             rows,
             file_starts,
             file_indices,
@@ -154,8 +183,8 @@ impl DiffRows {
     }
 
     fn is_change_start(&self, diff: &Diff, row: usize) -> bool {
-        row_is_change(diff, &self.rows[row])
-            && (row == 0 || !row_is_change(diff, &self.rows[row - 1]))
+        row_is_change(self, diff, &self.rows[row])
+            && (row == 0 || !row_is_change(self, diff, &self.rows[row - 1]))
     }
 }
 
@@ -220,20 +249,21 @@ fn push_split_rows(rows: &mut Vec<Row>, file: usize, hunk: usize, lines: &[Line]
     }
 }
 
-fn row_is_change(diff: &Diff, row: &Row) -> bool {
+fn row_is_change(rows: &DiffRows, diff: &Diff, row: &Row) -> bool {
     match row {
-        Row::Line { file, hunk, line } => {
-            line_at(diff, *file, *hunk, *line).is_some_and(is_changed)
-        }
+        Row::Line { file, hunk, line } => rows
+            .file(diff, *file)
+            .and_then(|file| file.hunks.get(*hunk))
+            .and_then(|hunk| hunk.lines.get(*line))
+            .is_some_and(is_changed),
         Row::SplitLine {
             file,
             hunk,
             left,
             right,
         } => {
-            let Some(lines) = diff
-                .files
-                .get(*file)
+            let Some(lines) = rows
+                .file(diff, *file)
                 .and_then(|file| file.hunks.get(*hunk))
                 .map(|hunk| hunk.lines.as_slice())
             else {
@@ -244,15 +274,10 @@ fn row_is_change(diff: &Diff, row: &Row) -> bool {
                 .filter_map(|&index| lines.get(index))
                 .any(is_changed)
         }
-        Row::FileHeader { .. } | Row::HunkHeader { .. } | Row::Note { .. } => false,
+        Row::Tail { .. } | Row::FileHeader { .. } | Row::HunkHeader { .. } | Row::Note { .. } => {
+            false
+        }
     }
-}
-
-fn line_at(diff: &Diff, file: usize, hunk: usize, line: usize) -> Option<&Line> {
-    diff.files
-        .get(file)
-        .and_then(|file| file.hunks.get(hunk))
-        .and_then(|hunk| hunk.lines.get(line))
 }
 
 fn is_changed(line: &Line) -> bool {

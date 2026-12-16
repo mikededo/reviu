@@ -34,9 +34,12 @@ export type FileHeader = {
 
 export type HunkHeader = {
 	type: "hunk_header",
+	omitted: number?,
 	row: number?,
 	text: string,
 }
+
+export type Tail = { type: "tail", row: number, omitted: number? }
 
 export type Line = {
 	type: "line",
@@ -61,7 +64,7 @@ export type Note = {
 	note: FileNote,
 }
 
-export type RowView = FileHeader | HunkHeader | Line | SplitLine | Note
+export type RowView = FileHeader | HunkHeader | Tail | Line | SplitLine | Note
 
 local TAB = 2
 
@@ -121,6 +124,8 @@ local function row_text(row: RowView): string
 		return row.path
 	elseif row.type == "hunk_header" then
 		return row.text
+	elseif row.type == "tail" then
+		return ""
 	elseif row.type == "line" then
 		return row.text
 	elseif row.type == "split_line" then

@@ -270,3 +270,23 @@ fn diff_is_empty_for_a_workspace_on_main() {
     assert!(diff.files.is_empty());
     assert_eq!(diff.range.base.as_str(), fixture.main_commit);
 }
+
+#[test]
+fn context_reads_the_original_file_without_snapshotting() {
+    if !jj_available() {
+        return;
+    }
+    let fixture = setup();
+    let jj = JjCli::new();
+    let repo = jj.repo(&fixture.root).expect("repo");
+    let workspaces = jj.workspaces(&repo).expect("workspaces");
+    let ws = find_workspace(&workspaces, "default");
+    let diff = jj.diff(&repo, ws, Snapshot::Skip).expect("diff");
+    fs::write(fixture.root.join("base.txt"), "later\n").expect("write later version");
+    let path = reviu_core::domain::workspace::RepoPath::new("base.txt");
+    assert_eq!(
+        jj.file_at(ws, &diff.range.base, &path).expect("base"),
+        "base\n"
+    );
+    assert_eq!(jj.diff(&repo, ws, Snapshot::Skip).expect("unchanged"), diff);
+}
