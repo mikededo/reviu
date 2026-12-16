@@ -1,28 +1,43 @@
 # Review workflow status
 
-Updated 2026-12-16. [Product](PRODUCT.md) defines scope and [Design](DESIGN.md) defines interaction details. The checks below exercise the zgx scene and the Rust host. Native visual checks are tracked separately.
+Updated 2026-12-16. This page records what each check established, where it ran and which problems remain.
 
 ## Open
 
-- [ ] **Native verification.** Compare entry and exit with the reference app side by side. Check trackpad gestures in a longer review.
-- [ ] **Guide and feedback.** Guide generation, sending drafts to T3 and live thread status remain open. The Guide tab shows an unavailable state.
+- [ ] **Native UI.** Compare Home, sidebar, tree, tabs, guide and the comment panel with the [mockup](../mockups/reviu-mockup.html) and [design corrections](DESIGN.md) at compact and wide sizes. Check card hover, focus, clipping and font weights. Check switching system appearance while following the OS.
+- [ ] **Motion.** Compare dialog entry, exit and reversal side by side with the reference app. Check the comment panel, menus, compact headers and switches with reduced motion and both themes.
+- [ ] **Long reviews.** Check trackpad scrolling, sticky headers, active file visibility, selection and copy across wrapped lines, cold opens and displayed frame rate on a large diff. A warm frame-preparation measurement alone cannot establish 120 Hz.
+- [ ] **Luau types.** The additional `zgx check` with zgx’s CI version of luau-lsp (1.70.1) reported 22 errors and 6 warnings across the UI. Comparing the same 23 modules before and after the Home fix produced the same diagnostics. This is separate from `zgx lint` and the Rust checks.
 
 ## Checked on macOS
 
-Launched the installed executable in an empty directory and in a temporary Git repository. Verified Home, Rust highlighting, expanding all three gaps in a 28-line file, opening a comment on lines 11–14, switching themes and layouts, toggling compact controls and dismissing Settings via the backdrop. These checks used simulated mouse events and isolated preferences.
+| Surface | Evidence | Limits |
+| --- | --- | --- |
+| Home button hover (IN-01) | Repeated 50 pointer moves between Abrir proyecto… and Buscar workspace with five Git workspaces on Retina at 2560 × 1410 points. Before the fix, 547 of 661 main-thread samples were in canvas rasterization. With the glow and diff sharing one canvas, that fell to 0 of 649 in dark mode and 0 of 610 in light mode. | Synthetic pointer input and sampled stacks. These counts do not measure display latency. |
+| Home backdrop | The installed app previously showed only the glow at 2560 × 1410 points on Retina. After moving the fade into each canvas brush, the diff is visible at that size in dark and light Git sessions and outside a repo in dark mode. Switched light → dark → light with Home open. Also checked the development window at 1100 × 720. | Light mode used isolated preferences. No full pixel comparison across all screen sizes. |
+| Fonts | macOS resolves Inter Variable and OpenMono Nerd. The installed process opened both font files. The scene tests below check the actual family requests, including the two totals that previously requested generic monospace. | Fonts come from the system. We have not verified every control or a machine without these families. |
+| Review workflow | Earlier installed-build checks covered opening a workspace from Home, Rust highlighting, expanding all three gaps in a 28-line file, opening a comment on lines 11–14, switching themes and layouts, toggling compact controls and dismissing Settings via the backdrop. | Simulated mouse events and isolated preferences. These checks established navigation and individual interactions only. |
 
-## Covered by automated tests
+## Automated checks
+
+`./check.sh` passed formatting, Clippy with warnings denied and 330 tests. `zgx lint apps/desktop/ui` reported zero errors and zero warnings across 23 files.
 
 | Interaction | What to check | Regression tests |
 | --- | --- | --- |
 | Settings and command palette | The whole dialog fades and scales in and out in 100 ms. Escape and backdrop clicks finish the exit before unmount. Settings switches have equal insets. | [Settings](../apps/desktop/src/host/tests/settings.rs), [palette](../apps/desktop/src/host/tests/palette.rs) |
 | Home | Start inside a repository or return via Inicio. Outside a repository, Home offers Abrir proyecto… and ⌘O. | [Launch](../apps/desktop/src/host/tests.rs), [navigation](../apps/desktop/src/host/tests/syntax.rs) |
+| Home button hover | The shared raised button uses a premultiplied color tween. Check composited intermediate frames on entry, exit and reversal in both themes and immediate feedback with reduced motion. | [Hover regression](../apps/desktop/src/host/tests/palette.rs) |
+| Home backdrop | A wide scene paints the diff with radial brushes fading to transparent. The full canvas needs no mask layer. | [Wide canvas](../apps/desktop/src/host/tests.rs) |
+| Typography | Home title and summary prose request Inter Variable. Project names, signed totals and highlighted Rust spans in both layouts request OpenMono Nerd. | [Home](../apps/desktop/src/host/tests.rs), [diff](../apps/desktop/src/host/tests/syntax.rs) |
 | Syntax highlighting | Rust tokens have distinct colors in unified and split views. Unsupported, binary and oversized inputs fall back to plain text. | [Rendered colors](../apps/desktop/src/host/tests/syntax.rs), [fallbacks](../apps/desktop/src/syntax.rs) |
 | File context | Expand before a hunk, between hunks or to EOF. Read the base version even after new local edits. Keep anchors, numbering, navigation and seen state. | [Core](../crates/core/tests/drafts.rs), [Git](../crates/git/tests/vcs.rs), [jj](../crates/jj/tests/vcs.rs), [both layouts](../apps/desktop/src/host/tests/comments.rs) |
 | Local comments | Click a line number or drag up or down within the same side and hunk. Shift-click also extends a selection. Save, edit and delete drafts. | [Comments](../apps/desktop/src/host/tests/comments.rs), [anchors](../crates/core/tests/drafts.rs) |
+| Workspace continuity | Switch back with the filter and scroll position intact. Protect pending edits across reloads and drain queued writes at shutdown. | [Navigation](../apps/desktop/src/host/tests.rs), [reload](../apps/desktop/src/host/reload_tests.rs), [shutdown](../apps/desktop/src/host/shutdown_tests.rs) |
+| Guide data | Parse the example, validate anchors and section types, reject unknown fields and detect stale guides. The desktop still shows the unavailable tab. | [Guide](../crates/core/tests/guide.rs) |
 
 ## Known limits
 
+- The header shows the current comparison only. File-level comment creation, reading or generating a guide, T3 thread discovery and feedback delivery are still open. See [product scope](PRODUCT.md#next).
 - A patch with three trailing context lines can already end at EOF. Until the first expansion reads the base file, the tail control may be visible without a count. An empty tail disappears on that read.
 - A comment range stays on one side of a single hunk. A draft attached to an expanded line is visible inline again after revealing that line in a new session.
 

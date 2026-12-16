@@ -2,7 +2,7 @@
 
 Reviu is a desktop app to review what an agent changed in a jj workspace or Git worktree, before or without a pull request.
 
-[Review workflow status](docs/STATUS.md) tracks reported problems, verification and outstanding work.
+[Status](docs/STATUS.md) tracks regressions, checks and known limits.
 
 Run `reviu` from any terminal directory. Home shows the current project inside a repository and offers a project picker elsewhere.
 

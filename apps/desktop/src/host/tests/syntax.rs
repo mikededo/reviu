@@ -252,6 +252,9 @@ fn bundled_home_opens_a_diff_with_visible_syntax_colors_in_both_layouts() {
                         .windows(2)
                         .any(|pair| pair[0].color != pair[1].color)
                 {
+                    for run in text.runs() {
+                        assert_eq!(run.font.family, "OpenMono Nerd".into(), "{layout}");
+                    }
                     return true;
                 }
                 nodes.extend_from_slice(scene.children(node));

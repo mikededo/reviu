@@ -1269,6 +1269,76 @@ fn mount_real_shell(harness: &Harness) -> TestApp {
 }
 
 #[test]
+fn home_uses_the_theme_families_for_the_summary_and_counts() {
+    let mut app = mount_real_shell(&harness());
+    app.ui.scene.borrow_mut().resize(1100., 720.);
+    let summary = r#""+2 −0 líneas en 2 workspaces""#;
+    assert!(app.wait_until(|app| app.shown(summary)));
+    let summary = app.find(summary).expect("Home summary");
+    let title = app
+        .find(r#""2 workspaces listos para revisar""#)
+        .expect("Home title");
+    let project = app
+        .find(r#"#workspace-card-a >> "reviu""#)
+        .expect("project name");
+    let scene = app.ui.scene.borrow();
+    assert_eq!(scene.font(title).family, "Inter Variable".into());
+    assert_eq!(scene.font(project).family, "OpenMono Nerd".into());
+    let NodeKind::RichText { text } = scene.kind(summary) else {
+        panic!("missing Home summary spans");
+    };
+    for run in text.runs() {
+        let span = &text.text()[run.range.clone()];
+        let family = if span.starts_with(['+', '−']) {
+            "OpenMono Nerd"
+        } else {
+            "Inter Variable"
+        };
+        assert_eq!(run.font.family, family.into(), "{span:?}");
+    }
+}
+
+#[test]
+fn wide_home_paints_glow_and_fading_diff_in_one_canvas() {
+    use zgx::canvas::{Brush, Draw};
+    let mut app = mount_real_shell(&harness());
+    app.ui.scene.borrow_mut().resize(2560., 1410.);
+    assert!(app.wait_until(|app| app.shown("home") && app.shown("workspace-a")));
+    let home = app.find("home").expect("Home");
+    let scene = app.ui.scene.borrow();
+    let mut nodes = vec![home];
+    while let Some(node) = nodes.pop() {
+        if let NodeKind::Canvas(canvas) = scene.kind(node) {
+            assert!(scene.mask(node).is_none());
+            let mut fades = canvas.commands().iter().filter_map(|draw| match draw {
+                Draw::Fill {
+                    brush: Brush::Radial { stops, .. },
+                    ..
+                } if stops[0].color.3 > 0 && stops.last().is_some_and(|s| s.color.3 == 0) => {
+                    Some(stops.len())
+                }
+                _ => None,
+            });
+            if fades.next() == Some(2) {
+                assert!(
+                    fades.any(|count| count == 3),
+                    "diff must share the glow canvas"
+                );
+                assert!(
+                    canvas
+                        .commands()
+                        .iter()
+                        .any(|draw| matches!(draw, Draw::Stroke { .. }))
+                );
+                return;
+            }
+        }
+        nodes.extend_from_slice(scene.children(node));
+    }
+    panic!("missing Home glow");
+}
+
+#[test]
 fn the_real_shell_loads_and_renders_the_home() {
     let harness = harness();
     let mut app = mount_real_shell(&harness);

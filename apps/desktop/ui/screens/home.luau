@@ -212,16 +212,6 @@ local ADD_BARS: { { number } } = {
 
 local ADDED_WORDS: { { number } } = { { 268, 249, 152 }, { 234, 493, 128 } }
 
-local GHOST_MASK = {
-	center = { 0.5, 0.44 },
-	radius = 0.86,
-	stops = {
-		{ 0, "#000000ff" },
-		{ 0.54, "#0000008c" },
-		{ 0.9, "#00000000" },
-	},
-}
-
 local function reader(model: any): (() -> Snapshot, () -> Snapshot)
 	if type(model) == "function" then
 		local read = model :: () -> Snapshot
@@ -251,22 +241,6 @@ local function reader(model: any): (() -> Snapshot, () -> Snapshot)
 	return same, same
 end
 
-local function tint(token: string, opacity: number): string
-	local value = ui.theme.get(token) :: any
-	if type(value) ~= "string" then
-		return "#00000000"
-	end
-	local hex = value :: string
-	if #hex == 7 then
-		local alpha = math.floor(255 * opacity + 0.5)
-		return string.format("%s%02x", hex, alpha)
-	end
-	local rgb = string.sub(hex, 1, 7)
-	local base = tonumber(string.sub(hex, 8, 9), 16) or 255
-	local alpha = math.floor(base * opacity + 0.5)
-	return string.format("%s%02x", rgb, alpha)
-end
-
 local function draw_glow(c: Canvas, w: number, h: number)
 	local hunk = ui.theme.get("reviu.hunk") :: string
 	local brush = ui.radial(w * 0.5, h * 0.16, w * 0.58 * 0.72, { hunk, "#00000000" }, { ry = h * 0.42 * 0.72 })
@@ -277,12 +251,26 @@ local function draw_diff(c: Canvas, w: number, h: number)
 	local scale = math.max(w / 760, h / 840)
 	local ox = (w - 760 * scale) / 2
 
-	local function rect(x: number, y: number, rw: number, rh: number, color: string, radius: number?)
+	local function rect(x: number, y: number, rw: number, rh: number, color: Brush, radius: number?)
 		c:rect(ox + x * scale, y * scale, rw * scale, rh * scale, color, (radius or 0) * scale)
 	end
 
-	local function line(x1: number, y1: number, x2: number, y2: number, color: string, width: number?)
+	local function line(x1: number, y1: number, x2: number, y2: number, color: Brush, width: number?)
 		c:line(ox + x1 * scale, y1 * scale, ox + x2 * scale, y2 * scale, color, (width or 1) * scale, { cap = "round" })
+	end
+
+	-- A full-window mask can exceed the zgx effect atlas on Retina displays.
+	local function tint(token: string, opacity: number): Brush
+		local hex = ui.theme.get(token) :: string
+		local rgb = string.sub(hex, 1, 7)
+		local alpha = (tonumber(string.sub(hex, 8, 9), 16) or 255) * opacity * 0.62
+		local function stop(strength: number): string
+			return string.format("%s%02x", rgb, math.floor(alpha * strength + 0.5))
+		end
+		return ui.radial(w * 0.5, h * 0.44, w * 0.78, { stop(1), stop(0.55), stop(0) }, {
+			ry = h * 0.72,
+			offsets = { 0, 0.54, 0.9 },
+		})
 	end
 
 	local rule = tint("reviu.line", 1)
@@ -612,6 +600,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 		mb = ui.raw(10, "mockup headline bottom margin"),
 	}
 
+	local count_font = ui.theme.get("font.mono") :: string
 	local summary = ui.rich {
 		align = "center",
 		wrap = true,
@@ -628,7 +617,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 				end
 				return `+{h.additions}`
 			end,
-			font = "mono",
+			font = count_font,
 			text_size = 11,
 			color = "$success",
 		},
@@ -641,7 +630,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 				end
 				return `−{h.deletions}`
 			end,
-			font = "mono",
+			font = count_font,
 			text_size = 11,
 			color = "$danger",
 		},
@@ -970,18 +959,11 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 					top = 0,
 					bottom = 0,
 					pointer_events = "none",
-					draw = draw_glow,
-				},
-				ui.canvas {
-					absolute = true,
-					left = 0,
-					right = 0,
-					top = 0,
-					bottom = 0,
-					pointer_events = "none",
-					opacity = 0.62,
-					mask_radial = GHOST_MASK,
-					draw = draw_diff,
+					-- Two Retina-sized rasters evict each other from zgx's canvas cache on every hover frame.
+					draw = function(c: Canvas, w: number, h: number)
+						draw_glow(c, w, h)
+						draw_diff(c, w, h)
+					end,
 				},
 				content,
 			},

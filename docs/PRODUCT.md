@@ -4,7 +4,7 @@ Reviu is where I read what an agent changed and decide what feedback to give, be
 
 The test for every feature: does it help me find the change, understand it, or return feedback with less friction? If not, it stays out.
 
-See [workflow status](STATUS.md) for what works and what still needs verification.
+See [status](STATUS.md) for verification and known limits.
 
 ## First cut
 

@@ -11,6 +11,26 @@ local Control = ui.component(function(props: { control: Props }): Node
 	if not p.hover then
 		return ui.button(p)
 	end
+	-- A raised surface fades into a translucent wash. The native tween mixes
+	-- premultiplied colours, so the intermediate frames cannot flash.
+	if p.bg == "$surface.raised" and p.hover.bg == "$pressed" then
+		return ui.show(ui.prefers.reduced_motion, ui.button(p), function(): Node
+			local over = ui.use_state(false)
+			local animated = table.clone(p)
+			animated.hover = table.clone(p.hover)
+			animated.hover.bg = nil
+			animated.bg = ui.tween(over, {
+				from = p.bg,
+				to = p.hover.bg,
+				duration = ui.theme.get("motion.duration.fast") :: number,
+				ease = ui.theme.get("motion.ease.standard") :: string,
+			})
+			animated.on_hover = function(inside: boolean)
+				over:set(inside)
+			end
+			return ui.button(animated)
+		end)
+	end
 	local ref = p.ref or ui.ref()
 	p.ref = ref
 	local over = ui.use_state(false)
