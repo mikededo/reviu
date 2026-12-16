@@ -116,6 +116,11 @@ fn wait_composer_closed(app: &mut TestApp) {
     );
 }
 
+fn composer_value(app: &mut TestApp) -> Option<String> {
+    let input = app.find("comment-composer-input")?;
+    first_value(&app.ui, input)
+}
+
 fn shift_click(app: &mut TestApp, id: &str) {
     let bounds = app.bounds(id);
     let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
@@ -482,6 +487,205 @@ fn stale_composer_target_is_rejected_without_saving_a_draft() {
     assert_eq!(app.error(), None);
 }
 
+#[test]
+fn edit_buttons_keep_unsaved_inline_and_panel_compositions() {
+    let harness = harness_with_drafts(vec![
+        line_draft("draft-first", 2, 2, "new", "Primero"),
+        line_draft("draft-second", 3, 3, "added", "Segundo"),
+    ]);
+    let (_desktop, mut app) = open_shell(&harness);
+    app.ui.scene.borrow_mut().resize(1600., 960.);
+    app.frames(3);
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none()
+                && app.find("line-gutter-new-5").is_some()
+                && app.find("comment-edit-draft-first").is_some()
+                && app.find("comment-edit-draft-second").is_some()
+        }),
+        "inline drafts did not render: {}",
+        app.tree()
+    );
+
+    app.click("line-gutter-new-5");
+    wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2");
+    app.fill("comment-composer-input", "Nuevo sin guardar");
+    app.click("comment-edit-draft-first");
+    app.frames(2);
+    assert_eq!(
+        app.text("comment-composer-target"),
+        "Nuevo comentario · src/a.rs · L2"
+    );
+    assert_eq!(
+        composer_value(&mut app).as_deref(),
+        Some("Nuevo sin guardar")
+    );
+
+    app.click("comment-composer-cancel");
+    wait_composer_closed(&mut app);
+
+    app.click("comment-edit-draft-first");
+    wait_composer(&mut app, "Editar comentario · src/a.rs · L2");
+    assert_eq!(composer_value(&mut app).as_deref(), Some("Primero"));
+    app.fill("comment-composer-input", "Primero editado sin guardar");
+    app.click("comment-edit-draft-second");
+    app.frames(2);
+    assert_eq!(
+        app.text("comment-composer-target"),
+        "Editar comentario · src/a.rs · L2"
+    );
+    assert_eq!(
+        composer_value(&mut app).as_deref(),
+        Some("Primero editado sin guardar")
+    );
+
+    app.click("comment-composer-cancel");
+    wait_composer_closed(&mut app);
+
+    app.click("comments-toggle");
+    settle_motion(&mut app);
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none()
+                && app.shown("comments-panel")
+                && app.find("comment-list-edit-draft-first").is_some()
+                && app.find("comment-list-edit-draft-second").is_some()
+        }),
+        "panel drafts did not render: {}",
+        app.tree()
+    );
+
+    app.click("line-gutter-new-5");
+    wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2");
+    app.fill("comment-composer-input", "Nuevo desde panel");
+    app.click("comment-list-edit-draft-second");
+    app.frames(2);
+    assert_eq!(
+        app.text("comment-composer-target"),
+        "Nuevo comentario · src/a.rs · L2"
+    );
+    assert_eq!(
+        composer_value(&mut app).as_deref(),
+        Some("Nuevo desde panel")
+    );
+
+    app.click("comment-composer-cancel");
+    wait_composer_closed(&mut app);
+
+    app.click("comment-list-edit-draft-first");
+    wait_composer(&mut app, "Editar comentario · src/a.rs · L2");
+    app.fill("comment-composer-input", "Primero desde panel sin guardar");
+    app.click("comment-list-edit-draft-second");
+    app.frames(2);
+    assert_eq!(
+        app.text("comment-composer-target"),
+        "Editar comentario · src/a.rs · L2"
+    );
+    assert_eq!(
+        composer_value(&mut app).as_deref(),
+        Some("Primero desde panel sin guardar")
+    );
+
+    app.click("comment-composer-cancel");
+    wait_composer_closed(&mut app);
+
+    app.click("comment-list-edit-draft-second");
+    wait_composer(&mut app, "Editar comentario · src/a.rs · L3");
+    assert_eq!(composer_value(&mut app).as_deref(), Some("Segundo"));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn unicode_padding_on_new_draft_confirms_once_and_closes_composer() {
+    let harness = code_harness(Settings::default());
+    let (desktop, mut app) = open_shell(&harness);
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.find("line-gutter-new-5").is_some()),
+        "gutter did not render: {:?}",
+        app.error()
+    );
+
+    app.click("line-gutter-new-5");
+    wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2");
+    app.fill("comment-composer-input", "\u{00A0}\u{2003}");
+    app.click("comment-composer-save");
+    app.frames(2);
+    assert!(
+        drafts_of(&desktop).is_empty(),
+        "Unicode-only body added a draft: {:?}",
+        drafts_of(&desktop)
+    );
+    assert!(
+        app.shown("comment-composer"),
+        "Unicode-only body closed the composer"
+    );
+
+    app.fill(
+        "comment-composer-input",
+        "\u{00A0}Comentario Unicode\u{2003}",
+    );
+    app.click("comment-composer-save");
+    wait_saved(&harness, &mut app, |review| {
+        review.drafts.len() == 1 && review.drafts[0].body == "Comentario Unicode"
+    });
+    wait_composer_closed(&mut app);
+    let drafts = drafts_of(&desktop);
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0].body, "Comentario Unicode");
+    settle_motion(&mut app);
+    assert_eq!(drafts_of(&desktop).len(), 1);
+    assert_eq!(
+        harness.reviews.saved.lock().expect("saved lock").len(),
+        1,
+        "saving the same new draft twice duplicated it"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn unicode_padding_on_edited_draft_confirms_and_closes_composer() {
+    let harness = harness_with_draft();
+    let (desktop, mut app) = open_shell(&harness);
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none() && app.find("comment-edit-draft-loaded").is_some()
+        }),
+        "inline draft did not render: {}",
+        app.tree()
+    );
+
+    app.click("comment-edit-draft-loaded");
+    wait_composer(&mut app, "Editar comentario · src/a.rs · L2–L3");
+    app.fill("comment-composer-input", "\u{00A0}Cuerpo editado\u{2003}");
+    app.click("comment-composer-save");
+    wait_saved(&harness, &mut app, |review| {
+        review.drafts.len() == 1
+            && review.drafts[0].id == "draft-loaded"
+            && review.drafts[0].body == "Cuerpo editado"
+    });
+    wait_composer_closed(&mut app);
+    let drafts = drafts_of(&desktop);
+    assert_eq!(drafts.len(), 1);
+    assert_eq!(drafts[0].body, "Cuerpo editado");
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none()
+                && app
+                    .find(r##"#comment-card-draft-loaded >> "Cuerpo editado""##)
+                    .is_some()
+        }),
+        "edited draft did not update: {}",
+        app.tree()
+    );
+    settle_motion(&mut app);
+    assert_eq!(
+        harness.reviews.saved.lock().expect("saved lock").len(),
+        1,
+        "editing the same draft saved twice"
+    );
+    assert_eq!(app.error(), None);
+}
+
 fn tall_added_patch(path: &str, label: &str, lines: usize) -> String {
     let mut patch = format!(
         "diff --git a/{path} b/{path}\n\
@@ -716,6 +920,32 @@ fn harness_with_draft() -> super::Harness {
         .expect("unique reviews")
         .load = Ok(WorkspaceReview {
         drafts: vec![initial],
+        ..Default::default()
+    });
+    harness
+}
+
+fn line_draft(id: &str, start: u32, end: u32, excerpt: &str, body: &str) -> Comment {
+    Comment {
+        id: id.to_string(),
+        target: Target::Lines(Anchor {
+            path: RepoPath::new("src/a.rs"),
+            side: Side::New,
+            start,
+            end,
+            excerpt: excerpt.to_string(),
+        }),
+        body: body.to_string(),
+        made_at: CommitId::new("bbbbbbbbbbbb2222"),
+    }
+}
+
+fn harness_with_drafts(drafts: Vec<Comment>) -> super::Harness {
+    let mut harness = code_harness(Settings::default());
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(WorkspaceReview {
+        drafts,
         ..Default::default()
     });
     harness

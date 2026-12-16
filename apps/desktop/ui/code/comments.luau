@@ -264,7 +264,8 @@ local function close_composer()
 end
 
 local function trim_body(body: string): string
-	return string.match(body, "^%s*(.-)%s*$") or ""
+	-- Use the same Unicode whitespace rules as draft persistence.
+	return ui.call_sync("draft.trim", body)
 end
 
 local function workspace_of(snapshot: any): string
@@ -279,6 +280,9 @@ local function begin_edit(draft: any, workspace: string, workspace_key: string)
 		return
 	end
 	activate_scope(workspace_key)
+	if type(target_state:peek()) == "table" then
+		return
+	end
 	selection:set(nil)
 	anchor:set(nil)
 	pending_state:set(nil)
@@ -401,6 +405,9 @@ local function pending_confirmed(pending: any, snapshot: any): boolean
 		return false
 	end
 	if snapshot.workspace ~= pending.workspace or snapshot.workspace_key ~= pending.workspace_key then
+		return false
+	end
+	if type(snapshot.review_error) == "string" then
 		return false
 	end
 	for _, draft in drafts_of(snapshot) do
@@ -937,7 +944,7 @@ local function composer_body(read: () -> any, dispatch: Dispatch): Node
 					try_save(read, dispatch)
 				end,
 				function(): boolean
-					return string.match(body_state:get(), "^%s*$") ~= nil
+					return trim_body(body_state:get()) == ""
 				end
 			),
 		},

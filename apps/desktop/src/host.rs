@@ -72,6 +72,9 @@ pub(crate) fn install(
     host.action(DISPATCH_ACTION, move |arg| dispatch.dispatch(arg));
     let rows = desktop.clone();
     host.function("diff.row", move |arg| rows.row(arg));
+    host.function("draft.trim", |body| {
+        Value::from(as_text(&body).unwrap_or_default().trim())
+    });
     let targets = desktop.clone();
     host.function("diff.target", move |arg| drafts::target(&targets, arg));
     desktop
