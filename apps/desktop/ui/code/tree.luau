@@ -12,6 +12,7 @@ local FileIcon = require("./file_icon")
 
 local CHEVRON: number = 10
 local ICON: number = 14
+local LEVEL: number = CHEVRON + Metrics.icon_gap
 
 export type Dispatch = (kind: string, value: unknown) -> ()
 
@@ -114,11 +115,11 @@ local function status_color(status: string?): string
 end
 
 local function indent(depth: number): number
-	return ui.raw(Metrics.block + depth * Metrics.block, "one block per folder level")
+	return ui.raw(Metrics.block + depth * LEVEL, "nested chevron lines up with the parent folder icon")
 end
 
 local function icon_indent(depth: number): number
-	return ui.raw(Metrics.block + CHEVRON + Metrics.icon_gap + depth * Metrics.block, "aligns the file checkbox with the folder icon of its level")
+	return ui.raw(Metrics.block + (depth + 1) * LEVEL, "file checkbox lines up with the folder icon at this depth")
 end
 
 local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, current: () -> number? }): Node
