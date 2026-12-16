@@ -455,6 +455,14 @@ fn the_performance_bar_updates_in_place_and_resets_on_home() {
     assert!(updated.x + updated.width <= 760., "{updated:?}");
     assert_eq!(app.text("performance-cpu_percent-value"), "100.0 %");
     assert_eq!(app.text("performance-memory_bytes-value"), "1234.0 MiB");
+    desktop
+        .performance
+        .update_process(Some(15.0), Some(90 * 1024 * 1024));
+    app.frames(3);
+    assert_eq!(app.text("performance-cpu_percent-value"), "100.0 %");
+    app.scroll("diff-list", 4.);
+    assert_eq!(app.text("performance-cpu_percent-value"), "15.0 %");
+    assert_eq!(app.text("performance-memory_bytes-value"), "90.0 MiB");
     assert_eq!(app.find("diff-list"), Some(list));
     assert_eq!(desktop.rows_version.get(), version);
     desktop.apply(Msg::GoHome);

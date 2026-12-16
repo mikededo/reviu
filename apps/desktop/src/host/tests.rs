@@ -1249,15 +1249,24 @@ fn mount_shell_at(harness: &Harness, size: Option<(f32, f32)>) -> (Rc<Desktop>, 
     let slot: Rc<RefCell<Option<Rc<Desktop>>>> = Rc::new(RefCell::new(None));
     let set = slot.clone();
     let ports = harness.ports();
-    let app = TestApp::new(move |runtime| {
-        let host = ScriptHost::bundled(runtime, &crate::UI, "app.luau");
-        if let Some(size) = size {
-            host.window_size(runtime.signal(size));
-        }
-        let desktop = install(&host, ports, PathBuf::from("/work/repo"), || true);
-        *set.borrow_mut() = Some(desktop);
-        host
-    });
+    let app = TestApp::wrapped(
+        move |runtime| {
+            let host = ScriptHost::bundled(runtime, &crate::UI, "app.luau");
+            if let Some(size) = size {
+                host.window_size(runtime.signal(size));
+            }
+            let desktop = install(&host, ports, PathBuf::from("/work/repo"), || true);
+            *set.borrow_mut() = Some(desktop);
+            host
+        },
+        {
+            let slot = slot.clone();
+            move |view| {
+                let desktop = slot.borrow().clone().expect("desktop installed");
+                desktop.performance.observe_input(view)
+            }
+        },
+    );
     let desktop = slot.borrow().clone().expect("desktop installed");
     app.executor.borrow_mut().spawn(desktop.clone().run());
     desktop.start();

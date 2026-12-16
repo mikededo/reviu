@@ -68,14 +68,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             cx.on_closed(move || shutdown.shutdown());
             cx.tasks.spawn(desktop.clone().run());
             let sampling = desktop.clone();
+            let runtime = cx.ui.runtime.clone();
             cx.tasks.spawn(async move {
-                sampling.performance.sample().await;
+                sampling.performance.sample(runtime).await;
             });
             cx.tasks.spawn(desktop.clone().watch_project());
             desktop.start();
             let _ = host.reload();
             #[cfg(debug_assertions)]
             cx.tasks.spawn(host.watch(Duration::from_millis(250)));
-            cx.render(host.view());
+            let view = desktop.performance.observe_input(host.view());
+            cx.render(view);
         })
 }
