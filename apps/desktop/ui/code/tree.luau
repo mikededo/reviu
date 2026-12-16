@@ -127,10 +127,12 @@ local function icon_indent(depth: number): number
 	return ui.raw(ROW_EDGE + TREE_INDENT + CHEVRON + GAP + depth * INDENT_STEP, "aligns the file checkbox with the folder icon of its level")
 end
 
-local Tree = ui.component(function(props: { model: any, dispatch: Dispatch }): Node
+local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, current: () -> number? }): Node
 	local get_model = model_reader(props.model)
 	local dispatch = props.dispatch
+	local current_file = props.current
 	local cursor = ui.use_state("")
+	local focused_path = ui.use_state(nil :: string?)
 	local list_ref = ui.ref()
 	local filter_ref = ui.ref()
 	local row_refs: { [string]: any } = {}
@@ -176,6 +178,33 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch }): N
 		end
 		return count
 	end
+
+	-- Follow the reader independently of keyboard focus and multi-selection.
+	-- A filter or folded folder can temporarily hide the pinned file.
+	local pinned_row = ui.computed(function(): number?
+		local file = current_file()
+		if file ~= nil then
+			for i, row in rows:get() do
+				if not row.dir and row.file == file then
+					return i
+				end
+			end
+		end
+		return nil
+	end)
+
+	ui.effect(function()
+		local index = pinned_row:get()
+		-- Scrolling a focused row out of a virtual list would unmount it.
+		if index and list_ref:get() and not focused_path:get() then
+			ui.after(0, function()
+				local list = list_ref:peek()
+				if list and not focused_path:peek() and pinned_row:peek() == index then
+					list:scroll_to_row(index, { align = "nearest" })
+				end
+			end)
+		end
+	end)
 
 	local function focus_row(path: string, tries: number?)
 		ui.after(0, function()
@@ -340,11 +369,32 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch }): N
 	local function build_row(item: TreeRowView, index: State<number>, row_state: State<TreeRowView>): Node
 		local focus_ref = ui.ref()
 		row_refs[item.path] = focus_ref
+		local function on_focus()
+			cursor:set(item.path)
+			focused_path:set(item.path)
+		end
+		local function on_blur()
+			if focused_path:peek() == item.path then
+				focused_path:set(nil)
+			end
+		end
+		ui.on_cleanup(on_blur)
 		local function selected(): boolean
 			local row = row_state:get()
-			return not row.dir and (row.selected or row.current) == true
+			return not row.dir and row.selected == true
 		end
-		local background, on_hover = Hover.row(focus_ref, selected)
+		local function highlighted(): boolean
+			local row = row_state:get()
+			if row.dir then
+				return false
+			end
+			if row.selected == true or row.current == true then
+				return true
+			end
+			local current = current_file()
+			return current ~= nil and row.file == current
+		end
+		local background, on_hover = Hover.row(focus_ref, highlighted)
 
 		if item.dir then
 			return ui.row {
@@ -372,9 +422,8 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch }): N
 				bg = background,
 				focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2 },
 				on_hover = on_hover,
-				on_focus = function()
-					cursor:set(item.path)
-				end,
+				on_focus = on_focus,
+				on_blur = on_blur,
 				on_click = function()
 					dispatch("toggle_dir", item.path)
 				end,
@@ -424,9 +473,8 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch }): N
 			bg = background,
 			focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2 },
 			on_hover = on_hover,
-			on_focus = function()
-				cursor:set(item.path)
-			end,
+			on_focus = on_focus,
+			on_blur = on_blur,
 			on_click = function(e: any)
 				local row = row_state:peek()
 				if row.file == nil then
@@ -439,6 +487,8 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch }): N
 				})
 			end,
 			Seen {
+				on_focus = on_focus,
+				on_blur = on_blur,
 				seen = function(): boolean
 					return row_state:get().seen
 				end,
@@ -721,8 +771,8 @@ end)
 
 local M = {}
 
-function M.view(model: any, dispatch: Dispatch): Node
-	return Tree { model = model, dispatch = dispatch }
+function M.view(model: any, dispatch: Dispatch, current: () -> number?): Node
+	return Tree { model = model, dispatch = dispatch, current = current }
 end
 
 return M

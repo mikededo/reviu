@@ -426,16 +426,27 @@ local function diff_model(snapshot: Snapshot): any
 	}
 end
 
-local function ready_content(read: () -> Snapshot, dispatch: Dispatch): Node
-	local tree = Tree.view(read, dispatch)
+local Ready = ui.component(function(props: { read: () -> Snapshot, dispatch: Dispatch }): Node
+	local read = props.read
+	local dispatch = props.dispatch
+	local projection = ui.computed(function(): string
+		local snapshot = read()
+		return `{snapshot.reading_key or snapshot.workspace_key}:{snapshot.rows_version}`
+	end)
+	local pinned = ui.use_state(nil :: { key: string, file: number }?)
+	local tree = Tree.view(read, dispatch, function(): number?
+		local current = pinned:get()
+		return if current and current.key == projection:get() then current.file else nil
+	end)
 	local function read_diff(): any
 		return diff_model(read())
 	end
 	local diff = ui.presence(function(): string
-		local snapshot = read()
-		return `{snapshot.reading_key or snapshot.workspace_key}:{snapshot.rows_version}`
-	end, function(_key: string): Node
-		return Diff.view(read_diff, dispatch)
+		return projection:get()
+	end, function(key: string): Node
+		return Diff.view(read_diff, dispatch, function(file: number)
+			pinned:set({ key = key, file = file })
+		end)
 	end)
 	return ui.row {
 		id = "code-ready",
@@ -458,7 +469,7 @@ local function ready_content(read: () -> Snapshot, dispatch: Dispatch): Node
 			diff,
 		},
 	}
-end
+end)
 
 local function ready_kind(read: () -> Snapshot): string
 	local snapshot = read()
@@ -482,7 +493,7 @@ local function ready_view(read: () -> Snapshot, dispatch: Dispatch): Node
 			return empty_view(dispatch)
 		end,
 		ready = function(): Node
-			return ready_content(read, dispatch)
+			return Ready { read = read, dispatch = dispatch }
 		end,
 	})
 end

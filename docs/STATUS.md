@@ -4,8 +4,7 @@ Updated 2026-12-16. This page records what each check established, where it ran 
 
 ## Open
 
-- [ ] **File tree (DI-04).** The pinned header followed scrolling to the last file in both native runs. The tree stayed at the first file, leaving the current file out of view. Check that following the reader preserves explicit multi-selection.
-- [ ] **Wrapped lines (DI-10).** A first round trip with large scroll deltas at 760 × 500 ended near line 51. See the [reproduction](#diff-scrolling-di-10). Verify a fix with both synthetic input and trackpad inertia.
+- [ ] **Physical scrolling (DI-07).** Check trackpad inertia, rapid reversals, expanded context and presented frames on a physical display. The [automated round trip](#diff-scrolling-di-10) covers synthetic input.
 - [ ] **Resume from Home (DI-12).** The reported freeze did not recur in 20 offscreen opens. Check focus with two visible project windows.
 - [ ] **Native UI and motion.** Compare entry, exit and reversal side by side with the reference app. Check menu motion, native focus, font weights, live system appearance changes and selection and copy across wrapped lines.
 - [ ] **Performance (IN-09).** Check the release build on a physical display. The pinned renderer exposes no passive application counters for presented frames, missed presents, input-to-display latency or GPU use.
@@ -14,8 +13,14 @@ Updated 2026-12-16. This page records what each check established, where it ran 
 
 A temporary macOS debug build of `722a9aa` enabled the zgx inspector and used `ZGX_OFFSCREEN=1`, isolated settings and synthetic events. Snapshots came from the app renderer. These windows never took desktop focus.
 
-- **Resume.** Opened 35 Rust files with 14,000 added lines ten times per backend via *Continuar revisión*. Git ran at 760 × 500 and jj at 1490 × 900. All 20 opens reached the diff. In both runs, a comment on lines 1–3 kept its text and input focus after Guide → Code. The composer actions and comments panel fit at both widths. Scrolling to the end showed `mod_34.rs` above the code while the tree still started at `mod_00.rs`.
+- **Resume.** Opened 35 Rust files with 14,000 added lines ten times per backend via *Continuar revisión*. Git ran at 760 × 500 and jj at 1490 × 900. All 20 opens reached the diff. In both runs, a comment on lines 1–3 kept its text and input focus after Guide → Code. The composer actions and comments panel fit at both widths. Before DI-04, scrolling to the end showed `mod_34.rs` above the code while the tree still started at `mod_00.rs`.
 - **Appearance.** At 760 × 500, checked Home card hover, the palette, Settings, compact controls and the file header in light and dark. Toggled the compact switch and opened and closed comments with reduced motion on and off. Escape shortly after opening Settings left it closed in all four combinations. These checks cover final states, not perceived animation timing.
+
+### Reading position and file tree (DI-04, DI-10)
+
+Repeated the 35-file fixture after the fix with the same offscreen setup. In Git at 760 × 500, the pinned header and the tree agreed at an intermediate file, at `mod_34.rs` and back at `mod_00.rs` in unified and split views. The same check passed in jj at 1490 × 900 in unified view. A rapid reversal followed by a jump to the end previously left unmounted rows in the visibility map. The diff now ignores their delayed visibility callbacks.
+
+The [host tests](../apps/desktop/src/host/tests.rs) check multi-selection, filter focus and revealing the current file after clearing a filter. They also focus a tree row, scroll to a distant file and verify that the row keeps focus until the user returns to the filter.
 
 ## Checked on macOS
 
@@ -78,7 +83,15 @@ A temporary debug test scrolled 200 lines in an 1100 × 720 headless window for 
 
 ## Diff scrolling (DI-10)
 
-In a fresh native offscreen Git review at 760 × 500, keep the sidebar open and use unified layout with 400 added lines per file, each like `pub fn item_0(x: u32) -> u32 { x + 0 }`. Scroll the diff 12 times by +880 pt and 12 times by −880 pt, about 115 ms apart. The first return showed line 51 partially under the pinned header. Scroll fully to the top and repeat over the same rows. Both repeats returned to line 1. A separate fresh run with 240 steps of 44 pt each way also returned to line 1. The large-step failure did not occur at 1490 × 900 with unwrapped lines.
+Before the fix, in a fresh native offscreen Git review at 760 × 500, keep the sidebar open and use unified layout with 400 added lines per file, each like `pub fn item_0(x: u32) -> u32 { x + 0 }`. Scroll the diff 12 times by +880 pt and 12 times by −880 pt, about 115 ms apart. The first return showed line 51 partially under the pinned header. Scroll fully to the top and repeat over the same rows. Both repeats returned to line 1. A separate fresh run with 240 steps of 44 pt each way also returned to line 1. The large-step failure did not occur at 1490 × 900 with unwrapped lines.
+
+The pinned zgx version defers overscan to spare time when list prefetching is enabled. A fast scroll can cross unmeasured rows before that work runs. The measured diff now builds 36 rows beyond each edge with the viewport. The margin covers the tested 880 pt step even when short rows precede the first wrapped line at minimum window height. Larger jumps can still cross unmeasured rows. After a resize, it reads the first visible row’s inset after the list adjusts its offset. The [regression test](../apps/desktop/src/host/tests.rs) allows spare time only at the turnaround. It failed with 32 deferred rows and passed in both layouts with the synchronous margin.
+
+The native round trip returned the third line to exactly y = 189 pt in Git in both layouts at 115 ms intervals, in unified view at 25 ms intervals and in jj at 115 ms intervals. Headless checks also cover 41 short lines followed by wrapped lines.
+
+There is a cost to moving measurement onto the current frame. In an offscreen debug build, alternate the default list settings and the synchronous margin in A/B/B/A order with 45 steps of +76 pt and 45 of −76 pt at 28 ms intervals. At 760 × 500 the inspector measured 2.32–2.34 ms median frame work with defaults and 4.68–4.82 ms with the margin. At 1490 × 900 it measured 3.02–3.18 ms and 7.03–7.48 ms respectively. These samples exclude spare work and cannot establish displayed cadence. Measure release performance on a physical display under DI-07.
+
+### Earlier release measurements
 
 A temporary release-mode zgx test scrolled 14,000 added Rust lines in an 1800 × 1000 point viewport. Each run used 180 steps at +8, +76 and −65 points in each layout, with spare work enabled. We alternated three runs of the previous and updated builds. The measurements below exclude spare work, GPU presentation and input latency.
 

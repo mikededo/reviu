@@ -2287,6 +2287,126 @@ fn consecutive_keyboard_jumps_keep_the_diff_list_focused_and_advance() {
 }
 
 #[test]
+fn reading_follows_the_pinned_file_without_changing_selection_or_focus() {
+    let mut fixture = harness();
+    let diff = tall_diff("a", 80);
+    Arc::get_mut(&mut fixture.vcs).expect("unique vcs").diff =
+        Box::new(move |_, _| Ok(diff.clone()));
+    let (desktop, mut app) = mount_shell_at(&fixture, Some((760., 500.)));
+    app.ui.scene.borrow_mut().resize(760., 500.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.shown("diff-list")));
+    for file in [0, 1] {
+        desktop.apply(Msg::ClickFile {
+            file,
+            shift: false,
+            toggle: true,
+        });
+    }
+    app.frames(5);
+    app.click("filter");
+    let filter = app.find("filter").expect("filter");
+    // Recycle rows before their deferred visibility events are delivered.
+    for delta in [880., -880.] {
+        for _ in 0..8 {
+            app.scroll("diff-list", delta);
+        }
+    }
+    app.frames(3);
+    for delta in [100_000., -100_000.] {
+        app.scroll("diff-list", delta);
+        app.frames(6);
+        let name = app.text("diff-sticky");
+        assert_eq!(name == "f0.rs", delta < 0., "{name}");
+        let item = format!(r#"role:treeitem "{name}""#);
+        assert!(app.find(&item).is_some());
+        if delta > 0. {
+            app.fill("filter", "no-such-file");
+            app.frames(3);
+            assert!(app.find(&item).is_none());
+            assert_eq!(app.text("diff-sticky"), name);
+            app.fill("filter", "");
+            app.frames(5);
+        }
+        let row = app.find(&item).expect("current file mounted in tree");
+        let bounds = app.ui.scene.borrow().hit_bounds(row);
+        assert!(bounds.y >= bottom_edge(app.bounds("filter")));
+        assert!(bottom_edge(bounds) <= app.bounds("tree-footer").y);
+        assert_eq!(app.ui.input.focused(), Some(filter));
+        let state = desktop.state.borrow();
+        assert_eq!(
+            state.open.as_ref().expect("workspace").selected,
+            [0, 1].into()
+        );
+    }
+    app.keys("ArrowDown");
+    app.frames(4);
+    let focused = app.find(r#"role:treeitem "f0.rs""#).expect("first row");
+    assert_eq!(app.ui.input.focused(), Some(focused));
+    app.scroll("diff-list", 100_000.);
+    app.frames(6);
+    assert_eq!(app.ui.input.focused(), Some(focused));
+    let name = app.text("diff-sticky");
+    assert_ne!(name, "f0.rs");
+    app.click("filter");
+    app.frames(5);
+    assert!(app.find(&format!(r#"role:treeitem "{name}""#)).is_some());
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn large_scroll_steps_return_to_the_first_unmeasured_wrapped_line() {
+    check_scroll_round_trip(0);
+    check_scroll_round_trip(41);
+}
+
+fn check_scroll_round_trip(short_lines: usize) {
+    let mut fixture = harness();
+    let mut diff = tall_diff("a", 1);
+    let mut patch = String::from(
+        "diff --git a/a.rs b/a.rs\nnew file mode 100644\n--- /dev/null\n+++ b/a.rs\n@@ -0,0 +1,1000 @@\n",
+    );
+    for i in 0..1000 {
+        if i < short_lines {
+            patch.push_str("+x\n");
+            continue;
+        }
+        patch.push_str(&format!("+pub fn item_{i}(x: u32) -> u32 {{ x + {i} }}\n"));
+    }
+    diff.files = parse_git_patch(&patch).expect("wrapped lines");
+    Arc::get_mut(&mut fixture.vcs).expect("unique vcs").diff =
+        Box::new(move |_, _| Ok(diff.clone()));
+    let (_, mut app) = mount_shell_at(&fixture, Some((760., 500.)));
+    // A cold flick can arrive before the host has any spare time to measure ahead.
+    app.ui.host_spare_time();
+    app.ui.scene.borrow_mut().resize(760., 500.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    let first = "line-gutter-new-3";
+    assert!(app.wait_until(|app| app.shown(first)));
+    for layout in ["view-unified", "view-split"] {
+        app.click(layout);
+        app.frames(5);
+        let start = app.bounds(first);
+        assert_eq!(start.height > 19., short_lines == 0, "{layout}: {start:?}");
+        for delta in [880., -880.] {
+            for _ in 0..12 {
+                app.scroll("diff-list", delta);
+                app.frames(2);
+            }
+            if delta > 0. {
+                assert!(app.find(first).is_none());
+                // Let the host catch up only at the turnaround.
+                app.spend_spare_time();
+            }
+        }
+        assert_eq!(app.bounds(first).y, start.y, "{layout}");
+    }
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn filter_edits_keep_the_diff_and_workspace_switch_restores_scroll_with_filter_focus() {
     let mut harness = harness();
     let a_diff = tall_diff("a", 40);
@@ -2362,7 +2482,10 @@ fn filter_edits_keep_the_diff_and_workspace_switch_restores_scroll_with_filter_f
 
     app.scroll("diff-list", 600.);
     app.frames(3);
-    assert!(app.wait_until(|app| app.find(r#"#diff-list >> "a0""#).is_none()));
+    let marker = r#"#diff-list >> "a7""#;
+    let before = app.bounds(marker);
+    assert!(before.y >= bottom_edge(app.bounds("diff-sticky")));
+    assert!(bottom_edge(before) <= bottom_edge(app.bounds("diff-list")));
     assert_eq!(
         app.ui.input.focused(),
         Some(filter),
@@ -2394,10 +2517,7 @@ fn filter_edits_keep_the_diff_and_workspace_switch_restores_scroll_with_filter_f
         Some(filter),
         "returning moved focus out of the filter"
     );
-    assert!(
-        app.find(r#"#diff-list >> "a0""#).is_none(),
-        "returning to the workspace did not restore its scroll position"
-    );
+    assert_eq!(app.bounds(marker).y, before.y);
     assert_eq!(app.error(), None);
 }
 
@@ -2540,11 +2660,10 @@ fn going_home_and_reopening_a_workspace_keeps_the_visible_diff_row() {
 
     app.scroll("diff-list", 600.);
     app.frames(3);
-    assert!(app.wait_until(|app| app.find(r#"#diff-list >> "a0""#).is_none()));
-    assert!(
-        app.find(r#"#diff-list >> "a7""#).is_some(),
-        "tall fixture did not scroll a7 into view"
-    );
+    let marker = r#"#diff-list >> "a7""#;
+    let before = app.bounds(marker);
+    assert!(before.y >= bottom_edge(app.bounds("diff-sticky")));
+    assert!(bottom_edge(before) <= bottom_edge(app.bounds("diff-list")));
 
     app.click("inicio");
     assert!(app.wait_until(|app| app.error().is_none() && app.find("home").is_some()));
@@ -2553,11 +2672,7 @@ fn going_home_and_reopening_a_workspace_keeps_the_visible_diff_row() {
         app.error().is_none() && app.find("code-ready").is_some() && app.find("diff-list").is_some()
     }));
     app.frames(3);
-    assert!(
-        app.find(r#"#diff-list >> "a7""#).is_some(),
-        "reopening after Home lost the visible diff row"
-    );
-    assert!(app.find(r#"#diff-list >> "a0""#).is_none());
+    assert_eq!(app.bounds(marker).y, before.y);
     assert_eq!(app.error(), None);
 }
 

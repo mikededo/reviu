@@ -78,7 +78,7 @@ local function sticky_before(rows_sorted: { number }, row: number): number?
 	return found
 end
 
-local function view(read: () -> Model, dispatch: Dispatch): Node
+local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> ()): Node
 	local model = read()
 	view_generation += 1
 	local generation = view_generation
@@ -439,12 +439,16 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		if layout == "split" then
 			mounted[index] = true
 		end
+		-- zgx can deliver a queued visibility change after recycling the row.
+		local disposed = false
 		local row_element: any = nil
 		local function on_row_visible(on: boolean, element: Element)
-			track_visible(index, on, element)
+			if not disposed then
+				track_visible(index, on, element)
+			end
 		end
 		local function on_header_visible(on: boolean, element: any?)
-			if generation ~= view_generation then
+			if disposed or generation ~= view_generation then
 				return
 			end
 			track_visible(index, on, element)
@@ -457,6 +461,7 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 			header_tick:set(header_tick:peek() + 1)
 		end
 		ui.on_cleanup(function()
+			disposed = true
 			mounted[index] = nil
 			if generation ~= view_generation then
 				return
@@ -533,6 +538,13 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		header_cases[`{version}:{index}`] = function(): Node
 			local payload = fetch_row(index)
 			if payload and payload.type == "file_header" then
+				-- Follow the mounted header, not every line that passes under it.
+				local file = payload.file
+				ui.effect(function()
+					if not tearing_down and generation == view_generation then
+						on_file(file)
+					end
+				end)
 				return header.view(payload, {
 					compact = is_compact,
 					dispatch = dispatch,
@@ -652,6 +664,10 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		min_w = 0,
 		count = count,
 		measured = true,
+		-- Measure a fixed margin with the viewport. In a short window a
+		-- flick can skip wrapped lines before spare-time work reaches them.
+		ahead = 0,
+		overscan = 36,
 		height = LINE_ESTIMATE,
 		offset = scroll_offset,
 		on_wheel = function(): boolean?
@@ -711,7 +727,13 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		focus = { outline = 2, outline_offset = -2, outline_color = "$focus.ring" },
 		on_key = on_key,
 		on_resize = function()
-			measure_top(top_row:peek())
+			-- The measured list adjusts its offset after the resize callback
+			-- when earlier rows rewrap, even if the top row stays the same.
+			ui.after(0, function()
+				if not tearing_down and generation == view_generation then
+					measure_top(top_row:peek())
+				end
+			end)
 		end,
 		list,
 		overlay,
