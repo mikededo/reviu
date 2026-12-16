@@ -237,9 +237,16 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		return nil
 	end
 
+	local anchor: string? = nil
+	local focus: string? = nil
 	local function on_key(e: KeyEvent): boolean
 		if e.editing then
 			return false
+		end
+		-- The native keyboard selection can move across columns without
+		-- another pointer event. Let zgx copy those extended ranges.
+		if e.shift and (string.sub(e.key, 1, 5) == "Arrow" or e.key == "Home" or e.key == "End") then
+			focus = nil
 		end
 		if e.cmd or e.ctrl or e.meta or e.alt or e.shift then
 			return false
@@ -368,8 +375,70 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		return read().drafts or {}
 	end)
 
+	-- A zero-length endpoint has no selected leaf. Keep the gesture's
+	-- column independently of which cells are visible when Copy runs.
+	local mounted: { [number]: boolean } = {}
+	local function column(e: PointerEvent): string?
+		local list = list_ref:peek()
+		if not list or not list.width then
+			return nil
+		end
+		return if e.local_x < list.width / 2 then "left" else "right"
+	end
+
+	local function copy_column(request: SelectionCopy): ClipboardContent?
+		local side = anchor
+		local span = request.rows[1]
+		if not side or side ~= focus or #request.rows ~= 1 or span.list ~= "diff-list" or span.first >= span.last then
+			return nil
+		end
+		local start = fetch_row(span.first)
+		local finish = fetch_row(span.last)
+		if not start or start.type ~= "split_line" or not finish or finish.type ~= "split_line" then
+			return nil
+		end
+
+		-- Tabs in code are expanded before rendering. The outer fields
+		-- keep native character cuts even when zgx parks a row with gutters.
+		local leaves = request.leaves
+		local lines: { string } = {}
+		local first = if side == "left" then start.left else start.right
+		if first then
+			local head = string.match(request.text, "^([^\t\n]*)") or ""
+			if mounted[span.first] then
+				if leaves[1] ~= `split-{side}-{span.first}` then
+					head = ""
+				end
+			elseif string.find(string.sub(request.html, 1, 80), "<p><br>", 1, true) then
+				-- zgx keeps an empty parked first row in selected_html even
+				-- when selected_text skips its leading newline.
+				head = ""
+			end
+			table.insert(lines, head)
+		end
+		for index = span.first + 1, span.last - 1 do
+			local row = fetch_row(index)
+			if row and row.type == "split_line" then
+				local cell = if side == "left" then row.left else row.right
+				if cell then
+					table.insert(lines, rv.expand_tabs(cell.text))
+				end
+			end
+		end
+		local last = if side == "left" then finish.left else finish.right
+		if last then
+			local tail = if mounted[span.last] and leaves[#leaves] ~= `split-{side}-{span.last}`
+				then "" else string.match(request.text, "^.*[\t\n](.*)$") or request.text
+			table.insert(lines, tail)
+		end
+		return { text = table.concat(lines, "\n") }
+	end
+
 	local function build_row(index: number): Node
 		local payload = fetch_row(index)
+		if layout == "split" then
+			mounted[index] = true
+		end
 		local row_element: any = nil
 		local function on_row_visible(on: boolean, element: Element)
 			track_visible(index, on, element)
@@ -388,6 +457,7 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 			header_tick:set(header_tick:peek() + 1)
 		end
 		ui.on_cleanup(function()
+			mounted[index] = nil
 			if generation ~= view_generation then
 				return
 			end
@@ -627,6 +697,16 @@ local function view(read: () -> Model, dispatch: Dispatch): Node
 		bg = "$reviu.surface",
 		relative = true,
 		selectable = true,
+		on_press = if layout == "split" then function(e: PointerEvent)
+			if not e.shift then
+				anchor = column(e)
+			end
+			focus = column(e)
+		end else nil,
+		on_release = if layout == "split" then function(e: PointerEvent)
+			focus = column(e)
+		end else nil,
+		on_copy = if layout == "split" then copy_column else nil,
 		focusable = true,
 		focus = { outline = 2, outline_offset = -2, outline_color = "$focus.ring" },
 		on_key = on_key,

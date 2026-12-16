@@ -27,6 +27,7 @@ local function metric_item(metric: Metric, _: number, row: State<Metric>): Node
 		shrink = 0,
 		items = "center",
 		gap = PAIR_GAP,
+		mr = ITEM_GAP,
 		label = metric.label,
 		description = metric.description,
 		tooltip = Tooltip.view(metric.description),
@@ -36,7 +37,7 @@ local function metric_item(metric: Metric, _: number, row: State<Metric>): Node
 			literal = true,
 			font = "$font.sans",
 			text_size = "$font.size.xs",
-			color = "$text.tertiary",
+			color = "$text.secondary",
 			shrink = 0,
 		},
 		ui.text {
@@ -74,7 +75,6 @@ local function view(): Node
 			w_full = true,
 			items = "center",
 			justify = "start",
-			gap = ITEM_GAP,
 			key = function(metric: Metric): string
 				return metric.key
 			end,

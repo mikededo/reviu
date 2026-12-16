@@ -1342,6 +1342,27 @@ fn mount_real_shell(harness: &Harness) -> TestApp {
 }
 
 #[test]
+fn home_backdrop_covers_the_viewport_even_when_the_cards_scroll() {
+    let mut fixture = harness();
+    Arc::get_mut(&mut fixture.vcs)
+        .expect("unique vcs")
+        .workspaces = Ok(["a", "b", "c", "d", "e"]
+        .into_iter()
+        .map(|name| workspace(name, "aaaaaaaaaaaa1111"))
+        .collect());
+    let (_, mut app) = mount_shell_at(&fixture, Some((760., 500.)));
+    app.ui.scene.borrow_mut().resize(760., 500.);
+    assert!(app.wait_until(|app| app.shown("workspace-card-a")));
+    let viewport = app.bounds("home-scroll");
+    assert_eq!(app.bounds("home-backdrop"), viewport);
+    let before = app.bounds("home-copy");
+    app.scroll("home-scroll", 120.);
+    app.frames(3);
+    assert!(app.bounds("home-copy").y < before.y);
+    assert_eq!(app.bounds("home-backdrop"), viewport);
+}
+
+#[test]
 fn home_uses_the_theme_families_for_the_summary_and_counts() {
     let mut app = mount_real_shell(&harness());
     app.ui.scene.borrow_mut().resize(1100., 720.);
@@ -1356,14 +1377,17 @@ fn home_uses_the_theme_families_for_the_summary_and_counts() {
         .expect("project name");
     let scene = app.ui.scene.borrow();
     assert_eq!(scene.font(title).family, "Inter Variable".into());
-    assert_eq!(scene.font(project).family, "OpenMono Nerd".into());
+    assert_eq!(
+        scene.font(project).family,
+        "JetBrainsMono Nerd Font Mono".into()
+    );
     let NodeKind::RichText { text } = scene.kind(summary) else {
         panic!("missing Home summary spans");
     };
     for run in text.runs() {
         let span = &text.text()[run.range.clone()];
         let family = if span.starts_with(['+', '−']) {
-            "OpenMono Nerd"
+            "JetBrainsMono Nerd Font Mono"
         } else {
             "Inter Variable"
         };

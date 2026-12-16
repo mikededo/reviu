@@ -114,7 +114,7 @@ local function theme_tokens(overrides: { [string]: any }?): { [string]: any }
 		["scrollbar.track"] = "#00000000",
 		["backdrop"] = "#00000000",
 		["font.sans"] = "Inter Variable",
-		["font.mono"] = "OpenMono Nerd",
+		["font.mono"] = "JetBrainsMono Nerd Font Mono",
 		["font.size.xs"] = "{reviu.font.size.10}",
 		["font.size.sm"] = "{reviu.font.size.11}",
 		["font.size.md"] = "{reviu.font.size.13}",

@@ -4,6 +4,7 @@
 -- real core action through dispatch.
 
 require("../ds/theme")
+local Segmented = require("../ds/segmented")
 local Dialog = require("../ds/dialog")
 local Button = require("../ds/button")
 local IconAction = require("../ds/icon_action")
@@ -137,8 +138,7 @@ local function choice_row(label: string, control: Node): Node
 end
 
 local function theme_control(read: () -> any, dispatch: Dispatch): Node
-	return ui.segmented {
-		rounded = "$radius.full",
+	return Segmented {
 		id = "settings-theme",
 		label = "Tema",
 		value = function(): string
@@ -149,17 +149,14 @@ local function theme_control(read: () -> any, dispatch: Dispatch): Node
 			{ label = "Oscuro", value = "dark" },
 			{ label = "Claro", value = "light" },
 		},
-		on_change = function(value: any)
-			if type(value) == "string" then
-				dispatch("set_theme", value)
-			end
+		on_change = function(value: string)
+			dispatch("set_theme", value)
 		end,
 	}
 end
 
 local function layout_control(read: () -> any, dispatch: Dispatch): Node
-	return ui.segmented {
-		rounded = "$radius.full",
+	return Segmented {
 		id = "settings-layout",
 		label = "Vista",
 		value = function(): string
@@ -170,10 +167,8 @@ local function layout_control(read: () -> any, dispatch: Dispatch): Node
 			{ label = "Unificado", value = "unified" },
 			{ label = "Dividido", value = "split" },
 		},
-		on_change = function(value: any)
-			if type(value) == "string" then
-				dispatch("set_layout", value)
-			end
+		on_change = function(value: string)
+			dispatch("set_layout", value)
 		end,
 	}
 end

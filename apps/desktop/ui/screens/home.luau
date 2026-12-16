@@ -875,6 +875,20 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 		grow = 1,
 		basis = 0,
 		min_h = 0,
+		ui.canvas {
+			id = "home-backdrop",
+			absolute = true,
+			left = 0,
+			right = 0,
+			top = 0,
+			bottom = 0,
+			pointer_events = "none",
+			-- Two Retina-sized rasters evict each other from zgx's canvas cache on every hover frame.
+			draw = function(c: Canvas, w: number, h: number)
+				draw_glow(c, w, h)
+				draw_diff(c, w, h)
+			end,
+		},
 		ui.scroll {
 			id = "home-scroll",
 			w_full = true,
@@ -891,19 +905,6 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 				px = SPACE_9,
 				pt = SPACE_10,
 				pb = ui.raw(64, "mockup home bottom padding"),
-				ui.canvas {
-					absolute = true,
-					left = 0,
-					right = 0,
-					top = 0,
-					bottom = 0,
-					pointer_events = "none",
-					-- Two Retina-sized rasters evict each other from zgx's canvas cache on every hover frame.
-					draw = function(c: Canvas, w: number, h: number)
-						draw_glow(c, w, h)
-						draw_diff(c, w, h)
-					end,
-				},
 				content,
 			},
 		},

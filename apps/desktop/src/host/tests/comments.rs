@@ -1864,6 +1864,225 @@ fn reselecting_a_file_after_a_refresh_preserves_the_composer_body() {
 }
 
 #[test]
+fn split_copy_keeps_one_column_in_either_direction() {
+    let harness = base_harness(Settings::default(), |_, _| {
+        let patch = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,4 @@\n-antes\n-versión anterior\n+inicio\n+\tactual 🦀\n+extra\n final\n";
+        Ok(Diff {
+            files: parse_git_patch(patch).unwrap(),
+            ..super::code_diff()
+        })
+    });
+    let (_, mut app) = open_shell(&harness);
+    app.click("view-split");
+    assert!(app.wait_until(|app| app.shown("line-gutter-old-6")));
+    for (side, middle) in [("old", "versión anterior"), ("new", "  actual 🦀\nextra")] {
+        let first = app.bounds(&format!("line-gutter-{side}-3"));
+        let last = app.bounds(&format!("line-gutter-{side}-6"));
+        let start = (first.x + first.width + 10.1, first.y + 8.);
+        let end = (last.x + last.width + 86., last.y + 8.);
+        let initial = if side == "old" { "antes" } else { "inicio" };
+        let full = format!("{initial}\n{middle}\nfinal");
+        let inner = format!("\n{middle}\n");
+        // Starting after the first character run and ending before the
+        // last one leaves both edge cells out of zgx's selected leaves.
+        let after = (end.0, start.1);
+        let before = (start.0, end.1);
+        for ((x, y), (ex, ey), expected) in [
+            (start, end, &full),
+            (end, start, &full),
+            (before, after, &inner),
+            (after, before, &inner),
+        ] {
+            app.ui.clear_text_selection();
+            let button = PointerButton::Primary;
+            app.ui.dispatch(InputEvent::PointerMove { x, y });
+            app.ui.dispatch(InputEvent::PointerDown { x, y, button });
+            app.ui.dispatch(InputEvent::PointerMove { x: ex, y: ey });
+            app.ui.dispatch(InputEvent::PointerUp {
+                x: ex,
+                y: ey,
+                button,
+            });
+            assert!(app.ui.copy_selection_from(|content| {
+                assert_eq!(&content.text, expected, "{side} at {y}");
+                assert!(content.html.is_none());
+                true
+            }));
+        }
+    }
+    let prior = app.ui.selected_text();
+    app.keys("shift+Left");
+    app.keys("shift+Left");
+    let extended = app.ui.selected_text();
+    assert_ne!(prior, extended);
+    assert!(app.ui.copy_selection_from(|content| {
+        assert_eq!(content.text, extended);
+        true
+    }));
+    // Row 5 is an addition. A drag on the old side ending in its
+    // placeholder must not include "extra" or a trailing empty line.
+    app.ui.clear_text_selection();
+    let first = app.bounds("line-gutter-old-3");
+    let gap = app.bounds("line-gutter-new-5");
+    let button = PointerButton::Primary;
+    let (x, y) = (first.x + first.width + 10.1, first.y + 8.);
+    app.ui.dispatch(InputEvent::PointerMove { x, y });
+    app.ui.dispatch(InputEvent::PointerDown { x, y, button });
+    let (x, y) = (gap.x - 12., gap.y + 8.);
+    app.ui.dispatch(InputEvent::PointerMove { x, y });
+    app.ui.dispatch(InputEvent::PointerUp { x, y, button });
+    assert!(app.ui.copy_selection_from(|content| {
+        assert_eq!(content.text, "antes\nversión anterior");
+        true
+    }));
+    assert!(app.ui.select_all());
+    assert!(app.ui.copy_selection_from(|content| {
+        assert!(content.text.contains("antes\tinicio"), "{}", content.text);
+        true
+    }));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn split_copy_with_both_ends_outside_the_mounted_rows() {
+    let patch = format!(
+        "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,200 +1,200 @@\n{}{}",
+        (1..=200).map(|i| format!("-old{i}\n")).collect::<String>(),
+        (1..=200).map(|i| format!("+new{i}\n")).collect::<String>(),
+    );
+    let harness = base_harness(Settings::default(), move |_, _| {
+        Ok(Diff {
+            files: parse_git_patch(&patch).unwrap(),
+            ..super::code_diff()
+        })
+    });
+    for (side, end, empty_start) in [
+        ("old", "old", false),
+        ("new", "new", false),
+        ("new", "new", true),
+        ("old", "new", false),
+        ("new", "old", false),
+    ] {
+        let (_, mut app) = open_shell(&harness);
+        app.click("view-split");
+        assert!(app.wait_until(|app| app.shown("line-gutter-old-3")));
+        let first = app.bounds(&format!("line-gutter-{side}-3"));
+        let (x, y) = (
+            first.x + first.width + if empty_start { 86. } else { 10.5 },
+            first.y + 8.,
+        );
+        let button = PointerButton::Primary;
+        app.ui.dispatch(InputEvent::PointerMove { x, y });
+        app.ui.dispatch(InputEvent::PointerDown { x, y, button });
+        let target = app.bounds(&format!("line-gutter-{end}-3"));
+        let (x, y) = (target.x + target.width + 90., y + 19. * 20.);
+        app.ui.dispatch(InputEvent::PointerMove { x, y });
+        app.frame();
+        for _ in 0..15 {
+            app.scroll("diff-list", 152.);
+            app.frame();
+            app.ui.dispatch(InputEvent::PointerMove { x, y });
+            app.frame();
+        }
+        app.ui.dispatch(InputEvent::PointerUp { x, y, button });
+        app.frames(3);
+        app.scroll("diff-list", -1140.);
+        app.frames(3);
+        assert!(app.find("line-gutter-old-3").is_none());
+        assert!(app.find("line-gutter-old-143").is_none());
+        if side != end {
+            let native = app.ui.selected_text();
+            assert!(app.ui.copy_selection_from(|content| {
+                assert_eq!(content.text, native);
+                true
+            }));
+            continue;
+        }
+        let mut expected = (1..=141)
+            .map(|i| format!("{side}{i}"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        if empty_start {
+            expected = expected.trim_start_matches("new1").to_owned();
+        }
+        assert!(app.ui.copy_selection_from(|content| {
+            assert_eq!(content.text, expected);
+            true
+        }));
+    }
+}
+
+#[test]
+fn split_copy_keeps_a_parked_suffix_when_the_visible_end_is_empty() {
+    let patch = format!(
+        "diff --git a/a.txt b/a.txt\ndeleted file mode 100644\n--- a/a.txt\n+++ /dev/null\n@@ -1,200 +0,0 @@\n{}",
+        (1..=200)
+            .map(|i| format!("-before{i}\n"))
+            .collect::<String>(),
+    );
+    let harness = base_harness(Settings::default(), move |_, _| {
+        Ok(Diff {
+            files: parse_git_patch(&patch).unwrap(),
+            ..super::code_diff()
+        })
+    });
+    let (_, mut app) = open_shell(&harness);
+    app.click("view-split");
+    assert!(app.wait_until(|app| app.shown("line-gutter-old-3")));
+    let first = app.bounds("line-gutter-old-3");
+    let (x, y) = (first.x + first.width + 29., first.y + 8.);
+    let button = PointerButton::Primary;
+    app.ui.dispatch(InputEvent::PointerMove { x, y });
+    app.ui.dispatch(InputEvent::PointerDown { x, y, button });
+    let (x, y) = (first.x + first.width + 10.1, y + 19. * 20.);
+    app.ui.dispatch(InputEvent::PointerMove { x, y });
+    app.frame();
+    app.scroll("diff-list", 19. * 120.);
+    app.frames(3);
+    app.ui.dispatch(InputEvent::PointerMove { x, y });
+    app.ui.dispatch(InputEvent::PointerUp { x, y, button });
+    app.frames(3);
+    assert!(app.find("line-gutter-old-3").is_none());
+    assert!(app.shown("line-gutter-old-143"));
+    let native = app.ui.selected_text();
+    let suffix = native.lines().next().expect("first suffix");
+    assert!(!suffix.is_empty() && "before1".ends_with(suffix));
+    assert!(app.ui.copy_selection_from(|content| {
+        assert_eq!(content.text.lines().next(), Some(suffix));
+        assert!(content.text.ends_with("before140\n"));
+        true
+    }));
+}
+
+#[test]
+fn file_actions_stay_inside_the_diff_at_minimum_width() {
+    for compact_headers in [false, true] {
+        let harness = code_harness(Settings {
+            compact_headers,
+            ..Settings::default()
+        });
+        let (_, mut app) = super::mount_shell_at(&harness, Some((760., 500.)));
+        app.ui.scene.borrow_mut().resize(760., 500.);
+        assert!(app.wait_until(|app| app.shown("workspace-a")));
+        app.click("workspace-a");
+        assert!(app.wait_until(|app| app.shown("diff-list")));
+        let list = app.bounds("diff-list");
+        for parent in ["#diff-sticky", "#diff-list row 1"] {
+            let action = if compact_headers {
+                r#"role:button "Acciones del archivo""#
+            } else {
+                r#"role:checkbox "Marcar como visto""#
+            };
+            let rect = app.bounds(&format!("{parent} >> {action}"));
+            assert!(
+                rect.width >= 14. && rect.x + rect.width <= list.x + list.width,
+                "{parent}: {rect:?} in {list:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn tree_and_header_share_the_seen_checkbox_and_toggle_once() {
     for compact_headers in [false, true] {
         let harness = code_harness(Settings {

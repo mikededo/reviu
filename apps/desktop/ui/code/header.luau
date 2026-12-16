@@ -24,6 +24,7 @@ export type Env = {
 }
 
 local FAST_MS: number = (ui.theme.get("motion.duration.fast") :: number?) or 120
+local STATUS_MIN_W = 380
 local COMPACT_W = ui.raw(92, "room for collapse, comment, seen and the compact menu")
 
 local function path_nodes(payload: FileHeader): { Node }
@@ -83,7 +84,9 @@ local function counts(additions: number, deletions: number): Node
 		text_size = "$font.size.sm",
 		tabular = true,
 		color = "$text.tertiary",
-		shrink = 0,
+		truncate = true,
+		min_w = 0,
+		shrink = 1,
 	}
 	if additions > 0 then
 		table.insert(props, ui.span { `+{additions}`, literal = true, color = "$reviu.add" })
@@ -196,6 +199,7 @@ local Header = ui.component(function(props: { payload: FileHeader, env: Env }): 
 	local function compact(): boolean
 		return env.compact()
 	end
+	local show_status = ui.use_state(false)
 	local hovered = ui.use_state(false)
 	local focused = ui.use_state(false)
 	local pinned = ui.use_state(false)
@@ -352,6 +356,9 @@ local Header = ui.component(function(props: { payload: FileHeader, env: Env }): 
 		border_sides = { 0, 0, 1, 0 },
 		border_color = "$reviu.line",
 		on_visible = env.on_visible,
+		on_resize = function(size: Size)
+			show_status:set(size.w >= STATUS_MIN_W)
+		end,
 		on_hover = function(inside: boolean)
 			hovered:set(inside)
 		end,
@@ -363,26 +370,36 @@ local Header = ui.component(function(props: { payload: FileHeader, env: Env }): 
 	end, function(): Node
 		return file_collapse_button(payload, dispatch)
 	end))
+	-- Give the metadata only the space remaining after both action groups.
 	table.insert(row_props, ui.row {
-		shrink = 1,
+		grow = 1,
+		basis = 0,
 		min_w = 0,
+		overflow = "hidden",
 		items = "center",
-		gap = 0,
-		description = title,
-		tooltip = Tooltip.view(title),
-		tooltip_delay = Tooltip.delay,
-		path_nodes(payload),
+		gap = "$space.4",
+		ui.row {
+			shrink = 1,
+			min_w = 0,
+			items = "center",
+			gap = 0,
+			description = title,
+			tooltip = Tooltip.view(title),
+			tooltip_delay = Tooltip.delay,
+			path_nodes(payload),
+		},
+		ui.show(show_status, function(): Node
+			return ui.text {
+				rv.status_label(status),
+				literal = true,
+				shrink = 0,
+				font = "$font.sans",
+				text_size = "$font.size.sm",
+				color = status_color,
+			}
+		end),
+		counts(payload.additions, payload.deletions),
 	})
-	table.insert(row_props, ui.text {
-		rv.status_label(status),
-		literal = true,
-		shrink = 0,
-		font = "$font.sans",
-		text_size = "$font.size.sm",
-		color = status_color,
-	})
-	table.insert(row_props, counts(payload.additions, payload.deletions))
-	table.insert(row_props, ui.div { grow = 1, min_w = "$space.4" })
 	table.insert(row_props, ui.show(function(): boolean
 		return compact()
 	end, function(): Node

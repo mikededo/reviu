@@ -301,13 +301,20 @@ local Body = ui.component(function(props: BodyProps): Node
 		return out
 	end)
 
-	local total_height = ui.computed(function(): number
-		local total = 0
-		for _, height in heights:get() do
-			total += height
+	local function list_height(): number
+		local limit = list_max_height()
+		local total, complete = 0, 0
+		for _, row in rows:get() do
+			total += row.h
+			if total > limit then
+				return if complete > 0 then complete else limit
+			end
+			if row.kind == "item" then
+				complete = total
+			end
 		end
 		return total
-	end)
+	end
 
 	local function has_items(): boolean
 		local palette = read().palette
@@ -470,9 +477,7 @@ local Body = ui.component(function(props: BodyProps): Node
 		id = "palette-list",
 		ref = list_ref,
 		w_full = true,
-		h = function(): number
-			return math.min(list_max_height(), total_height:get())
-		end,
+		h = list_height,
 		data = rows,
 		key = function(row: Row): string
 			return row.key

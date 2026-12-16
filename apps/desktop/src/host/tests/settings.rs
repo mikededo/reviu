@@ -592,6 +592,13 @@ fn settings_controls_change_theme_layout_and_compact_headers_and_save() {
     app.click("settings-btn");
     wait_settings_open(&mut app);
 
+    for option in ["Oscuro", "Unificado"] {
+        let id = format!(r#"role:radio "{option}""#);
+        let style = super::quad_style(&mut app, &id).expect("selected option");
+        let bounds = app.bounds(&id);
+        assert!(style.radius >= bounds.height / 2., "{id} {bounds:?}");
+    }
+
     app.click(r#"role:radio "Claro""#);
     wait_saved(&mut app, &harness, |s| s.theme == ThemeChoice::Light);
     assert!(app.wait_until(|app| main_panel_fill(app) == light));
@@ -609,6 +616,13 @@ fn settings_controls_change_theme_layout_and_compact_headers_and_save() {
         "layout did not split: {}",
         app.tree()
     );
+
+    let split = app.find(r#"role:radio "Dividido""#).expect("split option");
+    app.ui.input.focus(&app.ui.scene, Some(split));
+    app.keys("Left");
+    wait_saved(&mut app, &harness, |s| s.layout == DiffLayout::Unified);
+    app.keys("Right");
+    wait_saved(&mut app, &harness, |s| s.layout == DiffLayout::Split);
 
     app.click("settings-compact-headers");
     wait_saved(&mut app, &harness, |s| s.compact_headers);

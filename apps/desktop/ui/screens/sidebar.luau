@@ -83,12 +83,10 @@ local function status_key(status: string, working: boolean): string
 end
 
 local function branch_color(key: string): string
-	if key == "new" then
-		return "$accent"
+	if key == "new" or key == "sent" then
+		return app_color("reviu.hue.blue")
 	elseif key == "changed" then
 		return "$warning"
-	elseif key == "sent" then
-		return app_color("reviu.accent.ink")
 	elseif key == "done" then
 		return "$success"
 	elseif key == "working" then

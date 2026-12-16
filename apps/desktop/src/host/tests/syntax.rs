@@ -255,7 +255,11 @@ fn bundled_home_opens_a_diff_with_visible_syntax_colors_in_both_layouts() {
                         .any(|pair| pair[0].color != pair[1].color)
                 {
                     for run in text.runs() {
-                        assert_eq!(run.font.family, "OpenMono Nerd".into(), "{layout}");
+                        assert_eq!(
+                            run.font.family,
+                            "JetBrainsMono Nerd Font Mono".into(),
+                            "{layout}"
+                        );
                     }
                     return true;
                 }
@@ -384,6 +388,8 @@ fn the_performance_bar_updates_in_place_and_resets_on_home() {
     let bar = app.bounds("performance-bar");
     assert!((bar.y + bar.height - 500.).abs() < 0.1, "{bar:?}");
     let first = app.bounds("performance-fps");
+    let next = app.bounds("performance-frame_ms");
+    assert!(next.x - first.x - first.width >= 8., "{first:?} {next:?}");
     let last = app.bounds("performance-syntax_ms");
     assert!(
         (first.y - last.y).abs() < 1. && first.x < last.x && last.x + last.width <= 760.,

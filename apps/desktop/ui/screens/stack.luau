@@ -11,12 +11,12 @@ local RING: Styles = { outline = 2, outline_offset = -2, outline_color = "$focus
 
 local function marker(first: boolean, trunk: boolean): Node
 	local function connector(visible: boolean): Node
-		return ui.div { w = 1, h = 6, bg = if visible then "$border.strong" else "transparent" }
+		return ui.div { w = 1, h = ROW / 2 - 8, bg = if visible then "$border.strong" else "transparent" }
 	end
 	return ui.column {
 		items = "center",
 		justify = "center",
-		gap = "$space.2",
+		gap = 0,
 		shrink = 0,
 		aria_hidden = true,
 		connector(not first),

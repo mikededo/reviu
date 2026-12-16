@@ -405,6 +405,7 @@ local function side_code(side: SideLine?, row: SplitLine, side_name: string, env
 	end
 	return ui.row {
 		relative = true,
+		id = `split-{side_name}-{row.row}`,
 		grow = 1,
 		shrink = 1,
 		basis = 0,

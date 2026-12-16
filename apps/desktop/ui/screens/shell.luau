@@ -582,6 +582,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 				return if h == nil then "" else h.repo
 			end,
 			literal = true,
+			font = "$font.mono",
 			text_size = BODY_SIZE,
 			color = "$text.secondary",
 			truncate = true,
@@ -685,7 +686,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 		h = HEADER_META_HEIGHT,
 		shrink = 0,
 		items = "center",
-		gap = "$space.5",
+		gap = "$space.4",
 		min_w = 0,
 		overflow = "hidden",
 		repo_item,
