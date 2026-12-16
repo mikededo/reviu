@@ -638,8 +638,23 @@ fn failed_draft_save_keeps_the_project_open_until_a_successful_retry() {
         "old"
     );
 
+    let repo_reads = || {
+        events
+            .lock()
+            .expect("events lock")
+            .iter()
+            .filter(|event| event.starts_with("old:repo:"))
+            .count()
+    };
+    let before = repo_reads();
     app.click("reload");
     wait_text(&mut app, "notice", "Hay borradores pendientes de guardar");
+    // A recovery save could finish while an old copy is being read.
+    assert_eq!(
+        repo_reads(),
+        before,
+        "must reject reload before reading stale data"
+    );
     assert_eq!(
         desktop.state.borrow().workspaces[0].review.drafts[0].body,
         "keep me"

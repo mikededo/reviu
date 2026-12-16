@@ -185,12 +185,7 @@ impl Desktop {
         match reply {
             Reply::Msg(msg) => self.apply(msg),
             Reply::Repo { generation, msg } => {
-                if generation == self.repo_generation.get() {
-                    if self.has_unsaved_drafts() {
-                        self.state.borrow_mut().cancel_reload_for_pending_drafts();
-                        self.publish();
-                        return;
-                    }
+                if generation == self.repo_generation.get() && !self.cancel_unsafe_reload() {
                     self.apply(msg);
                 }
             }
@@ -551,6 +546,11 @@ impl Desktop {
             if matches!(&effect, Effect::LoadRepo { .. }) {
                 let generation = self.repo_generation.get() + 1;
                 self.repo_generation.set(generation);
+                // A retry can succeed while the old review is being read. Checking
+                // only at delivery would then accept the stale review.
+                if self.cancel_unsafe_reload() {
+                    continue;
+                }
                 let barrier = self.save_barrier();
                 std::thread::spawn(move || {
                     if let Some(done) = barrier {
@@ -566,6 +566,15 @@ impl Desktop {
                 results.push(Reply::Msg(msg));
             });
         }
+    }
+
+    fn cancel_unsafe_reload(&self) -> bool {
+        if !self.has_unsaved_drafts() {
+            return false;
+        }
+        self.state.borrow_mut().cancel_reload_for_pending_drafts();
+        self.publish();
+        true
     }
 
     fn has_unsaved_drafts(&self) -> bool {
