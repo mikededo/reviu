@@ -298,6 +298,41 @@ fn mounted_line(app: &mut TestApp, line: &str) -> Option<(zgx::scene::NodeId, bo
 }
 
 #[test]
+fn tsx_component_after_a_clipped_closing_tag_is_colored_in_both_layouts() {
+    let declaration = "export const SettingsUnavailable = ({ onClose, onRetry }: Props) => (";
+    let patch = format!(
+        "diff --git a/settings.tsx b/settings.tsx
+--- a/settings.tsx
++++ b/settings.tsx
+@@ -40,3 +40,8 @@
+   </BottomSheet>
+ )
+\x20
++{declaration}
++  <BottomSheet
++    description={{onRetry ? m.route_error() : m.error()}}
++  />
++)
+"
+    );
+    let harness = harness_with_diff(diff_with(&[("settings.tsx", patch)], "bbbbbbbbbbbb2222"));
+    let (desktop, mut app) = super::mount_real_shell_with_desktop(&harness);
+    app.ui.scene.borrow_mut().resize(1490., 900.);
+    open_workspace(&desktop, &mut app);
+    for layout in [DiffLayout::Unified, DiffLayout::Split] {
+        desktop.apply(Msg::SetLayout(layout));
+        app.frames(2);
+        assert!(
+            app.wait_until(|app| matches!(mounted_line(app, "  <BottomSheet"), Some((_, true))))
+        );
+        assert!(
+            matches!(mounted_line(&mut app, declaration), Some((_, true))),
+            "{layout:?}"
+        );
+    }
+}
+
+#[test]
 fn pending_highlights_follow_the_viewport_and_keep_resolved_text_mounted() {
     let mut patch = String::from(
         "diff --git a/a.rs b/a.rs\nnew file mode 100644\n--- /dev/null\n+++ b/a.rs\n@@ -0,0 +1,96 @@\n",

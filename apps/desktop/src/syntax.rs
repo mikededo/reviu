@@ -2,7 +2,10 @@ use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
 use reviu_core::domain::diff::{FileDiff, LineKind};
-use zeron_syntax::{HighlightKind, HighlightLimits, HighlightRequest, highlight_with_limits};
+use zeron_syntax::{
+    HighlightKind, HighlightLimits, HighlightRequest, LanguageId, highlight_with_limits,
+    language_for_path,
+};
 
 pub(crate) const VERSION_KEY: &str = "app.syntax.version";
 
@@ -194,9 +197,10 @@ pub(crate) fn highlight_file(file: &FileDiff) -> HighlightedFile {
         })
         .collect();
     let mut any = false;
+    let language = language_for_path(file.path.as_str());
     for old in [true, false] {
         let lines = side_lines(file, old);
-        for run in contiguous_runs(&lines) {
+        for run in highlight_runs(&lines, language) {
             any = true;
             let mut source = String::new();
             for line in run {
@@ -277,23 +281,53 @@ fn side_lines(file: &FileDiff, old: bool) -> Vec<SideLine<'_>> {
     lines
 }
 
-fn contiguous_runs<'a>(lines: &'a [SideLine<'a>]) -> Vec<&'a [SideLine<'a>]> {
+fn highlight_runs<'a>(
+    lines: &'a [SideLine<'a>],
+    language: Option<LanguageId>,
+) -> Vec<&'a [SideLine<'a>]> {
     let mut runs = Vec::new();
-    let mut start = 0;
-    for index in 1..lines.len() {
-        let contiguous = matches!(
-            (lines[index - 1].number, lines[index].number),
+    for run in lines.chunk_by(|left, right| {
+        matches!(
+            (left.number, right.number),
             (Some(previous), Some(next)) if previous.checked_add(1) == Some(next)
-        );
-        if !contiguous {
-            runs.push(&lines[start..index]);
-            start = index;
+        )
+    }) {
+        let split = match language {
+            Some(LanguageId::Tsx | LanguageId::Jsx) if run[0].number.is_some_and(|n| n > 1) => {
+                clipped_jsx_prefix(run)
+            }
+            _ => 0,
+        };
+        if split > 0 && split < run.len() {
+            runs.push(&run[..split]);
+            runs.push(&run[split..]);
+        } else {
+            runs.push(run);
         }
     }
-    if !lines.is_empty() {
-        runs.push(&lines[start..]);
-    }
     runs
+}
+
+// A closing tag whose opener is outside the diff can make the parser
+// treat the next declaration as JSX text. Keep those tags in their own run.
+fn clipped_jsx_prefix(lines: &[SideLine<'_>]) -> usize {
+    let mut end = 0;
+    for (index, line) in lines.iter().enumerate() {
+        let text = line.text.trim();
+        if text.is_empty() {
+            continue;
+        }
+        let Some((_, tail)) = text.strip_prefix("</").and_then(|tag| tag.split_once('>')) else {
+            break;
+        };
+        let rest = tail.trim_start_matches([' ', '\t', ')', '}', ']', ',', ';']);
+        if rest.is_empty() || rest.starts_with("//") {
+            end = index + 1;
+        } else {
+            break;
+        }
+    }
+    end
 }
 
 fn highlight_source(
@@ -559,6 +593,55 @@ diff --git a/src/comment.rs b/src/comment.rs
         ));
         let old_removed = fragments(&file.hunks[1].lines[1].text, highlight.old_spans(1, 1));
         assert!(has_fragment(&old_removed, "let", SyntaxToken::Keyword));
+    }
+
+    #[test]
+    fn clipped_jsx_preserves_export_keywords_on_both_sides() {
+        for extension in ["tsx", "jsx"] {
+            let file = file(&format!(
+                "diff --git a/app.{extension} b/app.{extension}
+--- a/app.{extension}
++++ b/app.{extension}
+@@ -30,3 +30,3 @@
+   </Sheet>);
+\x20
+-export const Previous = () => <Sheet />
++export const SettingsUnavailable = () => <Sheet />
+"
+            ));
+            let highlight = highlighted(&file);
+            for (index, spans) in [
+                (2, highlight.old_spans(0, 2)),
+                (3, highlight.new_spans(0, 3)),
+            ] {
+                let tokens = fragments(&file.hunks[0].lines[index].text, spans);
+                for word in ["export", "const"] {
+                    assert!(
+                        has_fragment(&tokens, word, SyntaxToken::Keyword),
+                        "{extension}: {tokens:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn jsx_sibling_stays_with_its_multiline_body() {
+        let file = file(
+            "diff --git a/app.tsx b/app.tsx
+--- a/app.tsx
++++ b/app.tsx
+@@ -30,3 +30,3 @@
+   </Old><New>
+-    old text
++    new text
+   </New>
+",
+        );
+        let lines = side_lines(&file, false);
+        let runs = highlight_runs(&lines, Some(LanguageId::Tsx));
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].len(), 3);
     }
 
     #[test]
