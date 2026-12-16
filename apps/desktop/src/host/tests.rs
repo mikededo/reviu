@@ -1047,16 +1047,6 @@ fn header_boxes(app: &mut TestApp) -> HeaderBoxes {
     }
 }
 
-fn assert_same_size(what: &str, expected: Rect, actual: Rect) {
-    let near = |a: f32, b: f32| (a - b).abs() < 0.01;
-    assert!(
-        near(expected.y, actual.y)
-            && near(expected.width, actual.width)
-            && near(expected.height, actual.height),
-        "{what}: {actual:?} differs from {expected:?}"
-    );
-}
-
 fn assert_same_rect(what: &str, expected: Rect, actual: Rect) {
     let near = |a: f32, b: f32| (a - b).abs() < 0.01;
     assert!(
@@ -1085,27 +1075,6 @@ fn assert_same_header_line(what: &str, expected: HeaderBoxes, actual: HeaderBoxe
         &format!("{what}: mark done"),
         expected.mark_done,
         actual.mark_done,
-    );
-    assert_same_size(&format!("{what}: tabs"), expected.tabs, actual.tabs);
-    assert_same_size(
-        &format!("{what}: tab code"),
-        expected.tab_code,
-        actual.tab_code,
-    );
-    assert_same_size(
-        &format!("{what}: tab guide"),
-        expected.tab_guide,
-        actual.tab_guide,
-    );
-    assert_same_size(
-        &format!("{what}: tab dot"),
-        expected.tab_dot,
-        actual.tab_dot,
-    );
-    assert_same_size(
-        &format!("{what}: tab underline"),
-        expected.tab_underline,
-        actual.tab_underline,
     );
     assert_same_rect(
         &format!("{what}: status chip relative to title"),
@@ -1173,14 +1142,13 @@ fn assert_header_layout(app: &mut TestApp, boxes: HeaderBoxes) {
     assert!(app.find("view-unified").is_some());
     assert!(app.find("view-split").is_some());
 
-    assert!(near(boxes.tabs.y, boxes.title_row.y));
-    assert!(near(boxes.tabs.height, boxes.title_row.height));
-    assert!(boxes.tabs.x >= right_edge(boxes.title_chip) - 0.02);
+    assert!(near(boxes.tabs.y, bottom_edge(boxes.header)));
+    assert!(near(boxes.tabs.x, boxes.header.x));
+    assert!(near(boxes.tabs.height, 36.));
+    assert!(boxes.tabs.width < boxes.header.width);
     assert!(near(boxes.tab_code.y, boxes.tabs.y));
     assert!(near(boxes.tab_code.height, boxes.tabs.height));
     assert!(near(boxes.tab_guide.height, boxes.tabs.height));
-    assert!(near(center_y(boxes.tab_code), title_mid));
-    assert!(near(center_y(boxes.tab_guide), title_mid));
     assert!(near(boxes.tab_guide.x, right_edge(boxes.tab_code) + 4.));
     assert!(near(boxes.tab_dot.width, 6.));
     assert!(near(boxes.tab_dot.height, 6.));
@@ -1196,7 +1164,6 @@ fn assert_header_layout(app: &mut TestApp, boxes: HeaderBoxes) {
         bottom_edge(boxes.tab_underline),
         bottom_edge(boxes.tabs)
     ));
-    assert!(boxes.tabs.x + 8. < boxes.layout.x);
 }
 
 fn quad_style(app: &mut TestApp, id: &str) -> Option<zgx::scene::QuadStyle> {
@@ -1259,10 +1226,14 @@ fn assert_single_borders(app: &mut TestApp) {
     );
     let filter = app.bounds("filter");
     let header = app.bounds("#diff-list row 1");
+    let tabs = app.bounds("workspace-tabs");
     let tree = app.bounds("role:tree");
     assert_eq!(filter.x, tree.x);
+    assert_eq!(tabs.x, tree.x);
+    assert_eq!(tabs.width, tree.width - 1.);
     assert_eq!(filter.width, tree.width - 1.);
-    assert_eq!(filter.y, header.y);
+    assert_eq!(header.y, tabs.y);
+    assert_eq!(filter.y, bottom_edge(tabs));
     assert_eq!(filter.height, header.height);
     assert_eq!(filter.height, app.bounds("diff-sticky").height);
     for id in ["main-panel", "workspace-header", "filter", "tree-footer"] {

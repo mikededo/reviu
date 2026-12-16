@@ -165,7 +165,7 @@ local function tab_button(
 	return Button {
 		id = id,
 		relative = true,
-		h_full = true,
+		h = Metrics.bar,
 		pl = "$space.4",
 		pr = Metrics.compact,
 		py = 0,
@@ -227,11 +227,15 @@ local function workspace_tabs(read: () -> Model, dispatch: (kind: string, value:
 		id = "workspace-tabs",
 		role = "tablist",
 		label = "Vistas",
-		h = HEADER_LINE,
+		w_full = true,
+		h = Metrics.bar,
 		shrink = 0,
 		items = "stretch",
 		gap = "$space.2",
-		bg = TRANSPARENT,
+		pl = "$space.3",
+		bg = "$surface.base",
+		border_sides = { 0, 0, 1, 0 },
+		border_color = "$border",
 		tab_button("tab-code", "Código", "code", "code", function(): boolean
 			return current_tab(read) == "code"
 		end, dispatch, false),
@@ -563,7 +567,6 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 			gap = "$space.4",
 			title,
 			chip,
-			workspace_tabs(read, dispatch),
 		},
 		ui.show(function(): boolean
 			return not loaded(read)
@@ -624,14 +627,24 @@ local function workspace_view(read: () -> Model, peek: () -> Model, dispatch: (k
 					return current_tab(read)
 				end, {
 					guide = function(): Node
-						return Guide.view(function(): string
-							return files_label(read)
-						end, ui.show(function(): boolean
-							return loaded(read)
-						end, change_counts(read, "guide-counts")))
+						return ui.column {
+							w_full = true,
+							h_full = true,
+							grow = 1,
+							basis = 0,
+							min_h = 0,
+							workspace_tabs(read, dispatch),
+							Guide.view(function(): string
+								return files_label(read)
+							end, ui.show(function(): boolean
+								return loaded(read)
+							end, change_counts(read, "guide-counts"))),
+						}
 					end,
 					code = function(): Node
-						return Pane.view(read_code, dispatch)
+						return Pane.view(read_code, dispatch, function(): Node
+							return workspace_tabs(read, dispatch)
+						end)
 					end,
 				}),
 			},

@@ -122,7 +122,7 @@ local function icon_indent(depth: number): number
 	return ui.raw(Metrics.block + (depth + 1) * LEVEL, "file checkbox lines up with the folder icon at this depth")
 end
 
-local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, current: () -> number? }): Node
+local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, current: () -> number?, leading: (() -> Node)? }): Node
 	local get_model = model_reader(props.model)
 	local dispatch = props.dispatch
 	local current_file = props.current
@@ -693,6 +693,9 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 			return if type(name) == "string" then name else ""
 		end,
 		on_key = on_tree_key,
+		ui.show(props.leading ~= nil, function(): Node
+			return (props.leading :: () -> Node)()
+		end),
 		ui.input {
 			id = "filter",
 			ref = filter_ref,
@@ -767,8 +770,8 @@ end)
 
 local M = {}
 
-function M.view(model: any, dispatch: Dispatch, current: () -> number?): Node
-	return Tree { model = model, dispatch = dispatch, current = current }
+function M.view(model: any, dispatch: Dispatch, current: () -> number?, leading: (() -> Node)?): Node
+	return Tree { model = model, dispatch = dispatch, current = current, leading = leading }
 end
 
 return M

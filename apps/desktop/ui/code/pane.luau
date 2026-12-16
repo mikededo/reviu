@@ -115,7 +115,7 @@ local function skeleton_bar(width: number, height: number): Node
 	}
 end
 
-local function loading_tree(): Node
+local function loading_tree(leading: (() -> Node)?): Node
 	local rows: { Node } = {}
 	for _, width in { 118, 86, 142, 102, 124, 78 } do
 		table.insert(
@@ -148,6 +148,9 @@ local function loading_tree(): Node
 		border_sides = { 0, 1, 0, 0 },
 		border_color = "$border",
 		overflow = "hidden",
+		ui.show(leading ~= nil, function(): Node
+			return (leading :: () -> Node)()
+		end),
 		ui.row {
 			id = "code-loading-filter",
 			w_full = true,
@@ -252,7 +255,7 @@ local function loading_diff(): Node
 	}
 end
 
-local function loading_view(): Node
+local function loading_view(leading: (() -> Node)?): Node
 	return ui.row {
 		id = "code-loading",
 		w_full = true,
@@ -262,7 +265,7 @@ local function loading_view(): Node
 		min_h = 0,
 		items = "stretch",
 		bg = "$surface.base",
-		loading_tree(),
+		loading_tree(leading),
 		loading_diff(),
 	}
 end
@@ -413,7 +416,7 @@ local function diff_model(snapshot: Snapshot): any
 	}
 end
 
-local Ready = ui.component(function(props: { read: () -> Snapshot, dispatch: Dispatch }): Node
+local Ready = ui.component(function(props: { read: () -> Snapshot, dispatch: Dispatch, leading: (() -> Node)? }): Node
 	local read = props.read
 	local dispatch = props.dispatch
 	local projection = ui.computed(function(): string
@@ -421,10 +424,11 @@ local Ready = ui.component(function(props: { read: () -> Snapshot, dispatch: Dis
 		return `{snapshot.reading_key or snapshot.workspace_key}:{snapshot.rows_version}`
 	end)
 	local pinned = ui.use_state(nil :: { key: string, file: number }?)
+	local leading = props.leading
 	local tree = Tree.view(read, dispatch, function(): number?
 		local current = pinned:get()
 		return if current and current.key == projection:get() then current.file else nil
-	end)
+	end, leading)
 	local function read_diff(): any
 		return diff_model(read())
 	end
@@ -469,44 +473,60 @@ local function ready_kind(read: () -> Snapshot): string
 	return "ready"
 end
 
-local function ready_view(read: () -> Snapshot, dispatch: Dispatch): Node
+local function with_tabs(leading: (() -> Node)?, body: Node): Node
+	if leading == nil then
+		return body
+	end
+	return ui.column {
+		w_full = true,
+		h_full = true,
+		grow = 1,
+		basis = 0,
+		min_h = 0,
+		leading(),
+		body,
+	}
+end
+
+local function ready_view(read: () -> Snapshot, dispatch: Dispatch, leading: (() -> Node)?): Node
 	return ui.switch(function(): string
 		return ready_kind(read)
 	end, {
 		hidden = function(): Node
-			return hidden_view(read, dispatch)
+			return with_tabs(leading, hidden_view(read, dispatch))
 		end,
 		empty = function(): Node
-			return empty_view(dispatch)
+			return with_tabs(leading, empty_view(dispatch))
 		end,
 		ready = function(): Node
-			return Ready { read = read, dispatch = dispatch }
+			return Ready { read = read, dispatch = dispatch, leading = leading }
 		end,
 	})
 end
 
-local Pane = ui.component(function(props: { read: () -> Snapshot, dispatch: Dispatch }): Node
+local Pane = ui.component(function(props: { read: () -> Snapshot, dispatch: Dispatch, leading: (() -> Node)? }): Node
 	local read = props.read
 	local dispatch = props.dispatch
+	local leading = props.leading
 	return ui.switch(function(): string
 		return state_key(read)
 	end, {
 		loading = function(): Node
-			return loading_view()
+			return loading_view(leading)
 		end,
 		failed = function(): Node
-			return error_view(read, dispatch)
+			return with_tabs(leading, error_view(read, dispatch))
 		end,
 		ready = function(): Node
-			return ready_view(read, dispatch)
+			return ready_view(read, dispatch, leading)
 		end,
 	})
 end)
 
 local M = {}
 
-function M.view(read: any, dispatch: Dispatch): Node
-	return Pane { read = snapshot_reader(read), dispatch = dispatch }
+function M.view(read: any, dispatch: Dispatch, leading: (() -> Node)?): Node
+	return Pane { read = snapshot_reader(read), dispatch = dispatch, leading = leading }
 end
 
 return M
