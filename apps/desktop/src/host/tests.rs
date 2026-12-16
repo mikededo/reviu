@@ -6,7 +6,7 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
-use reviu_core::app::state::{Msg, Ports};
+use reviu_core::app::state::{Load, Msg, Ports, WorkspaceEntry};
 use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::guide::Guide;
 use reviu_core::domain::review::WorkspaceReview;
@@ -2873,4 +2873,194 @@ fn stack_picker_confirms_named_levels_and_the_current_working_copy() {
     };
     assert!(app.wait_until(|app| !app.shown("comparison-panel") && displayed() == custom));
     assert_eq!(app.error(), None);
+}
+
+#[test]
+fn stats_fanout_uses_two_workers_and_never_gates_foreground_work() {
+    let mut harness = harness();
+    Arc::get_mut(&mut harness.vcs)
+        .expect("unique vcs")
+        .workspaces = Ok(["a", "b", "c", "d", "e"]
+        .into_iter()
+        .map(|name| workspace(name, "bbbbbbbbbbbb2222"))
+        .collect());
+    let in_flight = Arc::new(AtomicUsize::new(0));
+    let max_in_flight = Arc::new(AtomicUsize::new(0));
+    let started = Arc::new(Mutex::new(Vec::new()));
+    let stats_started = started.clone();
+    let (release_tx, release_rx) = mpsc::channel();
+    let release = Arc::new(Mutex::new(release_rx));
+    let stats_in_flight = in_flight.clone();
+    let stats_max = max_in_flight.clone();
+    let stats_release = release.clone();
+    Arc::get_mut(&mut harness.vcs).expect("unique vcs").diff = Box::new(move |ws, snapshot| {
+        if snapshot == Snapshot::Skip {
+            let current = stats_in_flight.fetch_add(1, Ordering::SeqCst) + 1;
+            stats_max.fetch_max(current, Ordering::SeqCst);
+            stats_started
+                .lock()
+                .expect("started lock")
+                .push(ws.name.clone());
+            let _ = stats_release.lock().expect("release lock").recv();
+            stats_in_flight.fetch_sub(1, Ordering::SeqCst);
+            if ws.name == "c" {
+                return Err("stats failed".to_string());
+            }
+        }
+        Ok(diff_of(&format!("{}.rs", ws.name), "bbbbbbbbbbbb2222"))
+    });
+    let (desktop, mut app) = mount_shell_at(&harness, None);
+    assert!(app.wait_until(|_| desktop.state.borrow().repo.ready().is_some()));
+    assert!(app.wait_until(|_| started.lock().expect("started lock").len() == 2));
+    let first = started.lock().expect("started lock").clone();
+    assert!(first.iter().any(|name| name == "a"));
+    assert!(first.iter().any(|name| name == "b"));
+    assert_eq!(in_flight.load(Ordering::SeqCst), 2);
+    assert_eq!(max_in_flight.load(Ordering::SeqCst), 2);
+
+    // Discovery replaces d while the initial reads are still blocked.
+    let mut listing = desktop.state.borrow().workspaces.clone();
+    listing[3].workspace = workspace("f", "bbbbbbbbbbbb2222");
+    let effects = desktop
+        .state
+        .borrow_mut()
+        .accept_background(Msg::RepoLoaded(Ok((repo(), listing))))
+        .expect("changed listing");
+    desktop.spawn_effects(effects, false);
+    let deadline = Instant::now() + Duration::from_millis(80);
+    while Instant::now() < deadline {
+        app.frames(1);
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        started.lock().expect("started lock").len(),
+        2,
+        "a third stats worker started"
+    );
+    assert_eq!(in_flight.load(Ordering::SeqCst), 2);
+
+    desktop.apply(Msg::OpenWorkspace("a".into()));
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .is_some_and(|open| open.diff.ready().is_some())
+    }));
+    desktop.apply(Msg::SetReviewed {
+        workspace: "a".into(),
+        reviewed: true,
+    });
+    assert!(app.wait_until(|_| harness.log.contains("review.save:a")));
+    assert_eq!(in_flight.load(Ordering::SeqCst), 2);
+
+    release_tx.send(()).expect("release first worker");
+    release_tx.send(()).expect("release second worker");
+    assert!(app.wait_until(|_| started.lock().expect("started lock").len() == 4));
+    assert!(max_in_flight.load(Ordering::SeqCst) <= 2);
+    release_tx.send(()).expect("release third worker");
+    release_tx.send(()).expect("release fourth worker");
+    assert!(app.wait_until(|_| started.lock().expect("started lock").len() == 5));
+    release_tx.send(()).expect("release last worker");
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .workspaces
+            .iter()
+            .all(|entry| matches!(entry.stats, Load::Ready(_) | Load::Failed(_)))
+    }));
+    assert_eq!(max_in_flight.load(Ordering::SeqCst), 2);
+    let mut started = started.lock().expect("started lock").clone();
+    started.sort();
+    assert_eq!(started, vec!["a", "b", "c", "e", "f"]);
+    let state = desktop.state.borrow();
+    let failed: Vec<&str> = state
+        .workspaces
+        .iter()
+        .filter(|entry| matches!(entry.stats, Load::Failed(_)))
+        .map(|entry| entry.workspace.name.as_str())
+        .collect();
+    assert_eq!(failed, vec!["c"]);
+}
+
+#[test]
+fn replacing_the_project_drops_queued_stats_and_ignores_stale_results() {
+    let mut harness = harness();
+    Arc::get_mut(&mut harness.vcs)
+        .expect("unique vcs")
+        .workspaces = Ok(["old-a", "old-b", "old-c", "old-d"]
+        .into_iter()
+        .map(|name| workspace(name, "bbbbbbbbbbbb2222"))
+        .collect());
+    let started = Arc::new(Mutex::new(Vec::new()));
+    let stats_started = started.clone();
+    let (release_tx, release_rx) = mpsc::channel();
+    let release = Arc::new(Mutex::new(release_rx));
+    let stats_release = release.clone();
+    Arc::get_mut(&mut harness.vcs).expect("unique vcs").diff = Box::new(move |ws, snapshot| {
+        if snapshot == Snapshot::Skip {
+            stats_started
+                .lock()
+                .expect("started lock")
+                .push(ws.name.clone());
+            let _ = stats_release.lock().expect("release lock").recv();
+        }
+        Ok(diff_of(&format!("{}.rs", ws.name), "bbbbbbbbbbbb2222"))
+    });
+    let (desktop, mut app) = mount_shell_at(&harness, None);
+    assert!(app.wait_until(|_| desktop.state.borrow().repo.ready().is_some()));
+    assert!(app.wait_until(|_| started.lock().expect("started lock").len() == 2));
+    {
+        let started = started.lock().expect("started lock");
+        assert!(started.iter().all(|name| name.starts_with("old-")));
+    }
+
+    let other = Repo {
+        root: PathBuf::from("/other"),
+        name: "other".into(),
+    };
+    let entries: Vec<WorkspaceEntry> = ["new-a", "new-b", "new-c"]
+        .into_iter()
+        .map(|name| WorkspaceEntry {
+            workspace: workspace(name, "bbbbbbbbbbbb2222"),
+            review: WorkspaceReview::default(),
+            review_error: None,
+            threads: Vec::new(),
+            stats: Load::Idle,
+        })
+        .collect();
+    desktop.apply(Msg::RepoLoaded(Ok((other, entries))));
+    let deadline = Instant::now() + Duration::from_millis(80);
+    while Instant::now() < deadline {
+        app.frames(1);
+        thread::sleep(Duration::from_millis(5));
+    }
+    assert_eq!(
+        started.lock().expect("started lock").len(),
+        2,
+        "new project stats bypassed the old active workers"
+    );
+
+    release_tx.send(()).expect("release first old worker");
+    release_tx.send(()).expect("release second old worker");
+    assert!(app.wait_until(|_| started.lock().expect("started lock").len() == 4));
+    assert!(
+        started.lock().expect("started lock")[2..]
+            .iter()
+            .all(|name| name.starts_with("new-"))
+    );
+    release_tx.send(()).expect("release first new worker");
+    release_tx.send(()).expect("release second new worker");
+    assert!(app.wait_until(|_| started.lock().expect("started lock").len() == 5));
+    assert!(started.lock().expect("started lock")[4].starts_with("new-"));
+    release_tx.send(()).expect("release last new worker");
+    assert!(app.wait_until(|_| {
+        let state = desktop.state.borrow();
+        state.workspaces.len() == 3
+            && state.workspaces.iter().all(|entry| {
+                entry.workspace.name.starts_with("new-") && matches!(entry.stats, Load::Ready(_))
+            })
+    }));
 }

@@ -2,6 +2,7 @@ mod refresh;
 pub use refresh::run_background_effect;
 
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -12,7 +13,7 @@ use crate::app::diff_rows::{DiffRows, Row};
 use crate::app::file_tree::{TreeRow, file_tree_filtered};
 use crate::app::palette::{self, Command, PaletteMsg, PaletteState};
 use crate::app::stack::Stack;
-use crate::domain::diff::{Diff, FileDiff, Line, LineKind};
+use crate::domain::diff::{Diff, FileDiff, Hunk, Line, LineKind};
 use crate::domain::review::{Anchor, Comment, ReviewStatus, Side, Target, WorkspaceReview};
 use crate::domain::workspace::{CommitId, Repo, RepoPath, Revision, Workspace};
 use crate::ports::{ReviewStore, Snapshot, ThreadInfo, Threads, Vcs};
@@ -87,6 +88,8 @@ pub struct WorkspaceEntry {
 }
 
 const READY_CACHE_LIMIT: usize = 8;
+const READY_CACHE_BUDGET_BYTES: usize = 64 * 1024 * 1024;
+const OVERSIZED_CACHE_ENTRY_BYTES: usize = READY_CACHE_BUDGET_BYTES / 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum ReviewEdit {
@@ -132,6 +135,129 @@ struct CachedWorkspace {
     name: String,
     diff: Arc<Diff>,
     view: Option<CachedView>,
+    diff_bytes: usize,
+    expanded_bytes: usize,
+    view_overhead_bytes: usize,
+}
+
+impl CachedWorkspace {
+    fn new(name: String, diff: Arc<Diff>, view: Option<CachedView>) -> Self {
+        Self {
+            diff_bytes: diff_bytes(&diff),
+            expanded_bytes: 0,
+            view_overhead_bytes: view.as_ref().map_or(0, view_overhead_bytes),
+            name,
+            diff,
+            view,
+        }
+    }
+
+    fn bytes(&self) -> usize {
+        self.diff_bytes
+            .saturating_add(self.expanded_bytes)
+            .saturating_add(self.view_overhead_bytes)
+    }
+}
+
+fn file_payload_bytes(file: &FileDiff) -> usize {
+    let mut bytes = file.path.as_str().len()
+        + file.old_path.as_ref().map_or(0, |path| path.as_str().len())
+        + file.hunks.capacity() * size_of::<Hunk>();
+    for hunk in &file.hunks {
+        bytes = bytes
+            .saturating_add(hunk.heading.capacity())
+            .saturating_add(hunk.lines.capacity() * size_of::<Line>());
+        for line in &hunk.lines {
+            bytes = bytes.saturating_add(line.text.capacity());
+        }
+    }
+    bytes
+}
+
+fn file_diff_bytes(file: &FileDiff) -> usize {
+    size_of::<FileDiff>().saturating_add(file_payload_bytes(file))
+}
+
+fn diff_bytes(diff: &Diff) -> usize {
+    let mut bytes = size_of::<Diff>()
+        .saturating_add(diff.range.base.as_str().len())
+        .saturating_add(diff.range.head.as_str().len())
+        .saturating_add(diff.files.capacity() * size_of::<FileDiff>());
+    for file in &diff.files {
+        bytes = bytes.saturating_add(file_payload_bytes(file));
+    }
+    bytes
+}
+
+fn expanded_bytes(expanded: &BTreeMap<usize, ExpandedFile>) -> usize {
+    let mut bytes = expanded
+        .len()
+        .saturating_mul(size_of::<(usize, ExpandedFile)>());
+    let mut seen = BTreeSet::new();
+    for entry in expanded.values() {
+        let pointer = Arc::as_ptr(&entry.file);
+        if seen.insert(pointer) {
+            bytes = bytes.saturating_add(file_diff_bytes(&entry.file));
+        }
+    }
+    bytes
+}
+
+fn view_overhead_bytes(view: &CachedView) -> usize {
+    let mut bytes = size_of::<CachedView>().saturating_add(view.filter.capacity());
+    for path in view.collapsed.iter().chain(&view.collapsed_dirs) {
+        bytes = bytes.saturating_add(size_of::<RepoPath>().saturating_add(path.as_str().len()));
+    }
+    bytes.saturating_add(view.selected.len().saturating_mul(size_of::<usize>()))
+}
+
+fn cache_protected(state: &AppState, name: &str) -> bool {
+    let active = match &state.route {
+        Route::Workspace { name: route, .. } => route == name,
+        _ => state
+            .open
+            .as_ref()
+            .is_some_and(|open| open.name == name && open.comparison != Comparison::Task),
+    };
+    active
+        || state.recovery.contains(name)
+        || state
+            .workspaces
+            .iter()
+            .find(|entry| entry.workspace.name == name)
+            .is_some_and(|entry| !entry.review.drafts.is_empty())
+}
+
+fn trim_cache(state: &mut AppState) {
+    let mut total = state
+        .ready_cache
+        .iter()
+        .map(CachedWorkspace::bytes)
+        .sum::<usize>();
+    while state.ready_cache.len() > READY_CACHE_LIMIT || total > READY_CACHE_BUDGET_BYTES {
+        // A background stats update is not a visit. Keep the last reading position warm
+        // even if its diff alone exceeds the budget.
+        let recent = state
+            .ready_cache
+            .iter()
+            .rposition(|entry| entry.view.is_some());
+        let candidate = state
+            .ready_cache
+            .iter()
+            .enumerate()
+            .filter(|(index, entry)| Some(*index) != recent && !cache_protected(state, &entry.name))
+            .min_by_key(|(_, entry)| {
+                (
+                    entry.view.is_some(),
+                    entry.bytes() <= OVERSIZED_CACHE_ENTRY_BYTES,
+                )
+            });
+        let Some((index, entry)) = candidate else {
+            break;
+        };
+        total -= entry.bytes();
+        state.ready_cache.remove(index);
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -164,6 +290,8 @@ pub struct OpenWorkspace {
     pub selected: BTreeSet<usize>,
     pub select_anchor: Option<usize>,
     pending_context: BTreeMap<usize, u64>,
+    diff_bytes: usize,
+    expanded_bytes: usize,
     pub scroll_to: Option<ScrollRequest>,
 }
 
@@ -186,6 +314,8 @@ impl OpenWorkspace {
             selected: BTreeSet::new(),
             select_anchor: None,
             pending_context: BTreeMap::new(),
+            diff_bytes: 0,
+            expanded_bytes: 0,
             scroll_to: None,
         }
     }
@@ -313,6 +443,10 @@ impl AppState {
                 .join("\n");
             Some(Notice::error(&text))
         };
+    }
+
+    pub fn needs_stats(&self, workspace: &str, request: u64) -> bool {
+        self.stats_requests.get(workspace) == Some(&request)
     }
 
     pub fn cancel_reload_for_pending_drafts(&mut self) {
@@ -1324,6 +1458,30 @@ pub fn refresh_workspaces(
     Some(effects)
 }
 
+fn restore_ready_task(state: &mut AppState, name: &str, request: u64) -> bool {
+    // Reserve the destination before caching the departing task can evict it.
+    let destination = take_cached(state, name);
+    if state.open.as_ref().is_some_and(|open| open.name != name) {
+        leave_open(state);
+    }
+    if let Some(open) = state.open.as_mut()
+        && open.name == name
+        && open.comparison == Comparison::Task
+        && open.diff.ready().is_some()
+    {
+        if let Some(cached) = destination {
+            adopt_cached_open(state, cached, request);
+        } else {
+            open.request = request;
+        }
+    } else if let Some(cached) = destination {
+        restore_cached_open(state, cached, request);
+    } else {
+        return false;
+    }
+    true
+}
+
 fn open_workspace(state: &mut AppState, name: String) -> Vec<Effect> {
     let Some(workspace) = state
         .workspaces
@@ -1336,25 +1494,9 @@ fn open_workspace(state: &mut AppState, name: String) -> Vec<Effect> {
     let Some(repo) = state.repo.ready().cloned() else {
         return Vec::new();
     };
-    let current_name = state.open.as_ref().map(|open| open.name.clone());
-    if current_name.as_deref() != Some(name.as_str()) && state.open.is_some() {
-        leave_open(state);
-    }
     state.next_request += 1;
     let request = state.next_request;
-    let same_ready = current_name.as_deref() == Some(name.as_str())
-        && state.open.as_ref().is_some_and(|open| {
-            open.comparison == Comparison::Task && matches!(open.diff, Load::Ready(_))
-        });
-    if same_ready {
-        if let Some(cached) = take_cached(state, &name) {
-            adopt_cached_open(state, cached, request);
-        } else if let Some(open) = state.open.as_mut() {
-            open.request = request;
-        }
-    } else if let Some(cached) = take_cached(state, &name) {
-        restore_cached_open(state, cached, request);
-    } else {
+    if !restore_ready_task(state, &name, request) {
         state.open = Some(OpenWorkspace::new(name.clone(), request));
     }
     if let Some(open) = state.open.as_mut() {
@@ -1414,9 +1556,6 @@ fn reload(state: &mut AppState) -> Vec<Effect> {
         return Vec::new();
     };
     let current_name = state.open.as_ref().map(|open| open.name.clone());
-    if current_name.as_deref() != Some(name.as_str()) && state.open.is_some() {
-        leave_open(state);
-    }
     state.next_request += 1;
     let request = state.next_request;
     let active_comparison = if current_name.as_deref() == Some(name.as_str()) {
@@ -1439,27 +1578,13 @@ fn reload(state: &mut AppState) -> Vec<Effect> {
         }
         return vec![comparison_effect(comparison, request, repo, workspace)];
     }
-    let same_ready = current_name.as_deref() == Some(name.as_str())
-        && state.open.as_ref().is_some_and(|open| {
-            open.comparison == Comparison::Task && matches!(open.diff, Load::Ready(_))
-        });
-    if same_ready {
-        if let Some(cached) = take_cached(state, &name) {
-            adopt_cached_open(state, cached, request);
-        } else if let Some(open) = state.open.as_mut() {
+    if !restore_ready_task(state, &name, request) {
+        if let Some(open) = state.open.as_mut().filter(|open| open.name == name) {
             open.request = request;
+            open.diff = Load::Loading;
+        } else {
+            state.open = Some(OpenWorkspace::new(name, request));
         }
-    } else if let Some(cached) = take_cached(state, &name) {
-        restore_cached_open(state, cached, request);
-    } else if current_name.as_deref() == Some(name.as_str()) {
-        if let Some(open) = state.open.as_mut() {
-            open.request = request;
-            if !matches!(open.diff, Load::Ready(_)) {
-                open.diff = Load::Loading;
-            }
-        }
-    } else {
-        state.open = Some(OpenWorkspace::new(name, request));
     }
     if let Some(open) = state.open.as_mut() {
         open.comparison = Comparison::Task;
@@ -1509,7 +1634,7 @@ fn stats_loaded(
     request: u64,
     result: Result<Diff, String>,
 ) {
-    if state.stats_requests.get(&workspace) != Some(&request) {
+    if !state.needs_stats(&workspace, request) {
         return;
     }
     state.stats_requests.remove(&workspace);
@@ -1527,19 +1652,29 @@ fn stats_loaded(
                 .clone()
                 .unwrap_or_else(|| diff.range.head.clone());
             entry.stats = Load::Ready(DiffStats::of(&diff));
-            let diff = Arc::new(diff);
-            if let Some(existing) = take_cached(state, &workspace) {
-                let view = if existing.diff.as_ref() == diff.as_ref() {
-                    existing.view
-                } else {
-                    existing
+            if let Some(cached) = state
+                .ready_cache
+                .iter_mut()
+                .find(|item| item.name == workspace)
+            {
+                if cached.diff.as_ref() != &diff {
+                    let view = cached
                         .view
-                        .map(|view| remap_view(existing.diff.as_ref(), diff.as_ref(), view))
-                };
-                upsert_cache(state, &workspace, diff, view);
-            } else {
-                upsert_cache(state, &workspace, diff, None);
+                        .take()
+                        .map(|view| remap_view(&cached.diff, &diff, view));
+                    *cached = CachedWorkspace::new(workspace, Arc::new(diff), view);
+                }
+            } else if !state.open.as_ref().is_some_and(|open| {
+                open.name == workspace
+                    && open.comparison == Comparison::Task
+                    && open.diff.ready().is_some_and(|ready| **ready == diff)
+            }) {
+                // Home can retain the ready task across a reload even after clearing the cache.
+                state
+                    .ready_cache
+                    .push_back(CachedWorkspace::new(workspace, Arc::new(diff), None));
             }
+            trim_cache(state);
         }
         Err(text) => {
             if let Some(entry) = state
@@ -1869,11 +2004,15 @@ fn install_open_diff(
     if let Some(old) = &old_diff
         && old.files.eq(&diff.files)
     {
-        if old.range != diff.range
-            && let Some(open) = state.open.as_mut()
-        {
-            open.pending_context.clear();
-            open.diff = Load::Ready(Arc::new(diff));
+        if old.range != diff.range {
+            let measured = diff_bytes(&diff);
+            let diff_arc = Arc::new(diff);
+            if let Some(open) = state.open.as_mut() {
+                open.pending_context.clear();
+                open.diff = Load::Ready(diff_arc);
+                open.diff_bytes = measured;
+                open.expanded_bytes = 0;
+            }
             // Even equal patches can have different context, line targets and in-flight work.
             rebuild_with_context(state, BTreeMap::new());
         }
@@ -1928,6 +2067,7 @@ fn install_open_diff(
             open.collapsed = collapsed;
         }
     }
+    let measured = diff_bytes(&diff);
     let diff_arc = Arc::new(diff);
     let rows = {
         let open = state.open.as_ref().expect("open workspace");
@@ -1954,6 +2094,8 @@ fn install_open_diff(
         });
     let open = state.open.as_mut().expect("open workspace");
     open.diff = Load::Ready(Arc::clone(&diff_arc));
+    open.diff_bytes = measured;
+    open.expanded_bytes = 0;
     open.pending_context.clear();
     open.rows = rows;
     if let Some(tree) = tree {
@@ -1970,34 +2112,38 @@ fn leave_open(state: &mut AppState) {
 }
 
 fn remember_open(state: &mut AppState) {
-    let Some((name, diff, view)) = state.open.as_ref().and_then(|open| {
-        if open.comparison != Comparison::Task {
-            return None;
-        }
-        let Load::Ready(diff) = &open.diff else {
-            return None;
-        };
-        Some((
-            open.name.clone(),
-            Arc::clone(diff),
-            CachedView {
-                expanded: open.rows.expanded.clone(),
-                filter: open.filter.clone(),
-                collapsed: open.collapsed.clone(),
-                collapsed_dirs: open.collapsed_dirs.clone(),
-                selected: open.selected.clone(),
-                select_anchor: open.select_anchor,
-            },
-        ))
-    }) else {
+    let Some((name, diff, view, measured_diff, measured_expanded)) =
+        state.open.as_ref().and_then(|open| {
+            if open.comparison != Comparison::Task {
+                return None;
+            }
+            let Load::Ready(diff) = &open.diff else {
+                return None;
+            };
+            Some((
+                open.name.clone(),
+                Arc::clone(diff),
+                CachedView {
+                    expanded: open.rows.expanded.clone(),
+                    filter: open.filter.clone(),
+                    collapsed: open.collapsed.clone(),
+                    collapsed_dirs: open.collapsed_dirs.clone(),
+                    selected: open.selected.clone(),
+                    select_anchor: open.select_anchor,
+                },
+                open.diff_bytes,
+                open.expanded_bytes,
+            ))
+        })
+    else {
         return;
     };
-    let (diff, view) = match take_cached(state, &name) {
+    let (diff, view, measured_diff, measured_expanded) = match take_cached(state, &name) {
         Some(cached) if cached.diff != diff => {
             let view = remap_view(diff.as_ref(), cached.diff.as_ref(), view);
-            (cached.diff, view)
+            (cached.diff, view, cached.diff_bytes, 0)
         }
-        _ => (diff, view),
+        _ => (diff, view, measured_diff, measured_expanded),
     };
     if let Some(entry) = state
         .workspaces
@@ -2007,38 +2153,15 @@ fn remember_open(state: &mut AppState) {
         entry.workspace.head.commit = diff.range.head.clone();
         entry.stats = Load::Ready(DiffStats::of(&diff));
     }
-    upsert_cache(state, &name, diff, Some(view));
-}
-
-fn upsert_cache(state: &mut AppState, name: &str, diff: Arc<Diff>, view: Option<CachedView>) {
-    if let Some(position) = state
-        .ready_cache
-        .iter()
-        .position(|entry| entry.name == name)
-    {
-        state.ready_cache.remove(position);
-    }
     state.ready_cache.push_back(CachedWorkspace {
-        name: name.to_string(),
+        name,
         diff,
-        view,
+        diff_bytes: measured_diff,
+        expanded_bytes: measured_expanded,
+        view_overhead_bytes: view_overhead_bytes(&view),
+        view: Some(view),
     });
-    let active = match &state.route {
-        Route::Workspace { name, .. } => Some(name.as_str()),
-        _ => state
-            .open
-            .as_ref()
-            .filter(|open| open.comparison != Comparison::Task)
-            .map(|open| open.name.as_str()),
-    };
-    while state.ready_cache.len() > READY_CACHE_LIMIT {
-        let Some(position) = state.ready_cache.iter().position(|entry| {
-            Some(entry.name.as_str()) != active && !state.recovery.contains(&entry.name)
-        }) else {
-            break;
-        };
-        state.ready_cache.remove(position);
-    }
+    trim_cache(state);
 }
 
 fn take_cached(state: &mut AppState, name: &str) -> Option<CachedWorkspace> {
@@ -2050,14 +2173,20 @@ fn take_cached(state: &mut AppState, name: &str) -> Option<CachedWorkspace> {
 }
 
 fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64) {
-    let name = cached.name;
+    let CachedWorkspace {
+        name,
+        diff,
+        diff_bytes,
+        ..
+    } = cached;
+    let mut cleared_expanded = false;
     if let Some(open) = state.open.as_mut()
         && let Load::Ready(old) = &open.diff
-        && old != &cached.diff
+        && old != &diff
     {
         let view = remap_view(
             old.as_ref(),
-            cached.diff.as_ref(),
+            diff.as_ref(),
             CachedView {
                 expanded: open.rows.expanded.clone(),
                 filter: open.filter.clone(),
@@ -2074,18 +2203,23 @@ fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64
         open.collapsed_dirs = view.collapsed_dirs;
         open.selected = view.selected;
         open.select_anchor = view.select_anchor;
+        cleared_expanded = true;
     }
     if let Some(open) = state.open.as_mut() {
         open.request = request;
-        open.diff = Load::Ready(Arc::clone(&cached.diff));
+        open.diff = Load::Ready(Arc::clone(&diff));
+        open.diff_bytes = diff_bytes;
+        if cleared_expanded {
+            open.expanded_bytes = 0;
+        }
     }
     if let Some(entry) = state
         .workspaces
         .iter_mut()
         .find(|entry| entry.workspace.name == name)
     {
-        entry.workspace.head.commit = cached.diff.range.head.clone();
-        entry.stats = Load::Ready(DiffStats::of(&cached.diff));
+        entry.workspace.head.commit = diff.range.head.clone();
+        entry.stats = Load::Ready(DiffStats::of(&diff));
     }
     prune_hidden_selection(state);
     rebuild_rows(state);
@@ -2107,6 +2241,8 @@ fn restore_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u
         open.stack = previous.stack.take();
     }
     open.diff = Load::Ready(Arc::clone(&cached.diff));
+    open.diff_bytes = cached.diff_bytes;
+    open.expanded_bytes = cached.expanded_bytes;
     open.filter = view.filter;
     open.collapsed = view.collapsed;
     open.collapsed_dirs = view.collapsed_dirs;
@@ -2289,6 +2425,10 @@ fn context_loaded(
     };
     let mut expanded = open.rows.expanded.clone();
     expanded.insert(file, projection);
+    let measured = expanded_bytes(&expanded);
+    if let Some(open) = state.open.as_mut() {
+        open.expanded_bytes = measured;
+    }
     if state
         .notice_parts
         .iter()

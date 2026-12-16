@@ -65,6 +65,7 @@ pub(crate) fn install(
         cwd,
         system_dark: Box::new(system_dark),
         results: Queue::new(),
+        stats_fanout: RefCell::new(StatsFanout::default()),
         repo_generation: Cell::new(0),
         project_generation: Cell::new(0),
         saver: RefCell::new(None),
@@ -107,6 +108,7 @@ pub(crate) struct Desktop {
     cwd: PathBuf,
     system_dark: Box<dyn Fn() -> bool>,
     results: Arc<Queue<Reply>>,
+    stats_fanout: RefCell<StatsFanout>,
     repo_generation: Cell<u64>,
     project_generation: Cell<u64>,
     saver: RefCell<Option<SaveWorker>>,
@@ -139,6 +141,14 @@ enum WorkerJob {
 struct SaveWorker {
     sender: mpsc::Sender<WorkerJob>,
     thread: JoinHandle<()>,
+}
+
+const STATS_FANOUT_WORKERS: usize = 2;
+
+#[derive(Default)]
+struct StatsFanout {
+    pending: VecDeque<Effect>,
+    active: usize,
 }
 
 impl Desktop {
@@ -198,7 +208,12 @@ impl Desktop {
 
     fn apply_reply(&self, reply: Reply) {
         match reply {
-            Reply::Msg(msg) => self.apply(msg),
+            Reply::Msg(msg) => {
+                if matches!(&msg, Msg::StatsLoaded { .. }) {
+                    self.stats_fanout.borrow_mut().active -= 1;
+                }
+                self.apply(msg);
+            }
             Reply::Repo { generation, msg } => {
                 if generation == self.repo_generation.get() && !self.cancel_unsafe_reload() {
                     self.apply(msg);
@@ -480,6 +495,9 @@ impl Desktop {
                 | Msg::EditDraft { .. }
                 | Msg::DeleteDraft { .. }
         );
+        if matches!(&msg, Msg::RepoLoaded(_)) {
+            self.stats_fanout.borrow_mut().pending.clear();
+        }
         let effects = {
             let mut state = self.state.borrow_mut();
             let previous = state.route.clone();
@@ -615,6 +633,10 @@ impl Desktop {
                 }
                 continue;
             }
+            if matches!(&effect, Effect::LoadStats { .. }) {
+                self.stats_fanout.borrow_mut().pending.push_back(effect);
+                continue;
+            }
             let ports = self.ports.borrow().clone();
             let results = self.results.clone();
             if matches!(&effect, Effect::LoadRepo { .. }) {
@@ -640,6 +662,41 @@ impl Desktop {
                 results.push(Reply::Msg(msg));
             });
         }
+        self.pump_stats_fanout();
+    }
+
+    fn pump_stats_fanout(&self) {
+        if self.shutting_down.get() {
+            self.stats_fanout.borrow_mut().pending.clear();
+            return;
+        }
+        while let Some(effect) = self.take_stats_job() {
+            let ports = self.ports.borrow().clone();
+            let results = self.results.clone();
+            std::thread::spawn(move || {
+                let msg = run_effect(&ports, effect);
+                results.push(Reply::Msg(msg));
+            });
+        }
+    }
+
+    fn take_stats_job(&self) -> Option<Effect> {
+        let mut fanout = self.stats_fanout.borrow_mut();
+        if fanout.active >= STATS_FANOUT_WORKERS {
+            return None;
+        }
+        while let Some(effect) = fanout.pending.pop_front() {
+            // A foreground open or a new listing can supersede a queued read.
+            if let Effect::LoadStats {
+                workspace, request, ..
+            } = &effect
+                && self.state.borrow().needs_stats(&workspace.name, *request)
+            {
+                fanout.active += 1;
+                return Some(effect);
+            }
+        }
+        None
     }
 
     fn cancel_unsafe_reload(&self) -> bool {
@@ -726,6 +783,7 @@ impl Desktop {
         if self.shutting_down.replace(true) {
             return;
         }
+        self.stats_fanout.borrow_mut().pending.clear();
         let worker = self.saver.borrow_mut().take();
         if let Some(SaveWorker { sender, thread }) = worker {
             drop(sender);

@@ -280,3 +280,307 @@ fn reused_workspace_name_recovers_the_review_but_reads_the_new_checkout() {
     );
     assert!(open(&state).diff.is_loading());
 }
+
+fn sized_diff(key: &str, bytes: usize) -> Diff {
+    use reviu_core::domain::diff::{FileDiff, FileStatus, Hunk, Line, LineKind};
+
+    Diff {
+        range: DiffRange {
+            base: CommitId::new("base"),
+            head: CommitId::new(key),
+        },
+        files: vec![FileDiff {
+            path: RepoPath::new(format!("{key}.rs")),
+            old_path: None,
+            status: FileStatus::Modified,
+            binary: false,
+            hunks: vec![Hunk {
+                old_start: 1,
+                old_len: 1,
+                new_start: 1,
+                new_len: 1,
+                heading: String::new(),
+                lines: vec![Line {
+                    kind: LineKind::Context,
+                    old_no: Some(1),
+                    new_no: Some(1),
+                    // Charge reserved storage without touching hundreds of MiB in parallel tests.
+                    text: String::with_capacity(bytes),
+                    no_newline: false,
+                }],
+            }],
+            additions: 0,
+            deletions: 0,
+            fingerprint: 0,
+        }],
+    }
+}
+
+fn load_sized_stats(state: &mut AppState, names: &[&str], bytes: usize) {
+    let entries: Vec<WorkspaceEntry> = names.iter().map(|name| entry(name)).collect();
+    update(state, Msg::SettingsLoaded(Ok(Settings::default())));
+    let effects = update(state, Msg::RepoLoaded(Ok((repo(), entries))));
+    for (name, request) in stats_requests(&effects) {
+        update(
+            state,
+            Msg::StatsLoaded {
+                workspace: name.clone(),
+                request,
+                result: Ok(sized_diff(&name, bytes)),
+            },
+        );
+    }
+}
+
+#[test]
+fn warm_cache_evicts_cold_entries_over_memory_budget_and_keeps_warm_first_paint() {
+    let bytes = 23 * 1024 * 1024;
+    let mut state = AppState::new();
+    load_sized_stats(&mut state, &["big-a", "big-b", "big-c"], bytes);
+
+    update(&mut state, Msg::OpenWorkspace("big-a".into()));
+    assert!(open(&state).diff.is_loading());
+    update(&mut state, Msg::OpenWorkspace("big-c".into()));
+    assert!(open(&state).diff.ready().is_some());
+    update(&mut state, Msg::SetFilter("big-c.rs".into()));
+    update(&mut state, Msg::GoHome);
+
+    update(&mut state, Msg::OpenWorkspace("big-b".into()));
+    assert!(open(&state).diff.ready().is_some());
+
+    update(&mut state, Msg::OpenWorkspace("big-c".into()));
+    assert!(open(&state).diff.ready().is_some());
+    assert_eq!(open(&state).filter, "big-c.rs");
+}
+
+#[test]
+fn warm_cache_protects_drafts_and_recovery_from_memory_eviction() {
+    use reviu_core::domain::review::{Comment, Target};
+
+    let bytes = 23 * 1024 * 1024;
+    let mut state = AppState::new();
+    update(&mut state, Msg::SettingsLoaded(Ok(Settings::default())));
+    let entries: Vec<WorkspaceEntry> = ["a", "b", "c"].into_iter().map(entry).collect();
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
+    state.workspaces[0].review.drafts.push(Comment {
+        id: "draft".into(),
+        body: "keep".into(),
+        target: Target::File(RepoPath::new("a.rs")),
+        made_at: CommitId::new("a-head"),
+    });
+    let requests = stats_requests(&effects);
+    for (name, request) in requests.iter().take(2) {
+        update(
+            &mut state,
+            Msg::StatsLoaded {
+                workspace: name.clone(),
+                request: *request,
+                result: Ok(sized_diff(name, bytes)),
+            },
+        );
+    }
+    let mut recovered = vec![entry("a"), entry("c")];
+    state.retain_compositions(&mut recovered, |name| name == "b");
+    assert!(recovered.iter().any(|entry| entry.workspace.name == "b"));
+    let (name, request) = requests
+        .iter()
+        .find(|(name, _)| name == "c")
+        .expect("stats for c");
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace: name.clone(),
+            request: *request,
+            result: Ok(sized_diff(name, bytes)),
+        },
+    );
+
+    update(&mut state, Msg::OpenWorkspace("a".into()));
+    assert!(open(&state).diff.ready().is_some());
+    update(&mut state, Msg::OpenWorkspace("b".into()));
+    assert!(open(&state).diff.ready().is_some());
+    update(&mut state, Msg::OpenWorkspace("c".into()));
+    assert!(open(&state).diff.is_loading());
+}
+
+#[test]
+fn switching_large_tasks_keeps_the_destination_ready_before_trimming() {
+    let mut state = AppState::new();
+    load_sized_stats(&mut state, &["a", "b"], 30 * 1024 * 1024);
+    open_diff(&mut state, "a", sized_diff("a-new", 40 * 1024 * 1024));
+    let effects = update(&mut state, Msg::OpenWorkspace("b".into()));
+    assert!(open(&state).diff.ready().is_some());
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::LoadDiff {
+            snapshot: Snapshot::Refresh,
+            ..
+        }]
+    ));
+    update(&mut state, Msg::OpenWorkspace("a".into()));
+    assert!(open(&state).diff.ready().is_some());
+}
+
+#[test]
+fn reloading_home_reuses_the_retained_task_when_stats_are_equal() {
+    let mut state = state_with_workspaces(&["a"]);
+    let diff = diff_of(&["a.rs"], "a-head");
+    open_diff(&mut state, "a", diff.clone());
+    let accepted = open(&state).diff.ready().expect("ready").clone();
+    update(&mut state, Msg::GoHome);
+    update(&mut state, Msg::Reload);
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![entry("a")]))));
+    let (workspace, request) = stats_requests(&effects).pop().expect("stats");
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace,
+            request,
+            result: Ok(diff),
+        },
+    );
+    update(&mut state, Msg::OpenWorkspace("a".into()));
+    assert!(Arc::ptr_eq(
+        open(&state).diff.ready().expect("ready"),
+        &accepted
+    ));
+}
+
+#[test]
+fn saved_review_marks_do_not_pin_old_diffs() {
+    let mut state = state_with_workspaces(&["a", "b", "c"]);
+    for name in ["a", "b", "c"] {
+        open_diff(&mut state, name, sized_diff(name, 23 * 1024 * 1024));
+        let save = update(
+            &mut state,
+            Msg::SetReviewed {
+                workspace: name.into(),
+                reviewed: true,
+            },
+        );
+        assert!(matches!(save.as_slice(), [Effect::SaveReview { .. }]));
+        update(&mut state, Msg::Saved(Ok(())));
+    }
+    update(&mut state, Msg::GoHome);
+    update(&mut state, Msg::OpenWorkspace("a".into()));
+    assert!(open(&state).diff.is_loading());
+    update(&mut state, Msg::OpenWorkspace("c".into()));
+    assert!(open(&state).diff.ready().is_some());
+}
+
+#[test]
+fn warm_cache_keeps_most_recently_visited_oversized_workspace() {
+    let mut state = AppState::new();
+    let diff = sized_diff("huge", 70 * 1024 * 1024);
+    update(&mut state, Msg::SettingsLoaded(Ok(Settings::default())));
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((repo(), vec![entry("huge")]))),
+    );
+    open_diff(&mut state, "huge", diff);
+    let accepted = open(&state).diff.ready().expect("accepted").clone();
+    update(&mut state, Msg::GoHome);
+
+    update(&mut state, Msg::OpenWorkspace("huge".into()));
+    assert!(Arc::ptr_eq(
+        open(&state).diff.ready().expect("restored"),
+        &accepted
+    ));
+}
+
+#[test]
+fn equal_stats_reuse_the_accepted_diff_arc_and_cached_view() {
+    let diff = diff_of(&["a.rs", "b.rs"], "a-head");
+    let mut state = state_with_workspaces(&["a", "b"]);
+    open_diff(&mut state, "a", diff.clone());
+    update(&mut state, Msg::SetFilter("a.rs".into()));
+    let accepted = open(&state).diff.ready().expect("accepted").clone();
+    update(&mut state, Msg::OpenWorkspace("b".into()));
+    assert!(open(&state).diff.is_loading());
+
+    let mut changed = entry("a");
+    changed.workspace.head.description = "updated description".into();
+    let effects = refresh_workspaces(&mut state, &repo(), vec![changed, entry("b")])
+        .expect("metadata change");
+    let (_, request) = stats_requests(&effects)
+        .into_iter()
+        .find(|(name, _)| name == "a")
+        .expect("refresh stats for a");
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace: "a".into(),
+            request,
+            result: Ok(diff),
+        },
+    );
+
+    update(&mut state, Msg::OpenWorkspace("a".into()));
+    assert!(Arc::ptr_eq(
+        open(&state).diff.ready().expect("restored"),
+        &accepted
+    ));
+    assert_eq!(open(&state).filter, "a.rs");
+}
+
+#[test]
+fn warm_cache_counts_expanded_files_towards_the_memory_budget() {
+    use reviu_core::app::context::ExpandedFile;
+
+    let mut state = AppState::new();
+    update(&mut state, Msg::SettingsLoaded(Ok(Settings::default())));
+    let entries: Vec<WorkspaceEntry> = ["a", "b", "c"].into_iter().map(entry).collect();
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
+    let requests = stats_requests(&effects);
+    let patch =
+        "diff --git a/gap.rs b/gap.rs\n--- a/gap.rs\n+++ b/gap.rs\n@@ -5,1 +5,1 @@\n-old\n+new\n";
+    let diff = Diff {
+        range: DiffRange {
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+        },
+        files: parse_git_patch(patch).expect("gap patch parses"),
+    };
+    open_diff(&mut state, "a", diff);
+    let request = match update(&mut state, Msg::ExpandContext { row: 1 }).as_slice() {
+        [
+            Effect::LoadContext {
+                request, file: 0, ..
+            },
+        ] => *request,
+        other => panic!("missing context request {other:?}"),
+    };
+    let expanded_file = sized_diff("expanded", 30 * 1024 * 1024)
+        .files
+        .into_iter()
+        .next()
+        .expect("file");
+    update(
+        &mut state,
+        Msg::ContextLoaded {
+            request,
+            file: 0,
+            result: Ok(ExpandedFile {
+                file: Arc::new(expanded_file),
+                total: 100_000,
+                syntax_key: 1,
+            }),
+        },
+    );
+    update(&mut state, Msg::GoHome);
+    for (name, request) in requests.iter().filter(|(name, _)| name != "a").take(2) {
+        update(
+            &mut state,
+            Msg::StatsLoaded {
+                workspace: name.clone(),
+                request: *request,
+                result: Ok(sized_diff(name, 23 * 1024 * 1024)),
+            },
+        );
+    }
+
+    update(&mut state, Msg::OpenWorkspace("b".into()));
+    assert!(open(&state).diff.is_loading());
+    update(&mut state, Msg::OpenWorkspace("c".into()));
+    assert!(open(&state).diff.ready().is_some());
+}

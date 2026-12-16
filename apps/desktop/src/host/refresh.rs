@@ -44,7 +44,21 @@ impl Desktop {
         // Resolve paths only after removing forgotten and replaced workspaces.
         let reads = self.state.borrow().background_reads(turn);
         for effect in reads {
-            if !self.refresh_read(effect).await {
+            // A new project can start loading while the rotating probe is in flight.
+            let probe = matches!(effect, Effect::LoadStats { .. });
+            if probe {
+                let mut fanout = self.stats_fanout.borrow_mut();
+                if fanout.active >= super::STATS_FANOUT_WORKERS {
+                    continue;
+                }
+                fanout.active += 1;
+            }
+            let current = self.refresh_read(effect).await;
+            if probe {
+                self.stats_fanout.borrow_mut().active -= 1;
+                self.pump_stats_fanout();
+            }
+            if !current {
                 return;
             }
         }
