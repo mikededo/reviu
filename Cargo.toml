@@ -19,3 +19,6 @@ debug = 0
 
 [profile.release]
 lto = "thin"
+
+[patch.crates-io]
+wgpu-hal = { git = "https://github.com/zeronsh/zgx", rev = "c968d019a086c375b345ebcec71b0d2d85b5cc93" }
