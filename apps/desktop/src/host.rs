@@ -19,7 +19,7 @@ use reviu_core::domain::diff::{Diff, LineKind};
 use reviu_core::domain::workspace::RepoPath;
 use reviu_core::ports::{PortError, ThreadInfo, Threads, Vcs};
 use zgx::task::{LatestReceiver, LatestSender};
-use zgx_script::{ScriptHost, Shared, Value};
+use zgx_script::{PathKey, ScriptHost, Shared, Value};
 
 use crate::model;
 use crate::syntax::{self, FileHighlight, FileKey, HighlightedFile, RowSyntax, SyntaxCache};
@@ -47,6 +47,10 @@ pub(crate) fn install(
         state: RefCell::new(AppState::new()),
         ports: RefCell::new(Arc::new(ports)),
         model: host.shared(model::MODEL_KEY, Value::Nil),
+        reading_rows: host.shared(
+            "diff.row_by_workspace_key",
+            Value::record(std::iter::empty::<(&str, Value)>()),
+        ),
         cwd,
         system_dark: Box::new(system_dark),
         results: Queue::new(),
@@ -84,6 +88,7 @@ pub(crate) struct Desktop {
     state: RefCell<AppState>,
     ports: RefCell<Arc<Ports>>,
     model: Shared,
+    reading_rows: Shared,
     cwd: PathBuf,
     system_dark: Box<dyn Fn() -> bool>,
     results: Arc<Queue<Reply>>,
@@ -448,16 +453,48 @@ impl Desktop {
     }
 
     fn apply(&self, msg: Msg) {
+        let expanding = matches!(msg, Msg::ContextLoaded { result: Ok(_), .. });
         let draft_edit = matches!(
             msg,
             Msg::AddDraft { .. } | Msg::EditDraft { .. } | Msg::DeleteDraft { .. }
         );
         let effects = {
             let mut state = self.state.borrow_mut();
-            update(&mut state, msg)
+            let effects = update(&mut state, msg);
+            if expanding {
+                self.remap_reading_row(&state);
+            }
+            effects
         };
         self.publish();
         self.spawn_effects(effects, draft_edit);
+    }
+
+    fn remap_reading_row(&self, state: &AppState) {
+        let previous = self.code_presentation.borrow();
+        let (Some(before), Some(open)) = (previous.as_ref(), state.open.as_ref()) else {
+            return;
+        };
+        if before.workspace != open.name || Arc::ptr_eq(&before.rows, &open.rows) {
+            return;
+        }
+        let key = model::workspace_key(state);
+        let positions = self.reading_rows.get();
+        let Some(row) = positions.field(&key).and_then(one_based_index) else {
+            return;
+        };
+        let Some(diff) = open.diff.ready() else {
+            return;
+        };
+        if let Some(next) = open.rows.row_after_context(&before.rows, diff, row)
+            && next != row
+            && let Ok(updated) = positions.set_path(
+                &[PathKey::Key(key.as_str().into())],
+                Value::Num((next + 1) as f64),
+            )
+        {
+            self.reading_rows.set(updated);
+        }
     }
 
     fn sync_syntax_generation(&self, state: &AppState) {

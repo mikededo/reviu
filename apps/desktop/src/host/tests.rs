@@ -2273,6 +2273,40 @@ fn filter_edits_keep_the_diff_and_workspace_switch_restores_scroll_with_filter_f
 }
 
 #[test]
+fn late_context_above_the_viewport_keeps_the_reader_in_the_same_file() {
+    let mut harness = harness();
+    let mut diff = tall_diff("a", 40);
+    let patch = "diff --git a/f0.rs b/f0.rs\n--- a/f0.rs\n+++ b/f0.rs\n@@ -81 +81 @@\n-old\n+a0\n";
+    diff.files[0] = parse_git_patch(patch).expect("first file").remove(0);
+    let vcs = Arc::get_mut(&mut harness.vcs).expect("unique vcs");
+    vcs.diff = Box::new(move |_, _| Ok(diff.clone()));
+    vcs.base_file = Some("before\n".repeat(80) + "old\n");
+    let (desktop, mut app) = mount_real_shell_with_desktop(&harness);
+    app.ui.scene.borrow_mut().resize(1000., 360.);
+    assert!(app.wait_until(|app| app.find("workspace-a").is_some()));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.shown("expand-context-2")));
+    let load = super::update(
+        &mut desktop.state.borrow_mut(),
+        Msg::ExpandContext { row: 1 },
+    )
+    .pop()
+    .expect("pending read");
+    app.scroll("diff-list", 600.);
+    app.frames(3);
+    let marker = r#"#diff-list >> "a7""#;
+    assert!(app.find(marker).is_some());
+    let reply = super::run_effect(&desktop.ports.borrow(), load);
+    desktop.apply(reply);
+    app.frames(8);
+    assert!(
+        app.find(marker).is_some(),
+        "lost the visible file after revealing 80 lines"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn going_home_and_reopening_a_workspace_keeps_the_visible_diff_row() {
     let mut harness = harness();
     let diff = tall_diff("a", 40);

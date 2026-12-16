@@ -37,7 +37,7 @@ local LIST_PADDING: ScrollPadding = { top = HEADER_H }
 
 -- View state survives tab switches, workspace switches and model rebuilds.
 local scroll_offset = ui.state("diff.scroll", 0)
-local row_by_key = ui.state("diff.row_by_workspace_key", {} :: { [string]: number })
+local row_by_key = ui.shared("diff.row_by_workspace_key", {} :: { [string]: number })
 local active_key = ui.state("diff.active_workspace_key", "")
 local top_row = ui.state("diff.top_row", 0)
 local applied_scroll = ui.state("diff.applied_scroll", 0)

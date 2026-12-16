@@ -160,6 +160,33 @@ impl DiffRows {
         self.file_starts.get(position).copied()
     }
 
+    /// Translate a reading position across a context expansion of the same patch.
+    /// Each revealed context line adds one row in either layout. A tail control
+    /// can also disappear, so use the new file start for later files.
+    pub fn row_after_context(&self, before: &Self, diff: &Diff, row: usize) -> Option<usize> {
+        let file = before.file_at(row)?;
+        let local = row.checked_sub(before.row_of_file(file)?)?;
+        let start = self.row_of_file(file)?;
+        let old = before.file(diff, file)?;
+        let new = self.file(diff, file)?;
+        let (hunk, inside) = match *before.rows.get(row)? {
+            Row::Line { hunk, .. } | Row::SplitLine { hunk, .. } => (hunk, true),
+            Row::HunkHeader { hunk, .. } => (hunk, false),
+            Row::Tail { .. } => (old.hunks.len(), false),
+            Row::Note { .. } | Row::FileHeader { .. } => return Some(start + local),
+        };
+        let mut shifted = start + local;
+        for (a, b) in old.hunks.iter().zip(&new.hunks).take(hunk) {
+            shifted += b.lines.len().checked_sub(a.lines.len())?;
+        }
+        if inside {
+            let gap = context::gap_before(old, hunk).unwrap_or_default();
+            shifted +=
+                gap.checked_sub(context::gap_before(new, hunk).unwrap_or_default())? as usize;
+        }
+        Some(shifted.min(self.rows.len().checked_sub(1)?))
+    }
+
     pub fn next_file(&self, file: usize) -> Option<usize> {
         let position = self.file_indices.partition_point(|&index| index <= file);
         self.file_indices.get(position).copied()

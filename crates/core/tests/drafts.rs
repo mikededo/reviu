@@ -1550,6 +1550,45 @@ fn context_reply(state: &mut AppState, row: usize, source: &str) -> Msg {
 }
 
 #[test]
+fn reading_position_tracks_the_same_side_and_line_when_context_arrives() {
+    for layout in [DiffLayout::Unified, DiffLayout::Split] {
+        let mut state = state_with_workspaces(&["a"]);
+        let diff = context_diff("a-head");
+        open_diff(&mut state, "a", diff.clone());
+        update(&mut state, Msg::SetLayout(layout));
+        let source = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11";
+        for gap in [1, 0] {
+            let before = open(&state).rows.clone();
+            let row = before
+                .rows
+                .iter()
+                .position(|row| {
+                    matches!(row,
+                        reviu_core::app::diff_rows::Row::HunkHeader { hunk, .. } if *hunk == gap
+                    )
+                })
+                .expect("gap");
+            let reply = context_reply(&mut state, row, source);
+            let targets = (0..before.rows.len())
+                .flat_map(|i| [(i, Side::Old), (i, Side::New)])
+                .filter_map(|(i, side)| {
+                    diff_target(&state, i, side).map(|target| (i, side, target))
+                })
+                .collect::<Vec<_>>();
+            update(&mut state, reply);
+            let after = &open(&state).rows;
+            assert_eq!(after.row_after_context(&before, &diff, row), Some(row));
+            for (i, side, target) in targets {
+                let new_row = after
+                    .row_after_context(&before, &diff, i)
+                    .expect("reading row");
+                assert_eq!(diff_target(&state, new_row, side), Some(target));
+            }
+        }
+    }
+}
+
+#[test]
 fn expands_between_hunks_without_changing_review_identity_or_navigation() {
     use reviu_core::app::view::{RowView, row_view};
     let mut state = state_with_workspaces(&["a", "b"]);
