@@ -291,3 +291,9 @@ The desktop view remembers the top visible diff row per workspace. When a contex
 - **Where state lives.** Outside the reviewed repos: `<data dir>/reviu/repos/<repo key>/<workspace key>/review.json` and `.../guides/<head commit>.json`. Each key uses a sanitized name (up to 64 characters), a hyphen and a 16-digit hex FNV-1a hash of the repo root or original workspace name, respectively. `<data dir>` is `~/Library/Application Support` on macOS.
 - **One workspace at a time.** The app opens on the repo of the directory it was launched from.
 - **zgx is pinned** to the revision cloned in `.refs/zgx`, so the reference source and the dependency are the same code.
+
+### Performance bar
+
+`app::performance::PerformanceSample` has optional numeric fields `fps`, `frame_ms`, `dropped_frames`, `input_ms`, `cpu_percent`, `memory_bytes`, `gpu_percent`, `diff_ms` and `syntax_ms`. Use `Option<f64>` except for byte and frame counts (`Option<u64>`). Its pure `metrics()` projection returns `Vec<Metric>` with `key`, `label`, `value` and `description` strings for the independent desktop shared value `app.performance`. Units belong in the formatted value. An unavailable measurement displays an em dash. Zero is a measurement.
+
+The desktop samples process CPU and resident bytes off the UI thread, at most once every two seconds. Time accepted diff and highlighting operations with a monotonic clock. Reset workspace-specific times on project or comparison change. Publish only changed display values. Never drive the frame clock or rebuild the app model to measure it. Presented frames, missed presents, input-to-display latency and GPU utilization require direct platform or renderer counters. Never label refresh rate, allocations, requested frames or preparation time as those metrics.

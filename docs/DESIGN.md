@@ -39,6 +39,7 @@ The bar: visually exact against the mockup, and small interactions at the level 
 - **Tabs and Guide.** Match the mockup: put Código and Guía in a separate 36 pt row below the metadata, with an active underline, draft count at right and a single border above the content. Use the full-width empty guide layout, actual change counts and section list. Generation is visibly unavailable, never a fake action.
 - **Dialogs.** Match the reference app's `packages/ui/src/components/dialog.tsx` for settings and the command palette. Use 100 ms and CSS ease in both directions. Fade the backdrop and the entire panel together, scaling the panel around its center from 95% to 100% on entry and back to 95% on exit. Keep the closing contents and focus scope until the last frame. Reverse from the current frame on reopen. Reduced motion skips both transitions.
 - **Settings.** `⌘,` opens a modal for theme, diff layout, compact controls and visibility. Hiding generated files, lockfiles or unchanged workspaces is opt-in. Center switch knobs vertically with the same 2 px inset at either end, including the track border.
+- **Performance bar.** Keep a compact, single line at the bottom of Home and the workspace. Use secondary labels, monospaced values with units and an em dash for missing readings. Tooltips explain the measurement. Sampling must not move the review or its controls.
 - **Command palette.** `⌘K` from anywhere: workspaces, files, guide, actions.
 
 ## Interaction

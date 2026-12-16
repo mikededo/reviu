@@ -673,13 +673,15 @@ fn the_shell_starts_the_sidebar_at_the_window_top_and_insets_only_the_panel() {
     );
     let sidebar = app.bounds("sidebar");
     let panel = app.bounds("main-panel");
+    let bar = app.bounds("performance-bar");
+    assert_eq!(bar.y + bar.height, 720.);
     let near = |a: f32, b: f32| (a - b).abs() < 0.01;
     assert!(
         near(sidebar.x, 0.) && near(sidebar.y, 0.),
         "sidebar {sidebar:?}"
     );
     assert!(
-        near(sidebar.y + sidebar.height, 712.),
+        near(sidebar.y + sidebar.height, bar.y - 8.),
         "sidebar bottom {sidebar:?}"
     );
     assert!(
@@ -688,7 +690,10 @@ fn the_shell_starts_the_sidebar_at_the_window_top_and_insets_only_the_panel() {
     );
     assert!(near(panel.y, 8.), "panel top {panel:?}");
     assert!(near(panel.x + panel.width, 1092.), "panel right {panel:?}");
-    assert!(near(panel.y + panel.height, 712.), "panel bottom {panel:?}");
+    assert!(
+        near(panel.y + panel.height, bar.y - 8.),
+        "panel bottom {panel:?}"
+    );
 }
 
 fn wait_text(app: &mut TestApp, id: &str, expected: &str) {

@@ -4,6 +4,8 @@ Updated 2026-12-16. This page records what each check established, where it ran 
 
 ## Open
 
+- [ ] **Performance (IN-09).** Compare idle and scrolling cost on the Mac with the sampler on and off. The pinned renderer exposes no passive application counters for presented frames, missed presents, input-to-display latency or GPU use. These fields stay unavailable.
+
 - [ ] **Native UI.** Compare Home, sidebar, tree, tabs, guide and the comment panel with the [mockup](../mockups/reviu-mockup.html) and [design corrections](DESIGN.md) at compact and wide sizes. Check card hover, focus, clipping and font weights. Check switching system appearance while following the OS.
 - [ ] **Motion.** Compare dialog entry, exit and reversal side by side with the reference app. Check the comment panel, menus, compact headers and switches with reduced motion and both themes.
 - [ ] **Resume from Home (DI-12).** Investigate the reported freeze in a native window and check window focus with a second project open. A headless run of Continue review with 14,000 added Rust lines kept the code visible after scrolling, switching layouts, returning from Guide and filtering to zero matches.
@@ -38,7 +40,7 @@ Updated 2026-12-16. This page records what each check established, where it ran 
 
 ## Known limits
 
-- The header shows the current comparison only. File-level comment creation, reading or generating a guide, T3 thread discovery and feedback delivery are still open. See [product scope](PRODUCT.md#next).
+- The header shows the current comparison only. Reading or generating a guide, T3 thread discovery and feedback delivery are still open. See [product scope](PRODUCT.md#next).
 - A patch with three trailing context lines can already end at EOF. Until the first expansion reads the base file, the tail control may be visible without a count. An empty tail disappears on that read.
 - A comment range stays on one side of a single hunk. A draft attached to an expanded line is visible inline again after revealing that line in a new session.
 

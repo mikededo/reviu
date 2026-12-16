@@ -7,12 +7,13 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Poll, Waker};
 use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
 
 use reviu_core::app::context::ExpandedFile;
 use reviu_core::app::diff_rows::{DiffRows, Row};
 use reviu_core::app::palette::PaletteMsg;
 use reviu_core::app::state::{
-    AppState, DiffLayout, Effect, Msg, Ports, Tab, ThemeChoice, run_effect, update,
+    AppState, DiffLayout, Effect, Msg, Ports, Route, Tab, ThemeChoice, run_effect, update,
 };
 use reviu_core::app::view;
 use reviu_core::domain::diff::{Diff, LineKind};
@@ -22,6 +23,7 @@ use zgx::task::{LatestReceiver, LatestSender};
 use zgx_script::{PathKey, ScriptHost, Shared, Value};
 
 use crate::model;
+use crate::performance::Performance;
 use crate::syntax::{self, FileKey, HighlightedFile, RowSyntax, SyntaxCache};
 
 pub(crate) const UNSAVED_DRAFTS: &str = "unsaved drafts";
@@ -45,6 +47,8 @@ pub(crate) fn install(
 ) -> Rc<Desktop> {
     let desktop = Rc::new(Desktop {
         state: RefCell::new(AppState::new()),
+        performance: Performance::new(host),
+        diff_started: Cell::new(None),
         ports: RefCell::new(Arc::new(ports)),
         model: host.shared(model::MODEL_KEY, Value::Nil),
         reading_rows: host.shared(
@@ -85,6 +89,8 @@ pub(crate) fn install(
 }
 
 pub(crate) struct Desktop {
+    pub(crate) performance: Performance,
+    diff_started: Cell<Option<(u64, Instant)>>,
     state: RefCell<AppState>,
     ports: RefCell<Arc<Ports>>,
     model: Shared,
@@ -374,6 +380,7 @@ impl Desktop {
             .insert(key.clone(), (job, generation));
         let results = self.results.clone();
         std::thread::spawn(move || {
+            let started = Instant::now();
             let highlighted = expanded
                 .as_ref()
                 .map(|value| value.file.as_ref())
@@ -384,6 +391,7 @@ impl Desktop {
                 generation,
                 job,
                 highlighted,
+                elapsed: started.elapsed(),
             }));
         });
     }
@@ -395,6 +403,9 @@ impl Desktop {
                 return;
             }
             in_flight.remove(&completion.key);
+        }
+        if matches!(self.state.borrow().route, Route::Workspace { .. }) {
+            self.performance.record_syntax(completion.elapsed);
         }
         self.syntax
             .borrow_mut()
@@ -431,6 +442,22 @@ impl Desktop {
     }
 
     fn apply(&self, msg: Msg) {
+        if let Msg::DiffLoaded { request, result } = &msg
+            && let Some((started_request, started)) = self.diff_started.get()
+            && started_request == *request
+        {
+            self.diff_started.set(None);
+            let state = self.state.borrow();
+            if let (Ok(diff), Some(open)) = (result, &state.open)
+                && open.request == *request
+                && matches!(state.route, Route::Workspace { .. })
+            {
+                if open.diff.ready().is_none_or(|old| old.range != diff.range) {
+                    self.performance.reset();
+                }
+                self.performance.record_diff(started.elapsed());
+            }
+        }
         let expanding = matches!(msg, Msg::ContextLoaded { result: Ok(_), .. });
         let draft_edit = matches!(
             msg,
@@ -441,7 +468,19 @@ impl Desktop {
         );
         let effects = {
             let mut state = self.state.borrow_mut();
+            let previous = state.route.clone();
             let effects = update(&mut state, msg);
+            let workspace_changed = match (&previous, &state.route) {
+                (Route::Home, Route::Home) => false,
+                (Route::Workspace { name: from, .. }, Route::Workspace { name: to, .. }) => {
+                    from != to
+                }
+                _ => true,
+            };
+            if workspace_changed {
+                self.performance.reset();
+                self.diff_started.set(None);
+            }
             if expanding {
                 self.remap_reading_row(&state);
             }
@@ -519,6 +558,9 @@ impl Desktop {
 
     fn spawn_effects(&self, effects: Vec<Effect>, draft_edit: bool) {
         for effect in effects {
+            if let Effect::LoadDiff { request, .. } = &effect {
+                self.diff_started.set(Some((*request, Instant::now())));
+            }
             if is_save(&effect) {
                 if !self.enqueue_save(effect, draft_edit) {
                     self.results.push(Reply::Msg(Msg::Saved(Err(
@@ -648,6 +690,7 @@ struct SyntaxCompletion {
     generation: u64,
     job: u64,
     highlighted: HighlightedFile,
+    elapsed: Duration,
 }
 
 enum Reply {

@@ -2,6 +2,7 @@
 local shell = require("./screens/shell")
 local palette = require("./screens/palette")
 local settings = require("./screens/settings")
+local performance = require("./screens/performance")
 local Theme = require("./ds/theme")
 
 local shared = ui.shared("app.model", nil :: any)
@@ -188,7 +189,23 @@ return ui.overlay {
 	color = "$text.primary",
 	text_size = "$font.size.md",
 	on_key = on_key,
-	shell.view(model, dispatch, project_error),
+	ui.column {
+		id = "reviu-frame",
+		w_full = true,
+		h_full = true,
+		gap = 0,
+		items = "stretch",
+		ui.column {
+			id = "reviu-content",
+			w_full = true,
+			grow = 1,
+			shrink = 1,
+			basis = 0,
+			min_h = 0,
+			shell.view(model, dispatch, project_error),
+		},
+		performance.view(),
+	},
 	palette.view(model, dispatch, settings_open),
 	settings.view(model, dispatch, settings_open, close_settings),
 }

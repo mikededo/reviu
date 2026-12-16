@@ -13,6 +13,7 @@ use zgx_script::ScriptHost;
 
 mod host;
 mod model;
+mod performance;
 mod project;
 mod repository;
 mod syntax;
@@ -66,6 +67,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let shutdown = desktop.clone();
             cx.on_closed(move || shutdown.shutdown());
             cx.tasks.spawn(desktop.clone().run());
+            let sampling = desktop.clone();
+            cx.tasks.spawn(async move {
+                sampling.performance.sample().await;
+            });
             desktop.start();
             let _ = host.reload();
             #[cfg(debug_assertions)]
