@@ -251,6 +251,7 @@ ui.theme.tokens {
 		["space.2"] = 4,
 		["space.3"] = 6,
 		["space.4"] = 8,
+		["space.compact"] = 10,
 		["space.5"] = 12,
 		["space.6"] = 16,
 		["space.7"] = 20,

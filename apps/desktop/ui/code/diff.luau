@@ -2,7 +2,7 @@
 -- Continuous virtualized diff: a measured ui.list over every row of the diff,
 -- with a sticky file header overlay tracking the top visible row.
 
-local _theme = require("../ds/theme")
+local Metrics = require("../ds/metrics")
 local header = require("./header")
 local rows = require("./rows")
 local rv = require("./row_view")
@@ -32,7 +32,7 @@ export type Model = {
 	scroll_to: ScrollTo?,
 }
 
-local HEADER_H = ui.theme.get("reviu.size.bar") :: number
+local HEADER_H = Metrics.bar
 local LINE_ESTIMATE = 19
 local LIST_PADDING: ScrollPadding = { top = HEADER_H }
 

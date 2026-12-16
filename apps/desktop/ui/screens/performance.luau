@@ -15,8 +15,6 @@ export type Metric = {
 local metrics = ui.shared("app.performance", {} :: { Metric })
 
 local BAR_HEIGHT = ui.raw(24, "compact performance bar height, below the 36 pt tab bar token")
-local ITEM_GAP = ui.raw(9, "separates metric pairs without moving neighbours as values change")
-local PAIR_GAP = ui.raw(4, "gap between a metric label and its formatted value")
 
 -- Reserve ten monospace digits for live values. Unavailable counters only need the dash.
 local widths: { [string]: number } = { cpu_percent = 52, memory_bytes = 68, diff_ms = 61, syntax_ms = 61 }
@@ -26,8 +24,8 @@ local function metric_item(metric: Metric, _: number, row: State<Metric>): Node
 		id = `performance-{metric.key}`,
 		shrink = 0,
 		items = "center",
-		gap = PAIR_GAP,
-		mr = ITEM_GAP,
+		gap = "$space.2",
+		mr = "$space.4",
 		label = metric.label,
 		description = metric.description,
 		tooltip = Tooltip.view(metric.description),

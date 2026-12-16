@@ -1593,13 +1593,34 @@ fn expand_context_above_and_below_in_both_layouts_and_comment_on_it() {
         });
         Arc::get_mut(&mut harness.vcs).expect("vcs").base_file =
             Some("let x = 1;\ntwo\nold\nfour\nfive\nsix\nseven\neight".into());
-        let (desktop, mut app) = open_shell(&harness);
+        let (desktop, mut app) = super::mount_shell_at(&harness, Some((760., 500.)));
+        app.ui.scene.borrow_mut().resize(760., 500.);
+        assert!(app.wait_until(|app| app.shown("workspace-a")));
+        app.click("workspace-a");
+        assert!(app.wait_until(|app| app.shown("diff-list")));
         app.click(layout);
         assert!(
             app.wait_until(|app| app.shown("expand-context-2")),
             "{:?}",
             app.error()
         );
+        let list = app.bounds("diff-list");
+        let expand = app.bounds("expand-context-2");
+        assert_eq!(expand.x, list.x);
+        assert_eq!(app.bounds("#diff-list row 2").height, 28.);
+        assert!(expand.width <= list.width - 12., "{expand:?} {list:?}");
+        let range_label = r##"#diff-list row 2 >> "@@ −3,4 +3,4 @@""##;
+        assert!(app.wait_until(|app| app.bounds(range_label).width == 0.));
+        app.ui.scene.borrow_mut().resize(920., 500.);
+        assert!(app.wait_until(|app| app.bounds(range_label).width > 0.));
+        let range = app.bounds(range_label);
+        let wider = app.bounds("diff-list");
+        assert!(
+            range.width > 0. && range.x + range.width <= wider.x + wider.width - 12. + 0.01,
+            "{range:?} {wider:?}"
+        );
+        app.ui.scene.borrow_mut().resize(760., 500.);
+        app.frames(3);
         app.click("expand-context-2");
         assert!(
             app.wait_until(|app| !app.shown("expand-context-2")),
@@ -1612,6 +1633,7 @@ fn expand_context_above_and_below_in_both_layouts_and_comment_on_it() {
             "expand-context-9"
         };
         assert!(app.wait_until(|app| app.shown(tail)), "{:?}", app.error());
+        assert!(app.bounds(tail).width <= list.width);
         app.click(tail);
         assert!(app.wait_until(|app| !app.shown(tail)), "{:?}", app.error());
         let last = if layout == "view-unified" {

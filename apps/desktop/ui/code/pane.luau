@@ -2,7 +2,7 @@
 -- Code tab composition: changed-files tree beside the continuous diff, with
 -- loading, failure, empty and ready states driven by model.code.
 
-local _theme = require("../ds/theme")
+local Metrics = require("../ds/metrics")
 local Action = require("../ds/action")
 local Empty = require("../ds/empty")
 local Width = require("../ds/width")
@@ -63,15 +63,6 @@ local EMPTY: Snapshot = {
 	review_error = nil,
 }
 
-local BODY_SIZE = ui.raw(
-	ui.theme.get("reviu.font.size.12") :: number,
-	"theme token reviu.font.size.12 has no standard alias"
-)
-local SPACE_10 = ui.raw(
-	ui.theme.get("reviu.space.10") :: number,
-	"theme token reviu.space.10 is not in the standard scale aliases"
-)
-
 local function is_state(value: unknown): boolean
 	if type(value) == "userdata" then
 		local ok, getter = pcall(function()
@@ -114,8 +105,6 @@ local function state_key(read: () -> Snapshot): string
 	return "loading"
 end
 
-local ROW: number = (ui.theme.get("reviu.size.row") :: number?) or 26
-
 local function skeleton_bar(width: number, height: number): Node
 	return ui.div {
 		w = ui.raw(width, "loading skeleton placeholder width"),
@@ -133,10 +122,10 @@ local function loading_tree(): Node
 			rows,
 			ui.row {
 				w_full = true,
-				h = ROW,
+				h = Metrics.row,
 				px = "$space.3",
 				items = "center",
-				gap = ui.raw(5, "the mockup's tree row gap is 5px"),
+				gap = "$space.3",
 				ui.div {
 					w = 14,
 					h = 14,
@@ -191,7 +180,7 @@ local function loading_tree(): Node
 		ui.column {
 			w_full = true,
 			shrink = 0,
-			px = ui.raw(10, "the mockup's footer padding is 10px horizontally"),
+			px = "$reviu.size.contentInset",
 			py = "$space.4",
 			ui.row {
 				w_full = true,
@@ -205,7 +194,7 @@ local function loading_tree(): Node
 			ui.div {
 				w_full = true,
 				h = 3,
-				mt = ui.raw(7, "the mockup's progress bar sits 7px under the label"),
+				mt = "$space.4",
 				rounded = ui.raw(2, "the mockup's progress bar radius is 2px"),
 				bg = "$pressed",
 			},
@@ -223,7 +212,7 @@ local function loading_diff(): Node
 				h = "$reviu.font.line.code",
 				items = "center",
 				gap = "$space.4",
-				pl = ui.raw(14, "mockup .dl padding-left 14px"),
+				pl = "$reviu.size.contentInset",
 				pr = "$space.6",
 				skeleton_bar(36, 6),
 				skeleton_bar(width, 6),
@@ -245,10 +234,10 @@ local function loading_diff(): Node
 			w_full = true,
 			shrink = 0,
 			h = "$reviu.size.bar",
-			pl = ui.raw(14, "mockup .dtb padding-left 14px"),
+			pl = "$reviu.size.contentInset",
 			pr = "$space.5",
 			items = "center",
-			gap = "$space.4",
+			gap = "$space.3",
 			bg = "$reviu.window",
 			border_sides = { 0, 0, 1, 0 },
 			border_color = "$border",
@@ -305,7 +294,7 @@ local function error_view(read: () -> Snapshot, dispatch: Dispatch): Node
 		items = "start",
 		gap = "$space.4",
 		px = "$reviu.size.contentInset",
-		pt = SPACE_10,
+		pt = Metrics.page,
 		bg = "$surface.base",
 		Empty { icon = "warning" },
 		ui.text {
@@ -342,7 +331,7 @@ local function empty_view(dispatch: Dispatch): Node
 		items = "start",
 		gap = "$space.5",
 		px = "$reviu.size.contentInset",
-		pt = SPACE_10,
+		pt = Metrics.page,
 		bg = "$surface.base",
 		Empty { icon = "check-circle" },
 		ui.text {
@@ -354,7 +343,7 @@ local function empty_view(dispatch: Dispatch): Node
 		},
 		ui.text {
 			"No hay diferencias con la base.",
-			text_size = BODY_SIZE,
+			text_size = Metrics.body,
 			color = "$text.tertiary",
 		},
 		Action {
@@ -378,7 +367,7 @@ local function hidden_view(read: () -> Snapshot, dispatch: Dispatch): Node
 		items = "start",
 		gap = "$space.5",
 		px = "$reviu.size.contentInset",
-		pt = SPACE_10,
+		pt = Metrics.page,
 		bg = "$surface.base",
 		Empty { icon = "eye" },
 		ui.text {
@@ -394,7 +383,7 @@ local function hidden_view(read: () -> Snapshot, dispatch: Dispatch): Node
 				local unit = if hidden == 1 then "archivo oculto" else "archivos ocultos"
 				return `{hidden} {unit} por los ajustes.`
 			end,
-			text_size = BODY_SIZE,
+			text_size = Metrics.body,
 			color = "$text.tertiary",
 		},
 		Action {

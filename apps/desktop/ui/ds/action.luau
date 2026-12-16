@@ -2,7 +2,7 @@
 -- Text actions over ds/button: raised and ghost for standalone commands, inline and
 -- primary for inline actions.
 
-require("./theme")
+local Metrics = require("./metrics")
 local Button = require("./button")
 
 export type Tone = "raised" | "ghost" | "inline" | "primary"
@@ -24,10 +24,6 @@ local FOCUS: Styles = {
 	outline_offset = 1,
 	border = 0,
 }
-
-local PX = ui.raw(10, "mockup button inset")
-
-local TEXT_SIZE = ui.raw(ui.theme.get("reviu.font.size.12") :: number, "mockup action text")
 
 return function(props: Props): Node
 	local tone = props.tone or "raised"
@@ -53,7 +49,7 @@ return function(props: Props): Node
 		id = props.id,
 		label = props.label,
 		h = "$control.height",
-		px = PX,
+		px = Metrics.compact,
 		py = 0,
 		gap = if inline then 0 else "$space.3",
 		shrink = 0,
@@ -73,7 +69,7 @@ return function(props: Props): Node
 		ui.text {
 			props.text,
 			literal = true,
-			text_size = if inline then "$font.size.sm" else TEXT_SIZE,
+			text_size = if inline then "$font.size.sm" else Metrics.body,
 			weight = "$font.weight.medium",
 			color = if inline then color else nil,
 		},

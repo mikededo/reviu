@@ -1,7 +1,7 @@
 --!strict
 -- Diff row renderers: hunk headers, unified lines, split pairs and file notes.
 
-local _theme = require("../ds/theme")
+local Metrics = require("../ds/metrics")
 local Button = require("../ds/button")
 local Icon = require("../ds/icon")
 local rv = require("./row_view")
@@ -183,6 +183,9 @@ local function code_text(
 	end)
 end
 
+-- Leave enough room after the context action for a meaningful range.
+local RANGE_MIN_WIDTH = 340
+
 local function hunk(row: HunkHeader | rv.Tail, env: Env): Node
 	local tail = row.type == "tail"
 	local expandable = tail or row.omitted ~= nil
@@ -190,27 +193,36 @@ local function hunk(row: HunkHeader | rv.Tail, env: Env): Node
 		w_full = true,
 		h = ui.raw(28, "mockup .hk height 28px"),
 		items = "center",
-		gap = ui.raw(10, "mockup .hk gap 10px"),
-		pl = if expandable then 0 else ui.raw(14, "mockup .hk-r padding-left 14px"),
-		pr = "$space.5",
+		gap = "$space.5",
+		pl = if expandable then 0 else "$reviu.size.contentInset",
+		pr = if tail then 0 else "$space.5",
 		bg = "$reviu.hunk",
 		border_sides = { if env.attach_top then 0 else 1, 0, 1, 0 },
 		border_color = "$reviu.line",
 		on_visible = env.on_visible,
 		overflow = "hidden",
 	}
+	local compact = if expandable and not tail then ui.use_state(false) else nil
+	if compact then
+		props.on_resize = function(size: Size)
+			compact:set(size.w < RANGE_MIN_WIDTH)
+		end
+	end
 	if expandable then
 		local label = if tail then "Expandir contexto hasta el final" else "Expandir contexto"
 		local count = row.omitted
-		local detail = if count == nil then "" elseif count == 1 then "· 1 línea sin cambios" else `· {count} líneas sin cambios`
+		local detail = if count == nil then "" elseif count == 1 then "1 línea sin cambios" else `{count} líneas sin cambios`
 		table.insert(props, Button {
 			id = `expand-context-{row.row}`,
 			label = label,
+			description = if count then detail else nil,
 			h_full = true,
 			rounded = 0,
 			gap = "$space.3",
-			pl = ui.raw(14, "mockup context action inset"),
-			pr = ui.raw(10, "mockup context action spacing"),
+			pl = "$reviu.size.contentInset",
+			max_w = "100%",
+			shrink = 0,
+			pr = "$space.5",
 			items = "center",
 			border_sides = { 0, 1, 0, 0 },
 			border_color = "$reviu.line",
@@ -221,9 +233,26 @@ local function hunk(row: HunkHeader | rv.Tail, env: Env): Node
 			focus = { outline = 2, outline_offset = -2, outline_color = "$focus.ring" },
 			cursor = "pointer",
 			on_click = env.on_expand,
-			Icon.view("unfold", 12),
-			ui.text { label, text_size = "$font.size.sm" },
-			ui.show(count ~= nil, ui.text { detail, text_size = "$font.size.sm", color = "$text.tertiary" }),
+			Icon.view("unfold", 14),
+			ui.rich {
+				min_w = 0,
+				shrink = 1,
+				truncate = true,
+				text_size = "$font.size.sm",
+				ui.span { label },
+				ui.span {
+					function(): string
+						if not count then
+							return ""
+						end
+						if compact and compact:get() then
+							return if count == 1 then " · 1 línea" else ` · {count} líneas`
+						end
+						return ` · {detail}`
+					end,
+					color = "$text.tertiary",
+				},
+			},
 		})
 	end
 	if row.type == "tail" then
@@ -232,8 +261,11 @@ local function hunk(row: HunkHeader | rv.Tail, env: Env): Node
 	local ranges, heading = rv.hunk_parts(row.text)
 	table.insert(props, ui.text {
 		ranges,
+		hidden = compact,
 		literal = true,
-		shrink = 0,
+		min_w = 0,
+		shrink = 1,
+		truncate = true,
 		font = "$font.mono",
 		text_size = "$font.size.sm",
 		color = "$text.tertiary",
@@ -241,6 +273,7 @@ local function hunk(row: HunkHeader | rv.Tail, env: Env): Node
 	if heading ~= "" then
 		table.insert(props, ui.text {
 			heading,
+			hidden = compact,
 			literal = true,
 			shrink = 1,
 			min_w = 0,
@@ -367,7 +400,7 @@ local function line(row: Line, env: Env): Node
 		on_drop = function(payload) Comments.range_end(payload, row.row, env.generation, true) end,
 		on_visible = env.on_visible,
 		margin,
-		code_text(row.text, row.spans, nil, nil, row, nil),
+		code_text(row.text, row.spans, nil, Metrics.icon_gap, row, nil),
 		selection_overlay(`range-unified-{row.row}`, function(): boolean
 			return (old ~= nil and old()) or (new ~= nil and new())
 		end),
@@ -398,7 +431,7 @@ local function side_code(side: SideLine?, row: SplitLine, side_name: string, env
 		}
 	end
 	local bg = kind_colors(side.kind)
-	local code = code_text(side.text, side.spans, bg, ui.raw(10, "mockup .sl .c padding-left 10px"), row, side_name)
+	local code = code_text(side.text, side.spans, bg, Metrics.compact, row, side_name)
 	local selected = if side_name == "left" then env.old_selected else env.new_selected
 	if not selected then
 		return code
@@ -434,14 +467,14 @@ end
 
 local function note(row: Note, env: Env): Node
 	local left_pad = if env.layout == "split"
-		then "$reviu.size.gutter"
-		else "$reviu.size.unifiedGutter"
+		then Metrics.split_start
+		else Metrics.unified_start
 	return ui.row {
 		w_full = true,
 		items = "center",
 		pl = left_pad,
-		pr = ui.raw(14, "mockup .nt padding-right 14px"),
-		py = ui.raw(5, "mockup .nt padding 5px"),
+		pr = "$reviu.size.contentInset",
+		py = "$space.3",
 		on_visible = env.on_visible,
 		ui.text {
 			rv.note_label(row.note),

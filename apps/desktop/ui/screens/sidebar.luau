@@ -1,5 +1,5 @@
 --!strict
-require("../ds/theme")
+local Metrics = require("../ds/metrics")
 local Button = require("../ds/button")
 local Icon = require("../ds/icon")
 local IconAction = require("../ds/icon_action")
@@ -8,14 +8,7 @@ local function app_color(name: string): string
 	return ui.raw(ui.theme.get(name) :: string, `theme token {name} has no standard alias`)
 end
 
-local function app_number(name: string): number
-	return ui.raw(ui.theme.get(name) :: number, `theme token {name} is not in the standard scale aliases`)
-end
-
-local BODY_SIZE = app_number("reviu.font.size.12")
 local Width = require("../ds/width")
-local SPACE_4 = ui.theme.get("reviu.space.4") :: number
-local SPACE_5 = ui.theme.get("reviu.space.5") :: number
 
 export type Item = {
 	name: string,
@@ -221,7 +214,7 @@ local function workspace_row(item: Item, dispatch: (kind: string, value: any?) -
 		ui.text {
 			item.name,
 			literal = true,
-			text_size = BODY_SIZE,
+			text_size = Metrics.body,
 			color = if key == "done" then "$text.secondary" else "$text.primary",
 			truncate = true,
 			min_w = 0,
@@ -231,7 +224,7 @@ end
 
 local function titlebar_inset(): number
 	local area = ui.window.titlebar_area:get()
-	return if area then area.x + SPACE_5 else ui.raw(14, "mockup sidebar top left inset")
+	return if area then area.x + Metrics.block else Metrics.inset
 end
 
 local function collapsed_titlebar(collapse: State<number>, on_reopen: () -> ()): Node
@@ -341,7 +334,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 		id = "sidebar-search",
 		ref = search_ref,
 		w = function(): number
-			return Width.sidebar() - SPACE_4 * 2
+			return Width.sidebar() - Metrics.group * 2
 		end,
 		mx = "$space.4",
 		mb = "$space.4",
@@ -370,7 +363,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 			"Buscar…",
 			grow = 1,
 			min_w = 0,
-			text_size = BODY_SIZE,
+			text_size = Metrics.body,
 			color = "$text.tertiary",
 			truncate = true,
 		},
@@ -420,7 +413,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 		end,
 		ui.text {
 			"Inicio",
-			text_size = BODY_SIZE,
+			text_size = Metrics.body,
 			color = "$text.secondary",
 		},
 		ui.text {

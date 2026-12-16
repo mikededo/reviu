@@ -1,5 +1,5 @@
 --!strict
-require("../ds/theme")
+local Metrics = require("../ds/metrics")
 local Button = require("../ds/button")
 local Action = require("../ds/action")
 local Icon = require("../ds/icon")
@@ -8,14 +8,6 @@ local Sidebar = require("./sidebar")
 local function app_color(name: string): string
 	return ui.raw(ui.theme.get(name) :: string, `theme token {name} has no standard alias`)
 end
-
-local function app_number(name: string): number
-	return ui.raw(ui.theme.get(name) :: number, `theme token {name} is not in the standard scale aliases`)
-end
-
-local BODY_SIZE = app_number("reviu.font.size.12")
-local SPACE_9 = app_number("reviu.space.9")
-local SPACE_10 = app_number("reviu.space.10")
 
 export type Stats = {
 	state: string,
@@ -424,14 +416,13 @@ local function card_node(card: Card, dispatch: (kind: string, value: any?) -> ()
 			grow = 1,
 			min_w = 0,
 			px = "$space.6",
-			pt = ui.raw(14, "mockup card top padding"),
-			pb = ui.raw(13, "mockup card bottom padding"),
-			gap = ui.raw(10, "mockup card rhythm"),
+			py = "$space.5",
+			gap = "$space.2",
 			items = "stretch",
 			ui.row {
 				w_full = true,
 				items = "center",
-				gap = ui.raw(7, "mockup card header gap"),
+				gap = "$space.4",
 				ui.text {
 					card.repo,
 					literal = true,
@@ -445,7 +436,7 @@ local function card_node(card: Card, dispatch: (kind: string, value: any?) -> ()
 					ml = "auto",
 					shrink = 0,
 					items = "center",
-					gap = ui.raw(5, "mockup status gap"),
+					gap = "$space.3",
 					Sidebar.status_mark(function(): string
 						return key
 					end),
@@ -472,8 +463,7 @@ local function card_node(card: Card, dispatch: (kind: string, value: any?) -> ()
 			ui.row {
 				w_full = true,
 				items = "center",
-				gap = ui.raw(5, "mockup branch gap"),
-				mt = ui.raw(-6, "mockup pulls the branch up under the title"),
+				gap = "$space.3",
 				color = "$text.tertiary",
 				Icon.view("branch", 11),
 				ui.text {
@@ -488,10 +478,10 @@ local function card_node(card: Card, dispatch: (kind: string, value: any?) -> ()
 			},
 			ui.row {
 				w_full = true,
-				mt = "auto",
+				mt = "$space.3",
 				items = "center",
-				gap = ui.raw(10, "mockup card footer gap"),
-				pt = ui.raw(10, "mockup card footer padding"),
+				gap = "$space.4",
+				pt = Metrics.compact,
 				border_sides = { 1, 0, 0, 0 },
 				border_color = "$border",
 				ui.text {
@@ -533,9 +523,9 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 
 	local hero_pill = ui.row {
 		items = "center",
-		gap = ui.raw(9, "mockup hero pill gap"),
+		gap = "$space.4",
 		h = 26,
-		px = ui.raw(11, "mockup hero pill inset"),
+		px = Metrics.compact,
 		mb = "$space.6",
 		border = 1,
 		border_color = "$border",
@@ -565,7 +555,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 			end,
 			direction = "row",
 			items = "center",
-			gap = ui.raw(3, "mockup pill dots gap"),
+			gap = "$space.2",
 		}),
 		ui.text {
 			function(): string
@@ -590,7 +580,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 		line_height = 32.2,
 		color = "$text.primary",
 		align = "center",
-		mb = ui.raw(10, "mockup headline bottom margin"),
+		mb = Metrics.compact,
 	}
 
 	local count_font = ui.theme.get("font.mono") :: string
@@ -691,7 +681,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 	local primary = Button {
 		id = "home-continue",
 		h = "$control.height",
-		px = ui.raw(10, "mockup button inset"),
+		px = Metrics.compact,
 		py = 0,
 		gap = "$space.3",
 		shrink = 0,
@@ -716,7 +706,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 				local h = read().home
 				return if h.total - h.reviewed > 0 then "Continuar revisión" else "Abrir último workspace"
 			end,
-			text_size = BODY_SIZE,
+			text_size = Metrics.body,
 			weight = "$font.weight.medium",
 		},
 		Icon.view("arrow", 13),
@@ -771,7 +761,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 		w_full = true,
 		items = "center",
 		gap = 0,
-		mb = SPACE_9,
+		mb = Metrics.section,
 		ui.show(not needs_project, hero_pill),
 		title,
 		sub,
@@ -782,8 +772,8 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 		w_full = true,
 		items = "center",
 		justify = "between",
-		px = ui.raw(2, "mockup section header inset"),
-		mb = ui.raw(10, "mockup section header bottom margin"),
+		px = "$space.1",
+		mb = Metrics.compact,
 		ui.text {
 			"WORKSPACES",
 			text_size = "$font.size.sm",
@@ -805,7 +795,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 	local grid = ui.grid {
 		w_full = true,
 		cols = 2,
-		gap = ui.raw(10, "mockup card grid gap"),
+		gap = "$space.5",
 		ui.each(cards, function(card: Card): Node
 			return card_node(card, dispatch)
 		end, {
@@ -902,9 +892,9 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 				min_h = "100%",
 				items = "center",
 				gap = 0,
-				px = SPACE_9,
-				pt = SPACE_10,
-				pb = ui.raw(64, "mockup home bottom padding"),
+				px = Metrics.section,
+				pt = Metrics.page,
+				pb = Metrics.page,
 				content,
 			},
 		},

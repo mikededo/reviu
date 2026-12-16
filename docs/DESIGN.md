@@ -4,6 +4,23 @@ How Reviu looks and behaves. The mockup (`mockups/reviu-mockup.html`) is the vis
 
 The bar: visually exact against the mockup, and small interactions at the level of Linear. A screen that works but is a few pixels off, flickers, or answers a click late is not done.
 
+## Spacing
+
+Use the same geometry in both appearances. Prefer the standard theme aliases in styles and the numeric measures in `ui/ds/metrics.luau` for arithmetic and extended tokens.
+
+| Space (pt) | Token | Use |
+| --- | --- | --- |
+| 2, 4 | `$space.1`, `$space.2` | Small marks, inset controls, a label and its value |
+| 6 | `$space.3` | Icon and label, adjacent actions, tightly related lines |
+| 8 | `$space.4` | Distinct metadata within one group |
+| 10 | `Metrics.compact` | Compact button padding and vertical workspace padding |
+| 12 | `$space.5` | Group boundaries, card grid and folder indentation |
+| 14 | `$reviu.size.contentInset` | Common leading edge within each pane |
+| 16, 20, 24 | `$space.6` through `$space.8` | Card interiors, panels and empty states |
+| 32, 48 | `Metrics.section`, `Metrics.page` | Sections and page margins |
+
+Use a 14 pt icon slot followed by 6 pt in file headers and context actions. Keep the path, status and counts 8 pt apart. Balance the context divider with 12 pt on each side. Below 340 pt of strip width, keep the expand action and line count, omit the adjacent range and shorten the count label. Keep the action inside its strip. Leave 6 pt of breathing room after a unified sign and 10 pt after a split line number. Align notes and inline cards to those code origins. Preserve the 36 pt file bars and 28 pt context strips.
+
 ## Look
 
 - **Shell.** The sidebar sits on the window background. The content is one rounded panel with a margin around it, as in Linear.
@@ -41,7 +58,7 @@ The bar: visually exact against the mockup, and small interactions at the level 
 - **Tabs and Guide.** Match the mockup: put Código and Guía in a separate 36 pt row below the metadata, with an active underline, draft count at right and a single border above the content. Use the full-width empty guide layout, actual change counts and section list. Generation is visibly unavailable, never a fake action.
 - **Dialogs.** Match the reference app's `packages/ui/src/components/dialog.tsx` for settings and the command palette. Use 100 ms and CSS ease in both directions. Fade the backdrop and the entire panel together, scaling the panel around its center from 95% to 100% on entry and back to 95% on exit. Keep the closing contents and focus scope until the last frame. Reverse from the current frame on reopen. Reduced motion skips both transitions.
 - **Settings.** `⌘,` opens a modal for theme, diff layout, compact controls and visibility. Hiding generated files, lockfiles or unchanged workspaces is opt-in. Center switch knobs vertically with the same 2 px inset at either end, including the track border.
-- **Performance bar.** Keep a compact, single line at the bottom of Home and the workspace. Use secondary labels, monospaced values with units and an em dash for missing readings. Keep 9 pt between pairs and reserve space for changing values. Tooltips explain the measurement. Sampling must not move the review or its controls.
+- **Performance bar.** Keep a compact, single line at the bottom of Home and the workspace. Use secondary labels, monospaced values with units and an em dash for missing readings. Keep 8 pt between pairs and reserve space for changing values. Tooltips explain the measurement. Sampling must not move the review or its controls.
 - **Command palette.** `⌘K` from anywhere: workspaces, files, guide, actions.
 
 ## Interaction

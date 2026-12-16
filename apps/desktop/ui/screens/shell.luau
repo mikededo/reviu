@@ -1,4 +1,5 @@
 --!strict
+local Metrics = require("../ds/metrics")
 local Button = require("../ds/button")
 local Action = require("../ds/action")
 local IconAction = require("../ds/icon_action")
@@ -15,14 +16,6 @@ local function app_color(name: string): string
 	return ui.raw(ui.theme.get(name) :: string, `theme token {name} has no standard alias`)
 end
 
-local function app_number(name: string): number
-	return ui.raw(ui.theme.get(name) :: number, `theme token {name} is not in the standard scale aliases`)
-end
-
-local BODY_SIZE = app_number("reviu.font.size.12")
-local SPACE_9 = app_number("reviu.space.9")
-local SPACE_10 = app_number("reviu.space.10")
-local TAB_BAR_HEIGHT = app_number("reviu.size.bar")
 -- 26 holds the icon-only layout switch and centres the 22 px revision box; fixed
 -- so loading or error labels never change the header height.
 local HEADER_META_HEIGHT = 26
@@ -174,7 +167,7 @@ local function tab_button(
 		relative = true,
 		h_full = true,
 		pl = "$space.4",
-		pr = ui.raw(10, "mockup .tab padding-right 10px"),
+		pr = Metrics.compact,
 		py = 0,
 		gap = "$space.3",
 		shrink = 0,
@@ -272,7 +265,7 @@ local function workspace_tabs(read: () -> Model, dispatch: (kind: string, value:
 		role = "tablist",
 		label = "Vistas",
 		w_full = true,
-		h = TAB_BAR_HEIGHT,
+		h = Metrics.bar,
 		shrink = 0,
 		items = "stretch",
 		gap = "$space.2",
@@ -341,7 +334,7 @@ local function layout_control(read: () -> Model, dispatch: (kind: string, value:
 	return ui.row {
 		id = "workspace-layout",
 		items = "center",
-		gap = ui.raw(1, "mockup .seg gap 1px"),
+		gap = "$space.1",
 		p = "$space.1",
 		border = 1,
 		border_color = "$border",
@@ -455,7 +448,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 			return h == nil or not h.can_review
 		end,
 		h = "$control.height",
-		px = ui.raw(10, "mockup button inset"),
+		px = Metrics.compact,
 		py = 0,
 		gap = "$space.3",
 		shrink = 0,
@@ -477,7 +470,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 			function(): string
 				return if display() == "done" then "Revisado" else "Marcar como revisado"
 			end,
-			text_size = BODY_SIZE,
+			text_size = Metrics.body,
 			weight = "$font.weight.medium",
 			color = "$text.secondary",
 		},
@@ -493,7 +486,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 			return draft_label(draft_count(read))
 		end,
 		h = "$control.height",
-		px = ui.raw(10, "mockup button inset"),
+		px = Metrics.compact,
 		py = 0,
 		gap = "$space.3",
 		shrink = 0,
@@ -530,7 +523,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 			end,
 			shrink = 0,
 			min_w = ui.raw(7, "reserves the draft count width so the header action row stays aligned"),
-			text_size = BODY_SIZE,
+			text_size = Metrics.body,
 			weight = "$font.weight.medium",
 			color = comments_ink,
 		},
@@ -557,7 +550,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 			shrink = 1,
 			min_w = 0,
 			items = "center",
-			gap = ui.raw(10, "mockup header title gap"),
+			gap = "$space.4",
 			title,
 			Stack.view(function(): Stack.Model?
 				local data = read().comparison
@@ -573,7 +566,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 		shrink = 1,
 		min_w = 0,
 		items = "center",
-		gap = ui.raw(5, "mockup meta icon gap"),
+		gap = "$space.3",
 		color = "$text.tertiary",
 		Icon.view("folder", 12),
 		ui.text {
@@ -583,7 +576,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 			end,
 			literal = true,
 			font = "$font.mono",
-			text_size = BODY_SIZE,
+			text_size = Metrics.body,
 			color = "$text.secondary",
 			truncate = true,
 			min_w = 0,
@@ -605,8 +598,10 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 		active = { bg = "$pressed" },
 		focus = { outline = 2, outline_color = "$focus.ring", outline_offset = 1 },
 		shrink = 0,
-		px = ui.raw(3, "mockup revision box inset"),
-		py = ui.raw(3, "mockup revision box inset"),
+		px = "$space.2",
+		py = 0,
+		items = "center",
+		justify = "center",
 		bg = "$background",
 		border = 1,
 		border_color = "$border",
@@ -633,7 +628,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 			return files_label(read)
 		end,
 		shrink = 0,
-		text_size = BODY_SIZE,
+		text_size = Metrics.body,
 		color = "$text.secondary",
 	}
 
@@ -676,7 +671,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 		end,
 		shrink = 0,
 		items = "center",
-		gap = ui.raw(1.5, "mockup ratio cell gap"),
+		gap = "$space.1",
 		ratio_cells,
 	}
 
@@ -706,8 +701,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 		gap = "$space.3",
 		pl = "$reviu.size.contentInset",
 		pr = "$space.6",
-		pt = ui.raw(11, "mockup header top inset"),
-		pb = ui.raw(9, "mockup header bottom inset"),
+		py = Metrics.compact,
 		title_row,
 		meta,
 	}
@@ -834,8 +828,8 @@ local function error_view(read: () -> Model, dispatch: (kind: string, value: any
 		min_h = 0,
 		items = "start",
 		gap = "$space.4",
-		px = SPACE_9,
-		pt = SPACE_10,
+		px = Metrics.section,
+		pt = Metrics.page,
 		ui.text {
 			"No se pudo abrir el repositorio",
 			heading = 2,
@@ -892,7 +886,7 @@ local Shell = ui.component(function(props: ShellProps): Node
 			items = "center",
 			gap = "$space.4",
 			px = "$space.5",
-			py = ui.raw(7, "mockup toast inset"),
+			py = "$space.4",
 			border = 1,
 			border_color = "$border.strong",
 			rounded = "$radius.lg",
@@ -907,7 +901,7 @@ local Shell = ui.component(function(props: ShellProps): Node
 				literal = true,
 				wrap = true,
 				max_w = 420,
-				text_size = BODY_SIZE,
+				text_size = Metrics.body,
 				color = "$text.primary",
 			},
 			IconAction {

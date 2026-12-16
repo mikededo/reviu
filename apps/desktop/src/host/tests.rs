@@ -1130,7 +1130,7 @@ fn assert_same_header_line(what: &str, expected: HeaderBoxes, actual: HeaderBoxe
     assert_same_rect(
         &format!("{what}: status chip relative to title"),
         Rect {
-            x: right_edge(actual.title) + 10.,
+            x: right_edge(actual.title) + 8.,
             ..expected.title_chip
         },
         actual.title_chip,
@@ -1160,7 +1160,7 @@ fn assert_header_layout(app: &mut TestApp, boxes: HeaderBoxes) {
     let near = |a: f32, b: f32| (a - b).abs() < 0.02;
     assert!(near(boxes.header.height, 80.), "{:?}", boxes.header);
     assert!(near(boxes.title_row.x, boxes.header.x + 14.));
-    assert!(near(boxes.title_row.y, boxes.header.y + 11.));
+    assert!(near(boxes.title_row.y, boxes.header.y + 10.));
     assert!(near(boxes.title_row.width, boxes.header.width - 30.));
     assert!(near(boxes.title_row.height, 28.));
     assert!(near(boxes.meta.x, boxes.title_row.x));
@@ -1168,7 +1168,7 @@ fn assert_header_layout(app: &mut TestApp, boxes: HeaderBoxes) {
     assert!(near(boxes.meta.y, bottom_edge(boxes.title_row) + 6.));
     assert!(near(boxes.meta.height, 26.));
     assert!(near(
-        bottom_edge(boxes.meta) + 9.,
+        bottom_edge(boxes.meta) + 10.,
         bottom_edge(boxes.header)
     ));
 

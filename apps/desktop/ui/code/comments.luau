@@ -2,11 +2,11 @@
 -- Local draft comments: inline cards under the anchored diff lines, a side
 -- panel listing every draft, and one docked composer for new and edited text.
 
+local Metrics = require("../ds/metrics")
 local Icon = require("../ds/icon")
 local Action = require("../ds/action")
 local IconAction = require("../ds/icon_action")
 local Empty = require("../ds/empty")
-require("../ds/theme")
 
 type Dispatch = (string, any?) -> ()
 
@@ -464,7 +464,7 @@ local function close_list()
 	end
 end
 
-local function inline_card(draft: any, indent: string, read: () -> any, dispatch: Dispatch): Node
+local function inline_card(draft: any, indent: number, read: () -> any, dispatch: Dispatch): Node
 	local id = draft.id
 	local body = draft_body(draft)
 	return ui.column {
@@ -928,7 +928,7 @@ function M.inline(
 	layout: string,
 	dispatch: Dispatch
 ): Node
-	local indent = if layout == "split" then "$reviu.size.gutter" else "$reviu.size.unifiedGutter"
+	local indent = if layout == "split" then Metrics.split_start else Metrics.unified_start
 	local cards = ui.computed(function(): { any }
 		local out: { any } = {}
 		for _, draft in drafts:get() do

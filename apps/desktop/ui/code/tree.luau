@@ -1,8 +1,7 @@
 --!strict
 -- Changed-files tree pane, mapped from reviu-core's TreeRowView snapshot.
 
-require("../ds/theme")
-
+local Metrics = require("../ds/metrics")
 local Width = require("../ds/width")
 local Hover = require("../ds/hover")
 local Button = require("../ds/button")
@@ -11,11 +10,6 @@ local Icon = require("../ds/icon")
 local Empty = require("../ds/empty")
 local FileIcon = require("./file_icon")
 
-local ROW: number = (ui.theme.get("reviu.size.row") :: number?) or 26
-local ROW_EDGE: number = 6
-local INDENT_STEP: number = 12
-local TREE_INDENT: number = 5
-local GAP: number = 5
 local CHEVRON: number = 10
 local ICON: number = 14
 
@@ -120,11 +114,11 @@ local function status_color(status: string?): string
 end
 
 local function indent(depth: number): number
-	return ui.raw(ROW_EDGE + TREE_INDENT + depth * INDENT_STEP, "the mockup's tree indent: 5px plus 12px per level")
+	return ui.raw(Metrics.block + depth * Metrics.block, "one block per folder level")
 end
 
 local function icon_indent(depth: number): number
-	return ui.raw(ROW_EDGE + TREE_INDENT + CHEVRON + GAP + depth * INDENT_STEP, "aligns the file checkbox with the folder icon of its level")
+	return ui.raw(Metrics.block + CHEVRON + Metrics.icon_gap + depth * Metrics.block, "aligns the file checkbox with the folder icon of its level")
 end
 
 local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, current: () -> number? }): Node
@@ -400,13 +394,13 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 			return ui.row {
 				ref = focus_ref,
 				w_full = true,
-				h = ROW,
+				h = Metrics.row,
 				items = "center",
 				pl = function(): any
 					return indent(row_state:get().depth)
 				end,
 				pr = "$space.3",
-				gap = ui.raw(GAP, "the mockup's tree row gap is 5px"),
+				gap = "$space.3",
 				rounded = 0,
 				focusable = true,
 				role = "treeitem",
@@ -450,13 +444,13 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 		return ui.row {
 			ref = focus_ref,
 			w_full = true,
-			h = ROW,
+			h = Metrics.row,
 			items = "center",
 			pl = function(): any
 				return icon_indent(row_state:get().depth)
 			end,
 			pr = "$space.3",
-			gap = ui.raw(GAP, "the mockup's tree row gap is 5px"),
+			gap = "$space.3",
 			rounded = 0,
 			focusable = true,
 			role = "treeitem",
@@ -540,7 +534,7 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 			ui.row {
 				shrink = 0,
 				items = "center",
-				gap = ui.raw(GAP, "the mockup's tree row gap is 5px"),
+				gap = "$space.3",
 				ui.show(function(): boolean
 					return row_state:get().additions > 0
 				end, ui.text {
@@ -617,7 +611,7 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 		id = "tree-footer",
 		w_full = true,
 		shrink = 0,
-		px = ui.raw(10, "the mockup's footer padding is 10px horizontally"),
+		px = "$reviu.size.contentInset",
 		py = "$space.4",
 		ui.show(function(): boolean
 			return selected_count:get() > 1
@@ -660,7 +654,7 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 			ui.div {
 				w_full = true,
 				h = 3,
-				mt = ui.raw(7, "the mockup's progress bar sits 7px under the label"),
+				mt = "$space.4",
 				rounded = ui.raw(2, "the mockup's progress bar radius is 2px"),
 				bg = "$pressed",
 				overflow = "hidden",
@@ -735,7 +729,7 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 				ref = list_ref,
 				w_full = true,
 				h_full = true,
-				height = ROW,
+				height = Metrics.row,
 				overscan = 4,
 				scrollbar = false,
 				data = rows,

@@ -2,17 +2,9 @@
 -- Guide tab: full-width empty state from the mockup. Generation is not built,
 -- so the action stays disabled and says so instead of starting a job.
 
-require("../ds/theme")
-
+local Metrics = require("../ds/metrics")
 local Button = require("../ds/button")
 local Empty = require("../ds/empty")
-
-local function app_number(name: string): number
-	return ui.raw(ui.theme.get(name) :: number, `theme token {name} is not in the standard scale aliases`)
-end
-
-local BODY_SIZE = app_number("reviu.font.size.12")
-local TAB_BAR_HEIGHT = app_number("reviu.size.bar")
 
 local SECTIONS: { string } = {
 	"Intención",
@@ -43,7 +35,7 @@ local function include_list(): Node
 				ui.text {
 					label,
 					literal = true,
-					text_size = BODY_SIZE,
+					text_size = Metrics.body,
 					line_height = 19.2,
 					color = "$text.secondary",
 				},
@@ -54,7 +46,7 @@ local function include_list(): Node
 		id = "guide-out",
 		items = "start",
 		gap = 0,
-		mt = ui.raw(40, "mockup .ge-out margin-top 40px"),
+		mt = Metrics.section,
 		ui.text {
 			"INCLUYE",
 			literal = true,
@@ -126,18 +118,18 @@ local function view(files_label: () -> string, counts: Node): Node
 		ui.row {
 			id = "guide-strip",
 			w_full = true,
-			h = TAB_BAR_HEIGHT,
+			h = Metrics.bar,
 			shrink = 0,
 			items = "center",
 			pl = "$reviu.size.contentInset",
 			pr = "$space.5",
-			gap = ui.raw(10, "mockup .gfr gap 10px"),
+			gap = "$space.4",
 			border_sides = { 0, 0, 1, 0 },
 			border_color = "$border",
 			ui.text {
 				"Sin guía",
 				literal = true,
-				text_size = BODY_SIZE,
+				text_size = Metrics.body,
 				color = "$text.secondary",
 			},
 		},
@@ -153,9 +145,9 @@ local function view(files_label: () -> string, counts: Node): Node
 				w_full = true,
 				items = "start",
 				gap = 0,
-				pt = ui.raw(36, "mockup .ge padding-top 36px"),
+				pt = Metrics.section,
 				px = "$reviu.size.contentInset",
-				pb = ui.raw(80, "mockup .ge padding-bottom 80px"),
+				pb = Metrics.page,
 				ui.row {
 					items = "start",
 					mb = "$space.5",
@@ -180,7 +172,7 @@ local function view(files_label: () -> string, counts: Node): Node
 					ui.text {
 						id = "guide-files",
 						files_label,
-						text_size = BODY_SIZE,
+						text_size = Metrics.body,
 						line_height = 19.44,
 						color = "$text.tertiary",
 					},
