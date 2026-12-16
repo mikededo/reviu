@@ -7,8 +7,8 @@ use serde::Serialize;
 use crate::app::diff_rows::DiffRows;
 use crate::app::file_tree::{TreeRow, file_tree_filtered};
 use crate::app::palette::{self, Command, PaletteMsg, PaletteState};
-use crate::domain::diff::Diff;
-use crate::domain::review::{ReviewStatus, WorkspaceReview};
+use crate::domain::diff::{Diff, FileDiff, Line, LineKind};
+use crate::domain::review::{Anchor, Comment, ReviewStatus, Side, Target, WorkspaceReview};
 use crate::domain::workspace::{CommitId, Repo, RepoPath, Workspace};
 use crate::ports::{ReviewStore, Snapshot, ThreadInfo, Threads, Vcs};
 
@@ -91,6 +91,14 @@ enum ReviewEdit {
         path: RepoPath,
         fingerprint: Option<u64>,
     },
+    DraftAdded(Comment),
+    DraftEdited {
+        id: String,
+        body: String,
+    },
+    DraftDeleted {
+        id: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,6 +178,22 @@ impl Notice {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum NoticeKind {
+    SettingsLoad,
+    RepoOpen,
+    ReviewLoad,
+    DiffLoad,
+    SaveFailure,
+    DraftRejected,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct NoticePart {
+    kind: NoticeKind,
+    text: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppState {
     pub repo: Load<Repo>,
@@ -181,6 +205,7 @@ pub struct AppState {
     pub settings_load: Load<()>,
     pub palette: Option<PaletteState>,
     pub notice: Option<Notice>,
+    notice_parts: Vec<NoticePart>,
     pub next_request: u64,
     pub next_scroll: u64,
     cwd: Option<PathBuf>,
@@ -205,6 +230,7 @@ impl AppState {
             settings_load: Load::Idle,
             palette: None,
             notice: None,
+            notice_parts: Vec::new(),
             next_request: 0,
             next_scroll: 0,
             cwd: None,
@@ -216,6 +242,49 @@ impl AppState {
             review_edits: Vec::new(),
             review_load_mark: None,
         }
+    }
+
+    fn set_notice(&mut self, kind: NoticeKind, text: &str) {
+        if self.notice.is_none() {
+            self.notice_parts.clear();
+        }
+        if kind == NoticeKind::SaveFailure {
+            self.notice_parts.clear();
+        } else {
+            self.notice_parts
+                .retain(|part| part.kind == NoticeKind::SaveFailure);
+        }
+        self.notice_parts.push(NoticePart {
+            kind,
+            text: text.to_string(),
+        });
+        self.sync_notice();
+    }
+
+    fn sync_notice(&mut self) {
+        self.notice = if self.notice_parts.is_empty() {
+            None
+        } else {
+            let text = self
+                .notice_parts
+                .iter()
+                .map(|part| part.text.as_str())
+                .collect::<Vec<_>>()
+                .join("\n");
+            Some(Notice::error(&text))
+        };
+    }
+
+    pub fn clear_stale_project_notice(&mut self) -> bool {
+        if self.notice.is_none() {
+            self.notice_parts.clear();
+            return false;
+        }
+        let before = self.notice.clone();
+        self.notice_parts
+            .retain(|part| part.kind == NoticeKind::SaveFailure);
+        self.sync_notice();
+        self.notice != before
     }
 }
 
@@ -281,6 +350,26 @@ pub enum Msg {
     SetHidden {
         workspace: String,
         hidden: bool,
+    },
+    AddDraft {
+        id: String,
+        workspace: String,
+        base: CommitId,
+        head: CommitId,
+        path: RepoPath,
+        side: Side,
+        start: u32,
+        end: u32,
+        body: String,
+    },
+    EditDraft {
+        workspace: String,
+        id: String,
+        body: String,
+    },
+    DeleteDraft {
+        workspace: String,
+        id: String,
     },
     ShowHidden(bool),
     Palette(PaletteMsg),
@@ -440,7 +529,10 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 }
                 Err(text) => {
                     state.settings_load = Load::Failed(text);
-                    state.notice = Some(Notice::error("No se pudo cargar la configuración"));
+                    state.set_notice(
+                        NoticeKind::SettingsLoad,
+                        "No se pudo cargar la configuración",
+                    );
                 }
             }
             Vec::new()
@@ -452,7 +544,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             state.review_edits.clear();
             state.review_load_mark = None;
             state.repo = Load::Failed(text);
-            state.notice = Some(Notice::error("No se pudo abrir el repositorio"));
+            state.set_notice(NoticeKind::RepoOpen, "No se pudo abrir el repositorio");
             Vec::new()
         }
         Msg::StatsLoaded {
@@ -583,6 +675,36 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             reviewed,
         } => set_reviewed(state, workspace, reviewed),
         Msg::SetHidden { workspace, hidden } => set_hidden(state, workspace, hidden),
+        Msg::AddDraft {
+            id,
+            workspace,
+            base,
+            head,
+            path,
+            side,
+            start,
+            end,
+            body,
+        } => add_draft(
+            state,
+            DraftInput {
+                id,
+                workspace,
+                base,
+                head,
+                path,
+                side,
+                start,
+                end,
+                body,
+            },
+        ),
+        Msg::EditDraft {
+            workspace,
+            id,
+            body,
+        } => edit_draft(state, workspace, id, body),
+        Msg::DeleteDraft { workspace, id } => delete_draft(state, workspace, id),
         Msg::ShowHidden(show) => {
             state.show_hidden = show;
             Vec::new()
@@ -590,11 +712,12 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         Msg::Palette(msg) => palette_update(state, msg),
         Msg::Saved(Ok(())) => Vec::new(),
         Msg::Saved(Err(_)) => {
-            state.notice = Some(Notice::error("No se pudo guardar"));
+            state.set_notice(NoticeKind::SaveFailure, "No se pudo guardar");
             Vec::new()
         }
         Msg::DismissNotice => {
             state.notice = None;
+            state.notice_parts.clear();
             Vec::new()
         }
     }
@@ -637,8 +760,72 @@ fn apply_review_edits(workspaces: &mut [WorkspaceEntry], edits: &[PendingReviewE
                     entry.review.seen.remove(path);
                 }
             },
+            ReviewEdit::DraftAdded(comment) => {
+                if let Some(existing) = entry
+                    .review
+                    .drafts
+                    .iter_mut()
+                    .find(|draft| draft.id.as_str() == comment.id.as_str())
+                {
+                    *existing = comment.clone();
+                } else {
+                    entry.review.drafts.push(comment.clone());
+                }
+            }
+            ReviewEdit::DraftEdited { id, body } => {
+                if let Some(draft) = entry
+                    .review
+                    .drafts
+                    .iter_mut()
+                    .find(|draft| draft.id.as_str() == id.as_str())
+                {
+                    draft.body = body.clone();
+                }
+            }
+            ReviewEdit::DraftDeleted { id } => {
+                entry
+                    .review
+                    .drafts
+                    .retain(|draft| draft.id.as_str() != id.as_str());
+            }
         }
     }
+}
+
+fn reconcile_review_edits(
+    state: &AppState,
+    workspaces: &mut [WorkspaceEntry],
+    edits: &[PendingReviewEdit],
+    repo: &Repo,
+) -> Vec<Effect> {
+    apply_review_edits(workspaces, edits);
+    let mut effects = Vec::new();
+    for entry in workspaces.iter() {
+        if !edits
+            .iter()
+            .any(|edit| edit.workspace == entry.workspace.name)
+            || entry.review_error.is_some()
+        {
+            continue;
+        }
+        let Some(previous) = state
+            .workspaces
+            .iter()
+            .find(|previous| previous.workspace.name == entry.workspace.name)
+            .map(|previous| &previous.review)
+        else {
+            continue;
+        };
+        if entry.review == *previous {
+            continue;
+        }
+        effects.push(Effect::SaveReview {
+            repo: repo.clone(),
+            workspace: entry.workspace.name.clone(),
+            review: entry.review.clone(),
+        });
+    }
+    effects
 }
 
 fn repo_loaded(
@@ -646,6 +833,7 @@ fn repo_loaded(
     repo: Repo,
     workspaces: &mut Vec<WorkspaceEntry>,
 ) -> Vec<Effect> {
+    let palette_selection = selected_palette(state);
     if let Some(index) = workspaces
         .iter()
         .position(|entry| entry.workspace.name == "default")
@@ -664,13 +852,15 @@ fn repo_loaded(
     state.stats_requests.clear();
     let mark = state.review_load_mark.take();
     let pending_edits = std::mem::take(&mut state.review_edits);
-    if same_repo && let Some(mark) = mark {
+    let review_saves = if same_repo && let Some(mark) = mark {
         let edits: Vec<PendingReviewEdit> = pending_edits
             .into_iter()
             .filter(|edit| edit.seq > mark)
             .collect();
-        apply_review_edits(workspaces, &edits);
-    }
+        reconcile_review_edits(state, workspaces, &edits, &repo)
+    } else {
+        Vec::new()
+    };
     state.repo = Load::Ready(repo.clone());
     state.repo_root = Some(repo.root.clone());
     state.workspaces = std::mem::take(workspaces);
@@ -720,10 +910,10 @@ fn repo_loaded(
     }
     sync_open_displayed_head(state);
     if review_failed {
-        state.notice = Some(Notice::error("No se pudo cargar la revisión"));
+        state.set_notice(NoticeKind::ReviewLoad, "No se pudo cargar la revisión");
     }
-    refresh_palette(state);
-    let mut effects = Vec::new();
+    refresh_palette_preserving(state, palette_selection);
+    let mut effects = review_saves;
     for entry in &state.workspaces {
         let workspace = entry.workspace.clone();
         state.next_stats += 1;
@@ -951,7 +1141,7 @@ fn diff_loaded(state: &mut AppState, request: u64, result: Result<Diff, String>)
             {
                 open.diff = Load::Failed(text);
             }
-            state.notice = Some(Notice::error("No se pudo cargar el diff"));
+            state.set_notice(NoticeKind::DiffLoad, "No se pudo cargar el diff");
         }
     }
 }
@@ -960,6 +1150,7 @@ fn accept_diff_for_open(state: &mut AppState, diff: Diff) {
     let Some(name) = state.open.as_ref().map(|open| open.name.clone()) else {
         return;
     };
+    let palette_selection = selected_palette(state);
     let _ = take_cached(state, &name);
     state.stats_requests.remove(&name);
     let old_diff = match state.open.as_ref().map(|open| &open.diff) {
@@ -983,6 +1174,7 @@ fn accept_diff_for_open(state: &mut AppState, diff: Diff) {
         {
             open.diff = Load::Ready(Arc::new(diff));
         }
+        refresh_palette_preserving(state, palette_selection);
         return;
     }
     let first = old_diff.is_none();
@@ -1063,6 +1255,7 @@ fn accept_diff_for_open(state: &mut AppState, diff: Diff) {
     if let Some(tree) = tree {
         open.tree = tree;
     }
+    refresh_palette_preserving(state, palette_selection);
 }
 
 fn leave_open(state: &mut AppState) {
@@ -1562,6 +1755,233 @@ fn set_hidden(state: &mut AppState, workspace: String, hidden: bool) -> Vec<Effe
     }]
 }
 
+fn reject_add_draft(state: &mut AppState, text: &str) -> Vec<Effect> {
+    state.set_notice(NoticeKind::DraftRejected, text);
+    Vec::new()
+}
+
+fn side_number(line: &Line, side: Side) -> Option<u32> {
+    match (side, line.kind) {
+        (Side::Old, LineKind::Added) | (Side::New, LineKind::Removed) => None,
+        (Side::Old, _) => line.old_no,
+        (Side::New, _) => line.new_no,
+    }
+}
+
+fn anchor_excerpt(file: &FileDiff, side: Side, start: u32, end: u32) -> Option<String> {
+    if start == 0 || start > end {
+        return None;
+    }
+    let span = u64::from(end) - u64::from(start) + 1;
+    for hunk in &file.hunks {
+        let lines: Vec<&Line> = hunk
+            .lines
+            .iter()
+            .filter(|line| side_number(line, side).is_some())
+            .collect();
+        if (lines.len() as u64) < span {
+            continue;
+        }
+        let span = span as usize;
+        let Some(index) = lines
+            .iter()
+            .position(|line| side_number(line, side) == Some(start))
+        else {
+            continue;
+        };
+        if lines.len() - index < span {
+            continue;
+        }
+        let contiguous = (0..span).all(|offset| {
+            let expected = start + offset as u32;
+            side_number(lines[index + offset], side) == Some(expected)
+        });
+        if contiguous {
+            return Some(lines[index].text.clone());
+        }
+    }
+    None
+}
+
+struct DraftInput {
+    id: String,
+    workspace: String,
+    base: CommitId,
+    head: CommitId,
+    path: RepoPath,
+    side: Side,
+    start: u32,
+    end: u32,
+    body: String,
+}
+
+fn add_draft(state: &mut AppState, draft: DraftInput) -> Vec<Effect> {
+    const EMPTY_BODY: &str = "El comentario no puede estar vacío";
+    const STALE_TARGET: &str = "El diff ha cambiado; vuelve a seleccionar las líneas";
+    const FAILED: &str = "No se pudo añadir el borrador";
+    let DraftInput {
+        id,
+        workspace,
+        base,
+        head,
+        path,
+        side,
+        start,
+        end,
+        body,
+    } = draft;
+    let body = body.trim().to_string();
+    if body.is_empty() {
+        return reject_add_draft(state, EMPTY_BODY);
+    }
+    if id.trim().is_empty() {
+        return reject_add_draft(state, FAILED);
+    }
+    let duplicate = state
+        .workspaces
+        .iter()
+        .any(|entry| entry.review.drafts.iter().any(|draft| draft.id == id));
+    if duplicate {
+        return reject_add_draft(state, FAILED);
+    }
+    let Some(repo) = state.repo.ready().cloned() else {
+        return reject_add_draft(state, FAILED);
+    };
+    let excerpt = {
+        let Some(displayed_head) = displayed_open_head(state, &workspace) else {
+            return reject_add_draft(state, STALE_TARGET);
+        };
+        if displayed_head != head {
+            return reject_add_draft(state, STALE_TARGET);
+        }
+        let Some(entry) = state
+            .workspaces
+            .iter()
+            .find(|entry| entry.workspace.name == workspace)
+        else {
+            return reject_add_draft(state, STALE_TARGET);
+        };
+        if entry.review_error.is_some() {
+            return reject_add_draft(state, FAILED);
+        }
+        if entry.workspace.head.commit != head {
+            return reject_add_draft(state, STALE_TARGET);
+        }
+        let Some(diff) = state.open.as_ref().and_then(|open| open.diff.ready()) else {
+            return reject_add_draft(state, STALE_TARGET);
+        };
+        if diff.range.head != head || diff.range.base != base {
+            return reject_add_draft(state, STALE_TARGET);
+        }
+        let Some(file) = diff.files.iter().find(|file| file.path == path) else {
+            return reject_add_draft(state, STALE_TARGET);
+        };
+        let Some(excerpt) = anchor_excerpt(file, side, start, end) else {
+            return reject_add_draft(state, STALE_TARGET);
+        };
+        excerpt
+    };
+    let comment = Comment {
+        id,
+        target: Target::Lines(Anchor {
+            path,
+            side,
+            start,
+            end,
+            excerpt,
+        }),
+        body,
+        made_at: head,
+    };
+    let Some(entry) = state
+        .workspaces
+        .iter_mut()
+        .find(|entry| entry.workspace.name == workspace)
+    else {
+        return Vec::new();
+    };
+    entry.review.drafts.push(comment.clone());
+    let review = entry.review.clone();
+    record_review_edit(state, &workspace, ReviewEdit::DraftAdded(comment));
+    vec![Effect::SaveReview {
+        repo,
+        workspace,
+        review,
+    }]
+}
+
+fn edit_draft(state: &mut AppState, workspace: String, id: String, body: String) -> Vec<Effect> {
+    let Some(repo) = state.repo.ready().cloned() else {
+        return Vec::new();
+    };
+    let body = body.trim().to_string();
+    if body.is_empty() {
+        return Vec::new();
+    }
+    let review = {
+        let Some(entry) = state
+            .workspaces
+            .iter_mut()
+            .find(|entry| entry.workspace.name == workspace)
+        else {
+            return Vec::new();
+        };
+        if entry.review_error.is_some() {
+            return Vec::new();
+        }
+        let Some(draft) = entry
+            .review
+            .drafts
+            .iter_mut()
+            .find(|draft| draft.id.as_str() == id.as_str())
+        else {
+            return Vec::new();
+        };
+        draft.body = body.clone();
+        entry.review.clone()
+    };
+    record_review_edit(state, &workspace, ReviewEdit::DraftEdited { id, body });
+    vec![Effect::SaveReview {
+        repo,
+        workspace,
+        review,
+    }]
+}
+
+fn delete_draft(state: &mut AppState, workspace: String, id: String) -> Vec<Effect> {
+    let Some(repo) = state.repo.ready().cloned() else {
+        return Vec::new();
+    };
+    let review = {
+        let Some(entry) = state
+            .workspaces
+            .iter_mut()
+            .find(|entry| entry.workspace.name == workspace)
+        else {
+            return Vec::new();
+        };
+        if entry.review_error.is_some() {
+            return Vec::new();
+        }
+        let Some(index) = entry
+            .review
+            .drafts
+            .iter()
+            .position(|draft| draft.id.as_str() == id.as_str())
+        else {
+            return Vec::new();
+        };
+        entry.review.drafts.remove(index);
+        entry.review.clone()
+    };
+    record_review_edit(state, &workspace, ReviewEdit::DraftDeleted { id });
+    vec![Effect::SaveReview {
+        repo,
+        workspace,
+        review,
+    }]
+}
+
 fn palette_update(state: &mut AppState, msg: PaletteMsg) -> Vec<Effect> {
     match msg {
         PaletteMsg::Open => {
@@ -1610,14 +2030,17 @@ fn palette_update(state: &mut AppState, msg: PaletteMsg) -> Vec<Effect> {
             };
             match item.command.clone() {
                 Command::OpenWorkspace(name) => update(state, Msg::OpenWorkspace(name)),
-                Command::JumpToFile(file) => update(
-                    state,
-                    Msg::ClickFile {
-                        file,
-                        shift: false,
-                        toggle: false,
-                    },
-                ),
+                Command::JumpToFile(file) => {
+                    update(state, Msg::SetTab(Tab::Code));
+                    update(
+                        state,
+                        Msg::ClickFile {
+                            file,
+                            shift: false,
+                            toggle: false,
+                        },
+                    )
+                }
                 Command::GoHome => update(state, Msg::GoHome),
                 Command::Reload => update(state, Msg::Reload),
                 Command::SetTab(tab) => update(state, Msg::SetTab(tab)),
@@ -1642,28 +2065,56 @@ fn palette_update(state: &mut AppState, msg: PaletteMsg) -> Vec<Effect> {
     }
 }
 
+enum PaletteSelection {
+    Empty,
+    Key(palette::PaletteKey),
+    Lost,
+}
+
+fn selected_palette(state: &AppState) -> Option<PaletteSelection> {
+    let palette = state.palette.as_ref()?;
+    let Some(item) = palette.items.get(palette.selected) else {
+        return Some(PaletteSelection::Empty);
+    };
+    Some(match palette::item_key(state, item) {
+        Some(key) => PaletteSelection::Key(key),
+        None => PaletteSelection::Lost,
+    })
+}
+
 fn refresh_palette(state: &mut AppState) {
-    let Some((query, previous)) = state.palette.as_ref().map(|palette| {
-        (
-            palette.query.clone(),
-            palette
-                .items
-                .get(palette.selected)
-                .map(|item| item.command.clone()),
-        )
-    }) else {
+    let selection = selected_palette(state);
+    refresh_palette_preserving(state, selection);
+}
+
+fn refresh_palette_preserving(state: &mut AppState, selection: Option<PaletteSelection>) {
+    let Some(selection) = selection else {
         return;
     };
-    let items = palette::items(state, &query);
-    let selected = match previous {
-        Some(command) => {
-            let Some(index) = items.iter().position(|item| item.command == command) else {
+    let Some(palette) = state.palette.as_ref() else {
+        return;
+    };
+    let query = palette.query.clone();
+    let items = match &selection {
+        PaletteSelection::Key(key) => palette::items_keeping(state, &query, key),
+        PaletteSelection::Empty | PaletteSelection::Lost => palette::items(state, &query),
+    };
+    let selected = match selection {
+        PaletteSelection::Empty => 0,
+        PaletteSelection::Lost => {
+            state.palette = None;
+            return;
+        }
+        PaletteSelection::Key(key) => {
+            let Some(index) = items
+                .iter()
+                .position(|item| palette::item_key(state, item).as_ref() == Some(&key))
+            else {
                 state.palette = None;
                 return;
             };
             index
         }
-        None => 0,
     };
     if let Some(palette) = state.palette.as_mut() {
         palette.items = items;

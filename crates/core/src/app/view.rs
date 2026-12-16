@@ -1,10 +1,13 @@
+use std::collections::BTreeMap;
+
 use serde::Serialize;
 
 use crate::app::diff_rows::{FileNote, Row};
 use crate::app::file_tree::{TreeKind, TreeRow};
 use crate::app::state::{AppState, DiffStats, Load, Route, WorkspaceEntry, workspace_visible};
-use crate::domain::diff::{Diff, FileStatus, Hunk, Line, LineKind};
-use crate::domain::review::ReviewStatus;
+use crate::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
+use crate::domain::review::{Anchor, Comment, ReviewStatus, Side, Target};
+use crate::domain::workspace::CommitId;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SidebarItem {
@@ -151,6 +154,206 @@ pub fn header(state: &AppState) -> Option<HeaderModel> {
         additions,
         deletions,
         drafts: drafts_of(entry),
+    })
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct DraftView {
+    pub id: String,
+    pub body: String,
+    pub path: String,
+    pub side: Option<Side>,
+    pub start: Option<u32>,
+    pub end: Option<u32>,
+    pub outdated: bool,
+}
+
+pub fn drafts(state: &AppState) -> Vec<DraftView> {
+    let Route::Workspace { name, .. } = &state.route else {
+        return Vec::new();
+    };
+    let Some(entry) = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == *name)
+    else {
+        return Vec::new();
+    };
+    if entry.review.drafts.is_empty() {
+        return Vec::new();
+    }
+    let diff = state
+        .open
+        .as_ref()
+        .filter(|open| open.name == *name)
+        .and_then(|open| open.diff.ready())
+        .map(|diff| diff.as_ref());
+    let Some(diff) = diff else {
+        return entry
+            .review
+            .drafts
+            .iter()
+            .map(draft_view_without_diff)
+            .collect();
+    };
+    let files: BTreeMap<&str, &FileDiff> = diff
+        .files
+        .iter()
+        .map(|file| (file.path.as_str(), file))
+        .collect();
+    let mut line_maps: BTreeMap<&str, FileLines<'_>> = BTreeMap::new();
+    for draft in &entry.review.drafts {
+        if let Target::Lines(anchor) = &draft.target {
+            line_maps
+                .entry(anchor.path.as_str())
+                .or_insert_with(|| file_lines(files.get(anchor.path.as_str()).copied()));
+        }
+    }
+    entry
+        .review
+        .drafts
+        .iter()
+        .map(|draft| match &draft.target {
+            Target::Lines(anchor) => DraftView {
+                id: draft.id.clone(),
+                body: draft.body.clone(),
+                path: anchor.path.as_str().to_string(),
+                side: Some(anchor.side),
+                start: Some(anchor.start),
+                end: Some(anchor.end),
+                outdated: line_maps
+                    .get(anchor.path.as_str())
+                    .is_none_or(|lines| !lines.matches(anchor)),
+            },
+            Target::File(path) => DraftView {
+                id: draft.id.clone(),
+                body: draft.body.clone(),
+                path: path.as_str().to_string(),
+                side: None,
+                start: None,
+                end: None,
+                outdated: !files.contains_key(path.as_str()),
+            },
+        })
+        .collect()
+}
+
+struct FileLines<'a> {
+    old: BTreeMap<u32, &'a str>,
+    new: BTreeMap<u32, &'a str>,
+}
+
+fn file_lines(file: Option<&FileDiff>) -> FileLines<'_> {
+    let mut lines = FileLines {
+        old: BTreeMap::new(),
+        new: BTreeMap::new(),
+    };
+    let Some(file) = file else {
+        return lines;
+    };
+    for hunk in &file.hunks {
+        for line in &hunk.lines {
+            if let Some(number) = line.old_no {
+                lines.old.entry(number).or_insert(line.text.as_str());
+            }
+            if let Some(number) = line.new_no {
+                lines.new.entry(number).or_insert(line.text.as_str());
+            }
+        }
+    }
+    lines
+}
+
+impl FileLines<'_> {
+    fn matches(&self, anchor: &Anchor) -> bool {
+        if anchor.start == 0 || anchor.start > anchor.end {
+            return false;
+        }
+        let lines = match anchor.side {
+            Side::Old => &self.old,
+            Side::New => &self.new,
+        };
+        let span = u64::from(anchor.end) - u64::from(anchor.start) + 1;
+        if span > lines.len() as u64 {
+            return false;
+        }
+        if !(anchor.start..=anchor.end).all(|number| lines.contains_key(&number)) {
+            return false;
+        }
+        lines
+            .get(&anchor.start)
+            .is_some_and(|text| *text == anchor.excerpt.as_str())
+    }
+}
+
+fn draft_view_without_diff(draft: &Comment) -> DraftView {
+    match &draft.target {
+        Target::Lines(anchor) => DraftView {
+            id: draft.id.clone(),
+            body: draft.body.clone(),
+            path: anchor.path.as_str().to_string(),
+            side: Some(anchor.side),
+            start: Some(anchor.start),
+            end: Some(anchor.end),
+            outdated: false,
+        },
+        Target::File(path) => DraftView {
+            id: draft.id.clone(),
+            body: draft.body.clone(),
+            path: path.as_str().to_string(),
+            side: None,
+            start: None,
+            end: None,
+            outdated: false,
+        },
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DiffTarget {
+    pub workspace: String,
+    pub base: CommitId,
+    pub head: CommitId,
+    pub path: String,
+    pub side: Side,
+    pub line: u32,
+}
+
+pub fn diff_target(state: &AppState, row: usize, side: Side) -> Option<DiffTarget> {
+    let Route::Workspace { name, .. } = &state.route else {
+        return None;
+    };
+    let open = state.open.as_ref().filter(|open| open.name == *name)?;
+    let diff = open.diff.ready()?;
+    let (file, hunk, line) = match open.rows.rows.get(row)? {
+        Row::Line { file, hunk, line } => (*file, *hunk, *line),
+        Row::SplitLine {
+            file,
+            hunk,
+            left,
+            right,
+        } => {
+            let line = match side {
+                Side::Old => *left,
+                Side::New => *right,
+            }?;
+            (*file, *hunk, line)
+        }
+        Row::FileHeader { .. } | Row::HunkHeader { .. } | Row::Note { .. } => return None,
+    };
+    let file = diff.files.get(file)?;
+    let line = file.hunks.get(hunk)?.lines.get(line)?;
+    let line_number = match side {
+        Side::Old => line.old_no,
+        Side::New => line.new_no,
+    }?;
+    Some(DiffTarget {
+        workspace: open.name.clone(),
+        base: diff.range.base.clone(),
+        head: diff.range.head.clone(),
+        path: file.path.as_str().to_string(),
+        side,
+        line: line_number,
     })
 }
 

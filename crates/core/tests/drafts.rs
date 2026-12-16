@@ -1,0 +1,1493 @@
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use reviu_core::app::state::{
+    AppState, DiffLayout, Effect, Load, Msg, Settings, WorkspaceEntry, update,
+};
+use reviu_core::app::view::{DiffTarget, DraftView, diff_target, drafts};
+use reviu_core::domain::diff::{Diff, parse_git_patch};
+use reviu_core::domain::review::{Anchor, Comment, ReviewStatus, Side, Target, WorkspaceReview};
+use reviu_core::domain::workspace::{
+    ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace,
+};
+
+fn repo() -> Repo {
+    Repo {
+        root: PathBuf::from("/repo"),
+        name: "reviu".to_string(),
+    }
+}
+
+fn ws(name: &str, head: &str) -> Workspace {
+    Workspace {
+        name: name.to_string(),
+        path: PathBuf::from(format!("/repo/{name}")),
+        head: Revision {
+            commit: CommitId::new(head),
+            change: ChangeId::new(format!("change-{name}")),
+            description: format!("{name} description"),
+        },
+        is_default: name == "default",
+    }
+}
+
+fn entry(name: &str) -> WorkspaceEntry {
+    WorkspaceEntry {
+        workspace: ws(name, &format!("{name}-head")),
+        review: WorkspaceReview::default(),
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    }
+}
+
+fn state_with_entries(entries: Vec<WorkspaceEntry>) -> AppState {
+    let mut state = AppState::new();
+    update(&mut state, Msg::SettingsLoaded(Ok(Settings::default())));
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
+    state
+}
+
+fn state_with_workspaces(names: &[&str]) -> AppState {
+    state_with_entries(names.iter().map(|name| entry(name)).collect())
+}
+
+fn open(state: &AppState) -> &reviu_core::app::state::OpenWorkspace {
+    state.open.as_ref().expect("open workspace")
+}
+
+fn open_diff(state: &mut AppState, name: &str, diff: Diff) {
+    update(state, Msg::OpenWorkspace(name.to_string()));
+    let request = open(state).request;
+    update(
+        state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(diff),
+        },
+    );
+}
+
+fn rich_diff(head: &str) -> Diff {
+    let patch = "\
+diff --git a/src/a.rs b/src/a.rs
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -1,4 +1,5 @@
+ context
+-removed
++added
++added2
+ context2
+ tail
+diff --git a/src/b.rs b/src/b.rs
+--- a/src/b.rs
++++ b/src/b.rs
+@@ -10,2 +10,2 @@
+-ten
++TEN
+ keep
+diff --git a/src/c.rs b/src/c.rs
+--- a/src/c.rs
++++ b/src/c.rs
+@@ -5,2 +5,0 @@
+-five
+-six
+diff --git a/src/d.rs b/src/d.rs
+--- a/src/d.rs
++++ b/src/d.rs
+@@ -20,0 +20,2 @@
++twenty
++twentyone
+";
+    Diff {
+        range: DiffRange {
+            base: CommitId::new("base"),
+            head: CommitId::new(head),
+        },
+        files: parse_git_patch(patch).expect("fixture patch parses"),
+    }
+}
+
+fn save_review(workspace: &str, review: &WorkspaceReview) -> Effect {
+    Effect::SaveReview {
+        repo: repo(),
+        workspace: workspace.to_string(),
+        review: review.clone(),
+    }
+}
+
+#[test]
+fn add_draft_anchors_range_captures_excerpt_and_saves_review() {
+    let mut state = state_with_workspaces(&["a", "b"]);
+    open_diff(&mut state, "a", rich_diff("a-head"));
+    update(
+        &mut state,
+        Msg::SetReviewed {
+            workspace: "a".to_string(),
+            reviewed: true,
+        },
+    );
+    update(&mut state, Msg::ToggleSeen(0));
+    let rows = open(&state).rows.clone();
+    let tree = open(&state).tree.clone();
+
+    let effects = update(
+        &mut state,
+        Msg::AddDraft {
+            id: "draft-1".to_string(),
+            workspace: "a".to_string(),
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/a.rs"),
+            side: Side::Old,
+            start: 2,
+            end: 2,
+            body: "  check this  ".to_string(),
+        },
+    );
+    let review = state.workspaces[0].review.clone();
+    assert_eq!(review.drafts.len(), 1);
+    let draft = &review.drafts[0];
+    assert_eq!(draft.id, "draft-1");
+    assert_eq!(draft.body, "check this");
+    assert_eq!(draft.made_at, CommitId::new("a-head"));
+    assert_eq!(
+        draft.target,
+        Target::Lines(Anchor {
+            path: RepoPath::new("src/a.rs"),
+            side: Side::Old,
+            start: 2,
+            end: 2,
+            excerpt: "removed".to_string(),
+        })
+    );
+    assert_eq!(review.reviewed_at, Some(CommitId::new("a-head")));
+    assert_eq!(
+        review.status(&CommitId::new("a-head")),
+        ReviewStatus::Reviewed
+    );
+    assert!(review.seen.contains_key(&RepoPath::new("src/a.rs")));
+    assert_eq!(effects, vec![save_review("a", &review)]);
+    assert!(Arc::ptr_eq(&open(&state).rows, &rows));
+    assert!(Arc::ptr_eq(&open(&state).tree, &tree));
+    assert_eq!(
+        drafts(&state),
+        vec![DraftView {
+            id: draft.id.clone(),
+            body: "check this".to_string(),
+            path: "src/a.rs".to_string(),
+            side: Some(Side::Old),
+            start: Some(2),
+            end: Some(2),
+            outdated: false,
+        }]
+    );
+}
+
+#[test]
+fn add_draft_accepts_contiguous_ranges_on_both_sides() {
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", rich_diff("a-head"));
+
+    let cases = [
+        ("src/a.rs", Side::Old, 1, 2, "context"),
+        ("src/a.rs", Side::New, 2, 3, "added"),
+        ("src/c.rs", Side::Old, 5, 6, "five"),
+        ("src/d.rs", Side::New, 20, 21, "twenty"),
+    ];
+    for (index, (path, side, start, end, excerpt)) in cases.into_iter().enumerate() {
+        let id = format!("range-{index}");
+        let effects = update(
+            &mut state,
+            Msg::AddDraft {
+                id: id.clone(),
+                workspace: "a".to_string(),
+                base: CommitId::new("base"),
+                head: CommitId::new("a-head"),
+                path: RepoPath::new(path),
+                side,
+                start,
+                end,
+                body: format!("{path} {start}"),
+            },
+        );
+        assert_eq!(effects.len(), 1);
+        let draft = state.workspaces[0]
+            .review
+            .drafts
+            .last()
+            .expect("draft added");
+        assert_eq!(draft.id, id);
+        assert_eq!(
+            draft.target,
+            Target::Lines(Anchor {
+                path: RepoPath::new(path),
+                side,
+                start,
+                end,
+                excerpt: excerpt.to_string(),
+            })
+        );
+    }
+    assert_eq!(state.workspaces[0].review.drafts.len(), cases.len());
+}
+
+#[test]
+fn add_draft_rejects_whitespace_stale_target_and_invalid_ranges() {
+    let mut state = state_with_workspaces(&["a", "b"]);
+    open_diff(&mut state, "a", rich_diff("a-head"));
+    let invalid = [
+        Msg::AddDraft {
+            id: "draft-3".to_string(),
+            workspace: "a".to_string(),
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/a.rs"),
+            side: Side::New,
+            start: 1,
+            end: 1,
+            body: "   \n\t".to_string(),
+        },
+        Msg::AddDraft {
+            id: "draft-4".to_string(),
+            workspace: "a".to_string(),
+            base: CommitId::new("base"),
+            head: CommitId::new("stale-head"),
+            path: RepoPath::new("src/a.rs"),
+            side: Side::New,
+            start: 1,
+            end: 1,
+            body: "stale".to_string(),
+        },
+        Msg::AddDraft {
+            id: "draft-5".to_string(),
+            workspace: "b".to_string(),
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/a.rs"),
+            side: Side::New,
+            start: 1,
+            end: 1,
+            body: "wrong workspace".to_string(),
+        },
+        Msg::AddDraft {
+            id: "draft-6".to_string(),
+            workspace: "missing".to_string(),
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/a.rs"),
+            side: Side::New,
+            start: 1,
+            end: 1,
+            body: "missing workspace".to_string(),
+        },
+        Msg::AddDraft {
+            id: "draft-7".to_string(),
+            workspace: "a".to_string(),
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/missing.rs"),
+            side: Side::New,
+            start: 1,
+            end: 1,
+            body: "missing path".to_string(),
+        },
+        Msg::AddDraft {
+            id: "draft-8".to_string(),
+            workspace: "a".to_string(),
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/a.rs"),
+            side: Side::New,
+            start: 0,
+            end: 1,
+            body: "zero start".to_string(),
+        },
+        Msg::AddDraft {
+            id: "draft-9".to_string(),
+            workspace: "a".to_string(),
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/a.rs"),
+            side: Side::New,
+            start: 3,
+            end: 2,
+            body: "reversed".to_string(),
+        },
+        Msg::AddDraft {
+            id: "draft-10".to_string(),
+            workspace: "a".to_string(),
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/c.rs"),
+            side: Side::New,
+            start: 5,
+            end: 6,
+            body: "removed on new side".to_string(),
+        },
+        Msg::AddDraft {
+            id: "draft-11".to_string(),
+            workspace: "a".to_string(),
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/d.rs"),
+            side: Side::Old,
+            start: 20,
+            end: 21,
+            body: "added on old side".to_string(),
+        },
+        Msg::AddDraft {
+            id: "draft-12".to_string(),
+            workspace: "a".to_string(),
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/c.rs"),
+            side: Side::Old,
+            start: 5,
+            end: 7,
+            body: "missing end".to_string(),
+        },
+        Msg::AddDraft {
+            id: "draft-13".to_string(),
+            workspace: "a".to_string(),
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/b.rs"),
+            side: Side::Old,
+            start: 10,
+            end: 12,
+            body: "gap".to_string(),
+        },
+        Msg::AddDraft {
+            id: "draft-base-old".to_string(),
+            workspace: "a".to_string(),
+            base: CommitId::new("changed-base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/a.rs"),
+            side: Side::Old,
+            start: 2,
+            end: 2,
+            body: "changed base old side".to_string(),
+        },
+        Msg::AddDraft {
+            id: "draft-base-new".to_string(),
+            workspace: "a".to_string(),
+            base: CommitId::new("changed-base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/a.rs"),
+            side: Side::New,
+            start: 1,
+            end: 1,
+            body: "changed base new side".to_string(),
+        },
+    ];
+    for msg in invalid {
+        let before = state.workspaces[0].review.clone();
+        state.notice = None;
+        let effects = update(&mut state, msg);
+        assert!(effects.is_empty());
+        assert_eq!(state.workspaces[0].review, before);
+        assert!(
+            state
+                .notice
+                .as_ref()
+                .is_some_and(|notice| notice.error && !notice.text.is_empty())
+        );
+    }
+    assert!(state.workspaces[0].review.drafts.is_empty());
+    assert!(state.workspaces[1].review.drafts.is_empty());
+
+    update(&mut state, Msg::GoHome);
+    state.notice = None;
+    let effects = update(
+        &mut state,
+        Msg::AddDraft {
+            id: "draft-14".to_string(),
+            workspace: "a".to_string(),
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/a.rs"),
+            side: Side::New,
+            start: 1,
+            end: 1,
+            body: "not displayed".to_string(),
+        },
+    );
+    assert!(effects.is_empty());
+    assert!(state.workspaces[0].review.drafts.is_empty());
+    assert_eq!(
+        state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("El diff ha cambiado; vuelve a seleccionar las líneas")
+    );
+}
+
+#[test]
+fn add_draft_rejects_ranges_spanning_hunk_headers() {
+    let patch = "\
+diff --git a/src/e.rs b/src/e.rs
+--- a/src/e.rs
++++ b/src/e.rs
+@@ -1 +1 @@
+-one
++ONE
+@@ -2 +2 @@
+-two
++TWO
+";
+    let diff = Diff {
+        range: DiffRange {
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+        },
+        files: parse_git_patch(patch).expect("fixture patch parses"),
+    };
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", diff);
+
+    let effects = update(
+        &mut state,
+        Msg::AddDraft {
+            id: "draft-15".to_string(),
+            workspace: "a".to_string(),
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/e.rs"),
+            side: Side::Old,
+            start: 1,
+            end: 2,
+            body: "split across hunks".to_string(),
+        },
+    );
+    assert!(effects.is_empty());
+    assert!(state.workspaces[0].review.drafts.is_empty());
+}
+
+#[test]
+fn edit_and_delete_draft_operate_by_identity_and_preserve_review_state() {
+    let mut state = state_with_workspaces(&["a", "b"]);
+    open_diff(&mut state, "a", rich_diff("a-head"));
+    update(
+        &mut state,
+        Msg::SetReviewed {
+            workspace: "a".to_string(),
+            reviewed: true,
+        },
+    );
+    update(&mut state, Msg::ToggleSeen(0));
+    for (id, side, start, end, body) in [
+        ("draft-old", Side::Old, 2, 2, "first"),
+        ("draft-new", Side::New, 1, 2, "second"),
+    ] {
+        assert_eq!(
+            update(
+                &mut state,
+                Msg::AddDraft {
+                    id: id.to_string(),
+                    workspace: "a".to_string(),
+                    base: CommitId::new("base"),
+                    head: CommitId::new("a-head"),
+                    path: RepoPath::new("src/a.rs"),
+                    side,
+                    start,
+                    end,
+                    body: body.to_string(),
+                },
+            )
+            .len(),
+            1
+        );
+    }
+    let first = state.workspaces[0].review.drafts[0].clone();
+    let second = state.workspaces[0].review.drafts[1].clone();
+    let rows = open(&state).rows.clone();
+    let tree = open(&state).tree.clone();
+
+    let effects = update(
+        &mut state,
+        Msg::EditDraft {
+            workspace: "a".to_string(),
+            id: first.id.clone(),
+            body: "  edited  ".to_string(),
+        },
+    );
+    let review = state.workspaces[0].review.clone();
+    assert_eq!(effects, vec![save_review("a", &review)]);
+    assert_eq!(review.drafts.len(), 2);
+    assert_eq!(review.drafts[0].id, first.id);
+    assert_eq!(review.drafts[0].body, "edited");
+    assert_eq!(review.drafts[0].target, first.target);
+    assert_eq!(review.drafts[0].made_at, first.made_at);
+    assert_eq!(review.drafts[1], second);
+    assert_eq!(review.reviewed_at, Some(CommitId::new("a-head")));
+    assert!(review.seen.contains_key(&RepoPath::new("src/a.rs")));
+    assert!(Arc::ptr_eq(&open(&state).rows, &rows));
+    assert!(Arc::ptr_eq(&open(&state).tree, &tree));
+
+    let effects = update(
+        &mut state,
+        Msg::DeleteDraft {
+            workspace: "a".to_string(),
+            id: second.id.clone(),
+        },
+    );
+    let review = state.workspaces[0].review.clone();
+    assert_eq!(effects, vec![save_review("a", &review)]);
+    assert_eq!(review.drafts.len(), 1);
+    assert_eq!(review.drafts[0].id, first.id);
+    assert_eq!(review.reviewed_at, Some(CommitId::new("a-head")));
+    assert!(review.seen.contains_key(&RepoPath::new("src/a.rs")));
+
+    let before = state.workspaces[0].review.clone();
+    let invalid = [
+        Msg::EditDraft {
+            workspace: "a".to_string(),
+            id: first.id.clone(),
+            body: " \n\t".to_string(),
+        },
+        Msg::EditDraft {
+            workspace: "a".to_string(),
+            id: "missing".to_string(),
+            body: "no draft".to_string(),
+        },
+        Msg::DeleteDraft {
+            workspace: "a".to_string(),
+            id: "missing".to_string(),
+        },
+        Msg::EditDraft {
+            workspace: "b".to_string(),
+            id: first.id.clone(),
+            body: "wrong workspace".to_string(),
+        },
+        Msg::DeleteDraft {
+            workspace: "b".to_string(),
+            id: first.id.clone(),
+        },
+    ];
+    for msg in invalid {
+        let effects = update(&mut state, msg);
+        assert!(effects.is_empty());
+        assert_eq!(state.workspaces[0].review, before);
+        assert!(state.workspaces[1].review.drafts.is_empty());
+    }
+}
+
+#[test]
+fn draft_mutations_ignore_wrong_workspace_ids_and_unreadable_reviews() {
+    let existing = Comment {
+        id: "a0".to_string(),
+        target: Target::File(RepoPath::new("src/a.rs")),
+        body: "keep".to_string(),
+        made_at: CommitId::new("a-head"),
+    };
+    let unreadable = WorkspaceEntry {
+        review: WorkspaceReview {
+            drafts: vec![existing.clone()],
+            ..WorkspaceReview::default()
+        },
+        review_error: Some("review broken".to_string()),
+        ..entry("a")
+    };
+    let mut state = state_with_entries(vec![unreadable, entry("b")]);
+    open_diff(&mut state, "a", rich_diff("a-head"));
+    let before = state.workspaces[0].review.clone();
+    for msg in [
+        Msg::AddDraft {
+            id: "draft-17".to_string(),
+            workspace: "a".to_string(),
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/a.rs"),
+            side: Side::New,
+            start: 1,
+            end: 1,
+            body: "blocked".to_string(),
+        },
+        Msg::EditDraft {
+            workspace: "a".to_string(),
+            id: "a0".to_string(),
+            body: "blocked".to_string(),
+        },
+        Msg::DeleteDraft {
+            workspace: "a".to_string(),
+            id: "a0".to_string(),
+        },
+    ] {
+        let effects = update(&mut state, msg);
+        assert!(effects.is_empty());
+        assert_eq!(state.workspaces[0].review, before);
+    }
+
+    open_diff(&mut state, "b", rich_diff("b-head"));
+    let effects = update(
+        &mut state,
+        Msg::AddDraft {
+            id: "draft-18".to_string(),
+            workspace: "b".to_string(),
+            base: CommitId::new("base"),
+            head: CommitId::new("b-head"),
+            path: RepoPath::new("src/a.rs"),
+            side: Side::New,
+            start: 1,
+            end: 1,
+            body: "writable".to_string(),
+        },
+    );
+    assert_eq!(effects.len(), 1);
+    let b_id = state.workspaces[1].review.drafts[0].id.clone();
+    assert_eq!(state.workspaces[1].review.drafts[0].body, "writable");
+
+    open_diff(&mut state, "a", rich_diff("a-head"));
+    let effects = update(
+        &mut state,
+        Msg::EditDraft {
+            workspace: "a".to_string(),
+            id: b_id.clone(),
+            body: "wrong workspace".to_string(),
+        },
+    );
+    assert!(effects.is_empty());
+    let effects = update(
+        &mut state,
+        Msg::DeleteDraft {
+            workspace: "a".to_string(),
+            id: b_id.clone(),
+        },
+    );
+    assert!(effects.is_empty());
+    assert_eq!(state.workspaces[1].review.drafts[0].id, b_id);
+    assert_eq!(state.workspaces[1].review.drafts[0].body, "writable");
+    assert_eq!(state.workspaces[0].review.drafts, vec![existing]);
+    let effects = update(
+        &mut state,
+        Msg::EditDraft {
+            workspace: "b".to_string(),
+            id: "a0".to_string(),
+            body: "wrong workspace".to_string(),
+        },
+    );
+    assert!(effects.is_empty());
+    assert_eq!(state.workspaces[0].review.drafts[0].body, "keep");
+}
+
+#[test]
+fn reload_reconciles_draft_journal_and_rejects_duplicate_ids() {
+    let existing = Comment {
+        id: "existing".to_string(),
+        target: Target::File(RepoPath::new("src/b.rs")),
+        body: "old".to_string(),
+        made_at: CommitId::new("a-head"),
+    };
+    let mut state = state_with_entries(vec![WorkspaceEntry {
+        review: WorkspaceReview {
+            drafts: vec![existing.clone()],
+            ..WorkspaceReview::default()
+        },
+        ..entry("a")
+    }]);
+    open_diff(&mut state, "a", rich_diff("a-head"));
+    update(&mut state, Msg::GoHome);
+    let effects = update(&mut state, Msg::Reload);
+    assert!(matches!(effects.as_slice(), [Effect::LoadRepo { .. }]));
+    update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    assert!(open(&state).diff.ready().is_some());
+
+    assert_eq!(
+        update(
+            &mut state,
+            Msg::EditDraft {
+                workspace: "a".to_string(),
+                id: existing.id.clone(),
+                body: "edited during reload".to_string(),
+            },
+        )
+        .len(),
+        1
+    );
+    assert_eq!(
+        update(
+            &mut state,
+            Msg::AddDraft {
+                id: "draft-19".to_string(),
+                workspace: "a".to_string(),
+                base: CommitId::new("base"),
+                head: CommitId::new("a-head"),
+                path: RepoPath::new("src/a.rs"),
+                side: Side::Old,
+                start: 2,
+                end: 2,
+                body: "temporary".to_string(),
+            },
+        )
+        .len(),
+        1
+    );
+    assert_eq!(state.workspaces[0].review.drafts[1].id, "draft-19");
+    assert_eq!(
+        update(
+            &mut state,
+            Msg::DeleteDraft {
+                workspace: "a".to_string(),
+                id: "draft-19".to_string(),
+            },
+        )
+        .len(),
+        1
+    );
+    assert_eq!(
+        update(
+            &mut state,
+            Msg::AddDraft {
+                id: "draft-20".to_string(),
+                workspace: "a".to_string(),
+                base: CommitId::new("base"),
+                head: CommitId::new("a-head"),
+                path: RepoPath::new("src/a.rs"),
+                side: Side::New,
+                start: 1,
+                end: 1,
+                body: "second".to_string(),
+            },
+        )
+        .len(),
+        1
+    );
+    assert_eq!(state.workspaces[0].review.drafts[1].id, "draft-20");
+
+    let external = Comment {
+        id: "external".to_string(),
+        target: Target::Lines(Anchor {
+            path: RepoPath::new("src/b.rs"),
+            side: Side::Old,
+            start: 10,
+            end: 10,
+            excerpt: "ten".to_string(),
+        }),
+        body: "keep".to_string(),
+        made_at: CommitId::new("a-head"),
+    };
+    let loaded = WorkspaceEntry {
+        workspace: ws("a", "a-head"),
+        review: WorkspaceReview {
+            drafts: vec![existing.clone(), external.clone()],
+            ..WorkspaceReview::default()
+        },
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    };
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![loaded]))));
+    let review = &state.workspaces[0].review;
+    assert_eq!(review.drafts.len(), 3);
+    assert_eq!(review.drafts[0].id, existing.id);
+    assert_eq!(review.drafts[0].body, "edited during reload");
+    assert_eq!(review.drafts[1], external);
+    assert_eq!(review.drafts[2].id, "draft-20");
+    assert_eq!(
+        drafts(&state)
+            .into_iter()
+            .map(|draft| draft.id)
+            .collect::<Vec<_>>(),
+        vec![
+            existing.id.clone(),
+            external.id.clone(),
+            "draft-20".to_string()
+        ]
+    );
+
+    assert_eq!(
+        update(
+            &mut state,
+            Msg::DeleteDraft {
+                workspace: "a".to_string(),
+                id: "draft-20".to_string(),
+            },
+        )
+        .len(),
+        1
+    );
+    update(&mut state, Msg::GoHome);
+    let effects = update(&mut state, Msg::Reload);
+    assert!(matches!(effects.as_slice(), [Effect::LoadRepo { .. }]));
+    update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    assert_eq!(
+        update(
+            &mut state,
+            Msg::AddDraft {
+                id: "draft-21".to_string(),
+                workspace: "a".to_string(),
+                base: CommitId::new("base"),
+                head: CommitId::new("a-head"),
+                path: RepoPath::new("src/a.rs"),
+                side: Side::New,
+                start: 1,
+                end: 1,
+                body: "third".to_string(),
+            },
+        )
+        .len(),
+        1
+    );
+    assert_eq!(
+        state.workspaces[0]
+            .review
+            .drafts
+            .last()
+            .expect("third draft")
+            .id,
+        "draft-21"
+    );
+
+    let persisted = WorkspaceEntry {
+        workspace: ws("a", "a-head"),
+        review: WorkspaceReview {
+            drafts: vec![
+                Comment {
+                    body: "edited during reload".to_string(),
+                    ..existing.clone()
+                },
+                external.clone(),
+            ],
+            ..WorkspaceReview::default()
+        },
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    };
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![persisted]))));
+    let review = &state.workspaces[0].review;
+    assert_eq!(review.drafts.len(), 3);
+    assert_eq!(review.drafts[2].id, "draft-21");
+
+    let before = review.clone();
+    state.notice = None;
+    assert!(
+        update(
+            &mut state,
+            Msg::AddDraft {
+                id: "existing".to_string(),
+                workspace: "a".to_string(),
+                base: CommitId::new("base"),
+                head: CommitId::new("a-head"),
+                path: RepoPath::new("src/a.rs"),
+                side: Side::New,
+                start: 1,
+                end: 1,
+                body: "duplicate".to_string(),
+            },
+        )
+        .is_empty()
+    );
+    assert_eq!(state.workspaces[0].review, before);
+    assert_eq!(
+        state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("No se pudo añadir el borrador")
+    );
+}
+
+fn review_saves(effects: &[Effect]) -> Vec<(String, WorkspaceReview)> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::SaveReview {
+                repo: save_repo,
+                workspace,
+                review,
+            } => {
+                assert_eq!(save_repo, &repo());
+                Some((workspace.clone(), review.clone()))
+            }
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn repo_loaded_saves_loaded_review_when_local_delete_is_noop_after_external_replacement() {
+    let draft_x = Comment {
+        id: "x".to_string(),
+        target: Target::File(RepoPath::new("src/a.rs")),
+        body: "X".to_string(),
+        made_at: CommitId::new("a-head"),
+    };
+    let draft_y = Comment {
+        id: "y".to_string(),
+        target: Target::File(RepoPath::new("src/b.rs")),
+        body: "Y".to_string(),
+        made_at: CommitId::new("a-head"),
+    };
+    let mut state = state_with_entries(vec![WorkspaceEntry {
+        review: WorkspaceReview {
+            drafts: vec![draft_x],
+            ..WorkspaceReview::default()
+        },
+        ..entry("a")
+    }]);
+    assert!(matches!(
+        update(&mut state, Msg::Reload).as_slice(),
+        [Effect::LoadRepo { .. }]
+    ));
+    let local = update(
+        &mut state,
+        Msg::DeleteDraft {
+            workspace: "a".to_string(),
+            id: "x".to_string(),
+        },
+    );
+    let local_saves = review_saves(&local);
+    assert_eq!(local_saves.len(), 1);
+    assert!(local_saves[0].1.drafts.is_empty());
+    assert!(state.workspaces[0].review.drafts.is_empty());
+
+    let loaded = WorkspaceEntry {
+        workspace: ws("a", "a-head"),
+        review: WorkspaceReview {
+            drafts: vec![draft_y.clone()],
+            ..WorkspaceReview::default()
+        },
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    };
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![loaded]))));
+    let saves = review_saves(&effects);
+    assert_eq!(saves.len(), 1);
+    assert_eq!(saves[0].0, "a");
+    assert_eq!(saves[0].1.drafts, vec![draft_y.clone()]);
+    assert_eq!(state.workspaces[0].review.drafts, vec![draft_y]);
+}
+
+#[test]
+fn repo_loaded_saves_merged_reviews_in_loaded_order_when_external_changes_interleave() {
+    let draft_a = Comment {
+        id: "a".to_string(),
+        target: Target::File(RepoPath::new("src/a.rs")),
+        body: "A".to_string(),
+        made_at: CommitId::new("a-head"),
+    };
+    let draft_b = Comment {
+        id: "b".to_string(),
+        target: Target::File(RepoPath::new("src/b.rs")),
+        body: "B".to_string(),
+        made_at: CommitId::new("a-head"),
+    };
+    let mut state = state_with_entries(vec![
+        entry("b"),
+        WorkspaceEntry {
+            review: WorkspaceReview {
+                drafts: vec![draft_a.clone()],
+                ..WorkspaceReview::default()
+            },
+            ..entry("a")
+        },
+    ]);
+    open_diff(&mut state, "a", rich_diff("a-head"));
+    update(&mut state, Msg::GoHome);
+    assert!(matches!(
+        update(&mut state, Msg::Reload).as_slice(),
+        [Effect::LoadRepo { .. }]
+    ));
+    update(&mut state, Msg::OpenWorkspace("a".to_string()));
+
+    let local = update(
+        &mut state,
+        Msg::AddDraft {
+            id: "c".to_string(),
+            workspace: "a".to_string(),
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/a.rs"),
+            side: Side::New,
+            start: 1,
+            end: 1,
+            body: "C".to_string(),
+        },
+    );
+    let local_save = review_saves(&local);
+    assert_eq!(local_save.len(), 1);
+    assert_eq!(local_save[0].0, "a");
+    assert_eq!(local_save[0].1.drafts.len(), 2);
+    update(
+        &mut state,
+        Msg::SetHidden {
+            workspace: "b".to_string(),
+            hidden: true,
+        },
+    );
+
+    let loaded_b = WorkspaceEntry {
+        workspace: ws("b", "b-head"),
+        review: WorkspaceReview {
+            reviewed_at: Some(CommitId::new("b-head")),
+            ..WorkspaceReview::default()
+        },
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    };
+    let loaded_a = WorkspaceEntry {
+        workspace: ws("a", "a-head"),
+        review: WorkspaceReview {
+            drafts: vec![draft_a.clone(), draft_b.clone()],
+            ..WorkspaceReview::default()
+        },
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    };
+    let effects = update(
+        &mut state,
+        Msg::RepoLoaded(Ok((repo(), vec![loaded_b, loaded_a]))),
+    );
+    let saves = review_saves(&effects);
+    assert_eq!(saves.len(), 2);
+    assert_eq!(saves[0].0, "b");
+    assert_eq!(saves[0].1.reviewed_at, Some(CommitId::new("b-head")));
+    assert!(saves[0].1.hidden);
+    assert_eq!(saves[1].0, "a");
+    assert_eq!(
+        saves[1]
+            .1
+            .drafts
+            .iter()
+            .map(|draft| draft.id.as_str())
+            .collect::<Vec<_>>(),
+        vec!["a", "b", "c"]
+    );
+    assert_eq!(state.workspaces[0].review, saves[0].1);
+    assert_eq!(state.workspaces[1].review, saves[1].1);
+    assert_eq!(
+        effects
+            .iter()
+            .filter(|effect| matches!(effect, Effect::LoadStats { .. }))
+            .count(),
+        2
+    );
+}
+
+#[test]
+fn repo_loaded_does_not_resave_unchanged_local_or_untouched_reviews() {
+    let mut state = state_with_entries(vec![entry("a")]);
+    open_diff(&mut state, "a", rich_diff("a-head"));
+    update(&mut state, Msg::GoHome);
+    update(&mut state, Msg::Reload);
+    update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    let local = update(
+        &mut state,
+        Msg::AddDraft {
+            id: "c".to_string(),
+            workspace: "a".to_string(),
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/a.rs"),
+            side: Side::New,
+            start: 1,
+            end: 1,
+            body: "C".to_string(),
+        },
+    );
+    assert_eq!(review_saves(&local).len(), 1);
+
+    let loaded_same = entry("a");
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![loaded_same]))));
+    assert!(review_saves(&effects).is_empty());
+    assert_eq!(state.workspaces[0].review.drafts.len(), 1);
+
+    let mut untouched = state_with_entries(vec![entry("a")]);
+    update(&mut untouched, Msg::Reload);
+    let external = WorkspaceEntry {
+        workspace: ws("a", "a-head"),
+        review: WorkspaceReview {
+            reviewed_at: Some(CommitId::new("a-head")),
+            hidden: true,
+            ..WorkspaceReview::default()
+        },
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    };
+    let effects = update(
+        &mut untouched,
+        Msg::RepoLoaded(Ok((repo(), vec![external.clone()]))),
+    );
+    assert!(review_saves(&effects).is_empty());
+    assert_eq!(untouched.workspaces[0].review, external.review);
+}
+
+#[test]
+fn repo_loaded_does_not_save_unreadable_or_missing_workspaces() {
+    let draft_a = Comment {
+        id: "a".to_string(),
+        target: Target::File(RepoPath::new("src/a.rs")),
+        body: "A".to_string(),
+        made_at: CommitId::new("a-head"),
+    };
+    let mut state = state_with_entries(vec![WorkspaceEntry {
+        review: WorkspaceReview {
+            drafts: vec![draft_a.clone()],
+            ..WorkspaceReview::default()
+        },
+        ..entry("a")
+    }]);
+    open_diff(&mut state, "a", rich_diff("a-head"));
+    update(&mut state, Msg::GoHome);
+    update(&mut state, Msg::Reload);
+    update(&mut state, Msg::OpenWorkspace("a".to_string()));
+    let local = update(
+        &mut state,
+        Msg::AddDraft {
+            id: "c".to_string(),
+            workspace: "a".to_string(),
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/a.rs"),
+            side: Side::New,
+            start: 1,
+            end: 1,
+            body: "C".to_string(),
+        },
+    );
+    assert_eq!(review_saves(&local).len(), 1);
+
+    let unreadable = WorkspaceEntry {
+        workspace: ws("a", "a-head"),
+        review: WorkspaceReview {
+            drafts: vec![draft_a.clone()],
+            hidden: true,
+            ..WorkspaceReview::default()
+        },
+        review_error: Some("review broken".to_string()),
+        threads: Vec::new(),
+        stats: Load::Idle,
+    };
+    let effects = update(
+        &mut state,
+        Msg::RepoLoaded(Ok((repo(), vec![unreadable, entry("b")]))),
+    );
+    assert!(review_saves(&effects).is_empty());
+    assert_eq!(
+        state
+            .workspaces
+            .iter()
+            .find(|entry| entry.workspace.name == "a")
+            .and_then(|entry| entry.review_error.as_deref()),
+        Some("review broken")
+    );
+
+    let mut missing = state_with_entries(vec![WorkspaceEntry {
+        review: WorkspaceReview {
+            drafts: vec![draft_a.clone()],
+            ..WorkspaceReview::default()
+        },
+        ..entry("a")
+    }]);
+    open_diff(&mut missing, "a", rich_diff("a-head"));
+    update(&mut missing, Msg::GoHome);
+    update(&mut missing, Msg::Reload);
+    update(&mut missing, Msg::OpenWorkspace("a".to_string()));
+    update(
+        &mut missing,
+        Msg::AddDraft {
+            id: "c".to_string(),
+            workspace: "a".to_string(),
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/a.rs"),
+            side: Side::New,
+            start: 1,
+            end: 1,
+            body: "C".to_string(),
+        },
+    );
+    let effects = update(
+        &mut missing,
+        Msg::RepoLoaded(Ok((repo(), vec![entry("b")]))),
+    );
+    assert!(review_saves(&effects).is_empty());
+}
+
+#[test]
+fn repo_loaded_ignores_pending_edits_from_a_different_repo_without_saving() {
+    let mut state = state_with_entries(vec![entry("a")]);
+    open_diff(&mut state, "a", rich_diff("a-head"));
+    update(&mut state, Msg::GoHome);
+    update(&mut state, Msg::Reload);
+    update(
+        &mut state,
+        Msg::SetHidden {
+            workspace: "a".to_string(),
+            hidden: true,
+        },
+    );
+    let other_repo = Repo {
+        root: PathBuf::from("/other"),
+        name: "reviu".to_string(),
+    };
+    let loaded = WorkspaceEntry {
+        workspace: ws("a", "a-head"),
+        review: WorkspaceReview {
+            reviewed_at: Some(CommitId::new("a-head")),
+            ..WorkspaceReview::default()
+        },
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    };
+    let effects = update(
+        &mut state,
+        Msg::RepoLoaded(Ok((other_repo, vec![loaded.clone()]))),
+    );
+    assert!(review_saves(&effects).is_empty());
+    assert_eq!(state.workspaces[0].review, loaded.review);
+}
+
+#[test]
+fn view_drafts_keeps_outdated_drafts_and_reports_optional_targets() {
+    let mut state = state_with_workspaces(&["a", "b"]);
+    open_diff(&mut state, "a", rich_diff("a-head"));
+    assert_eq!(
+        update(
+            &mut state,
+            Msg::AddDraft {
+                id: "draft-22".to_string(),
+                workspace: "a".to_string(),
+                base: CommitId::new("base"),
+                head: CommitId::new("a-head"),
+                path: RepoPath::new("src/a.rs"),
+                side: Side::New,
+                start: 1,
+                end: 1,
+                body: "line note".to_string(),
+            },
+        )
+        .len(),
+        1
+    );
+    let line_id = state.workspaces[0].review.drafts[0].id.clone();
+    update(&mut state, Msg::SetFilter("zzz".to_string()));
+    assert!(open(&state).tree.is_empty());
+    assert_eq!(
+        drafts(&state),
+        vec![DraftView {
+            id: line_id.clone(),
+            body: "line note".to_string(),
+            path: "src/a.rs".to_string(),
+            side: Some(Side::New),
+            start: Some(1),
+            end: Some(1),
+            outdated: false,
+        }]
+    );
+
+    let mut changed = rich_diff("a-head");
+    changed.files[0].hunks[0].lines[0].text = "changed".to_string();
+    let request = open(&state).request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(changed),
+        },
+    );
+    let views = drafts(&state);
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].id, line_id);
+    assert!(views[0].outdated);
+
+    let mut removed = rich_diff("a-head");
+    removed
+        .files
+        .retain(|file| file.path.as_str() != "src/a.rs");
+    let request = open(&state).request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(removed),
+        },
+    );
+    state.workspaces[0].review.drafts.push(Comment {
+        id: "file-note".to_string(),
+        target: Target::File(RepoPath::new("src/b.rs")),
+        body: "file body".to_string(),
+        made_at: CommitId::new("a-head"),
+    });
+    let views = drafts(&state);
+    assert_eq!(views.len(), 2);
+    assert_eq!(views[0].id, line_id);
+    assert!(views[0].outdated);
+    assert_eq!(views[0].path, "src/a.rs");
+    assert_eq!(views[1].id, "file-note");
+    assert_eq!(views[1].body, "file body");
+    assert_eq!(views[1].path, "src/b.rs");
+    assert_eq!(views[1].side, None);
+    assert_eq!(views[1].start, None);
+    assert_eq!(views[1].end, None);
+    assert!(!views[1].outdated);
+
+    state.workspaces[1].review.drafts.push(Comment {
+        id: "b-note".to_string(),
+        target: Target::File(RepoPath::new("src/b.rs")),
+        body: "other".to_string(),
+        made_at: CommitId::new("b-head"),
+    });
+    assert!(drafts(&state).iter().all(|draft| draft.id != "b-note"));
+    update(&mut state, Msg::GoHome);
+    assert!(drafts(&state).is_empty());
+}
+
+#[test]
+fn add_draft_rejects_empty_and_duplicate_ids_without_writing() {
+    let mut state = state_with_workspaces(&["a", "b"]);
+    open_diff(&mut state, "a", rich_diff("a-head"));
+    let add = |state: &mut AppState, workspace: &str, head: &str, id: &str| {
+        update(
+            state,
+            Msg::AddDraft {
+                id: id.to_string(),
+                workspace: workspace.to_string(),
+                base: CommitId::new("base"),
+                head: CommitId::new(head),
+                path: RepoPath::new("src/a.rs"),
+                side: Side::New,
+                start: 1,
+                end: 1,
+                body: "note".to_string(),
+            },
+        )
+    };
+    assert_eq!(add(&mut state, "a", "a-head", "d1").len(), 1);
+    let before = state.workspaces[0].review.clone();
+    for id in ["", "   ", "d1"] {
+        state.notice = None;
+        assert!(add(&mut state, "a", "a-head", id).is_empty());
+        assert_eq!(state.workspaces[0].review, before);
+        assert_eq!(
+            state.notice.as_ref().map(|notice| notice.text.as_str()),
+            Some("No se pudo añadir el borrador")
+        );
+    }
+
+    open_diff(&mut state, "b", rich_diff("b-head"));
+    let before_b = state.workspaces[1].review.clone();
+    state.notice = None;
+    assert!(add(&mut state, "b", "b-head", "d1").is_empty());
+    assert_eq!(state.workspaces[1].review, before_b);
+    assert_eq!(
+        state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("No se pudo añadir el borrador")
+    );
+}
+
+#[test]
+fn add_draft_shows_spanish_feedback_for_empty_body_and_stale_target() {
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", rich_diff("a-head"));
+    let before = state.workspaces[0].review.clone();
+    state.notice = None;
+    let effects = update(
+        &mut state,
+        Msg::AddDraft {
+            id: "empty-body".to_string(),
+            workspace: "a".to_string(),
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/a.rs"),
+            side: Side::New,
+            start: 1,
+            end: 1,
+            body: " \n\t".to_string(),
+        },
+    );
+    assert!(effects.is_empty());
+    assert_eq!(state.workspaces[0].review, before);
+    assert_eq!(
+        state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("El comentario no puede estar vacío")
+    );
+
+    state.notice = None;
+    let effects = update(
+        &mut state,
+        Msg::AddDraft {
+            id: "stale".to_string(),
+            workspace: "a".to_string(),
+            base: CommitId::new("base"),
+            head: CommitId::new("old-head"),
+            path: RepoPath::new("src/a.rs"),
+            side: Side::New,
+            start: 1,
+            end: 1,
+            body: "stale".to_string(),
+        },
+    );
+    assert!(effects.is_empty());
+    assert_eq!(state.workspaces[0].review, before);
+    assert_eq!(
+        state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("El diff ha cambiado; vuelve a seleccionar las líneas")
+    );
+}
+
+#[test]
+fn diff_target_resolves_active_unified_and_split_rows_for_each_side() {
+    let mut state = state_with_workspaces(&["a"]);
+    assert_eq!(diff_target(&state, 0, Side::Old), None);
+    open_diff(&mut state, "a", rich_diff("a-head"));
+    let target = |side, line| DiffTarget {
+        workspace: "a".to_string(),
+        base: CommitId::new("base"),
+        head: CommitId::new("a-head"),
+        path: "src/a.rs".to_string(),
+        side,
+        line,
+    };
+
+    assert_eq!(diff_target(&state, 0, Side::Old), None);
+    assert_eq!(diff_target(&state, 1, Side::Old), None);
+    assert_eq!(
+        diff_target(&state, 2, Side::Old),
+        Some(target(Side::Old, 1))
+    );
+    assert_eq!(
+        diff_target(&state, 2, Side::New),
+        Some(target(Side::New, 1))
+    );
+    assert_eq!(
+        diff_target(&state, 3, Side::Old),
+        Some(target(Side::Old, 2))
+    );
+    assert_eq!(diff_target(&state, 3, Side::New), None);
+    assert_eq!(
+        diff_target(&state, 4, Side::New),
+        Some(target(Side::New, 2))
+    );
+    assert_eq!(diff_target(&state, 4, Side::Old), None);
+
+    update(&mut state, Msg::SetLayout(DiffLayout::Split));
+    assert_eq!(
+        diff_target(&state, 2, Side::Old),
+        Some(target(Side::Old, 1))
+    );
+    assert_eq!(
+        diff_target(&state, 2, Side::New),
+        Some(target(Side::New, 1))
+    );
+    assert_eq!(
+        diff_target(&state, 3, Side::Old),
+        Some(target(Side::Old, 2))
+    );
+    assert_eq!(
+        diff_target(&state, 3, Side::New),
+        Some(target(Side::New, 2))
+    );
+    assert_eq!(diff_target(&state, 4, Side::Old), None);
+    assert_eq!(
+        diff_target(&state, 4, Side::New),
+        Some(target(Side::New, 3))
+    );
+    assert_eq!(diff_target(&state, 999, Side::Old), None);
+
+    update(&mut state, Msg::GoHome);
+    assert_eq!(diff_target(&state, 2, Side::Old), None);
+}

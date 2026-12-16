@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use reviu_core::app::palette::{Command, PaletteGroup, PaletteMsg, items};
 use reviu_core::app::state::{
-    AppState, DiffLayout, DiffStats, Load, Msg, Settings, ThemeChoice, WorkspaceEntry, update,
+    AppState, DiffLayout, DiffStats, Load, Msg, Settings, Tab, ThemeChoice, WorkspaceEntry, update,
 };
 use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::review::WorkspaceReview;
@@ -643,6 +643,223 @@ fn assert_confirm_matches(base: &AppState, query: &str, target: &Command, direct
     let direct_effects = update(&mut direct_state, direct);
     assert_eq!(palette_effects, direct_effects);
     assert_eq!(via, direct_state);
+}
+
+#[test]
+fn diff_refresh_inserting_file_before_selected_palette_jump_keeps_selected_path() {
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", diff_of(&["b.rs"], "a-head"));
+    update(&mut state, Msg::Palette(PaletteMsg::Open));
+    update(
+        &mut state,
+        Msg::Palette(PaletteMsg::Query("@b.rs".to_string())),
+    );
+    assert_eq!(
+        state.palette.as_ref().expect("palette").items[0].command,
+        Command::JumpToFile(0)
+    );
+
+    let request = state.open.as_ref().expect("open workspace").request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(diff_of(&["a.rs", "b.rs"], "a-head")),
+        },
+    );
+    let palette = state.palette.as_ref().expect("palette stays open");
+    assert_eq!(palette.query, "@b.rs");
+    assert_eq!(palette.selected, 0);
+    assert_eq!(palette.items[palette.selected].title, "b.rs");
+    assert_eq!(
+        palette.items[palette.selected].command,
+        Command::JumpToFile(1)
+    );
+
+    update(&mut state, Msg::Palette(PaletteMsg::Confirm));
+    let workspace = state.open.as_ref().expect("open workspace");
+    assert!(workspace.selected.contains(&1));
+    assert!(!workspace.selected.contains(&0));
+    let diff = workspace.diff.ready().expect("ready diff");
+    assert_eq!(diff.files[1].path.as_str(), "b.rs");
+    assert_eq!(
+        workspace.scroll_to.map(|scroll| scroll.row),
+        workspace.rows.row_of_file(1)
+    );
+    assert!(workspace.rows.row_of_file(1).is_some());
+}
+
+#[test]
+fn diff_refresh_keeps_nonfirst_file_selection_by_path_not_index() {
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", diff_of(&["b.rs", "c.rs"], "a-head"));
+    update(&mut state, Msg::Palette(PaletteMsg::Open));
+    update(&mut state, Msg::Palette(PaletteMsg::Query("@".to_string())));
+    update(&mut state, Msg::Palette(PaletteMsg::Move(1)));
+    assert_eq!(
+        state.palette.as_ref().expect("palette").items[1].title,
+        "c.rs"
+    );
+
+    let request = state.open.as_ref().expect("open workspace").request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(diff_of(&["a.rs", "b.rs", "c.rs"], "a-head")),
+        },
+    );
+    let palette = state.palette.as_ref().expect("palette stays open");
+    assert_eq!(palette.items[palette.selected].title, "c.rs");
+    assert_eq!(
+        palette.items[palette.selected].command,
+        Command::JumpToFile(2)
+    );
+}
+
+#[test]
+fn capped_file_palette_keeps_selected_path_as_last_item_across_diff_insertion() {
+    let old_paths: Vec<String> = (0..50).map(|index| format!("f{index:02}.rs")).collect();
+    let old_refs: Vec<&str> = old_paths.iter().map(String::as_str).collect();
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", diff_of(&old_refs, "a-head"));
+    update(&mut state, Msg::Palette(PaletteMsg::Open));
+    update(&mut state, Msg::Palette(PaletteMsg::Query("@".to_string())));
+    update(&mut state, Msg::Palette(PaletteMsg::Move(49)));
+    let palette = state.palette.as_ref().expect("palette");
+    assert_eq!(palette.items.len(), 50);
+    assert_eq!(palette.selected, 49);
+    assert_eq!(palette.items[49].title, "f49.rs");
+    assert_eq!(palette.items[49].command, Command::JumpToFile(49));
+
+    let mut new_paths = vec!["inserted.rs".to_string()];
+    new_paths.extend(old_paths);
+    let new_refs: Vec<&str> = new_paths.iter().map(String::as_str).collect();
+    let request = state.open.as_ref().expect("open workspace").request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(diff_of(&new_refs, "a-head")),
+        },
+    );
+    let palette = state.palette.as_ref().expect("palette stays open");
+    assert_eq!(palette.query, "@");
+    assert_eq!(palette.items.len(), 50);
+    assert_eq!(palette.selected, 49);
+    assert_eq!(palette.items[49].title, "f49.rs");
+    assert_eq!(palette.items[49].command, Command::JumpToFile(50));
+
+    update(&mut state, Msg::Palette(PaletteMsg::Confirm));
+    let workspace = state.open.as_ref().expect("open workspace");
+    assert!(workspace.selected.contains(&50));
+}
+
+#[test]
+fn capped_file_palette_closes_when_selected_path_is_removed() {
+    let old_paths: Vec<String> = (0..50).map(|index| format!("f{index:02}.rs")).collect();
+    let old_refs: Vec<&str> = old_paths.iter().map(String::as_str).collect();
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", diff_of(&old_refs, "a-head"));
+    update(&mut state, Msg::Palette(PaletteMsg::Open));
+    update(&mut state, Msg::Palette(PaletteMsg::Query("@".to_string())));
+    update(&mut state, Msg::Palette(PaletteMsg::Move(49)));
+
+    let mut new_paths = vec!["inserted.rs".to_string()];
+    new_paths.extend(old_paths[..49].iter().cloned());
+    let new_refs: Vec<&str> = new_paths.iter().map(String::as_str).collect();
+    let request = state.open.as_ref().expect("open workspace").request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(diff_of(&new_refs, "a-head")),
+        },
+    );
+    assert!(state.palette.is_none());
+}
+
+#[test]
+fn hidden_file_settings_refresh_palette_by_path_and_close_when_selected_disappears() {
+    let mut visible = state_with_workspaces(&["a"]);
+    open_diff(
+        &mut visible,
+        "a",
+        diff_of(&["Cargo.lock", "src/b.rs"], "a-head"),
+    );
+    update(&mut visible, Msg::Palette(PaletteMsg::Open));
+    update(
+        &mut visible,
+        Msg::Palette(PaletteMsg::Query("@".to_string())),
+    );
+    update(&mut visible, Msg::Palette(PaletteMsg::Move(1)));
+    assert_eq!(
+        visible.palette.as_ref().expect("palette").items[1].title,
+        "b.rs"
+    );
+
+    update(&mut visible, Msg::SetHideLockfiles(true));
+    let palette = visible.palette.as_ref().expect("palette stays open");
+    assert_eq!(palette.items.len(), 1);
+    assert_eq!(palette.selected, 0);
+    assert_eq!(palette.items[0].title, "b.rs");
+    assert_eq!(palette.items[0].command, Command::JumpToFile(1));
+    update(&mut visible, Msg::Palette(PaletteMsg::Confirm));
+    let workspace = visible.open.as_ref().expect("open workspace");
+    assert!(workspace.selected.contains(&1));
+    assert_eq!(
+        workspace.diff.ready().expect("ready diff").files[1]
+            .path
+            .as_str(),
+        "src/b.rs"
+    );
+
+    let mut hidden = state_with_workspaces(&["a"]);
+    open_diff(
+        &mut hidden,
+        "a",
+        diff_of(&["Cargo.lock", "src/b.rs"], "a-head"),
+    );
+    update(&mut hidden, Msg::Palette(PaletteMsg::Open));
+    update(
+        &mut hidden,
+        Msg::Palette(PaletteMsg::Query("@".to_string())),
+    );
+    assert_eq!(
+        hidden.palette.as_ref().expect("palette").items[0].title,
+        "Cargo.lock"
+    );
+    update(&mut hidden, Msg::SetHideLockfiles(true));
+    assert!(hidden.palette.is_none());
+    let before = hidden.clone();
+    assert!(update(&mut hidden, Msg::Palette(PaletteMsg::Confirm)).is_empty());
+    assert_eq!(hidden, before);
+}
+
+#[test]
+fn confirming_file_jump_from_guide_switches_to_code_before_selecting() {
+    let mut state = workspace_state();
+    update(&mut state, Msg::SetTab(Tab::Guide));
+    update(&mut state, Msg::Palette(PaletteMsg::Open));
+    update(&mut state, Msg::Palette(PaletteMsg::Query("@".to_string())));
+    let index = state
+        .palette
+        .as_ref()
+        .expect("palette")
+        .items
+        .iter()
+        .position(|item| item.command == Command::JumpToFile(1))
+        .expect("file item");
+    update(&mut state, Msg::Palette(PaletteMsg::Move(index as i32)));
+    update(&mut state, Msg::Palette(PaletteMsg::Confirm));
+    assert!(state.palette.is_none());
+    assert!(matches!(
+        state.route,
+        reviu_core::app::state::Route::Workspace { tab: Tab::Code, .. }
+    ));
+    let open = state.open.as_ref().expect("open workspace");
+    assert!(open.selected.contains(&1));
+    assert_eq!(open.scroll_to.map(|scroll| scroll.row), Some(3));
 }
 
 #[test]

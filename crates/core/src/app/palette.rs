@@ -2,6 +2,7 @@ use serde::Serialize;
 
 use crate::app::state::{AppState, DiffLayout, Route, Tab, ThemeChoice, workspace_visible};
 use crate::domain::review::ReviewStatus;
+use crate::domain::workspace::RepoPath;
 
 const MAX_ITEMS: usize = 50;
 
@@ -44,6 +45,12 @@ pub struct PaletteState {
     pub items: Vec<PaletteItem>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PaletteKey {
+    File(RepoPath),
+    Command(Command),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PaletteMsg {
@@ -55,6 +62,49 @@ pub enum PaletteMsg {
 }
 
 pub fn items(state: &AppState, query: &str) -> Vec<PaletteItem> {
+    capped(state, ranked(state, query), None)
+}
+
+pub(crate) fn items_keeping(state: &AppState, query: &str, keep: &PaletteKey) -> Vec<PaletteItem> {
+    capped(state, ranked(state, query), Some(keep))
+}
+
+pub(crate) fn item_key(state: &AppState, item: &PaletteItem) -> Option<PaletteKey> {
+    match &item.command {
+        Command::JumpToFile(index) => {
+            let diff = state.open.as_ref()?.diff.ready()?;
+            diff.files
+                .get(*index)
+                .map(|file| PaletteKey::File(file.path.clone()))
+        }
+        command => Some(PaletteKey::Command(command.clone())),
+    }
+}
+
+fn capped(
+    state: &AppState,
+    mut ranked: Vec<PaletteItem>,
+    keep: Option<&PaletteKey>,
+) -> Vec<PaletteItem> {
+    if ranked.len() <= MAX_ITEMS {
+        return ranked;
+    }
+    if let Some(key) = keep
+        && let Some(index) = ranked
+            .iter()
+            .position(|item| item_key(state, item).as_ref() == Some(key))
+        && index >= MAX_ITEMS
+    {
+        let selected = ranked.remove(index);
+        ranked.truncate(MAX_ITEMS - 1);
+        ranked.push(selected);
+        return ranked;
+    }
+    ranked.truncate(MAX_ITEMS);
+    ranked
+}
+
+fn ranked(state: &AppState, query: &str) -> Vec<PaletteItem> {
     let candidates = candidates(state);
     let (filter, rest) = parse_query(query);
     let needle = rest.to_lowercase();
@@ -65,7 +115,6 @@ pub fn items(state: &AppState, query: &str) -> Vec<PaletteItem> {
                 Filter::Bare => item.group != PaletteGroup::Files,
                 Filter::Only(group) => item.group == group,
             })
-            .take(MAX_ITEMS)
             .collect();
     }
     let mut scored: Vec<((usize, usize), PaletteItem)> = Vec::new();
@@ -80,11 +129,7 @@ pub fn items(state: &AppState, query: &str) -> Vec<PaletteItem> {
         }
     }
     scored.sort_by_key(|(score, _)| *score);
-    scored
-        .into_iter()
-        .take(MAX_ITEMS)
-        .map(|(_, item)| item)
-        .collect()
+    scored.into_iter().map(|(_, item)| item).collect()
 }
 
 enum Filter {
