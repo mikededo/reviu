@@ -50,7 +50,7 @@ Release executables include the UI from the same build. The previous installatio
 
 A temporary headless test dragged through 30 lines and back three times in a 2,500-line Rust diff at 1800 × 1000 points. With a frame after each of 180 pointer moves, zgx recorded 66,107 calls into scripts before the change and 11,759 after. The starting line stayed highlighted on reversal. A separate 180-step scroll in the same debug test used 7,006 calls before and 7,724 after. Keep trackpad smoothness open.
 
-Software renders at 1100 × 720 points covered square file row highlights and the centered dark layout tooltip in both themes. Earlier renders covered the borderless editor, file filter and empty results in dark mode and the Guide and comments panel in light mode. Native font rendering, display latency and animation timing still need checking.
+Software renders at 1100 × 720 points covered square file row highlights and the centered dark layout tooltip in both themes. The filter fills the same 36 pt height as the file header. Renders in both themes showed the bottom divider aligned with the header and the caret visible on focus without a background change. Earlier renders covered the borderless editor and empty results in dark mode and the Guide and comments panel in light mode. Native font rendering, display latency and animation timing still need checking.
 
 ## Diff scrolling (DI-10)
 

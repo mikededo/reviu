@@ -669,40 +669,34 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch }): N
 			return if type(name) == "string" then name else ""
 		end,
 		on_key = on_tree_key,
-		ui.row {
-			id = "tree-filter",
+		ui.input {
+			id = "filter",
+			ref = filter_ref,
+			value = function(): string
+				local filter: any = get_model().filter
+				return if type(filter) == "string" then filter else ""
+			end,
+			on_change = function(text: string)
+				dispatch("set_filter", text)
+			end,
+			label = "Filtrar archivos",
+			placeholder = "Filtrar archivos…",
+			placeholder_color = "$text.tertiary",
 			w_full = true,
 			shrink = 0,
+			min_w = 0,
+			h = "$reviu.size.bar",
 			px = "$reviu.size.contentInset",
-			py = "$space.4",
-			items = "center",
-			ui.input {
-				id = "filter",
-				ref = filter_ref,
-				value = function(): string
-					local filter: any = get_model().filter
-					return if type(filter) == "string" then filter else ""
-				end,
-				on_change = function(text: string)
-					dispatch("set_filter", text)
-				end,
-				label = "Filtrar archivos",
-				placeholder = "Filtrar archivos…",
-				placeholder_color = "$text.tertiary",
-				grow = 1,
-				min_w = 0,
-				h = "$control.height",
-				px = 0,
-				py = 0,
-				bg = "#00000000",
-				border = 0,
-				rounded = "$radius.sm",
-				color = "$text.primary",
-				font = "$font.sans",
-				text_size = "$font.size.md",
-				focus = { border = 0, outline = 0, bg = "$hover" },
-				on_key = on_filter_key,
-			},
+			py = 0,
+			bg = "#00000000",
+			border_sides = { 0, 0, 1, 0 },
+			border_color = "$reviu.line",
+			rounded = 0,
+			color = "$text.primary",
+			font = "$font.sans",
+			text_size = "$font.size.md",
+			focus = { outline = 0 },
+			on_key = on_filter_key,
 		},
 		ui.div {
 			w_full = true,

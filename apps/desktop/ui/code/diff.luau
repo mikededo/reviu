@@ -31,7 +31,7 @@ export type Model = {
 	scroll_to: ScrollTo?,
 }
 
-local HEADER_H = 39
+local HEADER_H = ui.theme.get("reviu.size.bar") :: number
 local LINE_ESTIMATE = 19
 local LIST_PADDING: ScrollPadding = { top = HEADER_H }
 

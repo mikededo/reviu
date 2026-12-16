@@ -1233,19 +1233,24 @@ fn assert_single_borders(app: &mut TestApp) {
         "the tab strip has exactly one 1pt border below it"
     );
     assert_eq!(
-        border_sides(app, "tree-filter"),
-        Insets::default(),
-        "the file filter has no divider"
+        border_sides(app, "filter"),
+        bottom_only,
+        "the filter has only a bottom divider"
     );
     assert_eq!(
         border_sides(app, "tree-footer"),
         Insets::default(),
         "the tree footer adds no second divider"
     );
-    let title = app.bounds("workspace-title");
     let filter = app.bounds("filter");
-    assert!((title.x - filter.x).abs() < 0.02, "{title:?} vs {filter:?}");
-    for id in ["main-panel", "workspace-tabs", "tree-filter", "tree-footer"] {
+    let header = app.bounds("#diff-list row 1");
+    let tree = app.bounds("role:tree");
+    assert_eq!(filter.x, tree.x);
+    assert_eq!(filter.width, tree.width - 1.);
+    assert_eq!(filter.y, header.y);
+    assert_eq!(filter.height, header.height);
+    assert_eq!(filter.height, app.bounds("diff-sticky").height);
+    for id in ["main-panel", "workspace-tabs", "filter", "tree-footer"] {
         assert_no_shadow(app, id);
     }
 }
@@ -1420,7 +1425,10 @@ fn the_real_shell_renders_the_code_tab_and_navigates_workspaces() {
     let list_before = app.find("diff-list").expect("diff");
     app.fill("filter", "controllerasd");
     assert!(app.wait_until(|app| app.shown("tree-empty-label")));
-    assert_eq!(app.bounds("tree-empty-label").x, app.bounds("filter").x);
+    assert_eq!(
+        app.bounds("tree-empty-label").x,
+        app.bounds("workspace-title").x
+    );
     assert_eq!(app.find("diff-list"), Some(list_before));
     assert!(app.find(r#"#diff-list row 4 >> "old""#).is_some());
     app.fill("filter", "");
@@ -2030,6 +2038,7 @@ fn cold_loading_reserves_the_tree_and_diff_without_previous_contents() {
     let loading_header = header_boxes(&mut app);
     let loading_root = app.bounds("code-loading");
     let loading_tree = app.bounds("code-loading-tree");
+    let loading_filter = app.bounds("code-loading-filter");
     let loading_diff = app.bounds("code-loading-diff");
 
     release_tx.send(()).expect("release the pending diff");
@@ -2039,6 +2048,11 @@ fn cold_loading_reserves_the_tree_and_diff_without_previous_contents() {
             && app.find(r#"role:treeitem "b-only.rs""#).is_some()
     }));
     let ready_header = header_boxes(&mut app);
+    assert_same_rect(
+        "loading filter to ready",
+        loading_filter,
+        app.bounds("filter"),
+    );
     assert_same_header_line("cold load to ready", loading_header, ready_header);
     assert_same_rect(
         "loading root to ready",
@@ -2207,8 +2221,13 @@ fn filter_edits_keep_the_diff_and_workspace_switch_restores_scroll_with_filter_f
     }));
 
     let filter = app.find("filter").expect("filter");
+    let idle = quad_style(&mut app, "filter").expect("filter divider");
     app.click("filter");
     assert_eq!(app.ui.input.focused(), Some(filter));
+    let focused = quad_style(&mut app, "filter").expect("focused filter divider");
+    assert_eq!(focused.fill.3, 0, "focus added a background");
+    assert_eq!(focused.border_sides(), idle.border_sides());
+    assert_eq!(focused.border_color, idle.border_color);
     let list = app.find("diff-list").expect("diff list");
 
     app.fill("filter", "f1");
@@ -2389,7 +2408,7 @@ fn expanding_a_visible_gap_keeps_the_preceding_lines_in_place() {
     app.frames(3);
     let marker = r#"#diff-list >> "a7""#;
     let before = app.bounds(marker);
-    assert!(before.y > viewport.y + 39.);
+    assert!(before.y > bottom_edge(app.bounds("diff-sticky")));
     app.click(expand);
     assert!(app.wait_until(|app| {
         assert_eq!(app.bounds(marker), before);
