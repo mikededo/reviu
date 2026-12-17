@@ -276,7 +276,7 @@ pub struct AppState {
 pub enum Msg {
     Started { cwd: PathBuf }, SettingsLoaded(Result<Settings, String>), RepoLoaded(Result<(Repo, Vec<WorkspaceEntry>), String>), ForgetProject(PathBuf),
     StatsLoaded { workspace: String, request: u64, result: Result<Diff, String> },
-    GoHome, OpenWorkspace(String), Reload, ResumeRepoReload { cwd: PathBuf }, DiffLoaded { request: u64, result: Result<Diff, String> },
+    GoHome, OpenWorkspace(String), OpenCheckout(CheckoutRequest), Reload, ResumeRepoReload { cwd: PathBuf }, DiffLoaded { request: u64, result: Result<Diff, String> },
     SetTab(Tab), SetLayout(DiffLayout), SetTheme(ThemeChoice), SetFilter(String),
     SetCompactHeaders(bool), SetHideGenerated(bool), SetHideLockfiles(bool), SetHideEmpty(bool),
     ToggleDir(RepoPath), ClickFile { file: usize, shift: bool, toggle: bool }, ToggleCollapsed(usize),
@@ -643,6 +643,7 @@ The desktop view remembers the top visible diff row per workspace. After every r
 - **Live comparisons.** Use the same `Snapshot::Refresh` as manual reload for the open task or comparison against a working copy. A fixed pair of commits stays fixed. Keep the last accepted diff during reads and transient errors. Defer passive diff replacement while the composer is open. Only replace rows on a changed diff. Remap the reading position by file path and offset within the file, including the foreground response after a cached restore. The header always describes the accepted comparison.
 - **Where state lives.** Outside the reviewed repos: `<data dir>/reviu/repos/<repo key>/<workspace key>/review.json` and `.../guides/<head commit>.json`. Each key uses a sanitized name (up to 64 characters), a hyphen and a 16-digit hex FNV-1a hash of the repo root or original workspace name, respectively. `<data dir>` is `~/Library/Application Support` on macOS.
 - **One workspace at a time.** The app opens on the repo of the directory it was launched from.
+- **One instance.** `apps/desktop/src/instance.rs` holds `instance.lock` and serves `instance.sock` in the data directory; later launches forward a request and exit ([ADR 0009](adr/0009-one-instance-behind-a-socket.md)). The window switches via the same guard and save barrier as `⌘O`: the resolved project becomes live and the previous live project becomes an overview. Core receives `Msg::OpenCheckout(CheckoutRequest { id, path, tab, fresh_parents })` and selects the available workspace whose checkout path is the deepest prefix of `path`. If none matches, it requests one fresh listing. A workspace opened after a CLI project switch waits for its own parents reply, just like a cross-project sidebar open; the requested tab and CLI success apply only after it opens. Navigation, a newer open or a failed listing ends a pending request. The desktop drains `CheckoutOutcome`s with `AppState::take_checkout_outcomes` and answers the launcher, which exits 1 with the reason when nothing opened.
 - **zgx is pinned** to the revision cloned in `.refs/zgx`, so the reference source and the dependency are the same code.
 
 ### Comparison consistency

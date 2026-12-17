@@ -1,6 +1,7 @@
-#[cfg(debug_assertions)]
+use std::ffi::OsString;
 use std::path::Path;
 use std::path::PathBuf;
+use std::process::ExitCode;
 use std::sync::Arc;
 #[cfg(debug_assertions)]
 use std::time::Duration;
@@ -13,8 +14,12 @@ use zgx::theme::Appearance;
 use zgx_desktop::{Application, Titlebar, WindowOptions};
 use zgx_script::ScriptHost;
 
+use cli::OpenInvocation;
+use instance::{Claim, Incoming, Request, Target};
+
 mod cli;
 mod host;
+mod instance;
 #[cfg(target_os = "macos")]
 mod login_path;
 mod model;
@@ -32,15 +37,16 @@ fn entry() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/app.luau")
 }
 
-fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
+fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     #[cfg(target_os = "macos")]
     login_path::adopt();
     let cwd = std::env::current_dir()?;
-    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let args: Vec<OsString> = std::env::args_os().collect();
     let vcs_dir = cli::workspace_directory(&args, &cwd);
     let store = Arc::new(FsStore::default_location()?);
     let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
     let config = FileConfigStore::new(PathBuf::from(home).join(".reviu/config.toml"));
+    let data_dir = store.base().to_path_buf();
     let ports = Ports {
         vcs: repository::vcs(&vcs_dir),
         reviews: store.clone() as Arc<dyn ReviewStore>,
@@ -64,6 +70,29 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
             &mut err,
         ));
     }
+    if args.get(1).is_some_and(|arg| arg == "open") {
+        return Ok(open(&args[2..], &cwd, &data_dir));
+    }
+
+    let (_lock, listener) = match instance::claim(&data_dir) {
+        Ok(Claim::Primary { lock, listener }) => {
+            if let Err(error) = &listener {
+                eprintln!("reviu: other launches cannot reach this window: {error}");
+            }
+            (Some(lock), listener.ok())
+        }
+        Ok(Claim::Running) => {
+            let request = Request {
+                path: cwd,
+                target: Target::Project,
+            };
+            return Ok(report(instance::forward(&data_dir, &request, false)));
+        }
+        Err(error) => {
+            eprintln!("reviu: other launches cannot reach this window: {error}");
+            (None, None)
+        }
+    };
 
     Application::new()
         .window(WindowOptions {
@@ -97,6 +126,19 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
             cx.tasks.spawn(desktop.clone().run());
             cx.tasks.spawn(desktop.clone().watch_project());
             cx.tasks.spawn(desktop.clone().watch_guide());
+            if let Some(listener) = listener {
+                let (sender, mut receiver) = zgx::task::latest::<Incoming>();
+                instance::serve(listener, sender);
+                let opening = desktop.clone();
+                let window = cx.window.clone();
+                cx.tasks.spawn(async move {
+                    while let Some(incoming) = receiver.recv().await {
+                        let outcome =
+                            project::open_requested(&opening, &window, incoming.request).await;
+                        let _ = incoming.reply.send(outcome);
+                    }
+                });
+            }
             if let Ok(executable) = std::env::current_exe() {
                 desktop.apply(Msg::SetGuideCommand(cli::guide_command(
                     &executable,
@@ -109,5 +151,59 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
             cx.tasks.spawn(host.watch(Duration::from_millis(250)));
             cx.render(host.view());
         })?;
-    Ok(std::process::ExitCode::SUCCESS)
+    Ok(ExitCode::SUCCESS)
+}
+
+fn open(args: &[OsString], cwd: &Path, data_dir: &Path) -> ExitCode {
+    let (workspace, tab) = match cli::parse_open(args, cwd) {
+        OpenInvocation::Open { workspace, tab } => (workspace, tab),
+        OpenInvocation::Help => {
+            cli::print_open_usage(&mut std::io::stdout());
+            return ExitCode::SUCCESS;
+        }
+        OpenInvocation::Usage => {
+            cli::print_open_usage(&mut std::io::stderr());
+            return ExitCode::from(2);
+        }
+    };
+    let started = !instance::running(data_dir);
+    if started && let Err(error) = start_window(&workspace) {
+        eprintln!("reviu: cannot start Reviu: {error}");
+        return ExitCode::FAILURE;
+    }
+    let request = Request {
+        path: workspace,
+        target: Target::Workspace(tab),
+    };
+    report(instance::forward(data_dir, &request, started))
+}
+
+// The window outlives the command, which agents run and wait for, so it runs
+// detached in its own process group.
+fn start_window(cwd: &Path) -> std::io::Result<()> {
+    use std::os::unix::process::CommandExt;
+    use std::process::{Command, Stdio};
+    Command::new(std::env::current_exe()?)
+        .current_dir(cwd)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0)
+        .spawn()
+        .map(drop)
+}
+
+fn report(outcome: Result<String, String>) -> ExitCode {
+    match outcome {
+        Ok(message) => {
+            if !message.is_empty() {
+                println!("reviu: {message}");
+            }
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("reviu: {error}");
+            ExitCode::FAILURE
+        }
+    }
 }

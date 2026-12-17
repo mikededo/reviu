@@ -6,6 +6,8 @@ Reviu is a desktop app to review what an agent changed in a jj workspace or Git 
 
 Run `reviu` from any terminal directory. Home shows the current project inside a repository and offers a project picker elsewhere.
 
+Only one Reviu runs at a time: launching it again brings the open window forward. `reviu open [--workspace <path>] [--guide]` shows the workspace that holds the path, on the Guide tab with `--guide`, and starts Reviu if it is not running. Agents run it when they finish a task.
+
 Each window shows one project. Choose another from Home with **Abrir proyecto…** or **⌘O**; it switches in the same window. Cancelling or choosing a folder that is not a repository leaves the current project open. Only local repositories are opened; Reviu keeps no recent-project list and does not scan folders for repositories.
 
 Reviu checks for new and removed workspaces in the open project every few seconds. Comparisons against the working copy update as files change. While you write a comment, automatic diff updates pause until you save or cancel. To keep the patch fixed while you read, choose two commits. Inactive jj workspaces show the last recorded snapshot until you open them.

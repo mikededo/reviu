@@ -6,7 +6,7 @@ use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use reviu_core::app::guide_author::{self, BriefInput, ImageSource, PrepareContext, shell_quote};
-use reviu_core::app::state::Ports;
+use reviu_core::app::state::{Ports, Tab};
 use reviu_core::domain::guide::GuideProblem;
 use reviu_core::domain::workspace::{Repo, Workspace};
 use reviu_core::ports::Snapshot;
@@ -19,6 +19,58 @@ Usage:
   reviu guide save <file> [--workspace <path>]
   reviu guide show [--workspace <path>]
   reviu guide --help";
+
+const OPEN_USAGE: &str = "\
+Usage:
+  reviu open [--workspace <path>] [--guide]
+
+Shows the workspace that holds <path> (default: the current directory) in the
+running Reviu, or starts Reviu first. --guide opens its Guide tab.";
+
+#[derive(Debug, PartialEq, Eq)]
+pub enum OpenInvocation {
+    Open { workspace: PathBuf, tab: Tab },
+    Help,
+    Usage,
+}
+
+pub fn parse_open(args: &[OsString], cwd: &Path) -> OpenInvocation {
+    let mut workspace = None;
+    let mut tab = Tab::Code;
+    let mut rest = args.iter();
+    while let Some(argument) = rest.next() {
+        let value = if argument == "--workspace" {
+            rest.next().cloned()
+        } else if let Some(value) = argument
+            .to_str()
+            .and_then(|text| text.strip_prefix("--workspace="))
+        {
+            Some(OsString::from(value))
+        } else if argument == "--guide" {
+            tab = Tab::Guide;
+            continue;
+        } else if argument == "--help" || argument == "-h" {
+            return OpenInvocation::Help;
+        } else {
+            return OpenInvocation::Usage;
+        };
+        match value {
+            Some(value) if !value.is_empty() && workspace.is_none() => {
+                workspace = Some(PathBuf::from(value));
+            }
+            _ => return OpenInvocation::Usage,
+        }
+    }
+    let path = workspace.map_or_else(|| cwd.to_path_buf(), |path| absolute(cwd, &path));
+    OpenInvocation::Open {
+        workspace: fs::canonicalize(&path).unwrap_or(path),
+        tab,
+    }
+}
+
+pub fn print_open_usage(out: &mut dyn Write) {
+    let _ = writeln!(out, "{OPEN_USAGE}");
+}
 
 enum Invocation {
     Help,
@@ -563,6 +615,43 @@ mod tests {
     use reviu_store::FsStore;
 
     static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+
+    fn open_args(args: &[&str]) -> OpenInvocation {
+        let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+        parse_open(&args, Path::new("/nonexistent/cwd"))
+    }
+
+    #[test]
+    fn open_resolves_the_workspace_against_the_cwd_and_picks_the_tab() {
+        assert_eq!(
+            open_args(&[]),
+            OpenInvocation::Open {
+                workspace: PathBuf::from("/nonexistent/cwd"),
+                tab: Tab::Code,
+            }
+        );
+        assert_eq!(
+            open_args(&["--guide", "--workspace", "sub"]),
+            OpenInvocation::Open {
+                workspace: PathBuf::from("/nonexistent/cwd/sub"),
+                tab: Tab::Guide,
+            }
+        );
+        assert_eq!(
+            open_args(&["--workspace=/abs"]),
+            OpenInvocation::Open {
+                workspace: PathBuf::from("/abs"),
+                tab: Tab::Code,
+            }
+        );
+        assert_eq!(open_args(&["--workspace"]), OpenInvocation::Usage);
+        assert_eq!(
+            open_args(&["--workspace", "a", "--workspace", "b"]),
+            OpenInvocation::Usage
+        );
+        assert_eq!(open_args(&["stray"]), OpenInvocation::Usage);
+        assert_eq!(open_args(&["-h"]), OpenInvocation::Help);
+    }
 
     struct TempDir {
         path: PathBuf,

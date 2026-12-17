@@ -8,6 +8,10 @@ Updated 2026-12-16. This page records what each check established, where it ran 
 - [ ] **Resume from Home (DI-12).** The reported freeze did not recur in 20 offscreen opens. Check focus with two visible project windows.
 - [ ] **Native UI and motion.** Compare entry, exit and reversal side by side with the reference app. Check menu motion, native focus, font weights, live system appearance changes and selection and copy across wrapped lines.
 
+## Opening from the CLI
+
+[Core checkout tests](../crates/core/tests/checkout.rs) cover path selection, relisting, cancellation and opening a stacked workspace on the requested tab after the dedicated parents reply. Socket tests exercise single-instance forwarding without a window. Native window activation and an installed CLI round trip remain unchecked.
+
 ## Automatic refresh (IT-06)
 
 [Desktop tests](../apps/desktop/src/host/tests/refresh.rs) run the timer with a virtual clock against temporary Git and jj repositories. The first pass finds an uncommitted file and a second workspace. A second read keeps the same diff request. Removing the active workspace returns to Home. A failed-write fixture checks that the only copy of a draft stays available while a new workspace appears. The bundled composer tests check that an unfinished comment remains accessible after removal, that cancelling releases the workspace, and that saving against the original revision resumes automatic reads.

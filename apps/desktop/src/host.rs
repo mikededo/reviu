@@ -13,8 +13,8 @@ use reviu_core::app::diff_rows::{DiffRows, Row, RowIndex};
 use reviu_core::app::palette::PaletteMsg;
 use reviu_core::app::state::feedback::FeedbackEffect;
 use reviu_core::app::state::{
-    AppState, Comparison, DiffLayout, Effect, FilesMsg, Load, Msg, Ports, Route, Tab, ThemeChoice,
-    ThemeMsg, ThemeSource, run_effect, update,
+    AppState, CheckoutOutcome, CheckoutRequest, Comparison, DiffLayout, Effect, FilesMsg, Load,
+    Msg, Ports, Route, Tab, ThemeChoice, ThemeMsg, ThemeSource, run_effect, update,
 };
 use reviu_core::app::view;
 use reviu_core::domain::config::LaunchApp;
@@ -126,6 +126,8 @@ pub(crate) fn install(
         repo_generation: Arc::new(AtomicU64::new(0)),
         project_generation: Cell::new(0),
         opening: Rc::default(),
+        checkouts: RefCell::new(HashMap::new()),
+        next_checkout: Cell::new(0),
         saver: RefCell::new(None),
         review_writes: Arc::new(Mutex::new(HashMap::new())),
         deliveries: RefCell::new(HashMap::new()),
@@ -214,6 +216,8 @@ pub(crate) struct Desktop {
     repo_generation: Arc<AtomicU64>,
     project_generation: Cell<u64>,
     opening: Rc<Cell<bool>>,
+    checkouts: RefCell<HashMap<u64, LatestSender<CheckoutOutcome>>>,
+    next_checkout: Cell<u64>,
     saver: RefCell<Option<SaveWorker>>,
     review_writes: Arc<ReviewWrites>,
     deliveries: RefCell<HashMap<u64, JoinHandle<Msg>>>,
@@ -424,7 +428,12 @@ impl Desktop {
 
     pub(crate) fn begin_interactive_open(&self) -> Option<crate::project::OpeningGuard> {
         let guard = crate::project::OpeningGuard::acquire(self.opening.clone())?;
-        self.state.borrow_mut().clear_pending_open();
+        let outcomes = {
+            let mut state = self.state.borrow_mut();
+            state.clear_pending_open();
+            state.take_checkout_outcomes()
+        };
+        self.settle_checkouts(outcomes);
         Some(guard)
     }
 
@@ -491,7 +500,9 @@ impl Desktop {
             state.clear_pending_open();
         }
         state.reset_repo_reload();
+        let outcomes = state.take_checkout_outcomes();
         drop(state);
+        self.settle_checkouts(outcomes);
         self.repo_generation.fetch_add(1, Ordering::SeqCst);
         self.retry_failed_feedback();
         let generation = self.project_generation.get().saturating_add(1);
@@ -1430,7 +1441,7 @@ impl Desktop {
                     .insert(repo.root.clone(), self.ports.borrow().vcs.clone());
             }
         }
-        let effects = {
+        let (effects, outcomes) = {
             let mut state = self.state.borrow_mut();
             let previous = state.route.clone();
             let root_changed = matches!(&msg, Msg::RepoLoaded(Ok((repo, _))) if !state.retains_repo_root(&repo.root));
@@ -1473,7 +1484,7 @@ impl Desktop {
             if workspace_changed || root_changed {
                 self.diff_started.set(None);
             }
-            effects
+            (effects, state.take_checkout_outcomes())
         };
         if let Some(root) = forgotten
             && effects
@@ -1482,6 +1493,7 @@ impl Desktop {
         {
             self.overview_reads.borrow_mut().forget(&root);
         }
+        self.settle_checkouts(outcomes);
         self.publish();
         if blame_bumped {
             let version = self.blame_version.get().saturating_add(1);
@@ -1489,6 +1501,41 @@ impl Desktop {
             let _ = self.blame_signal.set(Value::Num(version as f64));
         }
         self.spawn_effects(effects, feedback_edit);
+    }
+
+    pub(crate) fn live_project_root(&self) -> Option<PathBuf> {
+        self.state
+            .borrow()
+            .repo
+            .ready()
+            .map(|repo| repo.root.clone())
+    }
+
+    pub(crate) fn open_checkout(
+        &self,
+        path: PathBuf,
+        tab: Tab,
+        fresh_parents: bool,
+    ) -> LatestReceiver<CheckoutOutcome> {
+        let (sender, receiver) = zgx::task::latest();
+        let id = self.next_checkout.get().saturating_add(1);
+        self.next_checkout.set(id);
+        self.checkouts.borrow_mut().insert(id, sender);
+        self.apply(Msg::OpenCheckout(CheckoutRequest {
+            id,
+            path,
+            tab,
+            fresh_parents,
+        }));
+        receiver
+    }
+
+    fn settle_checkouts(&self, outcomes: Vec<(u64, CheckoutOutcome)>) {
+        for (id, outcome) in outcomes {
+            if let Some(waiter) = self.checkouts.borrow_mut().remove(&id) {
+                waiter.send(outcome);
+            }
+        }
     }
 
     fn sync_syntax_generation(&self, state: &AppState) {
@@ -1833,7 +1880,12 @@ impl Desktop {
     }
 
     fn cancel_reload_for_failed_feedback(&self) {
-        self.state.borrow_mut().cancel_reload_for_pending_feedback();
+        let outcomes = {
+            let mut state = self.state.borrow_mut();
+            state.cancel_reload_for_pending_feedback();
+            state.take_checkout_outcomes()
+        };
+        self.settle_checkouts(outcomes);
         self.publish();
     }
 

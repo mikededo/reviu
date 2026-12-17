@@ -8,8 +8,8 @@ use crate::domain::workspace::{CommitId, Repo, Workspace, WorkspaceParent};
 
 use super::{
     AppState, Comparison, DiffStats, Effect, Load, Msg, NoticeKind, Ports, Route, WorkspaceEntry,
-    initial_comparison, load_repo, open_workspace, open_workspace_with_comparison, set_hidden,
-    set_reviewed,
+    checkout, initial_comparison, load_repo, open_workspace, open_workspace_with_comparison,
+    set_hidden, set_reviewed,
 };
 use crate::ports::Snapshot;
 
@@ -617,6 +617,10 @@ fn pending_workspace_gone(state: &mut AppState) {
 }
 
 fn finish_pending_open(state: &mut AppState, name: String, comparison: Comparison) -> Vec<Effect> {
+    if let Some(effects) = checkout::parents_ready(state, &name, &comparison) {
+        state.clear_pending_open();
+        return effects;
+    }
     state.clear_pending_open();
     if !workspace_is_available(state, &name) {
         pending_workspace_gone(state);
@@ -919,6 +923,17 @@ pub(super) fn prepare_live_parents(
     } else {
         reads.force_live(repo, heads)
     }
+}
+
+pub(super) fn wait_for_checkout_parents(state: &mut AppState, repo: &Repo, name: String) -> Effect {
+    let heads = listed_heads(
+        state
+            .workspaces
+            .iter()
+            .filter(|entry| !state.recovery.contains(&entry.workspace.name)),
+    );
+    state.pending_open = Some((repo.root.clone(), name));
+    state.parent_reads.request_pending_open(repo, heads)
 }
 
 pub(super) fn reload_live_parents(state: &mut AppState, repo: &Repo) -> Option<Effect> {

@@ -1,3 +1,4 @@
+mod checkout;
 pub mod feedback;
 pub mod files;
 pub mod guide;
@@ -6,6 +7,7 @@ mod projects;
 mod refresh;
 use feedback::{Feedback, FeedbackEffect, FeedbackMsg, SentEdit};
 mod theme;
+pub use checkout::{CheckoutOutcome, CheckoutRequest};
 pub use files::{FileBrowser, FileTabView, FilesMsg, OpenFile};
 pub use guide::{
     CodeCell, CodeKey, CodeRow, GuideLoad, GuideLoadResult, OtherFile, ResolvedCode, ResolvedGuide,
@@ -476,6 +478,7 @@ enum NoticeKind {
     ConfigWrite,
     ProjectSwitch,
     OpenWith,
+    Checkout,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -540,6 +543,8 @@ pub struct AppState {
     pub(super) next_guide_request: u64,
     pub(super) file_browsers: BTreeMap<PathBuf, FileBrowser>,
     pub(super) next_file_request: u64,
+    pending_checkout: Option<checkout::PendingCheckout>,
+    checkout_outcomes: Vec<(u64, CheckoutOutcome)>,
 }
 
 impl AppState {
@@ -598,7 +603,14 @@ impl AppState {
             next_guide_request: 0,
             file_browsers: BTreeMap::new(),
             next_file_request: 0,
+            pending_checkout: None,
+            checkout_outcomes: Vec::new(),
         }
+    }
+
+    /// Outcomes of `Msg::OpenCheckout` requests that settled since the last call.
+    pub fn take_checkout_outcomes(&mut self) -> Vec<(u64, CheckoutOutcome)> {
+        std::mem::take(&mut self.checkout_outcomes)
     }
 
     fn set_notice(&mut self, kind: NoticeKind, text: &str) {
@@ -637,12 +649,14 @@ impl AppState {
     }
 
     pub fn clear_pending_open(&mut self) {
+        checkout::cancel_parent_wait(self);
         self.pending_open = None;
         self.parent_reads.pending_open = None;
     }
 
     pub fn abandon_repo_reload(&mut self) {
         self.reset_repo_reload();
+        checkout::cancel(self);
         if self.pending_open.is_some() {
             self.clear_pending_open();
             self.set_notice(
@@ -788,6 +802,7 @@ pub enum Msg {
     },
     GoHome,
     OpenWorkspace(String),
+    OpenCheckout(CheckoutRequest),
     Reload,
     ResumeRepoReload {
         cwd: PathBuf,
@@ -1429,6 +1444,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             }
             effects.extend(projects::repo_ready(state));
             effects.extend(demoted);
+            effects.extend(checkout::resolve(state));
             effects
         }
         msg @ (Msg::ForgetProject(_)
@@ -1437,7 +1453,6 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         | Msg::OverviewStatsLoaded { .. }
         | Msg::ParentsLoaded { .. }
         | Msg::ParentStatsLoaded { .. }
-        | Msg::OpenProjectWorkspace { .. }
         | Msg::ProjectSwitchFailed(_)
         | Msg::ConfigWritten(_)
         | Msg::ProjectsSeeded(_)
@@ -1448,7 +1463,12 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         | Msg::SetProjectReviewed { .. }
         | Msg::SetProjectHidden { .. }
         | Msg::OpenIn { .. }) => projects::update(state, msg),
+        msg @ Msg::OpenProjectWorkspace { .. } => {
+            checkout::cancel(state);
+            projects::update(state, msg)
+        }
         Msg::RepoLoaded(Err(text)) => {
+            checkout::listing_failed(state, &text);
             state.reset_repo_reload();
             state.clear_pending_open();
             let mut effects = projects::retain_live(state, None);
@@ -1465,6 +1485,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         } => stats_loaded(state, workspace, request, result),
         Msg::GoHome => {
             state.clear_pending_open();
+            checkout::cancel(state);
             leave_open(state);
             if let Some(open) = state.open.as_mut() {
                 open.pending_comparison = None;
@@ -1473,7 +1494,11 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             state.route = Route::Home;
             Vec::new()
         }
-        Msg::OpenWorkspace(name) => open_workspace(state, name),
+        Msg::OpenWorkspace(name) => {
+            checkout::cancel(state);
+            open_workspace(state, name)
+        }
+        Msg::OpenCheckout(request) => checkout::open_checkout(state, request),
         Msg::Reload => {
             let mut effects = reload(state);
             effects.extend(projects::reload_overviews(state));

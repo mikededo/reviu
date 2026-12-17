@@ -3,11 +3,13 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::rc::{Rc, Weak};
 
+use reviu_core::app::state::CheckoutOutcome;
 use reviu_core::ports::{Launcher, PortError};
-use zgx_desktop::{FileDialogOptions, FileDialogs};
+use zgx_desktop::{FileDialogOptions, FileDialogs, WindowHandle};
 use zgx_script::{ScriptHost, Value};
 
-use crate::host::Desktop;
+use crate::host::{Desktop, UNSAVED_FEEDBACK};
+use crate::instance::{Request, Target};
 
 const OPEN_PROJECT: &str = "project.open";
 const SWITCH_PROJECT: &str = "project.switch";
@@ -156,6 +158,64 @@ async fn switch_result(
             Err(not_a_repository.to_string())
         }
         _ => Err(OPEN_FAILED.to_string()),
+    }
+}
+
+pub(crate) async fn open_requested(
+    desktop: &Desktop,
+    window: &WindowHandle,
+    request: Request,
+) -> Result<String, String> {
+    window.set_minimized(false);
+    window.request_focus();
+    let guard = desktop
+        .begin_interactive_open()
+        .ok_or("another project switch is in progress")?;
+    let previous_root = desktop.live_project_root();
+    let mut switched = desktop.switch_picked_project(request.path.clone());
+    match (switched.recv().await, request.target) {
+        (Some(Ok(_)), Target::Workspace(tab)) => {
+            let fresh_parents = desktop.live_project_root() != previous_root;
+            let mut opened = desktop.open_checkout(request.path.clone(), tab, fresh_parents);
+            drop(guard);
+            describe(opened.recv().await, &request.path)
+        }
+        (Some(Ok(_)), Target::Project) => Ok(String::new()),
+        (Some(Err(error)), Target::Project) if error.starts_with("not a repository") => {
+            Ok(String::new())
+        }
+        (Some(Err(error)), _) if error == UNSAVED_FEEDBACK => Err(
+            "Reviu has review changes it could not save; the reader must resolve them in the window first"
+                .to_string(),
+        ),
+        (Some(Err(error)), _) => Err(error),
+        (None, _) => Err("the project switch was interrupted".to_string()),
+    }
+}
+
+fn describe(outcome: Option<CheckoutOutcome>, path: &Path) -> Result<String, String> {
+    match outcome {
+        Some(CheckoutOutcome::Opened { workspace }) => Ok(format!("opened workspace {workspace}")),
+        Some(CheckoutOutcome::NotFound { root, listed }) => {
+            let listed: Vec<String> = listed
+                .iter()
+                .map(|(name, path)| format!("{name} ({})", path.display()))
+                .collect();
+            Err(format!(
+                "no workspace of the repository at {} holds {}; Reviu lists: {}",
+                root.display(),
+                path.display(),
+                listed.join(", ")
+            ))
+        }
+        Some(CheckoutOutcome::Cancelled) => Err(
+            "cancelled before the workspace opened: the reader navigated in Reviu, or a newer request replaced this one"
+                .to_string(),
+        ),
+        Some(CheckoutOutcome::ListingFailed(error)) => {
+            Err(format!("Reviu could not list the workspaces: {error}"))
+        }
+        None => Err("Reviu stopped before the workspace opened".to_string()),
     }
 }
 
