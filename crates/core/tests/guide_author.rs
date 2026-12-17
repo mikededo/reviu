@@ -236,7 +236,7 @@ fn draft_with_code(code: Vec<CodeRef>) -> GuideDraft {
             changes: vec![Change {
                 id: "cambio".to_string(),
                 title: "Un cambio".to_string(),
-                body: String::new(),
+                body: "Qué hace ahora y por qué.".to_string(),
                 code,
             }],
             ..Stop::default()
@@ -346,8 +346,10 @@ fn prepare_reports_every_problem_with_pure_problems_first() {
     let mut draft = draft_with_code(vec![
         code_ref("Mal", "src/a.txt", Side::New, 1, 1, "expected"),
         code_ref("Lejos", "src/a.txt", Side::New, 1, 4, "actual"),
+        code_ref("Larga", "src/a.txt", Side::New, 1, 41, "actual"),
     ]);
     draft.stops[0].title.clear();
+    draft.stops[0].changes[0].body.clear();
     draft.stops[0].visual = Some(Visual::Images(ImagesVisual {
         items: vec![GuideImage {
             label: "Captura".to_string(),
@@ -388,6 +390,14 @@ fn prepare_reports_every_problem_with_pure_problems_first() {
         problem.place == "stops[0] \"parada\" · changes[0].code[1].end"
             && problem.message.contains("4")
             && problem.message.contains("2 lines")
+    }));
+    assert!(problems.iter().any(|problem| {
+        problem.place == "stops[0] \"parada\" · changes[0].body"
+            && problem.message.contains("no explanation")
+    }));
+    assert!(problems.iter().any(|problem| {
+        problem.place == "stops[0] \"parada\" · changes[0].code[2]"
+            && problem.message.contains("41 lines, the limit is 40")
     }));
     assert!(problems.iter().any(|problem| {
         problem.place == "stops[0] \"parada\" · visual.items[0].file"

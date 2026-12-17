@@ -80,6 +80,8 @@ Reviu computes positions from order and structure. A flow is laid out left to ri
 
 `area` ≤ 40 characters, titles and labels ≤ 90, `lead` ≤ 280, `before` and `after` ≤ 160, other text ≤ 900. At most 4 changes, 6 decisions and 6 questions per stop, and 120 lines per `CodeRef`.
 
+A draft is held to more than a stored guide, so that the words explain and the code only proves them: a change with code needs a `body`, and its references stop at 40 lines.
+
 ## What Reviu stores
 
 ```rust

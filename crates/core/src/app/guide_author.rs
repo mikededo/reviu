@@ -12,6 +12,7 @@ use crate::domain::workspace::{Repo, RepoPath, Workspace};
 use crate::ports::{GuideStore, Snapshot, Vcs};
 
 const FILE_LIST_LIMIT: usize = 200;
+const CHANGE_LINES_LIMIT: u32 = 40;
 
 pub trait ImageSource {
     fn validate_image(&self, path: &Path) -> Result<(), String>;
@@ -79,8 +80,28 @@ pub fn prepare(
             let stop_place = format!("stops[{stop_index}] \"{}\"", stop.id);
             for (change_index, change) in stop.changes.iter_mut().enumerate() {
                 let change_place = format!("{stop_place} · changes[{change_index}]");
+                // Only for a new draft: a guide already stored stays readable without it.
+                if !change.code.is_empty() && change.body.trim().is_empty() {
+                    problems.push(GuideProblem {
+                        place: format!("{change_place}.body"),
+                        message: "the code has no explanation: say what it does now and why"
+                            .to_string(),
+                    });
+                }
                 for (code_index, reference) in change.code.iter_mut().enumerate() {
                     let place = format!("{change_place}.code[{code_index}]");
+                    let lines = reference
+                        .end
+                        .saturating_sub(reference.start)
+                        .saturating_add(1);
+                    if lines > CHANGE_LINES_LIMIT {
+                        problems.push(GuideProblem {
+                            place: place.clone(),
+                            message: format!(
+                                "{lines} lines, the limit is {CHANGE_LINES_LIMIT}: show the ones the text explains and move the rest to `more`"
+                            ),
+                        });
+                    }
                     locate_reference(&mut sources, reference, &place, &mut problems);
                 }
             }

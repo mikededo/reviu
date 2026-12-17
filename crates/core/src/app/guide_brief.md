@@ -24,10 +24,11 @@ Write in the reviewer's language: Spanish, unless their rules below say otherwis
 - **`lead` says why it matters**, with a concrete example taken from the change: real values, real names, real dates.
 - **Explain each domain term the first time**, in a few words. Put a rule the reader needs in `context`, with its source when you know it. Leave `context` out when there is nothing to teach.
 - **Prefer a visual to a paragraph** when there is an order, a before and an after, dates, or tables. One visual per idea, only if it is easier to read than the sentence it replaces.
-- **Show the few lines that matter.** Each code reference should fit on a screen and have a label saying what to look at. Imports, plumbing and repeated edits go in `more` or nowhere: the full diff is one click away.
+- **Words first, code as proof.** Someone who skips every code block must still understand the change. The `body` of each change says in two to five sentences what went wrong or was missing, what the code does now, step by step, and why it is done there or that way. Name what the reader will see in the code: the function, the condition, the value. Do not just repeat the title.
+- **Show the few lines that matter.** Usually one reference of 5 to 20 lines per change, with a label saying what to look at; over 40 is rejected. Show the lines your text talks about, not the whole function. Imports, plumbing, repeated edits and the rest of the function go in `more` or nowhere: the full diff is one click away. If you cannot say what a block teaches, leave it out.
 - **Decisions are choices someone could have made differently.** Give the reason you really had: the user's words, a constraint, a pattern already in the code. If you do not know it, omit `reason` and Reviu will say so. Never invent one.
 - **Questions are yours**: what you doubt, what you assumed, what the reviewer should settle. The reviewer answers with a comment.
-- **No filler.** No praise, no "this change improves…", no summary of what the reader just read, no hedging.
+- **No filler.** Explaining is not filler, but: no praise, no "this change improves…", no summary of what the reader just read, no hedging.
 - It is fine not to explain every file. Use `set_aside` to say in a few words why one needs no reading.
 
 ## The draft
@@ -60,7 +61,8 @@ Write in the reviewer's language: Spanish, unless their rules below say otherwis
         "source": "LETA, art. 38 ter"
       },
       "changes": [
-        { "id": "misma-funcion", "title": "Pide la fecha a la función que ya calcula el ahorro", "body": "",
+        { "id": "misma-funcion", "title": "Pide la fecha a la función que ya calcula el ahorro",
+          "body": "La tarjeta leía `registeredIn`, la primera fecha que aparece en el censo. Esa alta se había anulado el mismo día, así que no contaba.\n\nAhora llama a `currentRegistration`, que recorre las altas, salta las anuladas y devuelve la vigente. Es la misma función que usa el ahorro, por eso las dos cifras ya no pueden separarse.",
           "code": [ { "label": "La tarjeta usa currentRegistration", "path": "src/card.ts", "side": "new", "start": 41, "end": 58,
                       "excerpt": "const registration = currentRegistration(census)" } ] }
       ],
@@ -92,4 +94,4 @@ Both `stop.visual` and `context.visual` accept one of these. `tone` is `plain`, 
 
 ### Limits
 
-Titles and labels ≤ 90 characters, `lead` ≤ 280, `before` and `after` ≤ 160, other text ≤ 900. Per stop: ≤ 4 changes, ≤ 6 decisions, ≤ 6 questions. ≤ 120 lines per code reference. Unknown fields are rejected.
+Titles and labels ≤ 90 characters, `lead` ≤ 280, `before` and `after` ≤ 160, other text ≤ 900. Per stop: ≤ 4 changes, ≤ 6 decisions, ≤ 6 questions. A change with code needs a `body`. ≤ 40 lines per code reference in `changes`, ≤ 120 in `tests` and `more`. Unknown fields are rejected.

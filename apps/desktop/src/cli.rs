@@ -723,7 +723,7 @@ mod tests {
         {{
           "id": "cambio",
           "title": "Un cambio",
-          "body": "",
+          "body": "Why",
           "code": [
             {{
               "label": "La línea",
@@ -921,7 +921,7 @@ mod tests {
         {
           "id": "cambio",
           "title": "Un cambio",
-          "body": "",
+          "body": "Why",
           "code": [
             {
               "label": "La línea",
@@ -1105,7 +1105,7 @@ mod tests {
         {
           "id": "cambio",
           "title": "Un cambio",
-          "body": "",
+          "body": "Why",
           "code": [
             {
               "label": "La línea",
