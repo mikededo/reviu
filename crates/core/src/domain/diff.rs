@@ -1,4 +1,9 @@
-use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::mem::size_of;
+use std::ops::Deref;
+use std::sync::Arc;
+
+use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use thiserror::Error;
 
 use crate::domain::workspace::{DiffRange, RepoPath};
@@ -49,12 +54,158 @@ pub enum LineKind {
     Removed,
 }
 
+impl FileDiff {
+    /// Raw patch section backing this file's parsed lines.
+    ///
+    /// Only canonical parser output can be reused. Context expansion, replacement
+    /// text or deserialization may leave a file with mixed or missing sources.
+    pub fn source_patch(&self) -> Option<&str> {
+        let mut lines = self.hunks.iter().flat_map(|hunk| &hunk.lines);
+        let first = &lines.next()?.text;
+        if !lines.all(|line| Arc::ptr_eq(&first.source, &line.text.source)) {
+            return None;
+        }
+        first.patch_source()
+    }
+}
+
+#[derive(Clone)]
+pub struct LineText {
+    source: Arc<String>,
+    start: usize,
+    end: usize,
+}
+
+impl LineText {
+    pub fn as_str(&self) -> &str {
+        self.source.get(self.start..self.end).unwrap_or("")
+    }
+
+    pub(crate) fn from_shared(source: Arc<String>, start: usize, end: usize) -> Self {
+        let len = source.len();
+        let start = start.min(len);
+        let end = end.min(len).max(start);
+        Self { source, start, end }
+    }
+
+    pub(crate) fn allocation_id(&self) -> usize {
+        Arc::as_ptr(&self.source) as usize
+    }
+
+    pub(crate) fn allocation_bytes(&self) -> usize {
+        self.source
+            .capacity()
+            .saturating_add(size_of::<String>())
+            .saturating_add(2 * size_of::<usize>())
+    }
+
+    fn from_string(text: String) -> Self {
+        let end = text.len();
+        Self {
+            source: Arc::new(text),
+            start: 0,
+            end,
+        }
+    }
+
+    fn patch_source(&self) -> Option<&str> {
+        self.source.get(self.start..self.end)?;
+        let source = self.source.as_str();
+        if self.start == 0 || !source.starts_with("diff --git ") {
+            return None;
+        }
+        Some(source)
+    }
+}
+
+impl fmt::Debug for LineText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_tuple("LineText").field(&self.as_str()).finish()
+    }
+}
+
+impl fmt::Display for LineText {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl Deref for LineText {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl AsRef<str> for LineText {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+impl From<String> for LineText {
+    fn from(text: String) -> Self {
+        Self::from_string(text)
+    }
+}
+
+impl From<&str> for LineText {
+    fn from(text: &str) -> Self {
+        Self::from_string(text.to_owned())
+    }
+}
+
+impl PartialEq for LineText {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_str() == other.as_str()
+    }
+}
+
+impl Eq for LineText {}
+
+impl PartialEq<str> for LineText {
+    fn eq(&self, other: &str) -> bool {
+        self.as_str() == other
+    }
+}
+
+impl PartialEq<&str> for LineText {
+    fn eq(&self, other: &&str) -> bool {
+        self.as_str() == *other
+    }
+}
+
+impl PartialEq<LineText> for &str {
+    fn eq(&self, other: &LineText) -> bool {
+        *self == other.as_str()
+    }
+}
+
+impl Serialize for LineText {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str(self.as_str())
+    }
+}
+
+impl<'de> Deserialize<'de> for LineText {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        String::deserialize(deserializer).map(Self::from)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Line {
     pub kind: LineKind,
     pub old_no: Option<u32>,
     pub new_no: Option<u32>,
-    pub text: String,
+    pub text: LineText,
     pub no_newline: bool,
 }
 
@@ -98,6 +249,15 @@ pub fn parse_git_patch(patch: &str) -> Result<Vec<FileDiff>, PatchError> {
             });
         };
         let (git_old, git_new) = parse_diff_git_paths(header_rest, header.number)?;
+        let header_start = header.start;
+        let section_end = patch
+            .get(header_start..)
+            .and_then(|rest| rest.find("\ndiff --git "))
+            .map_or(patch.len(), |offset| {
+                header_start.saturating_add(offset).saturating_add(1)
+            });
+        let section = patch.get(header_start..section_end).unwrap_or("");
+        let mut source: Option<Arc<String>> = None;
 
         let mut new_file = false;
         let mut deleted_file = false;
@@ -121,7 +281,10 @@ pub fn parse_git_patch(patch: &str) -> Result<Vec<FileDiff>, PatchError> {
             let line_no = line.number;
             if text.starts_with("@@") {
                 let header = parse_hunk_header(text, line_no)?;
-                let mut hunk_lines: Vec<Line> = Vec::new();
+                // Both sides include context. Reserve the lower bound, capped because
+                // the header is untrusted until we have consumed the hunk.
+                let reserve = header.old_len.max(header.new_len).min(4096) as usize;
+                let mut hunk_lines: Vec<Line> = Vec::with_capacity(reserve);
                 let mut old_seen = 0u32;
                 let mut new_seen = 0u32;
                 let mut old_no = header.old_start;
@@ -143,6 +306,13 @@ pub fn parse_git_patch(patch: &str) -> Result<Vec<FileDiff>, PatchError> {
                         });
                     };
                     let content = &raw[prefix.len_utf8()..];
+                    let text_start = line
+                        .start
+                        .saturating_add(prefix.len_utf8())
+                        .saturating_sub(header_start);
+                    let text_end = text_start.saturating_add(content.len());
+                    let source = source.get_or_insert_with(|| Arc::new(section.to_string()));
+                    let text = || LineText::from_shared(Arc::clone(source), text_start, text_end);
                     match prefix {
                         ' ' => {
                             if old_seen >= header.old_len || new_seen >= header.new_len {
@@ -154,11 +324,11 @@ pub fn parse_git_patch(patch: &str) -> Result<Vec<FileDiff>, PatchError> {
                                 kind: LineKind::Context,
                                 old_no: Some(old_no),
                                 new_no: Some(new_no),
-                                text: content.to_string(),
+                                text: text(),
                                 no_newline: false,
                             });
-                            old_no += 1;
-                            new_no += 1;
+                            old_no = old_no.saturating_add(1);
+                            new_no = new_no.saturating_add(1);
                             old_seen += 1;
                             new_seen += 1;
                         }
@@ -172,10 +342,10 @@ pub fn parse_git_patch(patch: &str) -> Result<Vec<FileDiff>, PatchError> {
                                 kind: LineKind::Added,
                                 old_no: None,
                                 new_no: Some(new_no),
-                                text: content.to_string(),
+                                text: text(),
                                 no_newline: false,
                             });
-                            new_no += 1;
+                            new_no = new_no.saturating_add(1);
                             new_seen += 1;
                             additions += 1;
                         }
@@ -189,10 +359,10 @@ pub fn parse_git_patch(patch: &str) -> Result<Vec<FileDiff>, PatchError> {
                                 kind: LineKind::Removed,
                                 old_no: Some(old_no),
                                 new_no: None,
-                                text: content.to_string(),
+                                text: text(),
                                 no_newline: false,
                             });
-                            old_no += 1;
+                            old_no = old_no.saturating_add(1);
                             old_seen += 1;
                             deletions += 1;
                         }
@@ -324,8 +494,7 @@ pub fn parse_git_patch(patch: &str) -> Result<Vec<FileDiff>, PatchError> {
             FileStatus::Modified => (header_new.unwrap_or(git_new), None),
         };
 
-        let section_end = lines.peek().map_or(patch.len(), |line| line.start);
-        let fingerprint = fnv1a_64(&patch.as_bytes()[header.start..section_end]);
+        let fingerprint = fnv1a_64(section.as_bytes());
 
         files.push(FileDiff {
             path: RepoPath::new(path),
@@ -415,6 +584,11 @@ fn parse_hunk_header(text: &str, line_no: usize) -> Result<HunkHeader, PatchErro
         parse_range(old_part).ok_or_else(|| malformed_hunk(line_no, text))?;
     let (new_start, new_len) =
         parse_range(new_part).ok_or_else(|| malformed_hunk(line_no, text))?;
+    if old_start.checked_add(old_len.saturating_sub(1)).is_none()
+        || new_start.checked_add(new_len.saturating_sub(1)).is_none()
+    {
+        return Err(malformed_hunk(line_no, text));
+    }
     let heading = after.strip_prefix(' ').unwrap_or(after).to_string();
     Ok(HunkHeader {
         old_start,

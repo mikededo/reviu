@@ -710,7 +710,7 @@ diff --git a/src/a.rs b/src/a.rs
                     kind: LineKind::Added,
                     old_no: None,
                     new_no: Some(1),
-                    text: "x".repeat(1024 * 1024 + 1),
+                    text: "x".repeat(1024 * 1024 + 1).into(),
                     no_newline: false,
                 }],
             }],

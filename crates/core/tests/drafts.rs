@@ -1283,7 +1283,7 @@ fn view_drafts_keeps_outdated_drafts_and_reports_optional_targets() {
     );
 
     let mut changed = rich_diff("a-head");
-    changed.files[0].hunks[0].lines[0].text = "changed".to_string();
+    changed.files[0].hunks[0].lines[0].text = "changed".to_string().into();
     let request = open(&state).request;
     update(
         &mut state,
@@ -2021,7 +2021,7 @@ fn tree_counts_file_and_line_drafts_by_exact_path_including_outdated_anchors() {
     assert_eq!(counts(&state), [2, 1, 0, 0]);
 
     let mut changed = rich_diff("a-head");
-    changed.files[0].hunks[0].lines[1].text = "replaced".to_string();
+    changed.files[0].hunks[0].lines[1].text = "replaced".to_string().into();
     let request = open(&state).request;
     update(
         &mut state,
@@ -2106,7 +2106,7 @@ fn changing_only_the_base_updates_old_side_anchor_validity_and_restores_the_orig
 
     let mut changed_base = rich_diff("a-head");
     changed_base.range.base = CommitId::new("changed-base");
-    changed_base.files[0].hunks[0].lines[1].text = "replaced".to_string();
+    changed_base.files[0].hunks[0].lines[1].text = "replaced".to_string().into();
     let request = open(&state).request;
     update(
         &mut state,
@@ -2379,7 +2379,7 @@ Mirar el borde"
     assert_eq!(state.workspaces[0].review.note, "   ");
 
     let mut changed = rich_diff("a-head");
-    changed.files[0].hunks[0].lines[2].text = "replaced".to_string();
+    changed.files[0].hunks[0].lines[2].text = "replaced".to_string().into();
     let request = open(&state).request;
     update(
         &mut state,

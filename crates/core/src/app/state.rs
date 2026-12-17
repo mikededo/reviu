@@ -1,7 +1,7 @@
 mod refresh;
 pub use refresh::run_background_effect;
 
-use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::mem::size_of;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -159,7 +159,7 @@ impl CachedWorkspace {
     }
 }
 
-fn file_payload_bytes(file: &FileDiff) -> usize {
+fn file_payload_bytes(file: &FileDiff, shared: &mut HashSet<usize>) -> usize {
     let mut bytes = file.path.as_str().len()
         + file.old_path.as_ref().map_or(0, |path| path.as_str().len())
         + file.hunks.capacity() * size_of::<Hunk>();
@@ -167,15 +167,21 @@ fn file_payload_bytes(file: &FileDiff) -> usize {
         bytes = bytes
             .saturating_add(hunk.heading.capacity())
             .saturating_add(hunk.lines.capacity() * size_of::<Line>());
-        for line in &hunk.lines {
-            bytes = bytes.saturating_add(line.text.capacity());
+        for run in hunk
+            .lines
+            .chunk_by(|a, b| a.text.allocation_id() == b.text.allocation_id())
+        {
+            let text = &run[0].text;
+            if shared.insert(text.allocation_id()) {
+                bytes = bytes.saturating_add(text.allocation_bytes());
+            }
         }
     }
     bytes
 }
 
-fn file_diff_bytes(file: &FileDiff) -> usize {
-    size_of::<FileDiff>().saturating_add(file_payload_bytes(file))
+fn file_diff_bytes(file: &FileDiff, shared: &mut HashSet<usize>) -> usize {
+    size_of::<FileDiff>().saturating_add(file_payload_bytes(file, shared))
 }
 
 fn diff_bytes(diff: &Diff) -> usize {
@@ -183,21 +189,33 @@ fn diff_bytes(diff: &Diff) -> usize {
         .saturating_add(diff.range.base.as_str().len())
         .saturating_add(diff.range.head.as_str().len())
         .saturating_add(diff.files.capacity() * size_of::<FileDiff>());
+    let mut shared = HashSet::new();
     for file in &diff.files {
-        bytes = bytes.saturating_add(file_payload_bytes(file));
+        bytes = bytes.saturating_add(file_payload_bytes(file, &mut shared));
     }
     bytes
 }
 
-fn expanded_bytes(expanded: &BTreeMap<usize, ExpandedFile>) -> usize {
+fn expanded_bytes(expanded: &BTreeMap<usize, ExpandedFile>, base: &Diff) -> usize {
     let mut bytes = expanded
         .len()
         .saturating_mul(size_of::<(usize, ExpandedFile)>());
+    let mut shared = HashSet::new();
+    for file in expanded.keys().filter_map(|&index| base.files.get(index)) {
+        for hunk in &file.hunks {
+            for run in hunk
+                .lines
+                .chunk_by(|a, b| a.text.allocation_id() == b.text.allocation_id())
+            {
+                shared.insert(run[0].text.allocation_id());
+            }
+        }
+    }
     let mut seen = BTreeSet::new();
     for entry in expanded.values() {
         let pointer = Arc::as_ptr(&entry.file);
         if seen.insert(pointer) {
-            bytes = bytes.saturating_add(file_diff_bytes(&entry.file));
+            bytes = bytes.saturating_add(file_diff_bytes(&entry.file, &mut shared));
         }
     }
     bytes
@@ -2425,7 +2443,10 @@ fn context_loaded(
     };
     let mut expanded = open.rows.expanded.clone();
     expanded.insert(file, projection);
-    let measured = expanded_bytes(&expanded);
+    let measured = match &open.diff {
+        Load::Ready(diff) => expanded_bytes(&expanded, diff),
+        _ => 0,
+    };
     if let Some(open) = state.open.as_mut() {
         open.expanded_bytes = measured;
     }
@@ -2737,7 +2758,7 @@ fn anchor_excerpt(file: &FileDiff, side: Side, start: u32, end: u32) -> Option<S
             side_number(lines[index + offset], side) == Some(expected)
         });
         if contiguous {
-            return Some(lines[index].text.clone());
+            return Some(lines[index].text.as_str().to_string());
         }
     }
     None
@@ -3261,5 +3282,59 @@ fn save_settings_if_loaded(state: &AppState) -> Vec<Effect> {
 fn toggle_set(set: &mut BTreeSet<RepoPath>, path: RepoPath) {
     if !set.remove(&path) {
         set.insert(path);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::diff::{LineText, parse_git_patch};
+    use crate::domain::workspace::DiffRange;
+
+    fn diff_with(files: Vec<FileDiff>) -> Diff {
+        Diff {
+            range: DiffRange {
+                base: CommitId::new("base"),
+                head: CommitId::new("head"),
+            },
+            files,
+        }
+    }
+
+    #[test]
+    fn shared_line_storage_is_counted_once_per_backing_allocation() {
+        let mut patch =
+            String::from("diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,64 +1,64 @@\n");
+        for index in 0..64 {
+            patch.push_str(&format!("-old line number {index:02} with content\n"));
+        }
+        for index in 0..64 {
+            patch.push_str(&format!("+new line number {index:02} with content\n"));
+        }
+        let shared = diff_with(parse_git_patch(&patch).expect("patch"));
+        let mut separate = shared.clone();
+        for hunk in &mut separate.files[0].hunks {
+            for line in &mut hunk.lines {
+                line.text = LineText::from(line.text.as_str().to_string());
+            }
+        }
+        assert!(diff_bytes(&shared) < diff_bytes(&separate));
+    }
+
+    #[test]
+    fn expanded_context_bytes_do_not_recount_base_patch_backing() {
+        let long = "x".repeat(100_000);
+        let patch = format!(
+            "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -5,1 +5,1 @@\n-old {long}\n+new {long}\n"
+        );
+        let base = diff_with(parse_git_patch(&patch).expect("patch"));
+        let source = format!("1\n2\n3\n4\nold {long}\n");
+        let expanded = context::expand(&base.files[0], 0, &source).expect("expanded");
+        let mut map = BTreeMap::new();
+        map.insert(0, expanded);
+        let added = expanded_bytes(&map, &base);
+        let base_bytes = diff_bytes(&base);
+        assert!(base_bytes >= long.len() * 2);
+        assert!(added < 10_000, "expanded added {added} bytes");
     }
 }

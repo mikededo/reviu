@@ -657,7 +657,7 @@ mod tests {
             kind,
             old_no: None,
             new_no: None,
-            text: String::new(),
+            text: String::new().into(),
             no_newline: false,
         }
     }

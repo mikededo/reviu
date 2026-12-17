@@ -305,7 +305,7 @@ fn sized_diff(key: &str, bytes: usize) -> Diff {
                     old_no: Some(1),
                     new_no: Some(1),
                     // Charge reserved storage without touching hundreds of MiB in parallel tests.
-                    text: String::with_capacity(bytes),
+                    text: String::with_capacity(bytes).into(),
                     no_newline: false,
                 }],
             }],

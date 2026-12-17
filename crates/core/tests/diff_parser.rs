@@ -1,4 +1,8 @@
-use reviu_core::domain::diff::{FileStatus, LineKind, PatchError, parse_git_patch};
+use std::mem::size_of;
+
+use reviu_core::domain::diff::{
+    FileDiff, FileStatus, Line, LineKind, LineText, PatchError, fnv1a_64, parse_git_patch,
+};
 
 #[test]
 fn parses_modified_file_with_two_hunks() {
@@ -445,4 +449,88 @@ diff --git a/a.txt b/a.txt
         parse_git_patch(truncated),
         Err(PatchError::TruncatedHunk { line: 4 })
     ));
+}
+
+#[test]
+fn lines_share_one_patch_backing_per_file_and_expose_its_source() {
+    assert!(size_of::<LineText>() <= size_of::<String>());
+    let first =
+        "diff --git a/one.txt b/one.txt\n--- a/one.txt\n+++ b/one.txt\n@@ -1 +1 @@\n-old\n+new\n";
+    let second = "diff --git a/two.txt b/two.txt\nnew file mode 100644\n--- /dev/null\n+++ b/two.txt\n@@ -0,0 +1 @@\n+two\n";
+    let patch = format!("{first}{second}");
+    let files = parse_git_patch(&patch).unwrap();
+    assert_eq!(files[0].source_patch(), Some(first));
+    assert_eq!(files[1].source_patch(), Some(second));
+    assert_ne!(
+        files[0].source_patch().unwrap().as_ptr(),
+        files[1].source_patch().unwrap().as_ptr()
+    );
+    for file in &files {
+        let source = file.source_patch().expect("patch source");
+        let base = source.as_ptr() as usize;
+        let end = base + source.len();
+        for line in file.hunks.iter().flat_map(|hunk| &hunk.lines) {
+            let start = line.text.as_str().as_ptr() as usize;
+            assert!(start >= base, "line outside backing");
+            assert!(start + line.text.len() <= end, "line outside backing");
+        }
+    }
+
+    let no_lines = parse_git_patch(
+        "diff --git a/blob.bin b/blob.bin\nnew file mode 100644\nBinary files /dev/null and b/blob.bin differ\n",
+    )
+    .unwrap();
+    assert_eq!(no_lines[0].source_patch(), None);
+}
+
+#[test]
+fn crlf_source_patch_keeps_exact_bytes_and_line_text() {
+    let patch = "diff --git a/crlf.txt b/crlf.txt\n--- a/crlf.txt\n+++ b/crlf.txt\n@@ -1 +1 @@\n-old\r\n+new\r\n";
+    let files = parse_git_patch(patch).unwrap();
+    assert_eq!(files[0].source_patch(), Some(patch));
+    assert_eq!(files[0].fingerprint, fnv1a_64(patch.as_bytes()));
+    let lines = &files[0].hunks[0].lines;
+    assert_eq!(lines[0].text, "old\r");
+    assert_eq!(lines[1].text, "new\r");
+}
+
+#[test]
+fn line_text_matches_by_visible_text_serializes_as_a_string_and_hides_the_patch_in_debug() {
+    let patch =
+        "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-old line\n+new line\n";
+    let files = parse_git_patch(patch).unwrap();
+    let line = &files[0].hunks[0].lines[0];
+    let standalone = LineText::from("old line".to_string());
+    assert_eq!(line.text, standalone);
+    assert_eq!("old line", line.text);
+    assert_eq!(&*line.text, "old line");
+    assert_eq!(line.text.as_str(), "old line");
+    assert_eq!(line.text.to_string(), "old line");
+
+    let debug = format!("{:?}", line.text);
+    assert!(debug.contains("old line"));
+    assert!(!debug.contains("diff --git"));
+
+    assert_eq!(serde_json::to_string(&standalone).unwrap(), "\"old line\"");
+    let json = serde_json::to_string(line).unwrap();
+    assert!(json.contains(r#""text":"old line""#), "{json}");
+    let parsed: Line = serde_json::from_str(&json).unwrap();
+    assert_eq!(&parsed, line);
+    assert_eq!(parsed.text, standalone);
+
+    let mut standalone_file: FileDiff = files[0].clone();
+    standalone_file.hunks[0].lines[0].text = LineText::from("standalone");
+    assert_eq!(standalone_file.source_patch(), None);
+}
+
+#[test]
+fn line_numbers_at_the_u32_limit_do_not_overflow() {
+    let patch = "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -4294967295,2 +1,1 @@\n-old\n-old2\n+new\n";
+    assert!(matches!(
+        parse_git_patch(patch),
+        Err(PatchError::MalformedHunkHeader { .. })
+    ));
+    let last = patch.replace("4294967295,2", "4294967294,2");
+    let files = parse_git_patch(&last).unwrap();
+    assert_eq!(files[0].hunks[0].lines[1].old_no, Some(u32::MAX));
 }

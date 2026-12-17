@@ -2472,7 +2472,7 @@ fn late_context_above_the_viewport_preserves_the_exact_reading_position() {
         let patch =
             "diff --git a/f00.rs b/f00.rs\n--- a/f00.rs\n+++ b/f00.rs\n@@ -81 +81 @@\n-old\n+a0\n";
         diff.files[0] = parse_git_patch(patch).expect("first file").remove(0);
-        diff.files[8].hunks[0].lines[0].text = "a very long identifier ".repeat(70);
+        diff.files[8].hunks[0].lines[0].text = "a very long identifier ".repeat(70).into();
         let vcs = Arc::get_mut(&mut harness.vcs).expect("unique vcs");
         vcs.diff = Box::new(move |_, _| Ok(diff.clone()));
         vcs.base_file = Some("before\n".repeat(80) + "old\n");
@@ -2520,7 +2520,7 @@ fn returning_from_guide_preserves_a_wrapped_final_line_after_resize() {
     let mut harness = harness();
     let mut diff = tall_diff("a", 5);
     for file in &mut diff.files[2..] {
-        file.hunks[0].lines[0].text = "a very long identifier ".repeat(70);
+        file.hunks[0].lines[0].text = "a very long identifier ".repeat(70).into();
     }
     Arc::get_mut(&mut harness.vcs).expect("unique vcs").diff =
         Box::new(move |_, _| Ok(diff.clone()));

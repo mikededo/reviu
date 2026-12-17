@@ -716,7 +716,7 @@ pub fn row_view(state: &AppState, row: usize) -> Option<RowView> {
                 kind: line.kind,
                 old_no: line.old_no,
                 new_no: line.new_no,
-                text: line.text.clone(),
+                text: line.text.as_str().to_string(),
             })
         }
         Row::SplitLine {
@@ -885,6 +885,6 @@ fn side_line(line: &Line, old_side: bool) -> SideLine {
     SideLine {
         kind: line.kind,
         no,
-        text: line.text.clone(),
+        text: line.text.as_str().to_string(),
     }
 }

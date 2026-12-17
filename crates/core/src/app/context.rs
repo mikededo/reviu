@@ -1,7 +1,7 @@
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 
-use crate::domain::diff::{FileDiff, FileStatus, Hunk, Line, LineKind};
+use crate::domain::diff::{FileDiff, FileStatus, Hunk, Line, LineKind, LineText};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExpandedFile {
@@ -68,7 +68,7 @@ pub fn expand(file: &FileDiff, gap: usize, source: &str) -> Option<ExpandedFile>
     let total = u32::try_from(lines.len()).ok()?;
     for line in file.hunks.iter().flat_map(|hunk| &hunk.lines) {
         if let Some(number) = line.old_no
-            && *lines.get(number.checked_sub(1)? as usize)? != line.text
+            && *lines.get(number.checked_sub(1)? as usize)? != line.text.as_str()
         {
             return None;
         }
@@ -82,17 +82,21 @@ pub fn expand(file: &FileDiff, gap: usize, source: &str) -> Option<ExpandedFile>
     };
     let stop = old.checked_add(count)?;
     new.checked_add(count)?;
-    let mut context: Vec<_> = lines
-        .get(old as usize..stop as usize)?
+    let selected = lines.get(old as usize..stop as usize)?;
+    let backing = Arc::new(selected.concat());
+    let mut offset = 0;
+    let mut context: Vec<_> = selected
         .iter()
         .enumerate()
         .map(|(index, text)| {
+            let start = offset;
+            offset += text.len();
             let step = index as u32 + 1;
             Line {
                 kind: LineKind::Context,
                 old_no: Some(old + step),
                 new_no: Some(new + step),
-                text: (*text).to_owned(),
+                text: LineText::from_shared(Arc::clone(&backing), start, offset),
                 no_newline: old + step == total && !source.ends_with('\n'),
             }
         })
@@ -131,4 +135,36 @@ pub fn expand(file: &FileDiff, gap: usize, source: &str) -> Option<ExpandedFile>
         total,
         syntax_key: key.finish(),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::diff::parse_git_patch;
+
+    #[test]
+    fn expanded_context_shares_one_backing_and_does_not_claim_patch_source() {
+        let patch =
+            "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -3,1 +3,1 @@\n-old\n+new\n";
+        let file = parse_git_patch(patch).unwrap().remove(0);
+        let expanded = expand(&file, 0, "1\n2\nold\n").expect("expanded");
+        let lines = &expanded.file.hunks[0].lines;
+        let context: Vec<_> = lines
+            .iter()
+            .filter(|line| line.kind == LineKind::Context)
+            .collect();
+        assert_eq!(
+            context
+                .iter()
+                .map(|line| line.text.as_str())
+                .collect::<Vec<_>>(),
+            vec!["1", "2"]
+        );
+        assert_eq!(
+            context[1].text.as_str().as_ptr(),
+            context[0].text.as_str().as_ptr().wrapping_add(1)
+        );
+        assert_eq!(expanded.file.source_patch(), None);
+        assert!(lines.iter().any(|line| line.text == "new"));
+    }
 }

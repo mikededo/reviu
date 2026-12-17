@@ -56,7 +56,7 @@ pub struct FileDiff {
 }
 pub struct Hunk { pub old_start: u32, pub old_len: u32, pub new_start: u32, pub new_len: u32, pub heading: String, pub lines: Vec<Line> }
 pub enum LineKind { Context, Added, Removed }
-pub struct Line { pub kind: LineKind, pub old_no: Option<u32>, pub new_no: Option<u32>, pub text: String, pub no_newline: bool }
+pub struct Line { pub kind: LineKind, pub old_no: Option<u32>, pub new_no: Option<u32>, pub text: LineText, pub no_newline: bool }
 pub fn parse_git_patch(patch: &str) -> Result<Vec<FileDiff>, PatchError>;
 
 // domain/review.rs

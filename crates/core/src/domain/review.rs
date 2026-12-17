@@ -133,7 +133,7 @@ impl Anchor {
             Side::New if line.new_no == Some(self.start) => Some(&line.text),
             _ => None,
         });
-        if first_text.map(String::as_str) == Some(self.excerpt.as_str()) {
+        if first_text.is_some_and(|text| text.as_str() == self.excerpt.as_str()) {
             AnchorState::Valid
         } else {
             AnchorState::Outdated
