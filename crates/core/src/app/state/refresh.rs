@@ -18,6 +18,12 @@ impl AppState {
         listed: &mut Vec<WorkspaceEntry>,
         protected: impl Fn(&str) -> bool,
     ) {
+        self.unfiltered_listing = Some(
+            listed
+                .iter()
+                .map(|entry| entry.workspace.name.clone())
+                .collect(),
+        );
         let mut missing = BTreeSet::new();
         for entry in &self.workspaces {
             let name = &entry.workspace.name;
@@ -56,6 +62,20 @@ impl AppState {
         self.stats_requests
             .retain(|name, _| !missing.contains(name));
         self.recovery = missing;
+    }
+
+    pub(super) fn update_guide_listing(&mut self, listed: &[WorkspaceEntry]) {
+        self.guide_listed = self.unfiltered_listing.take().unwrap_or_else(|| {
+            listed
+                .iter()
+                .map(|entry| entry.workspace.name.clone())
+                .collect()
+        });
+        self.guide_listed.sort();
+    }
+
+    pub fn guide_expiry_needs_retry(&self) -> bool {
+        self.guide_settle_retry || self.guide_gone_retry
     }
 
     pub fn background_listing(&self) -> Option<Effect> {
@@ -115,6 +135,7 @@ impl AppState {
                 request: self.next_stats,
             });
         }
+        reads.extend(self.background_guide_reads(turn));
         reads
     }
 
@@ -231,11 +252,14 @@ impl AppState {
                     self.sync_notice();
                 }
                 self.stack_refresh = Some(self.next_request);
-                match comparison {
+                let effects = match comparison {
                     Comparison::Task => accept_task_diff(self, diff),
-                    choice => accept_comparison_diff(self, diff, choice),
-                }
-                Some(Vec::new())
+                    choice => {
+                        accept_comparison_diff(self, diff, choice);
+                        Vec::new()
+                    }
+                };
+                Some(effects)
             }
             Msg::StatsLoaded {
                 workspace,
@@ -267,8 +291,11 @@ impl AppState {
                 self.next_stats += 1;
                 self.stats_requests
                     .insert(workspace.clone(), self.next_stats);
-                stats_loaded(self, workspace, self.next_stats, Ok(diff));
-                Some(Vec::new())
+                let effects = stats_loaded(self, workspace, self.next_stats, Ok(diff));
+                Some(effects)
+            }
+            msg @ (Msg::GuideLoaded { .. } | Msg::GuideCandidatesLoaded { .. }) => {
+                self.accept_guide_background(msg)
             }
             _ => None,
         }

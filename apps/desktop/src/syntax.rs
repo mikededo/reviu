@@ -768,6 +768,45 @@ impl<'a, 'text> PropsCursor<'a, 'text> {
     }
 }
 
+pub(crate) fn highlight_snippet(path: &str, source: &str, start: u32) -> Vec<Vec<SyntaxSpan>> {
+    let limits = HighlightLimits::default();
+    if source.len() > limits.max_source_bytes {
+        return Vec::new();
+    }
+    let lines: Vec<_> = source
+        .split('\n')
+        .enumerate()
+        .map(|(line, text)| SideLine {
+            hunk: 0,
+            line,
+            number: start.checked_add(line as u32),
+            text,
+        })
+        .collect();
+    let mut result = vec![Vec::new(); lines.len()];
+    let language = language_for_path(path);
+    for run in highlight_runs(&lines, language) {
+        let clipped = starts_in_jsx_props(run, language);
+        let mut fragment = String::new();
+        if clipped {
+            fragment.push_str("<x\n");
+        }
+        for line in run {
+            fragment.push_str(line.text);
+            fragment.push('\n');
+        }
+        if let Some(document) = highlight_source(path, &fragment, limits) {
+            for (line, spans) in run
+                .iter()
+                .zip(document.lines.iter().skip(usize::from(clipped)))
+            {
+                result[line.line] = convert_spans(line.text, spans);
+            }
+        }
+    }
+    result
+}
+
 fn highlight_source(
     path: &str,
     source: &str,

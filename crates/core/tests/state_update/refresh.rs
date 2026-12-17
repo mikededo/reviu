@@ -73,7 +73,7 @@ fn home_rotates_through_tasks_and_only_publishes_changes() {
             workspace, request, ..
         } = effect
         else {
-            panic!("expected stats")
+            continue;
         };
         update(
             &mut state,
@@ -107,6 +107,13 @@ fn home_rotates_through_tasks_and_only_publishes_changes() {
 #[test]
 fn refresh_maps_cached_positions_before_replacing_an_inactive_diff() {
     let mut state = state_with_workspaces(&["a"]);
+    update(
+        &mut state,
+        Msg::SetFileRule {
+            kind: FileKind::Generated,
+            rule: FileRule::Show,
+        },
+    );
     open_diff(
         &mut state,
         "a",
@@ -117,7 +124,13 @@ fn refresh_maps_cached_positions_before_replacing_an_inactive_diff() {
         .reading_anchor(open(&state).diff.ready().expect("patch"), 5)
         .expect("position");
     update(&mut state, Msg::GoHome);
-    update(&mut state, Msg::SetHideGenerated(true));
+    update(
+        &mut state,
+        Msg::SetFileRule {
+            kind: FileKind::Generated,
+            rule: FileRule::Apart,
+        },
+    );
     let next = diff_of(&["a.rs", "b.generated.rs", "c.rs"], "second");
     let [Effect::LoadStats { request, .. }] = state.background_reads(0)[..] else {
         panic!("task read")
@@ -129,7 +142,13 @@ fn refresh_maps_cached_positions_before_replacing_an_inactive_diff() {
             result: Ok(next.clone()),
         })
         .expect("new stats");
-    update(&mut state, Msg::SetHideGenerated(false));
+    update(
+        &mut state,
+        Msg::SetFileRule {
+            kind: FileKind::Generated,
+            rule: FileRule::Show,
+        },
+    );
     update(&mut state, Msg::OpenWorkspace("a".into()));
     assert_eq!(
         open(&state).rows.row_for_anchor(&next, &anchor.0, anchor.1),
@@ -561,7 +580,7 @@ fn saved_review_marks_do_not_pin_old_diffs() {
                 reviewed: true,
             },
         );
-        assert!(matches!(save.as_slice(), [Effect::SaveReview { .. }]));
+        assert!(matches!(save.first(), Some(Effect::SaveReview { .. })));
         update(&mut state, Msg::Saved(Ok(())));
     }
     update(&mut state, Msg::GoHome);

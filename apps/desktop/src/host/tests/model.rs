@@ -4,7 +4,7 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use reviu_core::app::state::{Load, Msg, ThemeMsg, ThemeSource, WorkspaceEntry};
+use reviu_core::app::state::{Load, Msg, Route, ThemeMsg, ThemeSource, WorkspaceEntry};
 use reviu_core::domain::review::{Side, WorkspaceReview};
 use reviu_core::domain::theme::{Appearance, ThemeId};
 use reviu_core::domain::workspace::Repo;
@@ -129,19 +129,34 @@ fn published(desktop: &Desktop) -> zgx_script::Value {
 fn assert_matches_full(desktop: &Desktop, system_dark: bool) {
     let actual = published(desktop);
     let state = desktop.state.borrow();
-    let expected = crate::model::full_value(
-        &state,
-        system_dark,
-        desktop.code_version.get(),
-        desktop.rows_version.get(),
-    );
+    let images_dir = state.repo.ready().and_then(|repo| {
+        let Route::Workspace { name, .. } = &state.route else {
+            return None;
+        };
+        Some(desktop.ports.borrow().guides.images_dir(repo, name))
+    });
+    let expected = match images_dir.as_deref() {
+        Some(dir) => crate::model::full_value_with_images(
+            &state,
+            system_dark,
+            desktop.code_version.get(),
+            desktop.rows_version.get(),
+            Some(dir),
+        ),
+        None => crate::model::full_value(
+            &state,
+            system_dark,
+            desktop.code_version.get(),
+            desktop.rows_version.get(),
+        ),
+    };
     assert_eq!(
         actual, expected,
         "published model diverged from full projection"
     );
 }
 
-fn build_counts(desktop: &Desktop) -> [u64; 8] {
+fn build_counts(desktop: &Desktop) -> [u64; 9] {
     let publisher = desktop.model_publisher.borrow();
     [
         publisher.build_count(Section::Scalars),
@@ -152,6 +167,7 @@ fn build_counts(desktop: &Desktop) -> [u64; 8] {
         publisher.build_count(Section::Code),
         publisher.build_count(Section::Palette),
         publisher.build_count(Section::Themes),
+        publisher.build_count(Section::Guide),
     ]
 }
 
@@ -255,7 +271,10 @@ fn publisher_matches_full_projection_through_actions() {
     assert_matches_full(&desktop, true);
     desktop.apply(Msg::SetLayout(reviu_core::app::state::DiffLayout::Split));
     assert_matches_full(&desktop, true);
-    desktop.apply(Msg::SetHideGenerated(true));
+    desktop.apply(Msg::SetFileRule {
+        kind: reviu_core::domain::settings::FileKind::Generated,
+        rule: reviu_core::domain::settings::FileRule::Apart,
+    });
     assert_matches_full(&desktop, true);
     desktop.apply(Msg::ShowHidden(true));
     assert_matches_full(&desktop, true);
@@ -390,6 +409,7 @@ fn palette_changes_rebuild_only_the_palette_section() {
     let opened = build_counts(&desktop);
     assert_eq!(opened[6], before[6] + 1, "palette opens once");
     assert_eq!(&opened[..6], &before[..6]);
+    assert_eq!(opened[7], before[7], "palette does not rebuild guide");
 
     app.click("palette-query");
     assert!(app.wait_until(|app| app.text("palette_query") == "a"));

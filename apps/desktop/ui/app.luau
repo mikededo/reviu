@@ -68,6 +68,8 @@ end
 
 local function close_settings()
 	if settings_open:peek() then
+		host_dispatch("save_guide_rules")
+		host_dispatch("save_repo_guide_rules")
 		settings_open:set(false)
 	end
 end
@@ -163,6 +165,27 @@ local function on_key(e: KeyEvent): boolean
 				dispatch("set_tab", tab)
 			end
 			return true
+		end
+		local guide = snapshot.guide
+		if
+			snapshot.route == "workspace"
+			and snapshot.tab == "guide"
+			and snapshot.palette == nil
+			and type(guide) == "table"
+			and guide.state == "ready"
+			and guide.dialog == nil
+		then
+			local key = string.lower(e.key)
+			if key == "j" then
+				dispatch("next_stop")
+				return true
+			elseif key == "k" then
+				dispatch("prev_stop")
+				return true
+			elseif key == "n" then
+				dispatch("read_and_next")
+				return true
+			end
 		end
 	end
 	return false

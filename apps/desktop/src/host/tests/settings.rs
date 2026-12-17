@@ -7,7 +7,7 @@ use reviu_core::app::state::Ports;
 use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::guide::Guide;
 use reviu_core::domain::review::WorkspaceReview;
-use reviu_core::domain::settings::{DiffLayout, Settings, ThemeChoice};
+use reviu_core::domain::settings::{DiffLayout, FileRule, FileRules, Settings, ThemeChoice};
 use reviu_core::domain::workspace::{ChangeId, CommitId, DiffRange, Repo, Revision, Workspace};
 use reviu_core::ports::{GuideStore, PortError, ReviewStore, SettingsStore, Snapshot, Vcs};
 use zgx::reactive::Signal;
@@ -65,6 +65,7 @@ impl ReviewStore for FakeReviews {
 struct RecordingSettings {
     initial: Result<Settings, String>,
     saved: Mutex<Vec<Settings>>,
+    saved_rules: Mutex<Vec<(PathBuf, String)>>,
 }
 
 impl SettingsStore for RecordingSettings {
@@ -79,25 +80,56 @@ impl SettingsStore for RecordingSettings {
             .push(settings.clone());
         Ok(())
     }
+
+    fn guide_rules(&self, _repo: &Repo) -> Result<String, PortError> {
+        Ok(String::new())
+    }
+
+    fn save_guide_rules(&self, repo: &Repo, rules: &str) -> Result<(), PortError> {
+        self.saved_rules
+            .lock()
+            .expect("saved rules lock")
+            .push((repo.root.clone(), rules.to_string()));
+        Ok(())
+    }
 }
 
 struct FakeGuides;
 
 impl GuideStore for FakeGuides {
-    fn latest(&self, _repo: &Repo, _workspace: &str) -> Result<Option<Guide>, PortError> {
+    fn load(&self, _repo: &Repo, _workspace: &str) -> Result<Option<Guide>, PortError> {
         Ok(None)
     }
 
-    fn path_for(
+    fn save(&self, _repo: &Repo, _workspace: &str, _guide: &Guide) -> Result<(), PortError> {
+        Ok(())
+    }
+
+    fn images_dir(&self, _repo: &Repo, _workspace: &str) -> PathBuf {
+        PathBuf::new()
+    }
+
+    fn settle(
         &self,
         _repo: &Repo,
         _workspace: &str,
-        _head: &CommitId,
-    ) -> Result<PathBuf, PortError> {
-        Ok(PathBuf::new())
+        _reviewed_head: Option<&reviu_core::domain::workspace::CommitId>,
+        _days: u32,
+        _verify: &dyn Fn(&reviu_core::domain::workspace::CommitId) -> Result<bool, PortError>,
+    ) -> Result<bool, PortError> {
+        Ok(false)
+    }
+
+    fn settle_gone(
+        &self,
+        _repo: &Repo,
+        _live: &[String],
+        _days: u32,
+        _verify: &dyn Fn() -> Result<Vec<String>, PortError>,
+    ) -> Result<(), PortError> {
+        Ok(())
     }
 }
-
 struct Harness {
     vcs: Arc<FakeVcs>,
     reviews: Arc<FakeReviews>,
@@ -117,6 +149,14 @@ impl Harness {
 
     fn saved(&self) -> Vec<Settings> {
         self.settings.saved.lock().expect("saved lock").clone()
+    }
+
+    fn saved_rules(&self) -> Vec<(PathBuf, String)> {
+        self.settings
+            .saved_rules
+            .lock()
+            .expect("saved rules lock")
+            .clone()
     }
 }
 
@@ -207,6 +247,7 @@ fn harness_with(initial: Settings) -> Harness {
         settings: Arc::new(RecordingSettings {
             initial: Ok(initial),
             saved: Mutex::new(Vec::new()),
+            saved_rules: Mutex::new(Vec::new()),
         }),
     }
 }
@@ -384,8 +425,10 @@ return ui.column {
 		action("compact-on", "set_compact_headers", true),
 		action("compact-off", "set_compact_headers", false),
 		action("compact-bad", "set_compact_headers", "yes"),
-		action("hide-gen", "set_hide_generated", true),
-		action("hide-lock", "set_hide_lockfiles", true),
+		action("gen-show", "set_file_rule", { kind = "generated", rule = "show" }),
+		action("gen-apart", "set_file_rule", { kind = "generated", rule = "apart" }),
+		action("lock-show", "set_file_rule", { kind = "lockfiles", rule = "show" }),
+		action("lock-apart", "set_file_rule", { kind = "lockfiles", rule = "apart" }),
 		action("hide-empty", "set_hide_empty", true),
 	},
 	ui.text { id = "repo_state", function() return model:get().repo_state end },
@@ -410,8 +453,8 @@ return ui.column {
 		end
 		return tostring(row.file or "")
 	end },
-	ui.text { id = "hide_generated", function() return tostring(model:get().hide_generated) end },
-	ui.text { id = "hide_lockfiles", function() return tostring(model:get().hide_lockfiles) end },
+	ui.text { id = "generated_rule", function() return model:get().file_rules.generated end },
+	ui.text { id = "lockfiles_rule", function() return model:get().file_rules.lockfiles end },
 	ui.text { id = "hide_empty", function() return tostring(model:get().hide_empty) end },
 }
 "#;
@@ -451,9 +494,9 @@ fn model_publishes_tab_settings_hidden_counts_and_filtered_indices() {
 
     app.click("open-a");
     assert!(
-        app.wait_until(|app| app.text("files") == "3" && app.text("tree").contains("src/a.rs"))
+        app.wait_until(|app| app.text("files") == "1" && app.text("tree").contains("src/a.rs"))
     );
-    assert_eq!(app.text("header_file"), "2");
+    assert_eq!(app.text("header_file"), "1");
 
     app.click("tab-guide");
     wait_text(&mut app, "tab", "guide");
@@ -469,23 +512,30 @@ fn model_publishes_tab_settings_hidden_counts_and_filtered_indices() {
     app.click("compact-off");
     wait_text(&mut app, "compact", "false");
 
-    app.click("hide-gen");
-    wait_text(&mut app, "hidden", "1");
-    wait_text(&mut app, "files", "2");
-    assert_eq!(app.text("hide_generated"), "true");
-    app.click("hide-lock");
     wait_text(&mut app, "hidden", "2");
     wait_text(&mut app, "files", "1");
-    assert_eq!(app.text("hide_lockfiles"), "true");
-    assert_eq!(app.text("tree"), "0:src:;1:src/a.rs:1");
-    wait_text(&mut app, "sticky", "1");
-    wait_text(&mut app, "header_file", "1");
+    assert_eq!(app.text("generated_rule"), "apart");
+    assert_eq!(app.text("lockfiles_rule"), "apart");
+    app.click("gen-show");
+    wait_text(&mut app, "hidden", "1");
+    wait_text(&mut app, "files", "2");
+    assert_eq!(app.text("generated_rule"), "show");
+    app.click("lock-apart");
+    assert_eq!(app.text("lockfiles_rule"), "apart");
+    app.click("lock-show");
+    wait_text(&mut app, "hidden", "0");
+    wait_text(&mut app, "files", "3");
+    assert_eq!(app.text("lockfiles_rule"), "show");
+    assert_eq!(
+        app.text("tree"),
+        "0:dist:;1:dist/app.js:2;0:src:;1:src/a.rs:1;0:Cargo.lock:0"
+    );
 
     app.click("hide-empty");
     assert_eq!(app.text("hide_empty"), "true");
     wait_saved(&mut app, &harness, |settings| {
-        settings.hide_generated
-            && settings.hide_lockfiles
+        settings.files.generated == FileRule::Show
+            && settings.files.lockfiles == FileRule::Show
             && settings.hide_empty
             && !settings.compact_headers
     });
@@ -605,7 +655,14 @@ fn settings_and_palette_never_overlap() {
 
 #[test]
 fn settings_controls_change_theme_layout_and_compact_headers_and_save() {
-    let harness = harness();
+    let harness = harness_with(Settings {
+        files: FileRules {
+            generated: FileRule::Show,
+            lockfiles: FileRule::Show,
+            ..FileRules::default()
+        },
+        ..Settings::default()
+    });
     let (_, mut app) = ready_shell(&harness);
     let dark = Color(0x16, 0x16, 0x17, 255);
     let light = Color(0xff, 0xff, 0xff, 255);
@@ -670,8 +727,15 @@ fn settings_controls_change_theme_layout_and_compact_headers_and_save() {
 }
 
 #[test]
-fn settings_visibility_switches_filter_tree_and_save_and_hide_empty_workspaces() {
-    let harness = harness();
+fn settings_file_rules_filter_tree_and_save_and_hide_empty_workspaces() {
+    let harness = harness_with(Settings {
+        files: FileRules {
+            generated: FileRule::Show,
+            lockfiles: FileRule::Show,
+            ..FileRules::default()
+        },
+        ..Settings::default()
+    });
     let (_, mut app) = ready_shell(&harness);
     open_workspace(&mut app, "workspace-a", "a");
     assert!(app.find(r#"role:treeitem "Cargo.lock""#).is_some());
@@ -681,12 +745,27 @@ fn settings_visibility_switches_filter_tree_and_save_and_hide_empty_workspaces()
     wait_settings_open(&mut app);
     ensure_visibility(&mut app);
     wait_text(&mut app, "settings-hidden-files", "0 archivos ocultos");
+    for label in [
+        "Generados y compilación",
+        "Lockfiles de dependencias",
+        "Código de terceros",
+        "Configuración de agentes",
+        "Tests",
+    ] {
+        assert!(
+            app.find(&format!(r#"role:text "{label}""#)).is_some(),
+            "missing file rule row {label}: {}",
+            app.tree()
+        );
+    }
 
-    app.click("settings-hide-lockfiles");
-    wait_saved(&mut app, &harness, |s| s.hide_lockfiles);
+    app.click(r#"#settings-files-lockfiles-control >> role:radio "Apartar""#);
+    wait_saved(&mut app, &harness, |s| {
+        s.files.lockfiles == FileRule::Apart && s.files.generated == FileRule::Show
+    });
     wait_text(&mut app, "settings-hidden-files", "1 archivo oculto");
-    app.click("settings-hide-generated");
-    wait_saved(&mut app, &harness, |s| s.hide_generated);
+    app.click(r#"#settings-files-generated-control >> role:radio "Apartar""#);
+    wait_saved(&mut app, &harness, |s| s.files.generated == FileRule::Apart);
     wait_text(&mut app, "settings-hidden-files", "2 archivos ocultos");
 
     app.keys("Escape");
@@ -702,9 +781,9 @@ fn settings_visibility_switches_filter_tree_and_save_and_hide_empty_workspaces()
     wait_settings_open(&mut app);
     ensure_visibility(&mut app);
     wait_text(&mut app, "settings-hidden-files", "2 archivos ocultos");
-    app.click("settings-hide-lockfiles");
+    app.click(r#"#settings-files-lockfiles-control >> role:radio "Mostrar""#);
     wait_saved(&mut app, &harness, |s| {
-        !s.hide_lockfiles && s.hide_generated
+        s.files.lockfiles == FileRule::Show && s.files.generated == FileRule::Apart
     });
     wait_text(&mut app, "settings-hidden-files", "1 archivo oculto");
     app.click("settings-hide-empty");
@@ -754,16 +833,9 @@ fn tabs_navigate_via_shell_buttons_and_number_keys_outside_fields() {
                     .semantics
                     .borrow()
                     .get(button)
-                    .is_some_and(|node| node.disabled)
+                    .is_some_and(|node| !node.disabled)
             })
     }));
-    let unavailable = "Generar guía no está disponible";
-    assert!(!app.texts().iter().any(|text| text == unavailable));
-    app.hover("guide-generate");
-    assert!(
-        app.wait_until(|app| app.texts().iter().any(|text| text == unavailable)),
-        "hovering the disabled action did not explain it"
-    );
     app.click("tab-code");
     assert!(app.wait_until(|app| {
         app.error().is_none() && app.find("guide").is_none() && app.find("code-ready").is_some()
@@ -788,9 +860,12 @@ fn loaded_settings_apply_to_the_shell_and_next_toggle_persists() {
         theme: ThemeChoice::Light,
         layout: DiffLayout::Split,
         compact_headers: true,
-        hide_generated: true,
-        hide_lockfiles: true,
         hide_empty: false,
+        files: FileRules {
+            generated: FileRule::Apart,
+            lockfiles: FileRule::Apart,
+            ..FileRules::default()
+        },
         ..Settings::default()
     };
     let harness = harness_with(initial);
@@ -813,9 +888,12 @@ fn loaded_settings_apply_to_the_shell_and_next_toggle_persists() {
     wait_settings_open(&mut app);
     ensure_visibility(&mut app);
     wait_text(&mut app, "settings-hidden-files", "2 archivos ocultos");
-    app.click("settings-hide-generated");
+    app.click(r#"#settings-files-generated-control >> role:radio "Mostrar""#);
     wait_saved(&mut app, &harness, |s| {
-        !s.hide_generated && s.hide_lockfiles && s.compact_headers && s.layout == DiffLayout::Split
+        s.files.generated == FileRule::Show
+            && s.files.lockfiles == FileRule::Apart
+            && s.compact_headers
+            && s.layout == DiffLayout::Split
     });
     wait_text(&mut app, "settings-hidden-files", "1 archivo oculto");
     app.keys("Escape");
@@ -848,20 +926,20 @@ fn reduced_motion_starts_shell_and_settings_and_sidebar_do_not_tween() {
         "reduced-motion settings entrance requested animation frames"
     );
     ensure_visibility(&mut app);
-    wait_text(&mut app, "settings-hidden-files", "0 archivos ocultos");
-    app.click("settings-hide-lockfiles");
-    wait_saved(&mut app, &harness, |s| s.hide_lockfiles);
+    wait_text(&mut app, "settings-hidden-files", "2 archivos ocultos");
+    app.click(r#"#settings-files-lockfiles-control >> role:radio "Mostrar""#);
+    wait_saved(&mut app, &harness, |s| s.files.lockfiles == FileRule::Show);
     wait_text(&mut app, "settings-hidden-files", "1 archivo oculto");
     assert!(
         !app.clock.wants_frame(),
-        "reduced-motion switch toggle requested animation frames"
+        "reduced-motion file rule change requested animation frames"
     );
-    app.click("settings-hide-lockfiles");
-    wait_saved(&mut app, &harness, |s| !s.hide_lockfiles);
-    wait_text(&mut app, "settings-hidden-files", "0 archivos ocultos");
+    app.click(r#"#settings-files-lockfiles-control >> role:radio "Apartar""#);
+    wait_saved(&mut app, &harness, |s| s.files.lockfiles == FileRule::Apart);
+    wait_text(&mut app, "settings-hidden-files", "2 archivos ocultos");
     assert!(
         !app.clock.wants_frame(),
-        "reduced-motion switch untoggle requested animation frames"
+        "reduced-motion file rule restore requested animation frames"
     );
     app.keys("Escape");
     wait_settings_closed(&mut app);
@@ -1025,13 +1103,13 @@ fn reduced_motion_toggled_after_mount_stops_existing_shell_and_settings_motion()
         "toggling reduced motion on did not stop the existing settings entrance animation"
     );
     ensure_visibility(&mut app);
-    wait_text(&mut app, "settings-hidden-files", "0 archivos ocultos");
-    app.click("settings-hide-lockfiles");
-    wait_saved(&mut app, &harness, |s| s.hide_lockfiles);
+    wait_text(&mut app, "settings-hidden-files", "2 archivos ocultos");
+    app.click(r#"#settings-files-lockfiles-control >> role:radio "Mostrar""#);
+    wait_saved(&mut app, &harness, |s| s.files.lockfiles == FileRule::Show);
     wait_text(&mut app, "settings-hidden-files", "1 archivo oculto");
     assert!(
         !app.clock.wants_frame(),
-        "switch toggle requested frames after reduced motion was toggled on"
+        "file rule change requested frames after reduced motion was toggled on"
     );
 
     app.keys("Escape");
@@ -1085,9 +1163,8 @@ fn reduced_motion_toggled_after_mount_stops_existing_shell_and_settings_motion()
         app.tree()
     );
     ensure_visibility(&mut app);
-    app.click("settings-hide-lockfiles");
-    wait_saved(&mut app, &harness, |s| !s.hide_lockfiles);
-    wait_text(&mut app, "settings-hidden-files", "0 archivos ocultos");
+    app.click("settings-hide-empty");
+    wait_saved(&mut app, &harness, |s| s.hide_empty);
     assert!(
         app.clock.wants_frame(),
         "switch toggle did not animate after reduced motion turned off"
@@ -1115,9 +1192,12 @@ fn reduced_motion_compact_file_actions_reveal_without_animation_frames() {
         theme: ThemeChoice::System,
         layout: DiffLayout::Unified,
         compact_headers: true,
-        hide_generated: false,
-        hide_lockfiles: false,
         hide_empty: false,
+        files: FileRules {
+            generated: FileRule::Show,
+            lockfiles: FileRule::Show,
+            ..FileRules::default()
+        },
         ..Settings::default()
     };
     let harness = harness_with(initial);
@@ -1190,10 +1270,8 @@ fn switch_knob_stays_centered_and_travels_between_equal_insets() {
         wait_settings_open(&mut app);
         ensure_visibility(&mut app);
         app.frames(12);
-        let track = app.bounds("settings-hide-lockfiles-track");
-        let knob = app
-            .find("settings-hide-lockfiles-knob")
-            .expect("switch knob");
+        let track = app.bounds("settings-hide-empty-track");
+        let knob = app.find("settings-hide-empty-knob").expect("switch knob");
         let position = |app: &TestApp| {
             let rect = app.ui.scene.borrow().transformed_bounds(knob);
             assert_eq!(rect.y - track.y, 2.);
@@ -1202,7 +1280,7 @@ fn switch_knob_stays_centered_and_travels_between_equal_insets() {
         };
         assert_eq!(position(&app), 2.);
         for target in [16., 2.] {
-            app.click("settings-hide-lockfiles");
+            app.click("settings-hide-empty");
             app.frames(2);
             let x = position(&app);
             assert!(x > 2. && x < 16., "intermediate position {x}");
@@ -2915,5 +2993,191 @@ fn editor_groups_keep_mounted_rows_count_changes_and_filter_focus() {
     }));
     assert_eq!(app.find("settings-token-motion-ease-standard"), Some(row));
     assert_eq!(app.bounds("settings-token-motion-ease-standard"), bounds);
+    assert_eq!(app.error(), None);
+}
+
+fn semantic_checked(app: &mut TestApp, target: &str) -> Option<bool> {
+    let node = app
+        .find(target)
+        .unwrap_or_else(|| panic!("no node `{target}`"));
+    let semantics = app.ui.semantics.borrow();
+    semantics.get(node).and_then(|node| node.checked)
+}
+
+fn ensure_guide(app: &mut TestApp) {
+    if app.find("settings-guide-days").is_none() {
+        app.click("settings-nav-guide");
+    }
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none()
+                && app.find("settings-guide-days").is_some()
+                && app.find("settings-guide-rules").is_some()
+                && app.find("settings-guide-repo-rules").is_some()
+        }),
+        "guide section did not render: {}",
+        app.tree()
+    );
+}
+
+#[test]
+fn guide_page_saves_general_and_repo_rules_once_when_closing_and_grows_fields() {
+    let harness = harness_with(Settings {
+        theme: ThemeChoice::Dark,
+        guide_days: 14,
+        ..Settings::default()
+    });
+    let (desktop, mut app) = ready_shell(&harness);
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    ensure_guide(&mut app);
+    for text in [
+        "Conservación",
+        "Reglas",
+        "Borrar guías terminadas",
+        "Los días cuentan desde que marcas la tarea como revisada.",
+        "En todos los repositorios",
+        "Solo en reviu",
+        "Nunca",
+        "7 días",
+        "14 días",
+        "30 días",
+        "90 días",
+    ] {
+        assert!(
+            app.texts().iter().any(|shown| shown == text),
+            "missing guide settings text {text:?}: {}",
+            app.tree()
+        );
+    }
+    assert_eq!(
+        semantic_checked(&mut app, r#"#settings-guide-days >> role:radio "14 días""#),
+        Some(true)
+    );
+
+    let short = app.bounds("settings-guide-rules").height;
+    let long_text = "Primera línea\nSegunda línea\nTercera línea\nCuarta línea\nQuinta línea\nSexta línea\nSéptima línea\nOctava línea\nNovena línea";
+    app.fill("settings-guide-rules", long_text);
+    assert!(app.wait_until(|_| { desktop.state.borrow().guide_rules.general == long_text }));
+    assert!(
+        app.wait_until(|app| app.bounds("settings-guide-rules").height > short),
+        "rules field did not grow with its text"
+    );
+    assert!(
+        app.bounds("settings-guide-rules").height <= 14. * 18.2 + 2. * 6. + 2. + 0.5,
+        "rules field grew past 14 lines"
+    );
+    app.keys("Escape");
+    wait_settings_closed(&mut app);
+    wait_saved(&mut app, &harness, |settings| {
+        settings.guide_rules == long_text
+            && settings.theme == ThemeChoice::Dark
+            && settings.guide_days == 14
+    });
+    assert_eq!(
+        harness.saved().len(),
+        1,
+        "general rules saved more than once"
+    );
+
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    ensure_guide(&mut app);
+    assert_eq!(desktop.state.borrow().guide_rules.general, long_text);
+    assert!(
+        app.text("settings-guide-rules").contains("Primera línea"),
+        "saved rules were not shown again"
+    );
+    app.fill("settings-guide-repo-rules", "Solo español.");
+    assert!(
+        app.wait_until(|_| { desktop.state.borrow().guide_rules.repo_text == "Solo español." })
+    );
+    app.keys("Escape");
+    wait_settings_closed(&mut app);
+    assert!(app.wait_until(|_| {
+        harness.saved_rules().last().is_some_and(|(root, rules)| {
+            root == &PathBuf::from("/work/repo") && rules == "Solo español."
+        })
+    }));
+    assert_eq!(harness.saved_rules().len(), 1);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn guide_days_option_dispatches_and_keeps_other_settings() {
+    let initial = Settings {
+        theme: ThemeChoice::Dark,
+        layout: DiffLayout::Split,
+        compact_headers: true,
+        guide_rules: "Regla previa.".into(),
+        guide_days: 14,
+        ..Settings::default()
+    };
+    let harness = harness_with(initial);
+    let (_, mut app) = ready_shell(&harness);
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    ensure_guide(&mut app);
+    app.click(r#"#settings-guide-days >> role:radio "30 días""#);
+    wait_saved(&mut app, &harness, |settings| {
+        settings.guide_days == 30
+            && settings.theme == ThemeChoice::Dark
+            && settings.layout == DiffLayout::Split
+            && settings.compact_headers
+            && settings.guide_rules == "Regla previa."
+    });
+    assert_eq!(
+        semantic_checked(&mut app, r#"#settings-guide-days >> role:radio "30 días""#),
+        Some(true)
+    );
+    assert_eq!(harness.saved().len(), 1);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn typing_guide_rules_saves_after_six_hundred_ms_of_pause() {
+    let harness = harness_with(Settings::default());
+    let (desktop, mut app) = ready_shell(&harness);
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    ensure_guide(&mut app);
+    app.fill("settings-guide-rules", "Regla nueva.");
+    assert!(app.wait_until(|_| { desktop.state.borrow().guide_rules.general == "Regla nueva." }));
+    app.frames(10);
+    assert!(
+        harness.saved().is_empty(),
+        "rules saved before the pause ended"
+    );
+    app.frames(40);
+    wait_saved(&mut app, &harness, |settings| {
+        settings.guide_rules == "Regla nueva."
+    });
+    assert_eq!(harness.saved().len(), 1);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn unknown_stored_guide_days_selects_none_and_is_kept() {
+    let harness = harness_with(Settings {
+        guide_days: 10,
+        ..Settings::default()
+    });
+    let (_, mut app) = ready_shell(&harness);
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    ensure_guide(&mut app);
+    for option in ["Nunca", "7 días", "14 días", "30 días", "90 días"] {
+        assert_eq!(
+            semantic_checked(
+                &mut app,
+                &format!(r#"#settings-guide-days >> role:radio "{option}""#)
+            ),
+            Some(false),
+            "{option} was selected for an unknown stored value"
+        );
+    }
+    app.keys("Escape");
+    wait_settings_closed(&mut app);
+    assert!(harness.saved().is_empty());
     assert_eq!(app.error(), None);
 }

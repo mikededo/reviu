@@ -10,7 +10,6 @@ use reviu_core::app::view::{
     range_target,
 };
 use reviu_core::domain::diff::{Diff, parse_git_patch};
-use reviu_core::domain::guide::GuideResponse;
 use reviu_core::domain::review::{Anchor, Comment, ReviewStatus, Side, Target, WorkspaceReview};
 use reviu_core::domain::workspace::{
     ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace,
@@ -187,6 +186,8 @@ fn add_draft_anchors_range_captures_excerpt_and_saves_review() {
             end: Some(2),
             excerpt: "removed".to_string(),
             outdated: false,
+            point: None,
+            title: None,
         }]
     );
 }
@@ -1283,6 +1284,8 @@ fn view_drafts_keeps_outdated_drafts_and_reports_optional_targets() {
             end: Some(1),
             excerpt: "context".to_string(),
             outdated: false,
+            point: None,
+            title: None,
         }]
     );
 
@@ -2178,6 +2181,8 @@ fn add_file_draft_anchors_file_target_without_side_and_saves_review() {
             end: None,
             excerpt: String::new(),
             outdated: false,
+            point: None,
+            title: None,
         }]
     );
 
@@ -2544,6 +2549,8 @@ fn view_drafts_marks_removed_file_target_outdated_and_keeps_it_filtered() {
             end: None,
             excerpt: String::new(),
             outdated: false,
+            point: None,
+            title: None,
         }]
     );
 
@@ -2570,6 +2577,8 @@ fn view_drafts_marks_removed_file_target_outdated_and_keeps_it_filtered() {
             end: None,
             excerpt: String::new(),
             outdated: true,
+            point: None,
+            title: None,
         }]
     );
     assert!(reviu_core::app::view::tree(&state).is_empty());
@@ -2654,7 +2663,7 @@ fn a_new_base_invalidates_pending_context_even_when_the_patch_is_identical() {
 }
 
 #[test]
-fn review_preview_groups_excerpts_responses_and_the_general_note() {
+fn review_preview_groups_excerpts_guide_drafts_and_the_general_note() {
     let mut state = state_with_workspaces(&["a"]);
     open_diff(&mut state, "a", rich_diff("a-head"));
     update(
@@ -2693,14 +2702,40 @@ fn review_preview_groups_excerpts_responses_and_the_general_note() {
             "El archivo sobra",
         ),
     );
-    state.workspaces[0].review.guide_responses.insert(
-        "d2".to_string(),
-        GuideResponse::Comment("por qué".to_string()),
+    update(
+        &mut state,
+        Msg::AddGuideDraft {
+            id: "guide-1".to_string(),
+            workspace: "a".to_string(),
+            point: "fecha-de-alta/visual".to_string(),
+            title: "La tarjeta decía una fecha equivocada".to_string(),
+            body: "El 1/2/2024 no era la fecha de alta.".to_string(),
+        },
     );
-    state.workspaces[0]
+    update(
+        &mut state,
+        Msg::AddGuideDraft {
+            id: "guide-2".to_string(),
+            workspace: "a".to_string(),
+            point: "fecha-de-alta".to_string(),
+            title: "La regla de la tarifa plana".to_string(),
+            body: "Doce meses completos.".to_string(),
+        },
+    );
+    let guide_draft = state.workspaces[0]
         .review
-        .guide_responses
-        .insert("d1".to_string(), GuideResponse::Ok);
+        .drafts
+        .iter()
+        .find(|draft| draft.id == "guide-1")
+        .expect("guide draft");
+    assert_eq!(
+        guide_draft.target,
+        Target::Guide {
+            point: "fecha-de-alta/visual".to_string(),
+            title: "La tarjeta decía una fecha equivocada".to_string(),
+        }
+    );
+    assert_eq!(guide_draft.made_at, CommitId::new("a-head"));
     update(
         &mut state,
         Msg::SetReviewNote {
@@ -2722,9 +2757,25 @@ fn review_preview_groups_excerpts_responses_and_the_general_note() {
     assert_eq!(preview.files[0].items[0].location, "L2–L3");
     assert_eq!(preview.files[0].items[1].location, "Archivo");
     assert_eq!(preview.files[0].items[1].excerpt, "");
-    assert_eq!(preview.responses[0].id, "d1");
-    assert_eq!(preview.responses[0].label, "Ok");
-    assert_eq!(preview.responses[1].label, "Comentario");
+    assert_eq!(
+        preview
+            .guide
+            .iter()
+            .map(|item| (item.point.as_str(), item.title.as_str(), item.body.as_str()))
+            .collect::<Vec<_>>(),
+        vec![
+            (
+                "fecha-de-alta/visual",
+                "La tarjeta decía una fecha equivocada",
+                "El 1/2/2024 no era la fecha de alta."
+            ),
+            (
+                "fecha-de-alta",
+                "La regla de la tarifa plana",
+                "Doce meses completos."
+            )
+        ]
+    );
     assert_eq!(
         preview.message,
         "\
@@ -2740,12 +2791,28 @@ Nota de archivo
 src/b.rs:Archivo
 El archivo sobra
 
-Decisiones de la guía
-- Decisión d1 · Ok
-- Decisión d2 · Comentario: por qué
+Sobre la guía
+La tarjeta decía una fecha equivocada
+El 1/2/2024 no era la fecha de alta.
+
+La regla de la tarifa plana
+Doce meses completos.
 
 Nota general
 Mirar el borde"
+    );
+
+    let drafts = drafts(&state);
+    assert_eq!(
+        drafts
+            .iter()
+            .filter(|draft| draft.point.is_some())
+            .map(|draft| (draft.id.as_str(), draft.title.as_deref()))
+            .collect::<Vec<_>>(),
+        vec![
+            ("guide-1", Some("La tarjeta decía una fecha equivocada")),
+            ("guide-2", Some("La regla de la tarifa plana")),
+        ]
     );
 
     update(
@@ -2773,10 +2840,11 @@ Mirar el borde"
     assert!(stale.files[0].items[0].outdated);
     assert!(stale.message.contains("src/a.rs:L2–L3 · desactualizado"));
     assert!(stale.message.contains("> added"));
+    assert!(stale.message.contains("Sobre la guía"));
 }
 
 #[test]
-fn review_note_and_withdrawn_responses_survive_navigation_reload_and_a_failed_save() {
+fn review_note_and_guide_drafts_survive_navigation_reload_and_a_failed_save() {
     let mut state = state_with_workspaces(&["a"]);
     open_diff(&mut state, "a", rich_diff("a-head"));
     update(
@@ -2790,13 +2858,25 @@ fn review_note_and_withdrawn_responses_survive_navigation_reload_and_a_failed_sa
             "Nota de archivo",
         ),
     );
-    state.workspaces[0]
-        .review
-        .guide_responses
-        .insert("d1".to_string(), GuideResponse::Ok);
-    state.workspaces[0].review.guide_responses.insert(
-        "d2".to_string(),
-        GuideResponse::Question("¿y las pruebas?".to_string()),
+    update(
+        &mut state,
+        Msg::AddGuideDraft {
+            id: "d1".to_string(),
+            workspace: "a".to_string(),
+            point: "fecha-de-alta".to_string(),
+            title: "La fecha de alta".to_string(),
+            body: "¿Es la fecha correcta?".to_string(),
+        },
+    );
+    update(
+        &mut state,
+        Msg::AddGuideDraft {
+            id: "d2".to_string(),
+            workspace: "a".to_string(),
+            point: "fecha-de-alta/context".to_string(),
+            title: "La regla".to_string(),
+            body: "¿Y las pruebas?".to_string(),
+        },
     );
 
     let effects = update(
@@ -2835,6 +2915,11 @@ fn review_note_and_withdrawn_responses_survive_navigation_reload_and_a_failed_sa
             .message
             .contains("Nota de archivo")
     );
+    assert!(
+        view::review_preview(&state)
+            .message
+            .contains("Sobre la guía")
+    );
 
     update(&mut state, Msg::Saved(Err("disk".to_string())));
     assert_eq!(state.workspaces[0].review.note, "conservar");
@@ -2843,20 +2928,20 @@ fn review_note_and_withdrawn_responses_survive_navigation_reload_and_a_failed_sa
         Some("No se pudo guardar")
     );
 
-    let cleared = update(
+    let deleted = update(
         &mut state,
-        Msg::ClearGuideResponse {
+        Msg::DeleteDraft {
             workspace: "a".to_string(),
             id: "d1".to_string(),
         },
     );
-    assert_eq!(review_saves(&cleared)[0].1.guide_responses.len(), 1);
+    assert_eq!(review_saves(&deleted)[0].1.drafts.len(), 2);
     assert_eq!(state.workspaces[0].review.note, "conservar");
-    assert_eq!(state.workspaces[0].review.drafts.len(), 1);
+    assert_eq!(state.workspaces[0].review.drafts.len(), 2);
     assert!(
         update(
             &mut state,
-            Msg::ClearGuideResponse {
+            Msg::DeleteDraft {
                 workspace: "a".to_string(),
                 id: "missing".to_string(),
             },
@@ -2874,17 +2959,35 @@ fn review_note_and_withdrawn_responses_survive_navigation_reload_and_a_failed_sa
     );
     update(
         &mut state,
-        Msg::ClearGuideResponse {
+        Msg::DeleteDraft {
             workspace: "a".to_string(),
             id: "d2".to_string(),
+        },
+    );
+    update(
+        &mut state,
+        Msg::AddGuideDraft {
+            id: "d3".to_string(),
+            workspace: "a".to_string(),
+            point: "otro".to_string(),
+            title: "Otro".to_string(),
+            body: "No debe entrar".to_string(),
         },
     );
     assert_eq!(state.workspaces[0].review.note, "conservar");
     assert!(
         state.workspaces[0]
             .review
-            .guide_responses
-            .contains_key("d2")
+            .drafts
+            .iter()
+            .any(|draft| draft.id == "d2")
+    );
+    assert!(
+        !state.workspaces[0]
+            .review
+            .drafts
+            .iter()
+            .any(|draft| draft.id == "d3")
     );
     assert!(!view::review_preview(&state).editable);
     state.workspaces[0].review_error = None;
@@ -2904,7 +3007,8 @@ fn review_note_and_withdrawn_responses_survive_navigation_reload_and_a_failed_sa
     let disk = WorkspaceReview {
         note: "conservar".to_string(),
         drafts: state.workspaces[0].review.drafts.clone(),
-        guide_responses: state.workspaces[0].review.guide_responses.clone(),
+        read_stops: state.workspaces[0].review.read_stops.clone(),
+        guide_request: state.workspaces[0].review.guide_request.clone(),
         ..WorkspaceReview::default()
     };
     let loaded = WorkspaceEntry {
@@ -2920,13 +3024,15 @@ fn review_note_and_withdrawn_responses_survive_navigation_reload_and_a_failed_sa
     assert!(
         state.workspaces[0]
             .review
-            .guide_responses
-            .contains_key("d2")
+            .drafts
+            .iter()
+            .any(|draft| draft.id == "d2")
     );
     assert!(
         !state.workspaces[0]
             .review
-            .guide_responses
-            .contains_key("d1")
+            .drafts
+            .iter()
+            .any(|draft| draft.id == "d1")
     );
 }

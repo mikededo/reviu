@@ -6,9 +6,11 @@ use reviu_core::app::state::OpenWorkspace;
 use reviu_core::app::state::{Comparison, ScrollRequest, ThemeDraft, WorkspaceEntry};
 use reviu_core::domain::diff::Diff;
 use reviu_core::domain::review::WorkspaceReview;
+use reviu_core::domain::settings::FileRules;
 use reviu_core::domain::theme::{CustomTheme, ThemeId, resolve_custom, valid_tokens};
 use reviu_core::domain::workspace::{CommitId, Revision};
 use reviu_core::ports::ThreadInfo;
+use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
 #[cfg(test)]
@@ -20,6 +22,7 @@ pub(crate) enum Section {
     Header,
     Comparison,
     Code,
+    Guide,
     Palette,
     Themes,
 }
@@ -67,6 +70,7 @@ struct CachedModel {
     header: Cached<HeaderInput>,
     comparison: Cached<ComparisonInput>,
     code: Cached<CodeInput>,
+    guide: Cached<super::guide::GuideInput>,
     palette: Cached<Option<PaletteState>>,
     themes: Cached<ThemesInput>,
     theme_cache: ThemeCache,
@@ -261,6 +265,7 @@ impl Publisher {
         system_dark: bool,
         code_version: u64,
         rows_version: u64,
+        images_dir: Option<&Path>,
     ) -> Option<Value> {
         let Some(model) = self.cached.as_mut() else {
             let mut theme_cache = ThemeCache::default();
@@ -276,6 +281,10 @@ impl Publisher {
                 code: Cached::new(
                     CodeInput::capture(state, code_version, rows_version),
                     code_value(state, code_version, rows_version),
+                ),
+                guide: Cached::new(
+                    super::guide::guide_input(state, images_dir),
+                    super::guide::guide_section(state, images_dir),
                 ),
                 palette: Cached::new(state.palette.clone(), palette_value(state)),
                 themes: Cached::new(ThemesInput::capture(state), themes_value),
@@ -328,6 +337,13 @@ impl Publisher {
             }
             changed = true;
         }
+        if !model.guide.input.matches(state, images_dir) {
+            model.guide.replace(
+                super::guide::guide_input(state, images_dir),
+                super::guide::guide_section(state, images_dir),
+            );
+            changed = true;
+        }
         if model.palette.input != state.palette {
             model
                 .palette
@@ -355,6 +371,7 @@ impl Publisher {
             ("header", &mut model.header.value),
             ("comparison", &mut model.comparison.value),
             ("code", &mut model.code.value),
+            ("guide", &mut model.guide.value),
             ("palette", &mut model.palette.value),
             ("themes", &mut model.themes.value),
         ] {
@@ -381,6 +398,7 @@ impl Publisher {
             Section::Header => model.header.builds,
             Section::Comparison => model.comparison.builds,
             Section::Code => model.code.builds,
+            Section::Guide => model.guide.builds,
             Section::Palette => model.palette.builds,
             Section::Themes => model.themes.builds,
         }
@@ -412,14 +430,20 @@ impl CachedModel {
             ("error", optional_text(input.error.as_deref())),
             ("notice", optional_text(input.notice.as_deref())),
             ("show_hidden", Value::Bool(input.show_hidden)),
-            ("hide_generated", Value::Bool(input.hide_generated)),
-            ("hide_lockfiles", Value::Bool(input.hide_lockfiles)),
+            ("file_rules", file_rules_value(&input.files)),
             ("hide_empty", Value::Bool(input.hide_empty)),
+            ("guide_days", Value::Num(input.guide_days as f64)),
+            ("guide_rules", Value::from(input.guide_rules.as_str())),
+            (
+                "repo_guide_rules",
+                repo_guide_rules_value(input.repo_guide_rules.clone()),
+            ),
             ("sidebar", self.sidebar.value.clone()),
             ("home", self.home.value.clone()),
             ("header", self.header.value.clone()),
             ("comparison", self.comparison.value.clone()),
             ("code", self.code.value.clone()),
+            ("guide", self.guide.value.clone()),
             ("palette", self.palette.value.clone()),
             ("themes", self.themes.value.clone()),
         ])
@@ -436,9 +460,11 @@ struct ScalarInput {
     error: Option<String>,
     notice: Option<String>,
     show_hidden: bool,
-    hide_generated: bool,
-    hide_lockfiles: bool,
+    files: FileRules,
     hide_empty: bool,
+    guide_days: u32,
+    guide_rules: String,
+    repo_guide_rules: Option<reviu_core::app::state::RepoGuideRulesView>,
 }
 
 impl ScalarInput {
@@ -454,9 +480,11 @@ impl ScalarInput {
             error: error.map(str::to_string),
             notice: state.notice.as_ref().map(|notice| notice.text.clone()),
             show_hidden: state.show_hidden,
-            hide_generated: state.settings.hide_generated,
-            hide_lockfiles: state.settings.hide_lockfiles,
+            files: state.settings.files,
             hide_empty: state.settings.hide_empty,
+            guide_days: state.settings.guide_days,
+            guide_rules: state.guide_rules.general.clone(),
+            repo_guide_rules: reviu_core::app::state::repo_guide_rules_view(state),
         }
     }
 
@@ -471,9 +499,11 @@ impl ScalarInput {
             && self.error.as_deref() == error
             && self.notice.as_deref() == state.notice.as_ref().map(|notice| notice.text.as_str())
             && self.show_hidden == state.show_hidden
-            && self.hide_generated == state.settings.hide_generated
-            && self.hide_lockfiles == state.settings.hide_lockfiles
+            && self.files == state.settings.files
             && self.hide_empty == state.settings.hide_empty
+            && self.guide_days == state.settings.guide_days
+            && self.guide_rules == state.guide_rules.general
+            && self.repo_guide_rules == reviu_core::app::state::repo_guide_rules_view(state)
     }
 }
 
@@ -791,8 +821,7 @@ impl ComparisonOpenInput {
 struct CodeInput {
     layout: DiffLayout,
     compact_headers: bool,
-    hide_generated: bool,
-    hide_lockfiles: bool,
+    files: FileRules,
     code_version: u64,
     rows_version: u64,
     feedback_version: u64,
@@ -818,8 +847,7 @@ impl CodeInput {
         Self {
             layout: state.settings.layout,
             compact_headers: state.settings.compact_headers,
-            hide_generated: state.settings.hide_generated,
-            hide_lockfiles: state.settings.hide_lockfiles,
+            files: state.settings.files,
             code_version,
             rows_version,
             feedback_version: state.feedback_version(),
@@ -833,8 +861,7 @@ impl CodeInput {
     fn update(&mut self, state: &AppState, code_version: u64, rows_version: u64) {
         self.layout = state.settings.layout;
         self.compact_headers = state.settings.compact_headers;
-        self.hide_generated = state.settings.hide_generated;
-        self.hide_lockfiles = state.settings.hide_lockfiles;
+        self.files = state.settings.files;
         self.code_version = code_version;
         self.rows_version = rows_version;
         self.feedback_version = state.feedback_version();
@@ -855,8 +882,7 @@ impl CodeInput {
     fn matches(&self, state: &AppState, code_version: u64, rows_version: u64) -> bool {
         if self.layout != state.settings.layout
             || self.compact_headers != state.settings.compact_headers
-            || self.hide_generated != state.settings.hide_generated
-            || self.hide_lockfiles != state.settings.hide_lockfiles
+            || self.files != state.settings.files
             || self.code_version != code_version
             || self.rows_version != rows_version
             || self.feedback_version != state.feedback_version()
@@ -943,7 +969,8 @@ impl OpenEntryInput {
     fn same_code_review(&self, review: &WorkspaceReview) -> bool {
         self.review.seen == review.seen
             && self.review.drafts == review.drafts
-            && self.review.guide_responses == review.guide_responses
+            && self.review.read_stops == review.read_stops
+            && self.review.guide_request == review.guide_request
             && self.review.note == review.note
             && self.review.feedback_thread == review.feedback_thread
     }

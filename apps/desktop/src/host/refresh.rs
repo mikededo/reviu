@@ -9,17 +9,32 @@ use crate::model;
 
 const MIN_PAUSE: Duration = Duration::from_secs(4);
 const MAX_PAUSE: Duration = Duration::from_secs(30);
+const EXPIRY_INTERVAL: Duration = Duration::from_secs(60 * 60);
+const EXPIRY_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 
 impl Desktop {
     pub(crate) async fn watch_project(self: Rc<Self>) {
         let mut turn = 0usize;
         let mut pause = MIN_PAUSE;
+        let mut last_expiry = Instant::now();
+        let mut last_retry = last_expiry;
         loop {
             zgx::timer::sleep(pause).await;
             if self.shutting_down.get() {
                 return;
             }
             let started = Instant::now();
+            let hourly = started.duration_since(last_expiry) >= EXPIRY_INTERVAL;
+            if hourly {
+                last_expiry = started;
+            }
+            if hourly
+                || (started.duration_since(last_retry) >= EXPIRY_RETRY_INTERVAL
+                    && self.state.borrow().guide_expiry_needs_retry())
+            {
+                last_retry = started;
+                self.apply(Msg::CheckGuideExpiry { hourly });
+            }
             self.refresh_once(turn).await;
             turn = turn.wrapping_add(1);
             // Slow repositories get a longer pause. Never queue another pass.
@@ -120,6 +135,7 @@ impl Desktop {
             return true;
         }
         let Some(mut msg) = msg else { return true };
+        let feedback_edit = msg.edits_feedback();
         let effects = {
             let mut state = self.state.borrow_mut();
             if let Msg::RepoLoaded(result) = &mut msg {
@@ -146,7 +162,7 @@ impl Desktop {
             effects
         };
         self.publish();
-        self.spawn_effects(effects, false);
+        self.spawn_effects(effects, feedback_edit);
         true
     }
 

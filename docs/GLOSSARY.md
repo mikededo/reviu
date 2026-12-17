@@ -15,8 +15,11 @@ _Avoid_: Session, process.
 **Review**: A group of pending **Comments**, optionally with a summary, sent together to one **Thread**.
 _Avoid_: Queue, pull request review.
 
-**Guide**: An optional explanation of a **Workspace**'s change at a large scale: intent, approach, decisions and where to look first. An agent writes it on request. See `GUIDE-MODEL.md`.
+**Guide**: An optional explanation of a **Workspace**'s change that lets the reviewer understand three things: the subject it deals with (for example, a tax rule), how the code implements it, and how the agent worked. An agent writes it on request. See `GUIDE-MODEL.md`.
 _Avoid_: Summary, walkthrough.
+
+**Stop**: One idea of a **Guide**, read as a unit: what changed, what the reviewer needs to know, the code and the agent's decisions. On screen: «parada».
+_Avoid_: Step, chapter, layer.
 
 **Anchor**: A place in the diff that a **Comment** or a **Guide** item points to: a path, a side and a range of lines, with the text of its first line.
 

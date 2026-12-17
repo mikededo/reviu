@@ -517,4 +517,5 @@ end
 
 return {
 	render = render,
+	render_code = render_code,
 }

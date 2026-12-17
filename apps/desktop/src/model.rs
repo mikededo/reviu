@@ -1,3 +1,4 @@
+mod guide;
 mod publisher;
 
 pub(crate) use publisher::Publisher;
@@ -6,11 +7,12 @@ pub(crate) use publisher::Section;
 use reviu_core::app::diff_rows::FileNote;
 use reviu_core::app::palette::{Command, PaletteGroup, PaletteItem};
 use reviu_core::app::state::{
-    AppState, DiffLayout, DiffStats, Load, Route, ScrollAlign, Tab, ThemeChoice,
+    AppState, DiffLayout, DiffStats, Load, RepoGuideRulesView, Route, ScrollAlign, Tab, ThemeChoice,
 };
 use reviu_core::app::view::{self, HomeCard, RowView, SideLine, SidebarItem, TreeRowView};
 use reviu_core::domain::diff::{FileStatus, LineKind};
 use reviu_core::domain::review::ReviewStatus;
+use reviu_core::domain::settings::{FileRule, FileRules};
 use reviu_core::domain::theme::{Appearance, TokenKind};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -25,6 +27,17 @@ pub(crate) fn full_value(
     system_dark: bool,
     code_version: u64,
     rows_version: u64,
+) -> Value {
+    full_value_with_images(state, system_dark, code_version, rows_version, None)
+}
+
+#[cfg(test)]
+pub(crate) fn full_value_with_images(
+    state: &AppState,
+    system_dark: bool,
+    code_version: u64,
+    rows_version: u64,
+    images_dir: Option<&Path>,
 ) -> Value {
     let route = route_name(state);
     let (repo_state, error, needs_project) = repo_projection(state);
@@ -47,17 +60,57 @@ pub(crate) fn full_value(
         ("error", optional_text(error)),
         ("notice", optional_text(notice)),
         ("show_hidden", Value::Bool(state.show_hidden)),
-        ("hide_generated", Value::Bool(state.settings.hide_generated)),
-        ("hide_lockfiles", Value::Bool(state.settings.hide_lockfiles)),
+        ("file_rules", file_rules_value(&state.settings.files)),
         ("hide_empty", Value::Bool(state.settings.hide_empty)),
+        ("guide_days", Value::Num(state.settings.guide_days as f64)),
+        (
+            "guide_rules",
+            Value::from(state.guide_rules.general.as_str()),
+        ),
+        (
+            "repo_guide_rules",
+            repo_guide_rules_value(reviu_core::app::state::repo_guide_rules_view(state)),
+        ),
         ("sidebar", Value::List(sidebar.into())),
         ("home", home_value(state)),
         ("header", header_value(state)),
         ("comparison", comparison_value(state)),
         ("code", code_value(state, code_version, rows_version)),
+        ("guide", guide::guide_section(state, images_dir)),
         ("palette", palette_value(state)),
         ("themes", themes_value(state)),
     ])
+}
+
+pub(crate) fn file_rules_value(rules: &FileRules) -> Value {
+    let rule = |rule: FileRule| Value::from(file_rule_name(rule));
+    Value::record([
+        ("generated", rule(rules.generated)),
+        ("lockfiles", rule(rules.lockfiles)),
+        ("vendored", rule(rules.vendored)),
+        ("agent_config", rule(rules.agent_config)),
+        ("tests", rule(rules.tests)),
+    ])
+}
+
+pub(crate) fn repo_guide_rules_value(view: Option<RepoGuideRulesView>) -> Value {
+    let Some(view) = view else {
+        return Value::Nil;
+    };
+    Value::record([
+        ("name", Value::from(view.name.as_str())),
+        ("text", Value::from(view.text.as_str())),
+        ("disabled", Value::Bool(view.disabled)),
+        ("error", optional_text(view.error.as_deref())),
+    ])
+}
+
+fn file_rule_name(rule: FileRule) -> &'static str {
+    match rule {
+        FileRule::Show => "show",
+        FileRule::Fold => "fold",
+        FileRule::Apart => "apart",
+    }
 }
 
 fn route_name(state: &AppState) -> &'static str {
@@ -210,6 +263,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::SendFeedback => "send_feedback",
         Command::MarkSelectedSeen => "mark_selected_seen",
         Command::ShowHidden(_) => "show_hidden",
+        Command::OpenGuideStop { .. } => "open_guide_stop",
     }
 }
 
@@ -297,6 +351,14 @@ fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
                 ("end", draft.end.map_or(Value::Nil, number)),
                 ("excerpt", Value::from(draft.excerpt.as_str())),
                 ("outdated", Value::Bool(draft.outdated)),
+                (
+                    "point",
+                    draft.point.as_deref().map_or(Value::Nil, Value::from),
+                ),
+                (
+                    "title",
+                    draft.title.as_deref().map_or(Value::Nil, Value::from),
+                ),
             ])
         })
         .collect();
@@ -448,15 +510,15 @@ fn review_value(preview: &view::ReviewPreview) -> Value {
             ])
         })
         .collect();
-    let responses: Vec<Value> = preview
-        .responses
+    let guide: Vec<Value> = preview
+        .guide
         .iter()
-        .map(|response| {
+        .map(|item| {
             Value::record([
-                ("id", Value::from(response.id.as_str())),
-                ("verdict", Value::from(response.verdict.as_str())),
-                ("label", Value::from(response.label.as_str())),
-                ("text", Value::from(response.text.as_str())),
+                ("id", Value::from(item.id.as_str())),
+                ("point", Value::from(item.point.as_str())),
+                ("title", Value::from(item.title.as_str())),
+                ("body", Value::from(item.body.as_str())),
             ])
         })
         .collect();
@@ -465,7 +527,7 @@ fn review_value(preview: &view::ReviewPreview) -> Value {
         ("message", Value::from(preview.message.as_str())),
         ("editable", Value::Bool(preview.editable)),
         ("files", Value::List(files.into())),
-        ("responses", Value::List(responses.into())),
+        ("guide", Value::List(guide.into())),
     ])
 }
 
@@ -578,7 +640,7 @@ fn side_line_value(line: &SideLine, spans: Option<&[crate::syntax::SyntaxSpan]>)
     ])
 }
 
-fn spans_value(spans: Option<&[crate::syntax::SyntaxSpan]>) -> Value {
+pub(crate) fn spans_value(spans: Option<&[crate::syntax::SyntaxSpan]>) -> Value {
     let Some(spans) = spans else {
         return Value::Nil;
     };

@@ -1,14 +1,21 @@
-use reviu_core::domain::settings::{DiffLayout, Settings, ThemeChoice};
+use reviu_core::domain::settings::{
+    DiffLayout, FileKind, FileRule, FileRules, Settings, ThemeChoice, file_kind,
+};
 
 #[test]
-fn settings_default_to_system_unified_and_visibility_switches_off() {
+fn settings_default_to_system_unified_and_file_rules_apart() {
     let settings = Settings::default();
     assert_eq!(settings.theme, ThemeChoice::System);
     assert_eq!(settings.layout, DiffLayout::Unified);
     assert!(!settings.compact_headers);
-    assert!(!settings.hide_generated);
-    assert!(!settings.hide_lockfiles);
     assert!(!settings.hide_empty);
+    assert_eq!(settings.files.generated, FileRule::Apart);
+    assert_eq!(settings.files.lockfiles, FileRule::Apart);
+    assert_eq!(settings.files.vendored, FileRule::Apart);
+    assert_eq!(settings.files.agent_config, FileRule::Show);
+    assert_eq!(settings.files.tests, FileRule::Fold);
+    assert_eq!(settings.guide_rules, "");
+    assert_eq!(settings.guide_days, 14);
 }
 
 #[test]
@@ -16,84 +23,84 @@ fn settings_serialize_in_snake_case_and_default_missing_fields() {
     let settings = Settings::default();
     assert_eq!(
         serde_json::to_string(&settings).unwrap(),
-        r#"{"theme":"system","layout":"unified","compact_headers":false,"hide_generated":false,"hide_lockfiles":false,"hide_empty":false}"#
+        r#"{"theme":"system","layout":"unified","compact_headers":false,"hide_empty":false,"files":{"generated":"apart","lockfiles":"apart","vendored":"apart","agent_config":"show","tests":"fold"},"guide_rules":"","guide_days":14}"#
     );
 
     let only_theme: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
     assert_eq!(only_theme.theme, ThemeChoice::Dark);
     assert_eq!(only_theme.layout, DiffLayout::Unified);
-    assert!(!only_theme.compact_headers);
-    assert!(!only_theme.hide_generated);
-    assert!(!only_theme.hide_lockfiles);
-    assert!(!only_theme.hide_empty);
-
-    let only_layout: Settings = serde_json::from_str(r#"{"layout":"split"}"#).unwrap();
-    assert_eq!(only_layout.theme, ThemeChoice::System);
-    assert_eq!(only_layout.layout, DiffLayout::Split);
+    assert_eq!(only_theme.files, FileRules::default());
+    assert_eq!(only_theme.guide_days, 14);
 
     let round_trip: Settings = serde_json::from_str(
-        r#"{"theme":"light","layout":"split","compact_headers":true,"hide_generated":true,"hide_lockfiles":true,"hide_empty":true}"#,
+        r#"{"theme":"light","layout":"split","compact_headers":true,"hide_empty":true,"files":{"generated":"show","lockfiles":"fold","vendored":"apart","agent_config":"fold","tests":"show"},"guide_rules":"Español","guide_days":30}"#,
     )
     .unwrap();
     assert_eq!(round_trip.theme, ThemeChoice::Light);
     assert_eq!(round_trip.layout, DiffLayout::Split);
     assert!(round_trip.compact_headers);
-    assert!(round_trip.hide_generated);
-    assert!(round_trip.hide_lockfiles);
     assert!(round_trip.hide_empty);
+    assert_eq!(round_trip.files.generated, FileRule::Show);
+    assert_eq!(round_trip.files.lockfiles, FileRule::Fold);
+    assert_eq!(round_trip.files.vendored, FileRule::Apart);
+    assert_eq!(round_trip.files.agent_config, FileRule::Fold);
+    assert_eq!(round_trip.files.tests, FileRule::Show);
+    assert_eq!(round_trip.guide_rules, "Español");
+    assert_eq!(round_trip.guide_days, 30);
+    let written = serde_json::to_string(&round_trip).unwrap();
+    assert!(!written.contains("hide_generated"));
+    assert!(!written.contains("hide_lockfiles"));
 }
 
 #[test]
-fn settings_reject_unknown_fields() {
+fn settings_read_legacy_visibility_booleans_without_writing_them() {
+    let legacy: Settings = serde_json::from_str(
+        r#"{"theme":"light","layout":"split","compact_headers":true,"hide_generated":true,"hide_lockfiles":false,"hide_empty":true}"#,
+    )
+    .unwrap();
+    assert_eq!(legacy.theme, ThemeChoice::Light);
+    assert_eq!(legacy.layout, DiffLayout::Split);
+    assert!(legacy.compact_headers);
+    assert!(legacy.hide_empty);
+    assert_eq!(legacy.files, FileRules::default());
+    let written = serde_json::to_string(&legacy).unwrap();
+    assert!(!written.contains("hide_generated"));
+    assert!(!written.contains("hide_lockfiles"));
+
+    let with_files: Settings = serde_json::from_str(
+        r#"{"hide_generated":true,"hide_lockfiles":true,"files":{"generated":"show","lockfiles":"fold"},"guide_days":900}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        with_files.files,
+        FileRules {
+            generated: FileRule::Show,
+            lockfiles: FileRule::Fold,
+            ..FileRules::default()
+        }
+    );
+    assert_eq!(with_files.guide_days, 365);
+}
+
+#[test]
+fn settings_reject_unknown_fields_and_keep_zero_guide_days() {
     assert!(serde_json::from_str::<Settings>(r#"{"theme":"dark","draftz":true}"#).is_err());
+    let zero: Settings = serde_json::from_str(r#"{"guide_days":0}"#).unwrap();
+    assert_eq!(zero.guide_days, 0);
 }
 
 #[test]
-fn hide_switches_match_lockfile_and_generated_path_patterns() {
-    let default = Settings::default();
-    assert!(!default.hides_file("Cargo.lock"));
-    assert!(!default.hides_file("dist/app.js"));
-
-    let lockfiles = Settings {
-        hide_lockfiles: true,
-        ..Settings::default()
-    };
+fn file_kinds_match_patterns_with_precedence() {
     for path in [
         "package-lock.json",
-        "npm-shrinkwrap.json",
-        "pnpm-lock.yaml",
-        "yarn.lock",
-        "bun.lock",
-        "bun.lockb",
-        "deno.lock",
         "Cargo.lock",
-        "Gemfile.lock",
-        "poetry.lock",
-        "Pipfile.lock",
-        "uv.lock",
-        "pdm.lock",
-        "composer.lock",
-        "go.sum",
-        "mix.lock",
-        "pubspec.lock",
-        "Podfile.lock",
-        "Package.resolved",
-        "packages.lock.json",
-        "flake.lock",
-        "gradle.lockfile",
         "web/package-lock.json",
         "nested/Cargo.lock",
+        "node_modules/pkg/Cargo.lock",
+        "tests/Cargo.lock",
     ] {
-        assert!(lockfiles.hides_file(path), "{path}");
+        assert_eq!(file_kind(path), Some(FileKind::Lockfile), "{path}");
     }
-    for path in ["Cargo.toml", "lockfile.txt", "src/main.rs"] {
-        assert!(!lockfiles.hides_file(path), "{path}");
-    }
-
-    let generated = Settings {
-        hide_generated: true,
-        ..Settings::default()
-    };
     for path in [
         "src/schema.generated.rs",
         "src/schema.gen.rs",
@@ -121,18 +128,90 @@ fn hide_switches_match_lockfile_and_generated_path_patterns() {
         "build/app.js",
         "out/app.js",
         "src/out/nested/app.js",
+        "node_modules/pkg/dist/app.js",
+        "tests/generated/app.js",
     ] {
-        assert!(generated.hides_file(path), "{path}");
+        assert_eq!(file_kind(path), Some(FileKind::Generated), "{path}");
+    }
+    for path in [
+        "vendor/lib.rs",
+        "node_modules/pkg/index.js",
+        "third_party/foo.c",
+        "Pods/Foo/bar.m",
+        ".yarn/sdks/typescript.js",
+        "apps/web/vendor/lib.rs",
+    ] {
+        assert_eq!(file_kind(path), Some(FileKind::Vendored), "{path}");
+    }
+    for path in [
+        "AGENTS.md",
+        "CLAUDE.md",
+        "GEMINI.md",
+        ".cursorrules",
+        "docs/copilot-instructions.md",
+        ".claude/settings.json",
+        ".cursor/mcp.json",
+        ".agents/rules.md",
+        ".codex/config.toml",
+        ".windsurf/rules.md",
+        "apps/web/.claude/a.test.ts",
+    ] {
+        assert_eq!(file_kind(path), Some(FileKind::AgentConfig), "{path}");
+    }
+    for path in [
+        "tests/helper.rs",
+        "test/a.js",
+        "__tests__/a.js",
+        "spec/a.rb",
+        "e2e/flow.ts",
+        "__fixtures__/data.json",
+        "fixtures/a.json",
+        "__snapshots__/a.snap",
+        "src/card.test.ts",
+        "src/card.spec.tsx",
+        "src/card_test.rs",
+        "test_card.py",
+        "snapshots/a.snap",
+    ] {
+        assert_eq!(file_kind(path), Some(FileKind::Test), "{path}");
     }
     for path in [
         "src/main.rs",
         "README.md",
-        "generated.ts",
-        "generated.txt",
-        "src/mygenerated/model.ts",
+        "Cargo.toml",
+        "src/fixture.rs",
+        "src/testing.rs",
+        "vendor.rs",
         "distribution/app.js",
-        "builder/app.js",
     ] {
-        assert!(!generated.hides_file(path), "{path}");
+        assert_eq!(file_kind(path), None, "{path}");
     }
+}
+
+#[test]
+fn rule_for_uses_file_kind_and_show_when_unknown() {
+    let default = Settings::default();
+    assert_eq!(default.rule_for("Cargo.lock"), FileRule::Apart);
+    assert_eq!(default.rule_for("dist/app.js"), FileRule::Apart);
+    assert_eq!(default.rule_for("vendor/a.rs"), FileRule::Apart);
+    assert_eq!(default.rule_for("AGENTS.md"), FileRule::Show);
+    assert_eq!(default.rule_for("src/card.test.ts"), FileRule::Fold);
+    assert_eq!(default.rule_for("src/main.rs"), FileRule::Show);
+
+    let custom = Settings {
+        files: FileRules {
+            generated: FileRule::Fold,
+            lockfiles: FileRule::Show,
+            vendored: FileRule::Show,
+            agent_config: FileRule::Apart,
+            tests: FileRule::Show,
+        },
+        ..Settings::default()
+    };
+    assert_eq!(custom.rule_for("dist/app.js"), FileRule::Fold);
+    assert_eq!(custom.rule_for("Cargo.lock"), FileRule::Show);
+    assert_eq!(custom.rule_for("node_modules/a.js"), FileRule::Show);
+    assert_eq!(custom.rule_for("AGENTS.md"), FileRule::Apart);
+    assert_eq!(custom.rule_for("tests/a.rs"), FileRule::Show);
+    assert_eq!(custom.rule_for("src/main.rs"), FileRule::Show);
 }

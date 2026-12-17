@@ -1,0 +1,916 @@
+use std::rc::Rc;
+use std::sync::{Arc, Mutex};
+
+use reviu_core::app::view::{GuideScreen, RailItem};
+use reviu_core::domain::guide::{
+    Change, CodeRef, Context, Decision, FlowGraph, FlowNode, FlowVisual, GUIDE_SCHEMA, Guide,
+    GuideDraft, GuideSource, Question, Stop, Tone, Visual,
+};
+use reviu_core::domain::review::{Side, Target};
+use reviu_core::domain::settings::Settings;
+use reviu_core::domain::workspace::{CommitId, RepoPath};
+use reviu_core::ports::{GuideStore, PortError, ThreadInfo, Threads};
+use zgx_script::driver::first_value;
+use zgx_script::testing::TestApp;
+
+use super::Harness;
+use crate::host::Desktop;
+
+struct FakeGuides {
+    guide: Mutex<Option<Guide>>,
+}
+
+impl GuideStore for FakeGuides {
+    fn load(
+        &self,
+        _repo: &reviu_core::domain::workspace::Repo,
+        _workspace: &str,
+    ) -> Result<Option<Guide>, PortError> {
+        Ok(self.guide.lock().expect("guide lock").clone())
+    }
+
+    fn save(
+        &self,
+        _repo: &reviu_core::domain::workspace::Repo,
+        _workspace: &str,
+        guide: &Guide,
+    ) -> Result<(), PortError> {
+        *self.guide.lock().expect("guide lock") = Some(guide.clone());
+        Ok(())
+    }
+
+    fn images_dir(
+        &self,
+        _repo: &reviu_core::domain::workspace::Repo,
+        _workspace: &str,
+    ) -> std::path::PathBuf {
+        std::path::PathBuf::new()
+    }
+
+    fn settle(
+        &self,
+        _repo: &reviu_core::domain::workspace::Repo,
+        _workspace: &str,
+        _reviewed_head: Option<&reviu_core::domain::workspace::CommitId>,
+        _days: u32,
+        _verify: &dyn Fn(&reviu_core::domain::workspace::CommitId) -> Result<bool, PortError>,
+    ) -> Result<bool, PortError> {
+        Ok(false)
+    }
+
+    fn settle_gone(
+        &self,
+        _repo: &reviu_core::domain::workspace::Repo,
+        _live: &[String],
+        _days: u32,
+        _verify: &dyn Fn() -> Result<Vec<String>, PortError>,
+    ) -> Result<(), PortError> {
+        Ok(())
+    }
+}
+
+struct FakeThreads {
+    candidates: Vec<ThreadInfo>,
+    sent: Mutex<Vec<(String, String)>>,
+}
+
+impl Threads for FakeThreads {
+    fn for_workspace(
+        &self,
+        _workspace_path: &std::path::Path,
+    ) -> Result<Vec<ThreadInfo>, PortError> {
+        Ok(Vec::new())
+    }
+
+    fn candidates(
+        &self,
+        _repo: &reviu_core::domain::workspace::Repo,
+        _workspace_path: &std::path::Path,
+    ) -> Result<Vec<ThreadInfo>, PortError> {
+        Ok(self.candidates.clone())
+    }
+
+    fn send(&self, thread_id: &str, message: &str) -> Result<(), PortError> {
+        self.sent
+            .lock()
+            .expect("sent lock")
+            .push((thread_id.to_string(), message.to_string()));
+        Ok(())
+    }
+
+    fn start(
+        &self,
+        _repo: &reviu_core::domain::workspace::Repo,
+        title: &str,
+        _message: &str,
+    ) -> Result<ThreadInfo, PortError> {
+        Ok(ThreadInfo {
+            id: "new".to_string(),
+            title: title.to_string(),
+            working: false,
+            awaiting_user: false,
+            url: "https://t3.example/new".to_string(),
+            updated_at: "2026-12-17T12:00:00Z".to_string(),
+            here: true,
+        })
+    }
+}
+
+fn code_ref(label: &str, side: Side, start: u32, end: u32, excerpt: &str) -> CodeRef {
+    CodeRef {
+        label: label.to_string(),
+        path: RepoPath::new("src/a.rs"),
+        side,
+        start,
+        end,
+        excerpt: excerpt.to_string(),
+    }
+}
+
+fn sample_guide() -> Guide {
+    Guide {
+        schema: GUIDE_SCHEMA,
+        source: GuideSource {
+            workspace: "a".to_string(),
+            base: CommitId::new("aaaaaaaaaaaa1111"),
+            head: CommitId::new("bbbbbbbbbbbb2222"),
+            thread_id: None,
+            generated_at: "2026-01-01T00:00:00Z".to_string(),
+        },
+        guide: GuideDraft {
+            title: "Un cambio de prueba".to_string(),
+            lead: "Una guía para probar la pantalla.".to_string(),
+            stops: vec![
+                Stop {
+                    id: "uno".to_string(),
+                    area: "Área uno".to_string(),
+                    title: "La primera parada".to_string(),
+                    lead: "Lead de la primera parada.".to_string(),
+                    before: Some("Antes uno".to_string()),
+                    after: Some("Ahora uno".to_string()),
+                    visual: Some(Visual::Flow(FlowVisual {
+                        graphs: vec![FlowGraph {
+                            label: Some("Antes".to_string()),
+                            nodes: vec![FlowNode {
+                                id: "nodo".to_string(),
+                                text: "Nodo".to_string(),
+                                detail: Some("detalle".to_string()),
+                                tone: Tone::Plain,
+                                question: false,
+                            }],
+                            edges: Vec::new(),
+                        }],
+                    })),
+                    context: Some(Context {
+                        title: "Contexto".to_string(),
+                        body: "Un párrafo con `código` y **fuerte**.".to_string(),
+                        visual: None,
+                        source: Some("Fuente".to_string()),
+                    }),
+                    changes: vec![Change {
+                        id: "cambio-uno".to_string(),
+                        title: "El cambio".to_string(),
+                        body: "Cuerpo del cambio.".to_string(),
+                        code: vec![code_ref("El código", Side::New, 1, 3, "ctx")],
+                    }],
+                    decisions: vec![Decision {
+                        id: "decision-uno".to_string(),
+                        title: "Una decisión".to_string(),
+                        body: "Cuerpo de la decisión.".to_string(),
+                        reason: None,
+                    }],
+                    questions: vec![Question {
+                        id: "pregunta-uno".to_string(),
+                        title: "Una pregunta".to_string(),
+                        body: "Cuerpo de la pregunta.".to_string(),
+                    }],
+                    tests: vec![code_ref("Un test", Side::Old, 1, 1, "ctx")],
+                    ..Stop::default()
+                },
+                Stop {
+                    id: "dos".to_string(),
+                    area: "Área dos".to_string(),
+                    title: "La segunda parada".to_string(),
+                    lead: "Lead de la segunda parada.".to_string(),
+                    before: Some("Antes dos".to_string()),
+                    after: Some("Ahora dos".to_string()),
+                    ..Stop::default()
+                },
+            ],
+            set_aside: Vec::new(),
+        },
+    }
+}
+
+fn harness(guide: Option<Guide>) -> Harness {
+    let mut harness = super::harness();
+    let vcs = Arc::get_mut(&mut harness.vcs).expect("unique vcs");
+    vcs.workspaces = Ok(vec![super::workspace("a", "bbbbbbbbbbbb2222")]);
+    vcs.diff = Box::new(|_, _| Ok(super::code_diff()));
+    Arc::get_mut(&mut harness.settings)
+        .expect("unique settings")
+        .load = Ok(Settings::default());
+    harness.guides = Some(Arc::new(FakeGuides {
+        guide: Mutex::new(guide),
+    }) as Arc<dyn GuideStore>);
+    harness
+}
+
+fn open_workspace(harness: &Harness, size: (f32, f32)) -> (Rc<Desktop>, TestApp) {
+    let (desktop, mut app) = super::mount_shell_at(harness, Some(size));
+    app.ui.scene.borrow_mut().resize(size.0, size.1);
+    app.frames(2);
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.find("workspace-a").is_some()),
+        "home did not render: {:?}",
+        app.error()
+    );
+    app.click("workspace-a");
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.find("code-ready").is_some()),
+        "workspace did not open: {:?}",
+        app.error()
+    );
+    (desktop, app)
+}
+
+fn open_guide(desktop: Rc<Desktop>, mut app: TestApp) -> (Rc<Desktop>, TestApp) {
+    app.click("tab-guide");
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.find("guide-rail-uno").is_some()),
+        "guide did not render: {:?}",
+        app.error()
+    );
+    (desktop, app)
+}
+
+fn rail_item(desktop: &Rc<Desktop>, id: &str) -> Option<RailItem> {
+    let state = desktop.state.borrow();
+    match reviu_core::app::view::guide(&state) {
+        Some(GuideScreen::Ready(guide)) => guide.rail.into_iter().find(|item| item.id == id),
+        _ => None,
+    }
+}
+
+fn drafts(desktop: &Rc<Desktop>) -> Vec<reviu_core::domain::review::Comment> {
+    desktop
+        .state
+        .borrow()
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == "a")
+        .map(|entry| entry.review.drafts.clone())
+        .unwrap_or_default()
+}
+
+fn wait_drafts(desktop: &Rc<Desktop>, app: &mut TestApp, count: usize) {
+    assert!(
+        app.wait_until(|_| drafts(desktop).len() == count),
+        "expected {count} drafts, got {:?}",
+        drafts(desktop)
+    );
+}
+
+fn text_value(app: &mut TestApp, id: &str) -> Option<String> {
+    let node = app.find(id)?;
+    first_value(&app.ui, node)
+}
+
+fn bring_into_view(app: &mut TestApp, id: &str) {
+    let viewport = app.bounds("guide-scroll");
+    let target = app.bounds(id);
+    if target.y < viewport.y + 20. || target.y + target.height > viewport.y + viewport.height - 20.
+    {
+        app.scroll("guide-scroll", target.y - viewport.y - 200.);
+        app.frames(2);
+    }
+}
+
+#[test]
+fn rail_selects_stops_and_marks_them_read_and_reviewed() {
+    let harness = harness(Some(sample_guide()));
+    let (desktop, app) = open_workspace(&harness, (1100., 720.));
+    let (desktop, mut app) = open_guide(desktop, app);
+    assert!(rail_item(&desktop, "uno").is_some_and(|item| !item.current && !item.read));
+
+    app.click("guide-rail-uno");
+    assert!(
+        app.wait_until(|_| rail_item(&desktop, "uno").is_some_and(|item| item.current)),
+        "clicking the rail did not select the stop"
+    );
+    assert!(app.find("guide-stop").is_some());
+
+    bring_into_view(&mut app, "guide-read");
+    app.click("guide-read");
+    assert!(
+        app.wait_until(|_| {
+            rail_item(&desktop, "uno").is_some_and(|item| item.read && !item.current)
+                && rail_item(&desktop, "dos").is_some_and(|item| item.current)
+        }),
+        "read and next did not mark the stop and move on: {:?}",
+        rail_item(&desktop, "uno")
+    );
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.find("guide-fold-tests-1").is_none()),
+        "the second stop did not render"
+    );
+
+    app.click("guide-rail-files");
+    assert!(
+        app.wait_until(|_| rail_item(&desktop, "files").is_some_and(|item| item.current)),
+        "files position did not open"
+    );
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.find("guide-files-table").is_some()),
+        "other files did not render: {:?}",
+        app.error()
+    );
+    assert!(app.find("guide-review").is_some());
+    app.click("guide-review");
+    assert!(
+        app.wait_until(|_| {
+            desktop
+                .state
+                .borrow()
+                .workspaces
+                .iter()
+                .find(|entry| entry.workspace.name == "a")
+                .is_some_and(|entry| entry.review.reviewed_at.is_some())
+        }),
+        "review toggle did not mark the workspace reviewed"
+    );
+    assert!(
+        app.wait_until(|app| app.texts().iter().any(|text| text == "Revisada")),
+        "the review action did not show the reviewed state"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn comments_on_text_and_lines_save_their_drafts_and_edit_in_place() {
+    let harness = harness(Some(sample_guide()));
+    let (desktop, app) = open_workspace(&harness, (1100., 720.));
+    let (desktop, mut app) = open_guide(desktop, app);
+    app.click("guide-rail-uno");
+    assert!(app.wait_until(|app| app.find("guide-block-cambio-uno").is_some()));
+    bring_into_view(&mut app, "guide-block-cambio-uno");
+
+    app.hover("guide-block-cambio-uno");
+    app.click("guide-comment-cambio-uno");
+    assert!(app.wait_until(|app| app.shown("guide-comment-composer")));
+    app.fill("guide-comment-input", "Comentario de texto");
+    assert_eq!(
+        text_value(&mut app, "guide-comment-input").as_deref(),
+        Some("Comentario de texto")
+    );
+    bring_into_view(&mut app, "guide-comment-save");
+    app.click("guide-comment-save");
+    wait_drafts(&desktop, &mut app, 1);
+    assert!(
+        app.wait_until(|app| !app.shown("guide-comment-composer")),
+        "saving the text comment did not close the composer"
+    );
+    let first = drafts(&desktop)[0].clone();
+    assert!(matches!(
+        &first.target,
+        Target::Guide { point, title } if point == "cambio-uno" && title == "El cambio"
+    ));
+    assert_eq!(first.body, "Comentario de texto");
+    assert!(
+        app.wait_until(|app| app.find(&format!("comment-card-{}", first.id)).is_some()),
+        "the saved text draft card did not appear"
+    );
+
+    let line = "guide-line:change|uno|0|0:new:2";
+    bring_into_view(&mut app, line);
+    app.click(line);
+    assert!(app.wait_until(|app| app.shown("guide-comment-composer")));
+    app.fill("guide-comment-input", "Comentario de línea");
+    bring_into_view(&mut app, "guide-comment-save");
+    app.click("guide-comment-save");
+    wait_drafts(&desktop, &mut app, 2);
+    assert!(
+        app.wait_until(|app| !app.shown("guide-comment-composer")),
+        "saving the line comment did not close the composer"
+    );
+    let second = drafts(&desktop)[1].clone();
+    assert!(
+        matches!(
+            &second.target,
+            Target::Lines(anchor)
+                if anchor.path.as_str() == "src/a.rs"
+                    && anchor.side == Side::New
+                    && anchor.start == 2
+                    && anchor.end == 2
+                    && anchor.excerpt == "new"
+        ),
+        "unexpected line draft: {:?}",
+        second.target
+    );
+    assert!(
+        app.wait_until(|app| app.find(&format!("comment-card-{}", second.id)).is_some()),
+        "the saved line draft card did not appear"
+    );
+
+    bring_into_view(&mut app, &format!("comment-edit-{}", second.id));
+    app.click(&format!("comment-edit-{}", second.id));
+    assert!(app.wait_until(|app| app.shown("guide-comment-composer")));
+    assert_eq!(
+        text_value(&mut app, "guide-comment-input").as_deref(),
+        Some("Comentario de línea")
+    );
+    app.fill("guide-comment-input", "Comentario de línea editado");
+    bring_into_view(&mut app, "guide-comment-save");
+    app.click("guide-comment-save");
+    assert!(
+        app.wait_until(|_| drafts(&desktop)[1].body == "Comentario de línea editado"),
+        "editing the draft did not save"
+    );
+    assert!(
+        app.wait_until(|app| !app.shown("guide-comment-composer")),
+        "editing did not close the composer"
+    );
+
+    app.click("comments-toggle");
+    assert!(
+        app.wait_until(|app| app
+            .find(&format!("comment-list-card-{}", second.id))
+            .is_some()),
+        "the guide draft did not appear in the comments panel"
+    );
+    assert_eq!(app.error(), None);
+}
+
+fn comment(app: &mut TestApp, desktop: &Rc<Desktop>, line: &str, text: &str, count: usize) {
+    bring_into_view(app, line);
+    app.click(line);
+    assert!(app.wait_until(|app| app.shown("guide-comment-composer")));
+    app.fill("guide-comment-input", text);
+    bring_into_view(app, "guide-comment-save");
+    app.click("guide-comment-save");
+    wait_drafts(desktop, app, count);
+    assert!(app.wait_until(|app| !app.shown("guide-comment-composer")));
+}
+
+#[test]
+fn an_indented_line_takes_comments_and_an_unfinished_edit_is_not_replaced() {
+    let mut harness = harness(Some(sample_guide()));
+    Arc::get_mut(&mut harness.vcs).expect("unique vcs").diff = Box::new(|_, _| {
+        let patch = "\
+diff --git a/src/a.rs b/src/a.rs
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -1,2 +1,3 @@ fn main()
+     ctx
+-    old
++    new
++        added
+";
+        let mut diff = crate::host::tests::code_diff();
+        diff.files = reviu_core::domain::diff::parse_git_patch(patch).expect("patch");
+        Ok(diff)
+    });
+    let (desktop, app) = open_workspace(&harness, (1100., 720.));
+    let (desktop, mut app) = open_guide(desktop, app);
+    app.click("guide-rail-uno");
+    let line = "guide-line:change|uno|0|0:new:2";
+    assert!(app.wait_until(|app| app.find(line).is_some()));
+    comment(&mut app, &desktop, line, "Primero", 1);
+    comment(&mut app, &desktop, line, "Segundo", 2);
+
+    let ids: Vec<_> = drafts(&desktop).into_iter().map(|draft| draft.id).collect();
+    let edit = |app: &mut TestApp, id: &str| {
+        let button = format!("comment-edit-{id}");
+        bring_into_view(app, &button);
+        app.click(&button);
+        app.frames(2);
+    };
+    edit(&mut app, &ids[0]);
+    assert!(app.wait_until(|app| app.shown("guide-comment-composer")));
+    app.fill("guide-comment-input", "Primero, a medias");
+    edit(&mut app, &ids[1]);
+    assert_eq!(
+        text_value(&mut app, "guide-comment-input").as_deref(),
+        Some("Primero, a medias")
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_line_outside_the_diff_acknowledges_the_exact_guide_draft() {
+    let mut guide = sample_guide();
+    guide.guide.stops[0].changes[0].code[0].path = RepoPath::new("src/reference.rs");
+    let harness = harness(Some(guide));
+    let (desktop, app) = open_workspace(&harness, (1100., 720.));
+    let (desktop, mut app) = open_guide(desktop, app);
+    app.click("guide-rail-uno");
+    let line = "guide-line:change|uno|0|0:new:1";
+    assert!(app.wait_until(|app| app.shown(line)));
+    bring_into_view(&mut app, line);
+    app.click(line);
+    assert!(app.wait_until(|app| app.shown("guide-comment-composer")));
+    app.fill("guide-comment-input", "Comentario sobre la referencia");
+    bring_into_view(&mut app, "guide-comment-save");
+    app.click("guide-comment-save");
+    wait_drafts(&desktop, &mut app, 1);
+    assert!(matches!(&drafts(&desktop)[0].target, Target::Guide { .. }));
+    assert!(app.wait_until(|app| !app.shown("guide-comment-composer")));
+}
+
+#[test]
+fn replacing_a_line_keeps_unsaved_composer_text_and_refuses_the_draft() {
+    use reviu_core::app::state::{Msg, Tab};
+    let mut guide = sample_guide();
+    let mut harness = harness(Some(guide.clone()));
+    let guides = Arc::new(FakeGuides {
+        guide: Mutex::new(Some(guide.clone())),
+    });
+    harness.guides = Some(guides.clone());
+    let (desktop, app) = open_workspace(&harness, (1100., 720.));
+    let (desktop, mut app) = open_guide(desktop, app);
+    app.click("guide-rail-uno");
+    let line = "guide-line:change|uno|0|0:new:2";
+    assert!(app.wait_until(|app| app.shown(line)));
+    bring_into_view(&mut app, line);
+    app.click(line);
+    assert!(app.wait_until(|app| app.shown("guide-comment-composer")));
+    app.fill("guide-comment-input", "No perder mi texto");
+
+    guide.source.generated_at = "2026-01-01T00:00:00.001Z".into();
+    let reference = &mut guide.guide.stops[0].changes[0].code[0];
+    reference.path = RepoPath::new("src/reference.rs");
+    reference.start = 2;
+    reference.excerpt = "different line".into();
+    *guides.guide.lock().unwrap() = Some(guide);
+    desktop.apply(Msg::SetTab(Tab::Guide));
+    assert!(app.wait_until(|app| app.texts().iter().any(|text| text == "different line")));
+    bring_into_view(&mut app, "guide-comment-save");
+    app.click("guide-comment-save");
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.text.contains("La guía ha cambiado"))
+    }));
+    assert_eq!(
+        text_value(&mut app, "guide-comment-input").as_deref(),
+        Some("No perder mi texto")
+    );
+    assert!(drafts(&desktop).is_empty());
+
+    // With nothing written, the same line opens on the code it shows now.
+    app.fill("guide-comment-input", "");
+    bring_into_view(&mut app, line);
+    app.click(line);
+    app.frames(2);
+    app.fill("guide-comment-input", "Sobre la línea nueva");
+    bring_into_view(&mut app, "guide-comment-save");
+    app.click("guide-comment-save");
+    wait_drafts(&desktop, &mut app, 1);
+}
+
+#[test]
+fn unfinished_text_survives_changing_stop_and_tab() {
+    let harness = harness(Some(sample_guide()));
+    let (desktop, app) = open_workspace(&harness, (1100., 720.));
+    let (_, mut app) = open_guide(desktop, app);
+    app.click("guide-rail-uno");
+    assert!(app.wait_until(|app| app.find("guide-block-cambio-uno").is_some()));
+    bring_into_view(&mut app, "guide-block-cambio-uno");
+    app.hover("guide-block-cambio-uno");
+    app.click("guide-comment-cambio-uno");
+    assert!(app.wait_until(|app| app.shown("guide-comment-composer")));
+    app.fill("guide-comment-input", "Borrador a medias");
+    assert_eq!(
+        text_value(&mut app, "guide-comment-input").as_deref(),
+        Some("Borrador a medias")
+    );
+
+    app.click("guide-rail-dos");
+    assert!(
+        app.wait_until(
+            |app| app.find("guide-stop").is_some() && app.find("guide-block-dos").is_some()
+        ),
+        "second stop did not open"
+    );
+    app.click("guide-rail-uno");
+    assert!(
+        app.wait_until(|app| app.shown("guide-comment-composer")),
+        "the unfinished composer did not return to its stop"
+    );
+    assert_eq!(
+        text_value(&mut app, "guide-comment-input").as_deref(),
+        Some("Borrador a medias")
+    );
+
+    app.click("tab-code");
+    assert!(app.wait_until(|app| app.find("code-ready").is_some()));
+    app.click("tab-guide");
+    assert!(
+        app.wait_until(|app| app.shown("guide-comment-composer")),
+        "the unfinished composer did not survive the tab switch"
+    );
+    assert_eq!(
+        text_value(&mut app, "guide-comment-input").as_deref(),
+        Some("Borrador a medias")
+    );
+    bring_into_view(&mut app, "guide-comment-cancel");
+    app.click("guide-comment-cancel");
+    assert!(app.wait_until(|app| !app.shown("guide-comment-composer")));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn folded_code_opens_below_its_row() {
+    let harness = harness(Some(sample_guide()));
+    let (desktop, app) = open_workspace(&harness, (1100., 720.));
+    let (_, mut app) = open_guide(desktop, app);
+    app.click("guide-rail-uno");
+    let fold = "guide-fold-tests-1";
+    bring_into_view(&mut app, &format!("{fold}-toggle"));
+    assert!(app.find("guide-line:tests|uno||0:old:1").is_none());
+    app.click(&format!("{fold}-toggle"));
+    assert!(
+        app.wait_until(|app| app.find("guide-line:tests|uno||0:old:1").is_some()),
+        "the folded code did not open"
+    );
+    app.click(&format!("{fold}-toggle"));
+    assert!(
+        app.wait_until(|app| app.find("guide-line:tests|uno||0:old:1").is_none()),
+        "the folded code did not close"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn generating_a_guide_sends_once_and_shows_status_in_place() {
+    let mut harness = harness(None);
+    let fake = Arc::new(FakeThreads {
+        candidates: vec![ThreadInfo {
+            id: "t1".into(),
+            title: "Hilo ocupado".into(),
+            working: true,
+            awaiting_user: false,
+            url: "https://t3.example/t1".into(),
+            updated_at: String::new(),
+            here: true,
+        }],
+        sent: Mutex::new(Vec::new()),
+    });
+    harness.threads = Some(fake.clone() as Arc<dyn Threads>);
+    let (desktop, app) = open_workspace(&harness, (1100., 720.));
+    let _desktop = desktop;
+    let mut app = app;
+    app.click("tab-guide");
+    assert!(app.wait_until(|app| app.shown("guide-generate")));
+    let title = app.bounds("guide-title");
+    app.click("guide-generate");
+    assert!(app.wait_until(|app| {
+        app.texts()
+            .iter()
+            .any(|text| text == "Pedida a «Hilo ocupado»")
+    }));
+    assert!(!app.shown("guide-generate"));
+    assert_eq!(app.bounds("guide-title"), title);
+    assert_eq!(fake.sent.lock().unwrap().len(), 1);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn guide_feedback_write_failures_recover_without_sending_the_request_again() {
+    use reviu_core::app::state::{Msg, Ports};
+    use reviu_core::domain::review::WorkspaceReview;
+    use reviu_core::domain::workspace::Repo;
+    use reviu_core::ports::ReviewStore;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    #[derive(Default)]
+    struct RetryReview {
+        offline: AtomicBool,
+        stored: Mutex<WorkspaceReview>,
+    }
+
+    impl ReviewStore for RetryReview {
+        fn load(&self, _: &Repo, _: &str) -> Result<WorkspaceReview, PortError> {
+            Ok(self.stored.lock().unwrap().clone())
+        }
+
+        fn save(&self, _: &Repo, _: &str, review: &WorkspaceReview) -> Result<(), PortError> {
+            if self.offline.load(Ordering::SeqCst) {
+                return Err(super::port_err("disk unavailable".into()));
+            }
+            *self.stored.lock().unwrap() = review.clone();
+            Ok(())
+        }
+    }
+
+    let mut harness = harness(Some(sample_guide()));
+    let threads = Arc::new(FakeThreads {
+        candidates: vec![ThreadInfo {
+            id: "local".into(),
+            title: "Local".into(),
+            working: true,
+            awaiting_user: false,
+            url: String::new(),
+            updated_at: String::new(),
+            here: true,
+        }],
+        sent: Mutex::new(Vec::new()),
+    });
+    harness.threads = Some(threads.clone());
+    let reviews = Arc::new(RetryReview::default());
+    let (desktop, app) = open_workspace(&harness, (1100., 720.));
+    desktop.ports.replace(Arc::new(Ports {
+        reviews: reviews.clone(),
+        ..harness.ports()
+    }));
+    let (desktop, mut app) = open_guide(desktop, app);
+
+    reviews.offline.store(true, Ordering::SeqCst);
+    desktop.apply(Msg::ReadStop {
+        id: "uno".into(),
+        read: true,
+    });
+    assert!(app.wait_until(|_| desktop.feedback_write_state().1));
+    assert!(rail_item(&desktop, "uno").unwrap().read);
+    desktop.apply(Msg::GoHome);
+    desktop.apply(Msg::Reload);
+    assert!(app.wait_until(|_| !desktop.state.borrow().repo_reload_pending()));
+    assert!(
+        desktop.state.borrow().workspaces[0]
+            .review
+            .read_stops
+            .contains_key("uno")
+    );
+    reviews.offline.store(false, Ordering::SeqCst);
+    desktop.apply(Msg::Reload);
+    assert!(app.wait_until(|_| {
+        reviews
+            .stored
+            .lock()
+            .unwrap()
+            .read_stops
+            .contains_key("uno")
+    }));
+    assert!(app.wait_until(|_| !desktop.state.borrow().repo_reload_pending()));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.shown("tab-guide")));
+    let (desktop, mut app) = open_guide(desktop, app);
+
+    reviews.offline.store(true, Ordering::SeqCst);
+    desktop.apply(Msg::RequestGuide);
+    assert!(app.wait_until(|_| desktop.feedback_write_state().1));
+    assert_eq!(threads.sent.lock().unwrap().len(), 1);
+    reviews.offline.store(false, Ordering::SeqCst);
+    desktop.apply(Msg::GoHome);
+    desktop.apply(Msg::Reload);
+    assert!(app.wait_until(|_| reviews.stored.lock().unwrap().guide_request.is_some()));
+    assert_eq!(threads.sent.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn stale_guide_shows_the_refresh_row() {
+    let mut guide = sample_guide();
+    guide.source.base = CommitId::new("cccccccccccc3333");
+    guide.guide.stops[0].changes.clear();
+    guide.guide.stops[0].tests.clear();
+    let harness = harness(Some(guide));
+    let (desktop, app) = open_workspace(&harness, (1100., 720.));
+    let (_, mut app) = open_guide(desktop, app);
+    assert!(
+        app.wait_until(|app| app.shown("guide-stale")),
+        "the stale row did not show: {:?}",
+        app.error()
+    );
+    assert!(
+        app.texts()
+            .iter()
+            .any(|text| text == "El código ha cambiado desde que se escribió esta guía.")
+    );
+    assert!(app.shown("guide-update"));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn the_rail_opens_over_the_guide_for_the_pointer_and_the_keyboard() {
+    const CLOSED: f32 = 40.;
+    const OPEN: f32 = 336.;
+    let harness = harness(Some(sample_guide()));
+    let (desktop, app) = open_workspace(&harness, (1100., 720.));
+    let (desktop, mut app) = open_guide(desktop, app);
+    let width_is = |app: &mut TestApp, width: f32| {
+        app.wait_until(|app| (app.bounds("guide-rail-panel").width - width).abs() < 0.5)
+    };
+    let content = app.bounds("guide-scroll");
+    assert!(width_is(&mut app, CLOSED));
+
+    app.hover("guide-rail-uno");
+    assert!(
+        width_is(&mut app, OPEN),
+        "the pointer did not open the rail"
+    );
+    assert_eq!(app.bounds("guide-scroll"), content, "the guide moved");
+
+    app.click("guide-rail-uno");
+    assert!(app.wait_until(|_| rail_item(&desktop, "uno").is_some_and(|item| item.current)));
+    app.hover("guide-scroll");
+    assert!(
+        width_is(&mut app, CLOSED),
+        "the rail stayed open after a click"
+    );
+
+    app.keys("Tab");
+    assert!(
+        width_is(&mut app, OPEN),
+        "the keyboard did not open the rail"
+    );
+    app.keys("Enter");
+    assert!(
+        app.wait_until(|_| rail_item(&desktop, "dos").is_some_and(|item| item.current)),
+        "the focus did not stay on the row after the clicked one"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn narrow_guide_stays_inside_the_scroll_without_horizontal_overflow() {
+    let harness = harness(Some(sample_guide()));
+    let (desktop, app) = open_workspace(&harness, (760., 500.));
+    let (_, mut app) = open_guide(desktop, app);
+    assert_eq!(app.bounds("guide-rail").width, 45.);
+    app.click("guide-rail-uno");
+    assert!(app.wait_until(|app| app.find("guide-stop").is_some()));
+    app.frames(2);
+    let scroll = app.bounds("guide-scroll");
+    let content = app.bounds("guide-content");
+    assert!(content.x >= scroll.x - 0.5, "{content:?} vs {scroll:?}");
+    assert!(
+        content.x + content.width <= scroll.x + scroll.width + 0.5,
+        "{content:?} vs {scroll:?}"
+    );
+    let scroll_node = app.find("guide-scroll").expect("guide scroll");
+    let scene = app.ui.scene.borrow();
+    let mut stack = vec![scroll_node];
+    while let Some(node) = stack.pop() {
+        if scene.layout_visible(node) {
+            let bounds = scene.bounds(node);
+            if bounds.width > 0.5 {
+                assert!(
+                    bounds.x + bounds.width <= scroll.x + scroll.width + 1.,
+                    "node {node:?} overflows horizontally: {bounds:?} vs {scroll:?}"
+                );
+            }
+        }
+        stack.extend_from_slice(scene.children(node));
+    }
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn figure_nodes_and_number_columns_keep_their_bounds() {
+    let harness = harness(Some(sample_guide()));
+    let (desktop, app) = open_workspace(&harness, (1100., 720.));
+    let (_, mut app) = open_guide(desktop, app);
+    app.click("guide-rail-uno");
+    assert!(app.wait_until(|app| app.find("guide-block-uno/visual").is_some()));
+    let block = app.bounds("guide-block-uno/visual");
+    let figure = app.bounds("guide-visual");
+    assert!(figure.x >= block.x - 0.5 && figure.y >= block.y - 0.5);
+    assert!(
+        figure.x + figure.width <= block.x + block.width + 0.5
+            && figure.y + figure.height <= block.y + block.height + 0.5,
+        "figure {figure:?} is outside its block {block:?}"
+    );
+
+    bring_into_view(&mut app, "guide-line:change|uno|0|0:new:2");
+    let line_ids = [
+        "guide-line:change|uno|0|0:new:1",
+        "guide-line:change|uno|0|0:old:2",
+        "guide-line:change|uno|0|0:new:2",
+        "guide-line:change|uno|0|0:new:3",
+    ];
+    let mut nodes = Vec::new();
+    for id in line_ids {
+        nodes.push(app.find(id).unwrap());
+    }
+    let scene = app.ui.scene.borrow();
+    let mut edges = Vec::new();
+    for node in nodes {
+        let bounds = scene.bounds(node);
+        edges.push((bounds.x, bounds.x + bounds.width));
+    }
+    drop(scene);
+    for (x, edge) in &edges {
+        assert!(
+            (*x - edges[0].0).abs() < 0.01,
+            "number columns misaligned: {edges:?}"
+        );
+        assert!(
+            (*edge - edges[0].1).abs() < 0.01,
+            "number columns misaligned: {edges:?}"
+        );
+    }
+    assert_eq!(app.error(), None);
+}

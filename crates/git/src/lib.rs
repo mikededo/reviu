@@ -935,6 +935,16 @@ impl Vcs for GitCli {
         revision: &CommitId,
         path: &RepoPath,
     ) -> Result<String, PortError> {
+        if revision.as_str().starts_with("worktree:") {
+            let context = self.worktree_context(&ws.path)?;
+            let current = self.worktree_head(&ws.path, &context)?;
+            if &current != revision {
+                return Err(PortError::InvalidData(format!(
+                    "working copy changed since {revision}"
+                )));
+            }
+            return read_worktree_file(&ws.path, path);
+        }
         let object = format!("{revision}:{path}");
         self.run(&ws.path, &["cat-file", "blob", &object])
     }
@@ -1143,6 +1153,52 @@ impl Vcs for GitCli {
             }
         }
     }
+}
+
+fn read_worktree_file(worktree: &Path, path: &RepoPath) -> Result<String, PortError> {
+    let relative = safe_worktree_path(path)?;
+    let root = fs::canonicalize(worktree)?;
+    let outside =
+        || PortError::InvalidData(format!("working tree path `{path}` escapes the checkout"));
+    let parent = relative.parent().ok_or_else(outside)?;
+    let parent = fs::canonicalize(root.join(parent))?;
+    if !parent.starts_with(&root) {
+        return Err(outside());
+    }
+    let file = parent.join(relative.file_name().ok_or_else(outside)?);
+    let kind = fs::symlink_metadata(&file)?.file_type();
+    if kind.is_symlink() {
+        return fs::read_link(&file)?
+            .into_os_string()
+            .into_string()
+            .map_err(|_| {
+                PortError::InvalidData(format!("symlink target for `{path}` is not UTF-8"))
+            });
+    }
+    if !kind.is_file() {
+        return Err(PortError::InvalidData(format!(
+            "working tree path `{path}` is not a file"
+        )));
+    }
+    let resolved = fs::canonicalize(&file)?;
+    if !resolved.starts_with(&root) {
+        return Err(outside());
+    }
+    Ok(fs::read_to_string(resolved)?)
+}
+
+fn safe_worktree_path(path: &RepoPath) -> Result<PathBuf, PortError> {
+    let relative = Path::new(path.as_str());
+    if relative.as_os_str().is_empty()
+        || !relative
+            .components()
+            .all(|component| matches!(component, std::path::Component::Normal(_)))
+    {
+        return Err(PortError::InvalidData(format!(
+            "invalid working tree path `{path}`"
+        )));
+    }
+    Ok(relative.to_path_buf())
 }
 
 fn validated_oid<'a>(id: &'a CommitId, label: &str) -> Result<&'a str, PortError> {

@@ -9,12 +9,14 @@ use reviu_core::app::diff_rows::{DiffRows, Row};
 use reviu_core::app::file_tree::{TreeKind, file_tree};
 use reviu_core::app::palette::{Command as PaletteCommand, items as palette_items};
 use reviu_core::app::state::{
-    AppState, DiffLayout, DiffStats, Effect, Load, Msg, Notice, Route, ScrollAlign, ScrollRequest,
-    Settings, Tab, ThemeChoice, WorkspaceEntry, refresh_workspaces, update,
+    AppState, DiffLayout, DiffStats, Effect, FileKind, FileRule, Load, Msg, Notice, Route,
+    ScrollAlign, ScrollRequest, Settings, Tab, ThemeChoice, WorkspaceEntry, refresh_workspaces,
+    update,
 };
 use reviu_core::app::view::hidden_files;
 use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::review::{Comment, ReviewStatus, Side, Target, WorkspaceReview};
+use reviu_core::domain::settings::FileRules;
 use reviu_core::domain::workspace::{
     ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace,
 };
@@ -156,6 +158,7 @@ fn repo_loaded_puts_default_last_and_loads_stats_for_each_workspace() {
     assert_eq!(
         effects,
         vec![
+            Effect::LoadGuideRules { repo: repo() },
             Effect::LoadStats {
                 repo: repo(),
                 workspace: ws("alpha", "alpha-head"),
@@ -599,9 +602,9 @@ fn diff_loaded_ready_updates_head_stats_collapsed_rows_tree_and_selection() {
             result: Ok(diff.clone()),
         },
     );
-    assert!(
-        matches!(effects.as_slice(), [Effect::LoadStack {workspace,request: id}] if *id==request && workspace.name=="a")
-    );
+    assert!(effects.iter().any(
+        |effect| matches!(effect, Effect::LoadStack { workspace, request: id } if *id == request && workspace.name == "a")
+    ));
     let entry = &state.workspaces[0];
     assert_eq!(entry.workspace.head.commit, CommitId::new("new-head"));
     assert_eq!(entry.stats, Load::Ready(DiffStats::of(&diff)));
@@ -746,7 +749,8 @@ fn set_tab_changes_tab_only_in_a_workspace() {
     assert_eq!(state.route, Route::Home);
 
     update(&mut state, Msg::OpenWorkspace("a".to_string()));
-    assert!(update(&mut state, Msg::SetTab(Tab::Guide)).is_empty());
+    let effects = update(&mut state, Msg::SetTab(Tab::Guide));
+    assert!(matches!(effects.as_slice(), [Effect::LoadGuide { .. }]));
     assert_eq!(
         state.route,
         Route::Workspace {
@@ -757,23 +761,45 @@ fn set_tab_changes_tab_only_in_a_workspace() {
 }
 
 #[test]
-fn new_settings_default_false_and_setters_save_only_once_loaded() {
+fn settings_defaults_and_file_rule_setters_save_only_once_loaded() {
     let mut idle = AppState::new();
     assert!(!idle.settings.compact_headers);
-    assert!(!idle.settings.hide_generated);
-    assert!(!idle.settings.hide_lockfiles);
     assert!(!idle.settings.hide_empty);
+    assert_eq!(idle.settings.files.generated, FileRule::Apart);
+    assert_eq!(idle.settings.files.lockfiles, FileRule::Apart);
+    assert_eq!(idle.settings.files.tests, FileRule::Fold);
     assert!(update(&mut idle, Msg::SetCompactHeaders(true)).is_empty());
-    assert!(update(&mut idle, Msg::SetHideGenerated(true)).is_empty());
-    assert!(update(&mut idle, Msg::SetHideLockfiles(true)).is_empty());
+    assert!(
+        update(
+            &mut idle,
+            Msg::SetFileRule {
+                kind: FileKind::Generated,
+                rule: FileRule::Show
+            }
+        )
+        .is_empty()
+    );
+    assert!(
+        update(
+            &mut idle,
+            Msg::SetFileRule {
+                kind: FileKind::Test,
+                rule: FileRule::Apart
+            }
+        )
+        .is_empty()
+    );
     assert!(update(&mut idle, Msg::SetHideEmpty(true)).is_empty());
     assert_eq!(
         idle.settings,
         Settings {
             compact_headers: true,
-            hide_generated: true,
-            hide_lockfiles: true,
             hide_empty: true,
+            files: FileRules {
+                generated: FileRule::Show,
+                tests: FileRule::Apart,
+                ..FileRules::default()
+            },
             ..Settings::default()
         }
     );
@@ -788,19 +814,37 @@ fn new_settings_default_false_and_setters_save_only_once_loaded() {
         })]
     );
     assert_eq!(
-        update(&mut ready, Msg::SetHideGenerated(true)),
+        update(
+            &mut ready,
+            Msg::SetFileRule {
+                kind: FileKind::Generated,
+                rule: FileRule::Show
+            }
+        ),
         vec![Effect::SaveSettings(Settings {
             compact_headers: true,
-            hide_generated: true,
+            files: FileRules {
+                generated: FileRule::Show,
+                ..FileRules::default()
+            },
             ..Settings::default()
         })]
     );
     assert_eq!(
-        update(&mut ready, Msg::SetHideLockfiles(true)),
+        update(
+            &mut ready,
+            Msg::SetFileRule {
+                kind: FileKind::Lockfile,
+                rule: FileRule::Fold
+            }
+        ),
         vec![Effect::SaveSettings(Settings {
             compact_headers: true,
-            hide_generated: true,
-            hide_lockfiles: true,
+            files: FileRules {
+                generated: FileRule::Show,
+                lockfiles: FileRule::Fold,
+                ..FileRules::default()
+            },
             ..Settings::default()
         })]
     );
@@ -808,9 +852,12 @@ fn new_settings_default_false_and_setters_save_only_once_loaded() {
         update(&mut ready, Msg::SetHideEmpty(true)),
         vec![Effect::SaveSettings(Settings {
             compact_headers: true,
-            hide_generated: true,
-            hide_lockfiles: true,
             hide_empty: true,
+            files: FileRules {
+                generated: FileRule::Show,
+                lockfiles: FileRule::Fold,
+                ..FileRules::default()
+            },
             ..Settings::default()
         })]
     );
@@ -819,6 +866,20 @@ fn new_settings_default_false_and_setters_save_only_once_loaded() {
 #[test]
 fn hiding_files_filters_diff_tree_palette_jumps_selection_and_review_but_keeps_raw_diff() {
     let mut state = state_with_workspaces(&["a"]);
+    update(
+        &mut state,
+        Msg::SetFileRule {
+            kind: FileKind::Generated,
+            rule: FileRule::Show,
+        },
+    );
+    update(
+        &mut state,
+        Msg::SetFileRule {
+            kind: FileKind::Lockfile,
+            rule: FileRule::Show,
+        },
+    );
     let diff = diff_of(
         &["src/main.rs", "Cargo.lock", "dist/app.js", "src/lib.rs"],
         "a-head",
@@ -836,21 +897,40 @@ fn hiding_files_filters_diff_tree_palette_jumps_selection_and_review_but_keeps_r
             .contains(&RepoPath::new("Cargo.lock"))
     );
 
-    let effects = update(&mut state, Msg::SetHideGenerated(true));
+    let effects = update(
+        &mut state,
+        Msg::SetFileRule {
+            kind: FileKind::Generated,
+            rule: FileRule::Apart,
+        },
+    );
     assert_eq!(
         effects,
         vec![Effect::SaveSettings(Settings {
-            hide_generated: true,
+            files: FileRules {
+                generated: FileRule::Apart,
+                lockfiles: FileRule::Show,
+                ..FileRules::default()
+            },
             ..Settings::default()
         })]
     );
     assert_eq!(hidden_files(&state), 1);
-    let effects = update(&mut state, Msg::SetHideLockfiles(true));
+    let effects = update(
+        &mut state,
+        Msg::SetFileRule {
+            kind: FileKind::Lockfile,
+            rule: FileRule::Apart,
+        },
+    );
     assert_eq!(
         effects,
         vec![Effect::SaveSettings(Settings {
-            hide_generated: true,
-            hide_lockfiles: true,
+            files: FileRules {
+                generated: FileRule::Apart,
+                lockfiles: FileRule::Apart,
+                ..FileRules::default()
+            },
             ..Settings::default()
         })]
     );
@@ -993,9 +1073,21 @@ fn hiding_files_filters_diff_tree_palette_jumps_selection_and_review_but_keeps_r
         }]
     );
 
-    update(&mut state, Msg::SetHideGenerated(false));
+    update(
+        &mut state,
+        Msg::SetFileRule {
+            kind: FileKind::Generated,
+            rule: FileRule::Show,
+        },
+    );
     assert_eq!(hidden_files(&state), 1);
-    update(&mut state, Msg::SetHideLockfiles(false));
+    update(
+        &mut state,
+        Msg::SetFileRule {
+            kind: FileKind::Lockfile,
+            rule: FileRule::Show,
+        },
+    );
     assert_eq!(hidden_files(&state), 0);
     assert_eq!(open(&state).selected, BTreeSet::from([0, 3]));
     assert_eq!(state.workspaces[0].review, review);
@@ -1022,8 +1114,20 @@ fn hidden_files_keep_visible_selection_by_path_across_cache_and_diff_updates() {
             "a-head",
         ),
     );
-    update(&mut state, Msg::SetHideGenerated(true));
-    update(&mut state, Msg::SetHideLockfiles(true));
+    update(
+        &mut state,
+        Msg::SetFileRule {
+            kind: FileKind::Generated,
+            rule: FileRule::Apart,
+        },
+    );
+    update(
+        &mut state,
+        Msg::SetFileRule {
+            kind: FileKind::Lockfile,
+            rule: FileRule::Apart,
+        },
+    );
     update(
         &mut state,
         Msg::ClickFile {
@@ -1258,11 +1362,19 @@ fn review_load_failure_notifies_keeps_workspace_readable_and_blocks_its_writes()
     );
     assert_eq!(
         effects,
-        vec![Effect::SaveReview {
-            repo: repo(),
-            workspace: "b".to_string(),
-            review: state.workspaces[1].review.clone(),
-        }]
+        vec![
+            Effect::SaveReview {
+                repo: repo(),
+                workspace: "b".to_string(),
+                review: state.workspaces[1].review.clone(),
+            },
+            Effect::SettleGuide {
+                repo: repo(),
+                workspace: state.workspaces[1].workspace.clone(),
+                reviewed_head: Some(CommitId::new("b-head")),
+                days: 14,
+            },
+        ]
     );
 }
 
@@ -1901,11 +2013,19 @@ fn set_reviewed_marks_and_unmarks_against_head_and_saves() {
     );
     assert_eq!(
         effects,
-        vec![Effect::SaveReview {
-            repo: repo(),
-            workspace: "a".to_string(),
-            review: entry.review.clone(),
-        }]
+        vec![
+            Effect::SaveReview {
+                repo: repo(),
+                workspace: "a".to_string(),
+                review: entry.review.clone(),
+            },
+            Effect::SettleGuide {
+                repo: repo(),
+                workspace: entry.workspace.clone(),
+                reviewed_head: Some(CommitId::new("a-head")),
+                days: 14,
+            },
+        ]
     );
 
     let effects = update(
@@ -1918,11 +2038,19 @@ fn set_reviewed_marks_and_unmarks_against_head_and_saves() {
     assert_eq!(state.workspaces[0].review.reviewed_at, None);
     assert_eq!(
         effects,
-        vec![Effect::SaveReview {
-            repo: repo(),
-            workspace: "a".to_string(),
-            review: state.workspaces[0].review.clone(),
-        }]
+        vec![
+            Effect::SaveReview {
+                repo: repo(),
+                workspace: "a".to_string(),
+                review: state.workspaces[0].review.clone(),
+            },
+            Effect::SettleGuide {
+                repo: repo(),
+                workspace: state.workspaces[0].workspace.clone(),
+                reviewed_head: None,
+                days: 14,
+            },
+        ]
     );
 
     let before = state.workspaces[0].review.clone();
@@ -2078,8 +2206,13 @@ fn full_flow_leaves_no_loading_after_results_arrive() {
         Msg::RepoLoaded(Ok((repo(), vec![entry("a"), entry("b")]))),
     );
     assert_eq!(state.repo, Load::Ready(repo()));
-    assert_eq!(effects.len(), 2);
-    for effect in effects {
+    let stats: Vec<_> = effects
+        .iter()
+        .filter(|effect| matches!(effect, Effect::LoadStats { .. }))
+        .cloned()
+        .collect();
+    assert_eq!(stats.len(), 2);
+    for effect in stats {
         let Effect::LoadStats {
             workspace, request, ..
         } = effect
@@ -2133,14 +2266,14 @@ fn full_flow_leaves_no_loading_after_results_arrive() {
 fn stats_requests(effects: &[Effect]) -> Vec<(String, u64)> {
     effects
         .iter()
-        .map(|effect| {
+        .filter_map(|effect| {
             let Effect::LoadStats {
                 workspace, request, ..
             } = effect
             else {
-                panic!("expected LoadStats");
+                return None;
             };
-            (workspace.name.clone(), *request)
+            Some((workspace.name.clone(), *request))
         })
         .collect()
 }
@@ -3708,9 +3841,12 @@ fn feedback_edit_classification_matches_review_feedback_messages() {
         .edits_feedback()
     );
     assert!(
-        Msg::ClearGuideResponse {
+        Msg::AddGuideDraft {
+            id: "d".into(),
             workspace: "a".into(),
-            id: "g".into(),
+            point: "overview".into(),
+            title: "Resumen".into(),
+            body: "x".into(),
         }
         .edits_feedback()
     );
@@ -4818,8 +4954,8 @@ fn refresh_workspaces_preserves_in_memory_review_errors_threads_and_stats() {
         working: true,
         awaiting_user: false,
         url: "https://example.test/thread-1".to_string(),
-        updated_at: String::new(),
-        here: false,
+        updated_at: "2026-12-15T20:00:00Z".to_string(),
+        here: true,
     }];
     let old_stats = Load::Ready(DiffStats {
         files: 1,
@@ -5035,4 +5171,78 @@ fn refresh_workspaces_discards_stale_stats_and_preserves_unchanged_requests() {
         state.workspaces[1].stats,
         Load::Ready(DiffStats::of(&diff_b))
     );
+}
+
+#[test]
+fn folded_files_start_collapsed_expand_once_and_refresh_keeps_them_open() {
+    let mut state = state_with_workspaces(&["a"]);
+    let folded = RepoPath::new("src/a.test.ts");
+    open_diff(
+        &mut state,
+        "a",
+        diff_of(&["src/a.test.ts", "src/main.rs"], "a-head"),
+    );
+    let workspace = open(&state);
+    assert!(workspace.collapsed.contains(&folded));
+    assert!(!workspace.collapsed.contains(&RepoPath::new("src/main.rs")));
+    assert_eq!(workspace.rows.row_of_file(0), Some(0));
+    assert_eq!(workspace.rows.row_of_file(1), Some(1));
+
+    update(&mut state, Msg::ToggleCollapsed(0));
+    let workspace = open(&state);
+    assert!(!workspace.collapsed.contains(&folded));
+    let main_row = workspace.rows.row_of_file(1).expect("main file row");
+    assert!(main_row > 1, "folded file stayed collapsed after toggle");
+
+    let request = workspace.request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(diff_of(&["src/a.test.ts", "src/main.rs"], "a-head")),
+        },
+    );
+    let workspace = open(&state);
+    assert!(!workspace.collapsed.contains(&folded));
+    assert_eq!(workspace.rows.row_of_file(1), Some(main_row));
+
+    let new_folded = RepoPath::new("src/b.spec.ts");
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(diff_of(
+                &["src/a.test.ts", "src/b.spec.ts", "src/main.rs"],
+                "a-head",
+            )),
+        },
+    );
+    let workspace = open(&state);
+    assert!(!workspace.collapsed.contains(&folded));
+    assert!(workspace.collapsed.contains(&new_folded));
+
+    update(
+        &mut state,
+        Msg::SetFileRule {
+            kind: FileKind::Test,
+            rule: FileRule::Apart,
+        },
+    );
+    assert_eq!(hidden_files(&state), 2);
+    assert_eq!(open(&state).rows.row_of_file(0), None);
+    update(
+        &mut state,
+        Msg::SetFileRule {
+            kind: FileKind::Test,
+            rule: FileRule::Fold,
+        },
+    );
+    let workspace = open(&state);
+    assert!(
+        workspace
+            .collapsed
+            .contains(&RepoPath::new("src/a.test.ts"))
+    );
+    assert!(workspace.collapsed.contains(&new_folded));
+    assert_eq!(hidden_files(&state), 0);
 }

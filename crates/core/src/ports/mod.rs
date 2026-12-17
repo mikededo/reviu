@@ -83,9 +83,31 @@ pub trait ReviewStore: Send + Sync {
 }
 
 pub trait GuideStore: Send + Sync {
-    fn latest(&self, repo: &Repo, workspace: &str) -> Result<Option<Guide>, PortError>;
-    fn path_for(&self, repo: &Repo, workspace: &str, head: &CommitId)
-    -> Result<PathBuf, PortError>;
+    fn load(&self, repo: &Repo, workspace: &str) -> Result<Option<Guide>, PortError>;
+    /// Copy the images, whose `file` is an absolute path, and replace the stored
+    /// guide. On failure the previous guide stays as it was.
+    fn save(&self, repo: &Repo, workspace: &str, guide: &Guide) -> Result<(), PortError>;
+    /// Where a stored guide's `GuideImage::file` is relative to.
+    fn images_dir(&self, repo: &Repo, workspace: &str) -> PathBuf;
+    /// Start or stop the countdown for this head. Only call `verify_finished`
+    /// if deletion is due, with the guide locked. Zero days never deletes.
+    fn settle(
+        &self,
+        repo: &Repo,
+        workspace: &str,
+        reviewed_head: Option<&CommitId>,
+        days: u32,
+        verify_finished: &dyn Fn(&CommitId) -> Result<bool, PortError>,
+    ) -> Result<bool, PortError>;
+    /// Maintain a separate countdown for absences. Recheck the live names only
+    /// if deletion is due.
+    fn settle_gone(
+        &self,
+        repo: &Repo,
+        live: &[String],
+        days: u32,
+        verify_live: &dyn Fn() -> Result<Vec<String>, PortError>,
+    ) -> Result<(), PortError>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -117,4 +139,7 @@ pub trait Threads: Send + Sync {
 pub trait SettingsStore: Send + Sync {
     fn load(&self) -> Result<Settings, PortError>;
     fn save(&self, settings: &Settings) -> Result<(), PortError>;
+    /// The reviewer's guide rules for one repository. Missing is empty.
+    fn guide_rules(&self, repo: &Repo) -> Result<String, PortError>;
+    fn save_guide_rules(&self, repo: &Repo, rules: &str) -> Result<(), PortError>;
 }

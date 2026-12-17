@@ -126,19 +126,39 @@ struct FakeGuideStore {
 }
 
 impl GuideStore for FakeGuideStore {
-    fn latest(&self, _repo: &Repo, _workspace: &str) -> Result<Option<Guide>, PortError> {
-        self.log.push("guide.latest");
+    fn load(&self, _repo: &Repo, _workspace: &str) -> Result<Option<Guide>, PortError> {
+        self.log.push("guide.load");
         Ok(None)
     }
 
-    fn path_for(
+    fn save(&self, _repo: &Repo, _workspace: &str, _guide: &Guide) -> Result<(), PortError> {
+        self.log.push("guide.save");
+        Ok(())
+    }
+
+    fn images_dir(&self, _repo: &Repo, _workspace: &str) -> PathBuf {
+        PathBuf::new()
+    }
+
+    fn settle(
         &self,
         _repo: &Repo,
         _workspace: &str,
-        _head: &CommitId,
-    ) -> Result<PathBuf, PortError> {
-        self.log.push("guide.path_for");
-        Ok(PathBuf::new())
+        _reviewed_head: Option<&reviu_core::domain::workspace::CommitId>,
+        _days: u32,
+        _verify: &dyn Fn(&reviu_core::domain::workspace::CommitId) -> Result<bool, PortError>,
+    ) -> Result<bool, PortError> {
+        Ok(false)
+    }
+
+    fn settle_gone(
+        &self,
+        _repo: &Repo,
+        _live: &[String],
+        _days: u32,
+        _verify: &dyn Fn() -> Result<Vec<String>, PortError>,
+    ) -> Result<(), PortError> {
+        Ok(())
     }
 }
 
@@ -174,6 +194,8 @@ impl Threads for FakeThreads {
 struct FakeSettingsStore {
     load: Result<Settings, String>,
     save: Result<(), String>,
+    rules: Result<String, String>,
+    save_rules: Result<(), String>,
     log: CallLog,
 }
 
@@ -189,6 +211,16 @@ impl SettingsStore for FakeSettingsStore {
             settings.theme, settings.layout
         ));
         self.save.clone().map_err(port_err)
+    }
+
+    fn guide_rules(&self, repo: &Repo) -> Result<String, PortError> {
+        self.log.push(format!("rules.load:{}", repo.name));
+        self.rules.clone().map_err(port_err)
+    }
+
+    fn save_guide_rules(&self, repo: &Repo, rules: &str) -> Result<(), PortError> {
+        self.log.push(format!("rules.save:{}:{rules}", repo.name));
+        self.save_rules.clone().map_err(port_err)
     }
 }
 
@@ -293,6 +325,8 @@ fn new_harness() -> Harness {
         settings: Arc::new(FakeSettingsStore {
             load: Ok(Settings::default()),
             save: Ok(()),
+            rules: Ok(String::new()),
+            save_rules: Ok(()),
             log: log.clone(),
         }),
         log,
@@ -374,6 +408,64 @@ fn save_review_returns_saved_result() {
     let ports = failing.ports();
     let msg = run_effect(&ports, effect);
     assert_eq!(msg, Msg::Saved(Err("read only".to_string())));
+}
+
+#[test]
+fn load_and_save_guide_rules_call_the_settings_store() {
+    let mut harness = new_harness();
+    Arc::get_mut(&mut harness.settings)
+        .expect("unique settings fake")
+        .rules = Ok("Reglas".into());
+    let ports = harness.ports();
+    let repo = repo();
+    let msg = run_effect(&ports, Effect::LoadGuideRules { repo: repo.clone() });
+    assert_eq!(
+        msg,
+        Msg::GuideRulesLoaded {
+            repo: repo.clone(),
+            result: Ok("Reglas".into()),
+        }
+    );
+    assert_eq!(harness.calls(), vec!["rules.load:reviu"]);
+
+    let msg = run_effect(
+        &harness.ports(),
+        Effect::SaveGuideRules {
+            repo: repo.clone(),
+            rules: "Nuevas".into(),
+        },
+    );
+    assert_eq!(msg, Msg::Saved(Ok(())));
+    assert_eq!(
+        harness.calls(),
+        vec!["rules.load:reviu", "rules.save:reviu:Nuevas"]
+    );
+
+    let mut failing = new_harness();
+    Arc::get_mut(&mut failing.settings)
+        .expect("unique settings fake")
+        .rules = Err("denied".into());
+    Arc::get_mut(&mut failing.settings)
+        .expect("unique settings fake")
+        .save_rules = Err("read only".into());
+    let ports = failing.ports();
+    assert_eq!(
+        run_effect(&ports, Effect::LoadGuideRules { repo: repo.clone() }),
+        Msg::GuideRulesLoaded {
+            repo: repo.clone(),
+            result: Err("denied".into()),
+        }
+    );
+    assert_eq!(
+        run_effect(
+            &ports,
+            Effect::SaveGuideRules {
+                repo,
+                rules: "Otra".into(),
+            }
+        ),
+        Msg::Saved(Err("read only".into()))
+    );
 }
 
 #[test]

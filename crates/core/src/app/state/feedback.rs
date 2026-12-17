@@ -2,7 +2,6 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::app::view::review_preview;
-use crate::domain::guide::GuideResponse;
 use crate::domain::review::{Comment, FeedbackThread, WorkspaceReview};
 use crate::domain::workspace::{CommitId, Repo, Workspace};
 use crate::ports::{PortError, ThreadInfo, Threads};
@@ -44,7 +43,7 @@ impl From<PortError> for DeliveryFailure {
     }
 }
 
-fn error_text(error: PortError) -> String {
+pub(super) fn error_text(error: PortError) -> String {
     match error {
         PortError::InvalidData(text) => text,
         other => other.to_string(),
@@ -183,7 +182,6 @@ struct Delivery {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SubmittedReview {
     drafts: BTreeMap<String, Comment>,
-    responses: BTreeMap<String, GuideResponse>,
     note: Option<String>,
 }
 
@@ -195,7 +193,6 @@ impl SubmittedReview {
                 .iter()
                 .map(|draft| (draft.id.clone(), draft.clone()))
                 .collect(),
-            responses: review.guide_responses.clone(),
             note: (!review.note.trim().is_empty()).then(|| review.note.clone()),
         }
     }
@@ -204,9 +201,6 @@ impl SubmittedReview {
         review
             .drafts
             .retain(|draft| self.drafts.get(&draft.id) != Some(draft));
-        review
-            .guide_responses
-            .retain(|id, response| self.responses.get(id) != Some(response));
         if self.note.as_ref() == Some(&review.note) {
             review.note.clear();
         }
@@ -674,7 +668,7 @@ pub struct FeedbackPanel {
     pub notice: Option<FeedbackNotice>,
     pub sent: Option<FeedbackNotice>,
     pub pending: bool,
-    /// Comments and guide responses, as the header counts drafts. The note is not one.
+    /// Comments, as the header counts drafts. The note is not one.
     pub count: usize,
     pub send_label: &'static str,
     pub can_send: bool,
@@ -769,7 +763,7 @@ pub fn panel(state: &AppState) -> Option<FeedbackPanel> {
             }
         });
     let review = &entry.review;
-    let count = review.drafts.len() + review.guide_responses.len();
+    let count = review.drafts.len();
     let pending = count > 0 || !review.note.trim().is_empty();
     let sent = session
         .sent

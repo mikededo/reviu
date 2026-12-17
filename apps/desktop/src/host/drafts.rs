@@ -1,7 +1,7 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use reviu_core::app::state::{AppState, Msg, Route};
+use reviu_core::app::state::{AppState, CodeKey, Msg, Route};
 use reviu_core::app::view::{self, DiffTarget};
 use reviu_core::domain::review::Side;
 use reviu_core::domain::workspace::{CommitId, RepoPath};
@@ -222,6 +222,51 @@ pub(super) fn parse_add_file_draft(state: &AppState, value: &Value) -> Option<Ms
     })
 }
 
+/// A comment on a text of the guide names its `point`; one on a line of its code
+/// sends back the `key` the guide was published with.
+pub(super) fn parse_add_guide_draft(state: &AppState, value: &Value) -> Option<Msg> {
+    let workspace = field_text(value, "workspace")?.to_string();
+    if !matches_active_workspace(state, &workspace, field_text(value, "workspace_key")?) {
+        return None;
+    }
+    let body = field_text(value, "body")?.to_string();
+    let id = field_text(value, "id")?.to_string();
+    if let Some(key) = value.field("key") {
+        return Some(Msg::AddGuideLineDraft {
+            id,
+            workspace,
+            key: parse_code_key(key)?,
+            path: RepoPath::new(field_text(value, "path")?),
+            text: field_text(value, "text")?.to_string(),
+            side: parse_side(field_text(value, "side")?)?,
+            number: as_u32(value.field("number")?)?,
+            body,
+        });
+    }
+    Some(Msg::AddGuideDraft {
+        id,
+        workspace,
+        point: field_text(value, "point")?.to_string(),
+        title: field_text(value, "title")?.to_string(),
+        body,
+    })
+}
+
+fn parse_code_key(value: &Value) -> Option<CodeKey> {
+    let stop = field_text(value, "stop")?.to_string();
+    let index = as_index(value.field("index")?)?;
+    match field_text(value, "list")? {
+        "change" => Some(CodeKey::Change {
+            stop,
+            change: as_index(value.field("change")?)?,
+            index,
+        }),
+        "tests" => Some(CodeKey::Tests { stop, index }),
+        "more" => Some(CodeKey::More { stop, index }),
+        _ => None,
+    }
+}
+
 pub(super) fn parse_edit_draft(state: &AppState, value: &Value) -> Option<Msg> {
     let workspace = field_text(value, "workspace")?.to_string();
     let workspace_key = field_text(value, "workspace_key")?;
@@ -244,22 +289,6 @@ pub(super) fn parse_set_review_note(state: &AppState, value: &Value) -> Option<M
     Some(Msg::SetReviewNote {
         workspace,
         note: field_text(value, "note")?.to_string(),
-    })
-}
-
-pub(super) fn parse_clear_guide_response(state: &AppState, value: &Value) -> Option<Msg> {
-    let workspace = field_text(value, "workspace")?.to_string();
-    let workspace_key = field_text(value, "workspace_key")?;
-    if !matches_active_workspace(state, &workspace, workspace_key) {
-        return None;
-    }
-    let id = field_text(value, "id")?;
-    if id.is_empty() {
-        return None;
-    }
-    Some(Msg::ClearGuideResponse {
-        workspace,
-        id: id.to_string(),
     })
 }
 

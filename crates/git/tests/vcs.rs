@@ -1857,3 +1857,80 @@ fn unrelated_history_does_not_spend_the_stack_budget() {
         .expect("stack");
     assert_eq!(graph.nodes.len(), 2);
 }
+
+#[cfg(unix)]
+#[test]
+fn worktree_references_read_link_text_without_reading_outside_files() {
+    use reviu_core::domain::workspace::RepoPath;
+    use std::os::unix::fs::symlink;
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, "note.txt", "base\n");
+    commit_all(&root, "base");
+    write_file(
+        temp.path(),
+        "outside/private.txt",
+        "not part of the checkout\n",
+    );
+    symlink("../outside/private.txt", root.join("link.txt")).unwrap();
+    symlink("../outside", root.join("linked-dir")).unwrap();
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).unwrap();
+    let workspaces = cli.workspaces(&repo).unwrap();
+    let ws = find_workspace(&workspaces, &root);
+    let head = cli.diff(&repo, ws, Snapshot::Skip).unwrap().range.head;
+
+    assert_eq!(
+        cli.file_at(ws, &head, &RepoPath::new("link.txt")).unwrap(),
+        "../outside/private.txt"
+    );
+    assert!(
+        cli.file_at(ws, &head, &RepoPath::new("linked-dir/private.txt"))
+            .is_err()
+    );
+}
+
+#[test]
+fn file_at_reads_dirty_worktree_head_while_identity_matches() {
+    use reviu_core::domain::workspace::RepoPath;
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, "src/note.txt", "base\n");
+    commit_all(&root, "base");
+    write_file(&root, "src/note.txt", "local edit\n");
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let ws = find_workspace(&workspaces, &root);
+    let dirty = cli.diff(&repo, ws, Snapshot::Skip).expect("dirty diff");
+    assert!(dirty.range.head.as_str().starts_with("worktree:"));
+    let path = RepoPath::new("src/note.txt");
+    assert_eq!(
+        cli.file_at(ws, &dirty.range.head, &path)
+            .expect("working file"),
+        "local edit\n"
+    );
+
+    write_file(&root, "src/note.txt", "changed again\n");
+    assert!(
+        cli.file_at(ws, &dirty.range.head, &path).is_err(),
+        "stale worktree identity must not read the working file"
+    );
+    let after = cli.diff(&repo, ws, Snapshot::Skip).expect("later diff");
+    assert_ne!(after.range.head, dirty.range.head);
+    assert_eq!(
+        cli.file_at(ws, &after.range.head, &path)
+            .expect("updated working file"),
+        "changed again\n"
+    );
+    assert!(
+        cli.file_at(ws, &after.range.head, &RepoPath::new("../outside"))
+            .is_err()
+    );
+}

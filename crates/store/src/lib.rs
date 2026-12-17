@@ -1,13 +1,15 @@
 //! Driven adapter: JSON files behind the `ReviewStore`, `GuideStore` and `SettingsStore` ports.
 
+use std::collections::BTreeSet;
 use std::env;
 use std::ffi::OsString;
-use std::fs;
-use std::io::{ErrorKind, Write};
+use std::fs::{self, File, OpenOptions};
+use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use reviu_core::domain::fnv1a_64;
-use reviu_core::domain::guide::Guide;
+use reviu_core::domain::guide::{GUIDE_SCHEMA, Guide, GuideDraft, GuideImage, Visual};
 use reviu_core::domain::review::WorkspaceReview;
 use reviu_core::domain::settings::Settings;
 use reviu_core::domain::workspace::{CommitId, Repo};
@@ -17,15 +19,34 @@ use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
 
 const MAX_KEY_PREFIX_LEN: usize = 64;
+const MAX_IMAGE_BYTES: u64 = 8 * 1024 * 1024;
+const FINISHED_MARKER: &str = "finished-at";
+const GONE_MARKER: &str = "gone-at";
 
-#[derive(Debug, Clone)]
+type Clock = Arc<dyn Fn() -> OffsetDateTime + Send + Sync>;
+
+#[derive(Clone)]
 pub struct FsStore {
     base: PathBuf,
+    clock: Clock,
 }
 
 impl FsStore {
     pub fn new(base: PathBuf) -> Self {
-        Self { base }
+        Self {
+            base,
+            clock: Arc::new(OffsetDateTime::now_utc),
+        }
+    }
+
+    pub fn with_clock(
+        base: PathBuf,
+        clock: impl Fn() -> OffsetDateTime + Send + Sync + 'static,
+    ) -> Self {
+        Self {
+            base,
+            clock: Arc::new(clock),
+        }
     }
 
     pub fn default_location() -> Result<Self, PortError> {
@@ -45,20 +66,32 @@ impl FsStore {
         self.base.join("settings.json")
     }
 
+    fn repo_dir(&self, repo: &Repo) -> PathBuf {
+        self.base.join("repos").join(repo_dir_name(repo))
+    }
+
     fn workspace_dir(&self, repo: &Repo, workspace: &str) -> PathBuf {
-        let repo_dir = repo_dir_name(repo);
-        self.base
-            .join("repos")
-            .join(repo_dir)
-            .join(workspace_dir_name(workspace))
+        self.repo_dir(repo).join(workspace_dir_name(workspace))
     }
 
     fn review_path(&self, repo: &Repo, workspace: &str) -> PathBuf {
         self.workspace_dir(repo, workspace).join("review.json")
     }
 
-    fn guides_dir(&self, repo: &Repo, workspace: &str) -> PathBuf {
-        self.workspace_dir(repo, workspace).join("guides")
+    fn guide_dir(&self, repo: &Repo, workspace: &str) -> PathBuf {
+        self.workspace_dir(repo, workspace).join("guide")
+    }
+
+    fn guide_path(&self, repo: &Repo, workspace: &str) -> PathBuf {
+        self.guide_dir(repo, workspace).join("guide.json")
+    }
+
+    fn images_dir_path(&self, repo: &Repo, workspace: &str) -> PathBuf {
+        self.guide_dir(repo, workspace).join("images")
+    }
+
+    fn rules_path(&self, repo: &Repo) -> PathBuf {
+        self.repo_dir(repo).join("rules.md")
     }
 }
 
@@ -112,71 +145,333 @@ impl SettingsStore for FsStore {
             .map_err(|error| PortError::InvalidData(format!("{}: {error}", path.display())))?;
         write_atomic(&path, &json)
     }
-}
 
-impl GuideStore for FsStore {
-    fn latest(&self, repo: &Repo, workspace: &str) -> Result<Option<Guide>, PortError> {
-        let dir = self.guides_dir(repo, workspace);
-        let entries = match fs::read_dir(&dir) {
-            Ok(entries) => entries,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-            Err(error) => return Err(PortError::Io(error)),
-        };
-        let mut paths = Vec::new();
-        for entry in entries {
-            let entry = entry?;
-            let path = entry.path();
-            if path.extension().and_then(|ext| ext.to_str()) != Some("json") {
-                continue;
-            }
-            if !entry.file_type()?.is_file() {
-                continue;
-            }
-            paths.push(path);
-        }
-        paths.sort();
-
-        let mut newest: Option<(OffsetDateTime, Guide)> = None;
-        let mut first_bad: Option<PathBuf> = None;
-        for path in paths {
-            let Some((generated_at, guide)) = read_guide_candidate(&path, workspace) else {
-                if first_bad.is_none() {
-                    first_bad = Some(path);
-                }
-                continue;
-            };
-            let is_newer = newest
-                .as_ref()
-                .is_none_or(|(current, _)| generated_at > *current);
-            if is_newer {
-                newest = Some((generated_at, guide));
-            }
-        }
-        match (newest, first_bad) {
-            (Some((_, guide)), _) => Ok(Some(guide)),
-            (None, Some(path)) => Err(PortError::InvalidData(format!(
-                "{}: invalid guide JSON",
+    fn guide_rules(&self, repo: &Repo) -> Result<String, PortError> {
+        let path = self.rules_path(repo);
+        match fs::read_to_string(&path) {
+            Ok(content) => Ok(content),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(String::new()),
+            Err(error) => Err(PortError::InvalidData(format!(
+                "{}: {error}",
                 path.display()
             ))),
-            (None, None) => Ok(None),
         }
     }
 
-    fn path_for(
+    fn save_guide_rules(&self, repo: &Repo, rules: &str) -> Result<(), PortError> {
+        write_atomic(&self.rules_path(repo), rules)
+    }
+}
+
+impl GuideStore for FsStore {
+    fn load(&self, repo: &Repo, workspace: &str) -> Result<Option<Guide>, PortError> {
+        let path = self.guide_path(repo, workspace);
+        let content = match fs::read_to_string(&path) {
+            Ok(content) => content,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => {
+                return Err(PortError::InvalidData(format!(
+                    "{}: {error}",
+                    path.display()
+                )));
+            }
+        };
+        let guide: Guide = serde_json::from_str(&content)
+            .map_err(|error| PortError::InvalidData(format!("{}: {error}", path.display())))?;
+        if guide.schema != GUIDE_SCHEMA {
+            return Err(PortError::InvalidData(format!(
+                "{}: unsupported guide schema {}, expected {GUIDE_SCHEMA}",
+                path.display(),
+                guide.schema
+            )));
+        }
+        if guide.source.workspace != workspace {
+            return Err(PortError::InvalidData(format!(
+                "{}: guide belongs to workspace {:?}, not {:?}",
+                path.display(),
+                guide.source.workspace,
+                workspace
+            )));
+        }
+        Ok(Some(guide))
+    }
+
+    fn save(&self, repo: &Repo, workspace: &str, guide: &Guide) -> Result<(), PortError> {
+        let path = self.guide_path(repo, workspace);
+        if guide.schema != GUIDE_SCHEMA {
+            return Err(PortError::InvalidData(format!(
+                "{}: unsupported guide schema {}, expected {GUIDE_SCHEMA}",
+                path.display(),
+                guide.schema
+            )));
+        }
+        let _lock = lock_guide(&self.workspace_dir(repo, workspace))?;
+        let mut stored = guide.clone();
+        let images_dir = self.images_dir_path(repo, workspace);
+        let mut referenced = BTreeSet::new();
+        visit_images(&mut stored.guide, &mut |image| {
+            let source = Path::new(&image.file);
+            if source.file_name() == Some(source.as_os_str()) {
+                validate_guide_image(&images_dir.join(source))?;
+                referenced.insert(image.file.clone());
+                return Ok(());
+            }
+            let (extension, bytes) = read_guide_image(source)?;
+            let name = format!("{:016x}.{extension}", fnv1a_64(&bytes));
+            keep_image(&images_dir.join(&name), &bytes)?;
+            image.file = name.clone();
+            referenced.insert(name);
+            Ok(())
+        })?;
+        let json = serde_json::to_string_pretty(&stored)
+            .map_err(|error| PortError::InvalidData(format!("{}: {error}", path.display())))?;
+        // A new guide gets its whole life, even when the work was already finished.
+        remove_marker(&self.guide_dir(repo, workspace).join(FINISHED_MARKER))?;
+        write_atomic(&path, &json)?;
+        let _ = remove_unreferenced_images(&images_dir, &referenced);
+        Ok(())
+    }
+
+    fn images_dir(&self, repo: &Repo, workspace: &str) -> PathBuf {
+        self.images_dir_path(repo, workspace)
+    }
+
+    fn settle(
         &self,
         repo: &Repo,
         workspace: &str,
-        head: &CommitId,
-    ) -> Result<PathBuf, PortError> {
-        if !is_full_commit_id(head.as_str()) {
-            return Err(PortError::InvalidData(format!(
-                "not a full hex commit id: {}",
-                head.as_str()
-            )));
+        reviewed_head: Option<&CommitId>,
+        days: u32,
+        verify_finished: &dyn Fn(&CommitId) -> Result<bool, PortError>,
+    ) -> Result<bool, PortError> {
+        let dir = self.guide_dir(repo, workspace);
+        if !dir.is_dir() {
+            return Ok(false);
         }
-        Ok(self
-            .guides_dir(repo, workspace)
-            .join(format!("{}.json", head.as_str())))
+        let _lock = lock_guide(&self.workspace_dir(repo, workspace))?;
+        let marker = dir.join(FINISHED_MARKER);
+        let Some(head) = reviewed_head else {
+            remove_marker(&marker)?;
+            return Ok(false);
+        };
+        if !dir.join("guide.json").is_file() {
+            return Ok(false);
+        }
+        if !countdown_due(&marker, head.as_str(), days, (self.clock)())? {
+            return Ok(false);
+        }
+        if GuideStore::load(self, repo, workspace)?.is_none() {
+            return Ok(false);
+        }
+        if !verify_finished(head)? {
+            remove_marker(&marker)?;
+            return Ok(false);
+        }
+        expire_guide_dir(&dir)
+    }
+
+    fn settle_gone(
+        &self,
+        repo: &Repo,
+        live: &[String],
+        days: u32,
+        verify_live: &dyn Fn() -> Result<Vec<String>, PortError>,
+    ) -> Result<(), PortError> {
+        let repo_dir = self.repo_dir(repo);
+        let entries = match fs::read_dir(&repo_dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(PortError::Io(error)),
+        };
+        let live_dirs: BTreeSet<String> =
+            live.iter().map(|name| workspace_dir_name(name)).collect();
+        let now = (self.clock)();
+        for entry in entries {
+            let entry = entry?;
+            if !entry.file_type()?.is_dir() {
+                continue;
+            }
+            let workspace_dir = entry.path();
+            let dir = workspace_dir.join("guide");
+            if !dir.is_dir() {
+                continue;
+            }
+            let _lock = lock_guide(&workspace_dir)?;
+            let marker = dir.join(GONE_MARKER);
+            let key = entry.file_name();
+            if live_dirs.contains(key.to_string_lossy().as_ref()) {
+                remove_marker(&marker)?;
+            } else if dir.join("guide.json").is_file() && countdown_due(&marker, "", days, now)? {
+                if verify_live()?
+                    .iter()
+                    .any(|name| key == workspace_dir_name(name).as_str())
+                {
+                    remove_marker(&marker)?;
+                } else {
+                    expire_guide_dir(&dir)?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+fn lock_guide(workspace_dir: &Path) -> Result<File, PortError> {
+    fs::create_dir_all(workspace_dir)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(workspace_dir.join("guide.lock"))?;
+    file.lock()?;
+    Ok(file)
+}
+
+pub fn validate_guide_image(path: &Path) -> Result<(), PortError> {
+    read_guide_image(path).map(|_| ())
+}
+
+fn read_guide_image(path: &Path) -> Result<(String, Vec<u8>), PortError> {
+    let invalid = |message: &str| PortError::InvalidData(format!("{}: {message}", path.display()));
+    let metadata = fs::symlink_metadata(path).map_err(|error| invalid(&error.to_string()))?;
+    if !metadata.is_file() {
+        return Err(invalid("not a regular file"));
+    }
+    let extension = path
+        .extension()
+        .and_then(|extension| extension.to_str())
+        .map(str::to_ascii_lowercase)
+        .filter(|ext| matches!(ext.as_str(), "png" | "jpg" | "jpeg" | "gif"))
+        .ok_or_else(|| invalid("image must be png, jpg or gif"))?;
+    if metadata.len() > MAX_IMAGE_BYTES {
+        return Err(invalid(&format!(
+            "image exceeds the {MAX_IMAGE_BYTES} byte limit"
+        )));
+    }
+    let file = File::open(path).map_err(|error| invalid(&error.to_string()))?;
+    let bytes = read_image_bytes(file).map_err(|error| invalid(&error.to_string()))?;
+    Ok((extension, bytes))
+}
+
+fn read_image_bytes(reader: impl Read) -> std::io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    reader.take(MAX_IMAGE_BYTES + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+        return Err(std::io::Error::other(format!(
+            "image exceeds the {MAX_IMAGE_BYTES} byte limit"
+        )));
+    }
+    Ok(bytes)
+}
+
+fn keep_image(path: &Path, bytes: &[u8]) -> Result<(), PortError> {
+    match fs::symlink_metadata(path) {
+        Ok(_) => {
+            if read_guide_image(path)?.1 != bytes {
+                return Err(PortError::InvalidData(format!(
+                    "{}: conflicting image content",
+                    path.display()
+                )));
+            }
+            Ok(())
+        }
+        Err(error) if error.kind() == ErrorKind::NotFound => write_atomic_bytes(path, bytes),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn visit_images(
+    draft: &mut GuideDraft,
+    visit: &mut dyn FnMut(&mut GuideImage) -> Result<(), PortError>,
+) -> Result<(), PortError> {
+    for stop in &mut draft.stops {
+        if let Some(visual) = &mut stop.visual {
+            visit_visual_images(visual, visit)?;
+        }
+        if let Some(context) = &mut stop.context
+            && let Some(visual) = &mut context.visual
+        {
+            visit_visual_images(visual, visit)?;
+        }
+    }
+    Ok(())
+}
+
+fn visit_visual_images(
+    visual: &mut Visual,
+    visit: &mut dyn FnMut(&mut GuideImage) -> Result<(), PortError>,
+) -> Result<(), PortError> {
+    let Visual::Images(images) = visual else {
+        return Ok(());
+    };
+    for image in &mut images.items {
+        visit(image)?;
+    }
+    Ok(())
+}
+
+fn remove_unreferenced_images(
+    images_dir: &Path,
+    referenced: &BTreeSet<String>,
+) -> Result<(), PortError> {
+    let entries = match fs::read_dir(images_dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(PortError::Io(error)),
+    };
+    for entry in entries {
+        let entry = entry?;
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if referenced.contains(&name) || !entry.file_type()?.is_file() {
+            continue;
+        }
+        match fs::remove_file(entry.path()) {
+            Ok(()) => {}
+            Err(error) if error.kind() == ErrorKind::NotFound => {}
+            Err(error) => return Err(PortError::Io(error)),
+        }
+    }
+    Ok(())
+}
+
+fn countdown_due(
+    marker: &Path,
+    identity: &str,
+    days: u32,
+    now: OffsetDateTime,
+) -> Result<bool, PortError> {
+    let content = match fs::read_to_string(marker) {
+        Ok(content) => content,
+        Err(error) if error.kind() == ErrorKind::NotFound => String::new(),
+        Err(error) => return Err(error.into()),
+    };
+    if let Some((date, saved_identity)) = content.split_once('\n')
+        && saved_identity == identity
+        && let Ok(start) = OffsetDateTime::parse(date, &Rfc3339)
+    {
+        return Ok(days != 0 && now - start >= time::Duration::days(i64::from(days)));
+    }
+    let date = now
+        .format(&Rfc3339)
+        .map_err(|error| PortError::InvalidData(error.to_string()))?;
+    write_atomic(marker, &format!("{date}\n{identity}"))?;
+    Ok(false)
+}
+
+fn remove_marker(marker: &Path) -> Result<(), PortError> {
+    match fs::remove_file(marker) {
+        Ok(()) => Ok(()),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+fn expire_guide_dir(dir: &Path) -> Result<bool, PortError> {
+    match fs::remove_dir_all(dir) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
+        Err(error) => Err(PortError::Io(error)),
     }
 }
 
@@ -215,30 +510,6 @@ fn default_base_from(
         )));
     }
     Ok(base)
-}
-
-fn read_guide_candidate(path: &Path, workspace: &str) -> Option<(OffsetDateTime, Guide)> {
-    let file_stem = path.file_stem().and_then(|stem| stem.to_str())?;
-    if !is_full_commit_id(file_stem) {
-        return None;
-    }
-    let content = fs::read_to_string(path).ok()?;
-    let guide = Guide::from_json(&content).ok()?;
-    if guide.workspace != workspace {
-        return None;
-    }
-    if file_stem != guide.source.head.as_str() {
-        return None;
-    }
-    if !guide.validate(None).is_empty() {
-        return None;
-    }
-    let generated_at = OffsetDateTime::parse(&guide.source.generated_at, &Rfc3339).ok()?;
-    Some((generated_at, guide))
-}
-
-fn is_full_commit_id(value: &str) -> bool {
-    value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
 fn repo_dir_name(repo: &Repo) -> String {
@@ -287,13 +558,17 @@ fn path_bytes(path: &Path) -> Vec<u8> {
     }
 }
 
-fn write_atomic(path: &Path, json: &str) -> Result<(), PortError> {
+fn write_atomic(path: &Path, text: &str) -> Result<(), PortError> {
+    write_atomic_bytes(path, text.as_bytes())
+}
+
+fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), PortError> {
     let parent = path
         .parent()
         .ok_or_else(|| PortError::InvalidData(format!("{}: path has no parent", path.display())))?;
     fs::create_dir_all(parent)?;
     let mut temp = NamedTempFile::new_in(parent)?;
-    temp.write_all(json.as_bytes())?;
+    temp.write_all(bytes)?;
     temp.persist(path)
         .map_err(|error| PortError::Io(error.error))?;
     Ok(())
@@ -302,6 +577,14 @@ fn write_atomic(path: &Path, json: &str) -> Result<(), PortError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn image_read_consumes_at_most_the_limit_plus_one() {
+        let input = vec![0; MAX_IMAGE_BYTES as usize + 64];
+        let mut reader = std::io::Cursor::new(input);
+        assert!(read_image_bytes(&mut reader).is_err());
+        assert_eq!(reader.position(), MAX_IMAGE_BYTES + 1);
+    }
 
     #[test]
     fn default_data_directory_rejects_relative_and_empty_paths() {

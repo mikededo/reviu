@@ -1,16 +1,17 @@
 use std::collections::BTreeMap;
 use std::path::PathBuf;
 
-use serde::{Deserialize, Serialize};
+use serde::de::IgnoredAny;
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::domain::diff::{Diff, FileDiff, Line};
-use crate::domain::guide::GuideResponse;
 use crate::domain::workspace::{CommitId, RepoPath};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum Side {
     Old,
+    #[default]
     New,
 }
 
@@ -29,6 +30,7 @@ pub struct Anchor {
 pub enum Target {
     File(RepoPath),
     Lines(Anchor),
+    Guide { point: String, title: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -58,8 +60,17 @@ pub struct FeedbackThread {
     pub workspace_path: PathBuf,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct GuideRequest {
+    pub thread_id: String,
+    pub thread_title: String,
+    pub thread_url: String,
+    #[serde(default)]
+    pub previous: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
 pub struct WorkspaceReview {
     pub reviewed_at: Option<CommitId>,
     pub feedback_sent_at: Option<CommitId>,
@@ -67,8 +78,47 @@ pub struct WorkspaceReview {
     pub hidden: bool,
     pub seen: BTreeMap<RepoPath, u64>,
     pub drafts: Vec<Comment>,
-    pub guide_responses: BTreeMap<String, GuideResponse>,
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub read_stops: BTreeMap<String, u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub guide_request: Option<GuideRequest>,
     pub note: String,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(default, deny_unknown_fields)]
+struct WorkspaceReviewJson {
+    reviewed_at: Option<CommitId>,
+    feedback_sent_at: Option<CommitId>,
+    feedback_thread: Option<FeedbackThread>,
+    hidden: bool,
+    seen: BTreeMap<RepoPath, u64>,
+    drafts: Vec<Comment>,
+    #[serde(rename = "guide_responses")]
+    _guide_responses: Option<IgnoredAny>,
+    read_stops: BTreeMap<String, u64>,
+    guide_request: Option<GuideRequest>,
+    note: String,
+}
+
+impl<'de> Deserialize<'de> for WorkspaceReview {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let json = WorkspaceReviewJson::deserialize(deserializer)?;
+        Ok(WorkspaceReview {
+            reviewed_at: json.reviewed_at,
+            feedback_sent_at: json.feedback_sent_at,
+            feedback_thread: json.feedback_thread,
+            hidden: json.hidden,
+            seen: json.seen,
+            drafts: json.drafts,
+            read_stops: json.read_stops,
+            guide_request: json.guide_request,
+            note: json.note,
+        })
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
@@ -102,6 +152,18 @@ impl WorkspaceReview {
 
     pub fn unmark_seen(&mut self, path: &RepoPath) {
         self.seen.remove(path);
+    }
+
+    pub fn is_stop_read(&self, id: &str, fingerprint: u64) -> bool {
+        self.read_stops.get(id) == Some(&fingerprint)
+    }
+
+    pub fn mark_stop_read(&mut self, id: &str, fingerprint: u64) {
+        self.read_stops.insert(id.to_string(), fingerprint);
+    }
+
+    pub fn unmark_stop_read(&mut self, id: &str) {
+        self.read_stops.remove(id);
     }
 
     pub fn mark_reviewed(&mut self, head: &CommitId) {

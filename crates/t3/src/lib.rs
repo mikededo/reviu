@@ -22,6 +22,13 @@ const T3_MISSING: &str = "No encuentro la terminal de T3";
 const T3_CLOSED: &str = "T3 no está abierto";
 const EXTRA_BIN_DIRS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
 
+/// The thread this process runs in, if an agent started it from one.
+pub fn current_thread() -> Option<String> {
+    std::env::var("T3CODE_THREAD_ID")
+        .ok()
+        .filter(|id| !id.is_empty())
+}
+
 #[derive(Debug, Clone)]
 pub struct T3Threads {
     t3: PathBuf,

@@ -1,4 +1,4 @@
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::domain::theme::{CustomTheme, ThemeId};
 
@@ -19,21 +19,167 @@ pub enum ThemeChoice {
     Light,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileKind {
+    Generated,
+    Lockfile,
+    Vendored,
+    AgentConfig,
+    Test,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FileRule {
+    Show,
+    Fold,
+    Apart,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
+pub struct FileRules {
+    pub generated: FileRule,
+    pub lockfiles: FileRule,
+    pub vendored: FileRule,
+    pub agent_config: FileRule,
+    pub tests: FileRule,
+}
+
+impl Default for FileRules {
+    fn default() -> Self {
+        Self {
+            generated: FileRule::Apart,
+            lockfiles: FileRule::Apart,
+            vendored: FileRule::Apart,
+            agent_config: FileRule::Show,
+            tests: FileRule::Fold,
+        }
+    }
+}
+
+impl FileRules {
+    pub fn rule(&self, kind: FileKind) -> FileRule {
+        match kind {
+            FileKind::Generated => self.generated,
+            FileKind::Lockfile => self.lockfiles,
+            FileKind::Vendored => self.vendored,
+            FileKind::AgentConfig => self.agent_config,
+            FileKind::Test => self.tests,
+        }
+    }
+
+    pub fn set(&mut self, kind: FileKind, rule: FileRule) {
+        match kind {
+            FileKind::Generated => self.generated = rule,
+            FileKind::Lockfile => self.lockfiles = rule,
+            FileKind::Vendored => self.vendored = rule,
+            FileKind::AgentConfig => self.agent_config = rule,
+            FileKind::Test => self.tests = rule,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct Settings {
     pub theme: ThemeChoice,
     pub layout: DiffLayout,
     pub compact_headers: bool,
-    pub hide_generated: bool,
-    pub hide_lockfiles: bool,
     pub hide_empty: bool,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(skip_serializing_if = "Vec::is_empty")]
     pub themes: Vec<CustomTheme>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub dark_theme: Option<ThemeId>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub light_theme: Option<ThemeId>,
+    pub files: FileRules,
+    pub guide_rules: String,
+    pub guide_days: u32,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            theme: ThemeChoice::System,
+            layout: DiffLayout::Unified,
+            compact_headers: false,
+            hide_empty: false,
+            themes: Vec::new(),
+            dark_theme: None,
+            light_theme: None,
+            files: FileRules::default(),
+            guide_rules: String::new(),
+            guide_days: 14,
+        }
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(default, deny_unknown_fields)]
+struct SettingsJson {
+    theme: ThemeChoice,
+    layout: DiffLayout,
+    compact_headers: bool,
+    hide_generated: Option<bool>,
+    hide_lockfiles: Option<bool>,
+    hide_empty: bool,
+    themes: Vec<CustomTheme>,
+    dark_theme: Option<ThemeId>,
+    light_theme: Option<ThemeId>,
+    files: Option<FileRules>,
+    guide_rules: String,
+    guide_days: u32,
+}
+
+impl Default for SettingsJson {
+    fn default() -> Self {
+        let defaults = Settings::default();
+        Self {
+            theme: defaults.theme,
+            layout: defaults.layout,
+            compact_headers: defaults.compact_headers,
+            hide_generated: None,
+            hide_lockfiles: None,
+            hide_empty: defaults.hide_empty,
+            themes: defaults.themes,
+            dark_theme: defaults.dark_theme,
+            light_theme: defaults.light_theme,
+            files: None,
+            guide_rules: defaults.guide_rules,
+            guide_days: defaults.guide_days,
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for Settings {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let json = SettingsJson::deserialize(deserializer)?;
+        let mut settings = Settings {
+            theme: json.theme,
+            layout: json.layout,
+            compact_headers: json.compact_headers,
+            hide_empty: json.hide_empty,
+            themes: json.themes,
+            dark_theme: json.dark_theme,
+            light_theme: json.light_theme,
+            files: json.files.unwrap_or_default(),
+            guide_rules: json.guide_rules,
+            guide_days: json.guide_days.min(365),
+        };
+        if json.files.is_none() {
+            if json.hide_generated == Some(true) {
+                settings.files.generated = FileRule::Apart;
+            }
+            if json.hide_lockfiles == Some(true) {
+                settings.files.lockfiles = FileRule::Apart;
+            }
+        }
+        Ok(settings)
+    }
 }
 
 const LOCKFILE_PATTERNS: &[&str] = &[
@@ -89,10 +235,57 @@ const GENERATED_PATTERNS: &[&str] = &[
     "*.tsbuildinfo",
 ];
 
+const VENDORED_DIRS: &[&str] = &["vendor", "node_modules", "third_party", "Pods", ".yarn"];
+const AGENT_CONFIG_FILES: &[&str] = &[
+    "AGENTS.md",
+    "CLAUDE.md",
+    "GEMINI.md",
+    ".cursorrules",
+    "copilot-instructions.md",
+];
+const AGENT_CONFIG_DIRS: &[&str] = &[".claude", ".cursor", ".agents", ".codex", ".windsurf"];
+const TEST_DIRS: &[&str] = &[
+    "test",
+    "tests",
+    "__tests__",
+    "spec",
+    "e2e",
+    "__fixtures__",
+    "fixtures",
+    "__snapshots__",
+];
+const TEST_PATTERNS: &[&str] = &["*.test.*", "*.spec.*", "*_test.*", "test_*.py", "*.snap"];
+
 impl Settings {
     pub fn hides_file(&self, path: &str) -> bool {
-        (self.hide_generated && is_generated_path(path))
-            || (self.hide_lockfiles && is_lockfile_path(path))
+        self.rule_for(path) == FileRule::Apart
+    }
+
+    pub fn rule_for(&self, path: &str) -> FileRule {
+        match file_kind(path) {
+            Some(FileKind::Generated) => self.files.generated,
+            Some(FileKind::Lockfile) => self.files.lockfiles,
+            Some(FileKind::Vendored) => self.files.vendored,
+            Some(FileKind::AgentConfig) => self.files.agent_config,
+            Some(FileKind::Test) => self.files.tests,
+            None => FileRule::Show,
+        }
+    }
+}
+
+pub fn file_kind(path: &str) -> Option<FileKind> {
+    if is_lockfile_path(path) {
+        Some(FileKind::Lockfile)
+    } else if is_generated_path(path) {
+        Some(FileKind::Generated)
+    } else if has_dir_segment(path, VENDORED_DIRS) {
+        Some(FileKind::Vendored)
+    } else if is_agent_config(path) {
+        Some(FileKind::AgentConfig)
+    } else if is_test_path(path) {
+        Some(FileKind::Test)
+    } else {
+        None
     }
 }
 
@@ -106,12 +299,31 @@ pub fn is_generated_path(path: &str) -> bool {
     GENERATED_PATTERNS
         .iter()
         .any(|pattern| match pattern.strip_suffix('/') {
-            Some(directory) => path
-                .rsplit_once('/')
-                .is_some_and(|(parent, _)| parent.split('/').any(|segment| segment == directory)),
+            Some(directory) => has_dir_segment(path, &[directory]),
             None if pattern.contains('*') => wildcard_match(pattern, name),
             None => name == *pattern,
         })
+}
+
+fn is_agent_config(path: &str) -> bool {
+    AGENT_CONFIG_FILES.contains(&file_name(path)) || has_dir_segment(path, AGENT_CONFIG_DIRS)
+}
+
+fn is_test_path(path: &str) -> bool {
+    if has_dir_segment(path, TEST_DIRS) {
+        return true;
+    }
+    let name = file_name(path);
+    TEST_PATTERNS
+        .iter()
+        .any(|pattern| wildcard_match(pattern, name))
+}
+
+fn has_dir_segment(path: &str, segments: &[&str]) -> bool {
+    let Some((parent, _)) = path.rsplit_once('/') else {
+        return false;
+    };
+    parent.split('/').any(|segment| segments.contains(&segment))
 }
 
 fn file_name(path: &str) -> &str {

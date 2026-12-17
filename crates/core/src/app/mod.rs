@@ -1,6 +1,8 @@
 pub mod context;
 pub mod diff_rows;
 pub mod file_tree;
+pub mod guide_author;
+pub mod guide_view;
 pub mod palette;
 pub mod performance;
 pub mod stack;

@@ -1,6 +1,8 @@
 use serde::Serialize;
 
-use crate::app::state::{AppState, DiffLayout, Route, Tab, ThemeChoice, workspace_visible};
+use crate::app::state::{
+    AppState, DiffLayout, GuideLoad, Route, Tab, ThemeChoice, workspace_visible,
+};
 use crate::domain::review::ReviewStatus;
 use crate::domain::workspace::RepoPath;
 
@@ -29,6 +31,7 @@ pub enum Command {
     SendFeedback,
     MarkSelectedSeen,
     ShowHidden(bool),
+    OpenGuideStop { workspace: String, stop: String },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -179,6 +182,21 @@ fn candidates(state: &AppState) -> Vec<PaletteItem> {
                 title: name.to_string(),
                 detail: detail.to_string(),
                 command: Command::JumpToFile(index),
+            });
+        }
+    }
+    if let Some(open) = state.open.as_ref()
+        && let GuideLoad::Ready(resolved) = &open.guide_load
+    {
+        for stop in &resolved.guide.guide.stops {
+            items.push(PaletteItem {
+                group: PaletteGroup::Guide,
+                title: stop.title.clone(),
+                detail: stop.area.clone(),
+                command: Command::OpenGuideStop {
+                    workspace: open.name.clone(),
+                    stop: stop.id.clone(),
+                },
             });
         }
     }

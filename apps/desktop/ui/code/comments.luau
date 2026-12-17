@@ -223,25 +223,32 @@ local function review_of(snapshot: any): any
 	if type(snapshot) == "table" and type(snapshot.review) == "table" then
 		return snapshot.review
 	end
-	return { note = "", message = "", editable = false, responses = {} }
+	return { note = "", message = "", editable = false }
 end
 
 local function review_editable(snapshot: any): boolean
 	return review_of(snapshot).editable == true
 end
 
+local function draft_title(draft: any): string
+	return if type(draft.title) == "string" then draft.title else ""
+end
+
 local function draft_key(draft: any): string
-	return `{draft.id}|{draft.side}|{draft_path(draft)}|{tostring(draft.start)}|{tostring(draft["end"])}|{tostring(draft.outdated)}|{draft_body(draft)}`
+	return `{draft.id}|{draft.side}|{draft_path(draft)}|{tostring(draft.start)}|{tostring(draft["end"])}|{tostring(draft.outdated)}|{tostring(draft.point)}|{draft_title(draft)}|{draft_body(draft)}`
 end
 
 local function draft_label(draft: any, outdated_prefix: boolean): string
 	local range = draft_range(draft)
 	local path = draft_path(draft)
+	local title = draft_title(draft)
 	local prefix = if outdated_prefix and draft.outdated == true then "Borrador desactualizado" else "Borrador"
 	if range ~= "" and path ~= "" then
 		return `{prefix} en {path} · {range}`
 	elseif path ~= "" then
 		return `{prefix} en {path}`
+	elseif title ~= "" then
+		return `{prefix} · {title}`
 	elseif range ~= "" then
 		return `{prefix} · {range}`
 	end
@@ -601,20 +608,6 @@ local function set_review_note(read: () -> any, dispatch: Dispatch, text: string
 	})
 end
 
-local function clear_guide_response(read: () -> any, dispatch: Dispatch, id: string)
-	local snapshot = read()
-	local workspace = workspace_of(snapshot)
-	local workspace_key = snapshot_key(snapshot)
-	if workspace == "" or workspace_key == "" or id == "" or not review_editable(snapshot) then
-		return
-	end
-	dispatch("clear_guide_response", {
-		workspace = workspace,
-		workspace_key = workspace_key,
-		id = id,
-	})
-end
-
 local function edit_draft(draft: any, read: () -> any, dispatch: Dispatch)
 	local snapshot = read()
 	local workspace = workspace_of(snapshot)
@@ -869,7 +862,14 @@ local function list_card(draft: any, read: () -> any, dispatch: Dispatch): Node
 			gap = "$space.3",
 			Icon.view("chat-circle", 12, "$reviu.mine"),
 			ui.text {
-				draft_path(draft),
+				function(): string
+					local path = draft_path(draft)
+					if path ~= "" then
+						return path
+					end
+					local title = draft_title(draft)
+					return if title ~= "" then title else "Guía"
+				end,
 				literal = true,
 				truncate = true,
 				grow = 1,
@@ -952,66 +952,6 @@ local function list_card(draft: any, read: () -> any, dispatch: Dispatch): Node
 	}
 end
 
-local function response_key(response: any): string
-	local id = if type(response.id) == "string" then response.id else ""
-	local label = if type(response.label) == "string" then response.label else ""
-	local text = if type(response.text) == "string" then response.text else ""
-	return `{id}|{label}|{text}`
-end
-
-local function response_card(response: any, read: () -> any, dispatch: Dispatch): Node
-	local id = response.id
-	local label = if type(response.label) == "string" then response.label else ""
-	local text = if type(response.text) == "string" then response.text else ""
-	local detail = if text ~= "" then `{label}: {text}` else label
-	return ui.column {
-		id = `review-response-{id}`,
-		role = "article",
-		label = `Decisión {id}`,
-		w_full = true,
-		bg = "$reviu.guide.bg",
-		rounded = "$radius.md",
-		px = "$space.3",
-		py = "$space.3",
-		gap = "$space.2",
-		ui.text {
-			`Decisión {id}`,
-			literal = true,
-			font = "$font.mono",
-			weight = "$font.weight.light",
-			text_size = "$font.size.sm",
-			color = "$reviu.guide.text",
-		},
-		ui.show(detail ~= "", function(): Node
-			return ui.text {
-				detail,
-				literal = true,
-				wrap = true,
-				w_full = true,
-				text_size = "$font.size.md",
-				color = "$text.primary",
-			}
-		end),
-		ui.row {
-			w_full = true,
-			justify = "end",
-			Action {
-				tone = "inline",
-				id = `review-response-clear-{id}`,
-				label = "Retirar respuesta de la guía",
-				text = "Retirar",
-				color = "$text.tertiary",
-				disabled = function(): boolean
-					return not review_editable(read())
-				end,
-				on_click = function()
-					clear_guide_response(read, dispatch, id)
-				end,
-			},
-		},
-	}
-end
-
 local function panel_body(read: () -> any, dispatch: Dispatch): Node
 	local function feedback()
 		return Feedback.read(read())
@@ -1035,19 +975,6 @@ local function panel_body(read: () -> any, dispatch: Dispatch): Node
 		for _, draft in list do
 			if type(draft) == "table" and type(draft.id) == "string" then
 				table.insert(out, draft)
-			end
-		end
-		return out
-	end)
-	local responses = ui.computed(function(): { any }
-		local list = review_of(read()).responses
-		local out: { any } = {}
-		if type(list) ~= "table" then
-			return out
-		end
-		for _, response in list do
-			if type(response) == "table" and type(response.id) == "string" then
-				table.insert(out, response)
 			end
 		end
 		return out
@@ -1152,27 +1079,6 @@ local function panel_body(read: () -> any, dispatch: Dispatch): Node
 						key = draft_key,
 						gap = "$space.2",
 					})
-				end),
-				ui.show(function(): boolean
-					return #responses:get() > 0
-				end, function(): Node
-					return ui.column {
-						id = "review-responses",
-						w_full = true,
-						gap = "$space.2",
-						ui.text {
-							"Decisiones de la guía",
-							text_size = "$font.size.sm",
-							weight = "$font.weight.medium",
-							color = "$reviu.guide.text",
-						},
-						ui.each(responses, function(response: any): Node
-							return response_card(response, read, dispatch)
-						end, {
-							key = response_key,
-							gap = "$space.2",
-						}),
-					}
 				end),
 				ui.column {
 					w_full = true,

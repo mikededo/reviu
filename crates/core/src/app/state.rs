@@ -1,7 +1,16 @@
 pub mod feedback;
+pub mod guide;
+mod guide_rules;
 mod refresh;
 use feedback::{Feedback, FeedbackEffect, FeedbackMsg, SentEdit};
 mod theme;
+pub use guide::{
+    CodeCell, CodeKey, CodeRow, GuideLoad, GuideLoadResult, OtherFile, ResolvedCode, ResolvedGuide,
+    choose_guide_thread, guide_request_message, guide_view_request,
+};
+pub use guide_rules::{
+    GUIDE_DAY_OPTIONS, GuideRulesState, RepoGuideRulesView, repo_guide_rules_view,
+};
 pub use refresh::run_background_effect;
 pub use theme::{ThemeDraft, ThemeMsg, ThemeSource};
 
@@ -18,11 +27,13 @@ use crate::app::file_tree::{TreeKind, TreeRow, file_tree_filtered};
 use crate::app::palette::{self, Command, PaletteMsg, PaletteState};
 use crate::app::stack::Stack;
 use crate::domain::diff::{Diff, FileDiff, Hunk, Line, LineKind};
-use crate::domain::review::{Anchor, Comment, ReviewStatus, Side, Target, WorkspaceReview};
+use crate::domain::review::{
+    Anchor, Comment, GuideRequest, ReviewStatus, Side, Target, WorkspaceReview,
+};
 use crate::domain::workspace::{CommitId, Repo, RepoPath, Revision, Workspace};
 use crate::ports::{ReviewStore, Snapshot, ThreadInfo, Threads, Vcs};
 
-pub use crate::domain::settings::{DiffLayout, Settings, ThemeChoice};
+pub use crate::domain::settings::{DiffLayout, FileKind, FileRule, Settings, ThemeChoice};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub enum Load<T> {
@@ -112,10 +123,12 @@ enum ReviewEdit {
         id: String,
     },
     Note(String),
-    GuideResponseCleared {
+    ReadStop {
         id: String,
+        fingerprint: Option<u64>,
     },
     FeedbackSent(Box<SentEdit>),
+    GuideRequest(Option<GuideRequest>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -125,7 +138,7 @@ struct PendingReviewEdit {
     edit: ReviewEdit,
 }
 
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 struct CachedView {
     expanded: BTreeMap<usize, ExpandedFile>,
     filter: String,
@@ -133,6 +146,21 @@ struct CachedView {
     collapsed_dirs: BTreeSet<RepoPath>,
     selected: BTreeSet<usize>,
     select_anchor: Option<usize>,
+    guide_stop: String,
+}
+
+impl Default for CachedView {
+    fn default() -> Self {
+        Self {
+            expanded: BTreeMap::new(),
+            filter: String::new(),
+            collapsed: BTreeSet::new(),
+            collapsed_dirs: BTreeSet::new(),
+            selected: BTreeSet::new(),
+            select_anchor: None,
+            guide_stop: "overview".to_string(),
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -231,7 +259,9 @@ fn view_overhead_bytes(view: &CachedView) -> usize {
     for path in view.collapsed.iter().chain(&view.collapsed_dirs) {
         bytes = bytes.saturating_add(size_of::<RepoPath>().saturating_add(path.as_str().len()));
     }
-    bytes.saturating_add(view.selected.len().saturating_mul(size_of::<usize>()))
+    bytes
+        .saturating_add(view.guide_stop.capacity())
+        .saturating_add(view.selected.len().saturating_mul(size_of::<usize>()))
 }
 
 fn cache_protected(state: &AppState, name: &str) -> bool {
@@ -319,6 +349,11 @@ pub struct OpenWorkspace {
     composer_session: Option<u64>,
     composer_scroll: Option<ComposerScroll>,
     rows_generation: u64,
+    pub guide_stop: String,
+    pub guide_load: GuideLoad,
+    pub(super) guide_load_request: Option<u64>,
+    pub(super) guide_load_foreground: bool,
+    pub(super) guide_deleted: bool,
 }
 
 impl OpenWorkspace {
@@ -346,6 +381,11 @@ impl OpenWorkspace {
             composer_session: None,
             composer_scroll: None,
             rows_generation: 0,
+            guide_stop: "overview".to_string(),
+            guide_load: GuideLoad::Idle,
+            guide_load_request: None,
+            guide_load_foreground: false,
+            guide_deleted: false,
         }
     }
 
@@ -424,6 +464,7 @@ enum NoticeKind {
     Comparison,
     SaveFailure,
     DraftRejected,
+    GuideLoad,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -458,6 +499,19 @@ pub struct AppState {
     review_edits: Vec<PendingReviewEdit>,
     review_load_mark: Option<u64>,
     feedback: Feedback,
+    pub guide_command: String,
+    pub guide_rules: GuideRulesState,
+    guide_sends: BTreeMap<u64, guide::GuideSend>,
+    guide_request_errors: BTreeMap<(PathBuf, String, PathBuf), guide::FailedRequest>,
+    pub(super) guide_watches: BTreeMap<String, guide::GuideRequestWatch>,
+    guide_settle: BTreeMap<(String, PathBuf), (Option<CommitId>, u32)>,
+    guide_settle_retry: bool,
+    guide_listed: Vec<String>,
+    unfiltered_listing: Option<Vec<String>>,
+    guide_gone_settle: Option<(Vec<String>, u32)>,
+    guide_gone_in_flight: bool,
+    guide_gone_retry: bool,
+    pub(super) next_guide_request: u64,
 }
 
 impl AppState {
@@ -487,6 +541,19 @@ impl AppState {
             review_edits: Vec::new(),
             review_load_mark: None,
             feedback: Feedback::default(),
+            guide_command: "reviu guide".to_string(),
+            guide_rules: GuideRulesState::default(),
+            guide_sends: BTreeMap::new(),
+            guide_request_errors: BTreeMap::new(),
+            guide_watches: BTreeMap::new(),
+            guide_settle: BTreeMap::new(),
+            guide_settle_retry: false,
+            guide_listed: Vec::new(),
+            unfiltered_listing: None,
+            guide_gone_settle: None,
+            guide_gone_in_flight: false,
+            guide_gone_retry: false,
+            next_guide_request: 0,
         }
     }
 
@@ -616,9 +683,20 @@ pub enum Msg {
     SetLayout(DiffLayout),
     SetTheme(ThemeChoice),
     SetCompactHeaders(bool),
-    SetHideGenerated(bool),
-    SetHideLockfiles(bool),
+    SetFileRule {
+        kind: FileKind,
+        rule: FileRule,
+    },
     SetHideEmpty(bool),
+    SetGuideRules(String),
+    SaveGuideRules,
+    SetRepoGuideRules(String),
+    SaveRepoGuideRules,
+    SetGuideDays(u32),
+    GuideRulesLoaded {
+        repo: Repo,
+        result: Result<String, String>,
+    },
     SetFilter(String),
     ToggleDir(RepoPath),
     ClickFile {
@@ -703,10 +781,58 @@ pub enum Msg {
         workspace: String,
         note: String,
     },
-    ClearGuideResponse {
-        workspace: String,
+    AddGuideDraft {
         id: String,
+        workspace: String,
+        point: String,
+        title: String,
+        body: String,
     },
+    AddGuideLineDraft {
+        id: String,
+        workspace: String,
+        key: CodeKey,
+        path: RepoPath,
+        text: String,
+        side: Side,
+        number: u32,
+        body: String,
+    },
+    GuideLoaded {
+        request: u64,
+        workspace: String,
+        result: Result<GuideLoadResult, String>,
+    },
+    SelectStop(String),
+    NextStop,
+    PrevStop,
+    ReadStop {
+        id: String,
+        read: bool,
+    },
+    ReadAndNext,
+    RequestGuide,
+    GuideRequested {
+        request: u64,
+        result: Result<ThreadInfo, guide::GuideRequestFailure>,
+    },
+    GuideCandidatesLoaded {
+        workspace: String,
+        result: Result<Vec<ThreadInfo>, String>,
+    },
+    GuideSettled {
+        repo: Repo,
+        workspace: Workspace,
+        result: Result<bool, String>,
+    },
+    GuidesSettled {
+        repo: Repo,
+        result: Result<(), String>,
+    },
+    CheckGuideExpiry {
+        hourly: bool,
+    },
+    SetGuideCommand(String),
     ShowHidden(bool),
     Palette(PaletteMsg),
     Theme(ThemeMsg),
@@ -724,8 +850,14 @@ impl Msg {
                 | Msg::EditDraft { .. }
                 | Msg::DeleteDraft { .. }
                 | Msg::SetReviewNote { .. }
-                | Msg::ClearGuideResponse { .. }
                 | Msg::Feedback(FeedbackMsg::Delivered { result: Ok(_), .. })
+                | Msg::AddGuideDraft { .. }
+                | Msg::AddGuideLineDraft { .. }
+                | Msg::ReadStop { .. }
+                | Msg::ReadAndNext
+                | Msg::GuideRequested { .. }
+                | Msg::GuideLoaded { .. }
+                | Msg::GuideCandidatesLoaded { .. }
         )
     }
 }
@@ -735,6 +867,13 @@ pub enum Effect {
     Feedback(FeedbackEffect),
     LoadSettings,
     SaveSettings(Settings),
+    LoadGuideRules {
+        repo: Repo,
+    },
+    SaveGuideRules {
+        repo: Repo,
+        rules: String,
+    },
     LoadRepo {
         cwd: PathBuf,
     },
@@ -778,6 +917,41 @@ pub enum Effect {
         workspace: String,
         review: WorkspaceReview,
     },
+    SaveGuideRequest {
+        repo: Repo,
+        workspace: String,
+        request: GuideRequest,
+    },
+    LoadGuide {
+        request: u64,
+        repo: Repo,
+        workspace: Workspace,
+        current: Option<Arc<Diff>>,
+        known: Option<String>,
+    },
+    LoadGuideCandidates {
+        repo: Repo,
+        workspace: Workspace,
+    },
+    RequestGuide {
+        request: u64,
+        repo: Repo,
+        workspace: Workspace,
+        known: Vec<String>,
+        update: bool,
+        command: String,
+    },
+    SettleGuide {
+        repo: Repo,
+        workspace: Workspace,
+        reviewed_head: Option<CommitId>,
+        days: u32,
+    },
+    SettleGoneGuides {
+        repo: Repo,
+        live: Vec<String>,
+        days: u32,
+    },
 }
 
 pub struct Ports {
@@ -794,6 +968,19 @@ pub fn run_effect(ports: &Ports, effect: Effect) -> Msg {
         Effect::LoadSettings => {
             Msg::SettingsLoaded(ports.settings.load().map_err(|error| error.to_string()))
         }
+        Effect::LoadGuideRules { repo } => Msg::GuideRulesLoaded {
+            repo: repo.clone(),
+            result: ports
+                .settings
+                .guide_rules(&repo)
+                .map_err(|error| error.to_string()),
+        },
+        Effect::SaveGuideRules { repo, rules } => Msg::Saved(
+            ports
+                .settings
+                .save_guide_rules(&repo, &rules)
+                .map_err(|error| error.to_string()),
+        ),
         Effect::SaveSettings(settings) => Msg::Saved(
             ports
                 .settings
@@ -899,6 +1086,25 @@ pub fn run_effect(ports: &Ports, effect: Effect) -> Msg {
                 .save(&repo, &workspace, &review)
                 .map_err(|error| error.to_string()),
         ),
+        Effect::SaveGuideRequest {
+            repo,
+            workspace,
+            request,
+        } => Msg::Saved(
+            ports
+                .reviews
+                .load(&repo, &workspace)
+                .and_then(|mut review| {
+                    review.guide_request = Some(request);
+                    ports.reviews.save(&repo, &workspace, &review)
+                })
+                .map_err(|error| error.to_string()),
+        ),
+        effect @ (Effect::LoadGuide { .. }
+        | Effect::LoadGuideCandidates { .. }
+        | Effect::RequestGuide { .. }
+        | Effect::SettleGuide { .. }
+        | Effect::SettleGoneGuides { .. }) => guide::run_effect(ports, effect),
     }
 }
 
@@ -958,9 +1164,9 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             match result {
                 Ok(settings) => {
                     let layout_changed = state.settings.layout != settings.layout;
-                    let files_changed = state.settings.hide_generated != settings.hide_generated
-                        || state.settings.hide_lockfiles != settings.hide_lockfiles;
+                    let files_changed = state.settings.files != settings.files;
                     let empty_changed = state.settings.hide_empty != settings.hide_empty;
+                    guide_rules::settings_loaded(state, &settings);
                     state.settings = settings;
                     state.settings_load = Load::Ready(());
                     if files_changed {
@@ -982,25 +1188,23 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                     );
                 }
             }
-            Vec::new()
+            guide::settle_all(state)
         }
         Msg::RepoLoaded(Ok((repo, mut workspaces))) => repo_loaded(state, repo, &mut workspaces),
         Msg::RepoLoaded(Err(text)) => {
+            let effects = guide_rules::repo_failed(state);
             state.stats_requests.clear();
             state.review_edits.clear();
             state.review_load_mark = None;
             state.repo = Load::Failed(text);
             state.set_notice(NoticeKind::RepoOpen, "No se pudo abrir el repositorio");
-            Vec::new()
+            effects
         }
         Msg::StatsLoaded {
             workspace,
             request,
             result,
-        } => {
-            stats_loaded(state, workspace, request, result);
-            Vec::new()
-        }
+        } => stats_loaded(state, workspace, request, result),
         Msg::GoHome => {
             leave_open(state);
             if let Some(open) = state.open.as_mut() {
@@ -1013,9 +1217,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         Msg::OpenWorkspace(name) => open_workspace(state, name),
         Msg::Reload => reload(state),
         Msg::ResumeRepoReload { cwd } => resume_repo_reload(state, cwd),
-        Msg::DiffLoaded { request, result } => {
-            diff_loaded(state, request, result).into_iter().collect()
-        }
+        Msg::DiffLoaded { request, result } => diff_loaded(state, request, result),
         Msg::StackLoaded { request, stack } => {
             if active_request(state, request)
                 && let Some(open) = &mut state.open
@@ -1034,18 +1236,19 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::SelectComparison(comparison) => select_comparison(state, comparison),
         Msg::SetTab(new_tab) => {
-            let changed = match &mut state.route {
-                Route::Workspace { tab, .. } => {
-                    let changed = *tab != new_tab;
-                    *tab = new_tab;
-                    changed
-                }
-                Route::Home => false,
+            let Route::Workspace { tab, .. } = &mut state.route else {
+                return Vec::new();
             };
+            let changed = *tab != new_tab;
+            *tab = new_tab;
             if changed && let Some(open) = state.open.as_mut() {
                 open.clear_composer_scroll();
             }
-            Vec::new()
+            if new_tab == Tab::Guide {
+                guide::guide_load_effect(state, true)
+            } else {
+                Vec::new()
+            }
         }
         Msg::SetLayout(layout) => {
             if state.settings.layout != layout {
@@ -1062,9 +1265,29 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             state.settings.compact_headers = compact;
             save_settings_if_loaded(state)
         }
-        Msg::SetHideGenerated(hide) => set_hide_generated(state, hide),
-        Msg::SetHideLockfiles(hide) => set_hide_lockfiles(state, hide),
+        Msg::SetFileRule { kind, rule } => set_file_rule(state, kind, rule),
         Msg::SetHideEmpty(hide) => set_hide_empty(state, hide),
+        Msg::SetGuideRules(text) => {
+            guide_rules::set_general(state, text);
+            Vec::new()
+        }
+        Msg::SaveGuideRules => guide_rules::save_general(state),
+        Msg::SetRepoGuideRules(text) => {
+            guide_rules::set_repo(state, text);
+            Vec::new()
+        }
+        Msg::SaveRepoGuideRules => guide_rules::save_repo(state),
+        Msg::SetGuideDays(days) => {
+            let mut effects = guide_rules::set_days(state, days);
+            if !effects.is_empty() {
+                effects.extend(guide::settle_all(state));
+            }
+            effects
+        }
+        Msg::GuideRulesLoaded { repo, result } => {
+            guide_rules::loaded(state, repo, result);
+            Vec::new()
+        }
         Msg::SetFilter(filter) => {
             if let Some(open) = state.open.as_mut()
                 && open.filter != filter
@@ -1232,11 +1455,42 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             Vec::new()
         }
         Msg::SetReviewNote { workspace, note } => set_review_note(state, workspace, note),
-        Msg::ClearGuideResponse { workspace, id } => clear_guide_response(state, workspace, id),
+        Msg::AddGuideDraft {
+            id,
+            workspace,
+            point,
+            title,
+            body,
+        } => add_draft(
+            state,
+            DraftInput {
+                id,
+                workspace,
+                base: CommitId::new(""),
+                head: CommitId::new(""),
+                path: RepoPath::new(""),
+                body,
+                target: DraftTargetInput::Guide { point, title },
+            },
+        ),
         Msg::ShowHidden(show) => {
             state.show_hidden = show;
             Vec::new()
         }
+        msg @ (Msg::AddGuideLineDraft { .. }
+        | Msg::GuideLoaded { .. }
+        | Msg::SelectStop(_)
+        | Msg::NextStop
+        | Msg::PrevStop
+        | Msg::ReadStop { .. }
+        | Msg::ReadAndNext
+        | Msg::RequestGuide
+        | Msg::GuideRequested { .. }
+        | Msg::GuideCandidatesLoaded { .. }
+        | Msg::GuideSettled { .. }
+        | Msg::GuidesSettled { .. }
+        | Msg::CheckGuideExpiry { .. }
+        | Msg::SetGuideCommand(_)) => guide::handle(state, msg),
         Msg::Palette(msg) => palette_update(state, msg),
         Msg::Theme(msg) => theme::theme_update(state, msg),
         Msg::Saved(Ok(())) => Vec::new(),
@@ -1328,10 +1582,12 @@ fn apply_review_edits(workspaces: &mut [WorkspaceEntry], edits: &[PendingReviewE
                     .retain(|draft| draft.id.as_str() != id.as_str());
             }
             ReviewEdit::Note(note) => entry.review.note = note.clone(),
-            ReviewEdit::GuideResponseCleared { id } => {
-                entry.review.guide_responses.remove(id);
-            }
             ReviewEdit::FeedbackSent(edit) => edit.apply(&mut entry.review),
+            ReviewEdit::ReadStop { id, fingerprint } => match fingerprint {
+                Some(fingerprint) => entry.review.mark_stop_read(id, *fingerprint),
+                None => entry.review.unmark_stop_read(id),
+            },
+            ReviewEdit::GuideRequest(request) => entry.review.guide_request = request.clone(),
         }
     }
 }
@@ -1379,6 +1635,7 @@ fn repo_loaded(
     repo: Repo,
     workspaces: &mut Vec<WorkspaceEntry>,
 ) -> Vec<Effect> {
+    let rule_effects = guide_rules::repo_loaded(state, &repo);
     let palette_selection = selected_palette(state);
     if let Some(index) = workspaces
         .iter()
@@ -1444,6 +1701,14 @@ fn repo_loaded(
     };
     state.repo = Load::Ready(repo.clone());
     state.repo_root = Some(repo.root.clone());
+    state.update_guide_listing(workspaces);
+    if !same_repo {
+        state.guide_settle.clear();
+        state.guide_settle_retry = false;
+        state.guide_gone_settle = None;
+        state.guide_gone_retry = false;
+        state.guide_watches.clear();
+    }
     state.workspaces = std::mem::take(workspaces);
     state.recovery = retained_recovery;
     state.stack_refresh = None;
@@ -1509,7 +1774,8 @@ fn repo_loaded(
         state.set_notice(NoticeKind::ReviewLoad, "No se pudo cargar la revisión");
     }
     refresh_palette_preserving(state, palette_selection);
-    let mut effects = review_saves;
+    let mut effects = rule_effects;
+    effects.extend(review_saves);
     for entry in &state.workspaces {
         if state.recovery.contains(&entry.workspace.name) {
             continue;
@@ -1526,6 +1792,16 @@ fn repo_loaded(
     }
     if let Some(effect) = refresh {
         effects.push(effect);
+    }
+    effects.extend(guide::settle_all(state));
+    if matches!(
+        &state.route,
+        Route::Workspace {
+            tab: Tab::Guide,
+            ..
+        }
+    ) {
+        effects.extend(guide::guide_load_effect(state, true));
     }
     effects
 }
@@ -1551,6 +1827,8 @@ pub fn refresh_workspaces(
         listed.push(default);
     }
 
+    state.update_guide_listing(&listed);
+    let mut effects: Vec<_> = guide::settle_gone_effect(state).into_iter().collect();
     let previous = &state.workspaces;
     let workspace_unavailable = |name: &str| {
         let Some(old) = previous.iter().find(|entry| entry.workspace.name == name) else {
@@ -1632,10 +1910,8 @@ pub fn refresh_workspaces(
         merged.push(entry);
     }
     if merged == *state.workspaces && !active_invalid && !open_invalid {
-        return None;
+        return (!effects.is_empty()).then_some(effects);
     }
-
-    let mut effects = Vec::new();
     if active_invalid {
         state.route = Route::Home;
         state.open = None;
@@ -1856,11 +2132,12 @@ fn stats_loaded(
     workspace: String,
     request: u64,
     result: Result<Diff, String>,
-) {
+) -> Vec<Effect> {
     if !state.needs_stats(&workspace, request) {
-        return;
+        return Vec::new();
     }
     state.stats_requests.remove(&workspace);
+    let loaded = result.is_ok();
     match result {
         Ok(diff) => {
             let displayed_head = displayed_open_head(state, &workspace);
@@ -1869,7 +2146,7 @@ fn stats_loaded(
                 .iter_mut()
                 .find(|entry| entry.workspace.name == workspace)
             else {
-                return;
+                return Vec::new();
             };
             entry.workspace.head.commit = displayed_head
                 .clone()
@@ -1885,7 +2162,7 @@ fn stats_loaded(
                         .view
                         .take()
                         .map(|view| remap_view(&cached.diff, &diff, view));
-                    *cached = CachedWorkspace::new(workspace, Arc::new(diff), view);
+                    *cached = CachedWorkspace::new(workspace.clone(), Arc::new(diff), view);
                 }
             } else if !state.open.as_ref().is_some_and(|open| {
                 open.name == workspace
@@ -1893,9 +2170,11 @@ fn stats_loaded(
                     && open.diff.ready().is_some_and(|ready| **ready == diff)
             }) {
                 // Home can retain the ready task across a reload even after clearing the cache.
-                state
-                    .ready_cache
-                    .push_back(CachedWorkspace::new(workspace, Arc::new(diff), None));
+                state.ready_cache.push_back(CachedWorkspace::new(
+                    workspace.clone(),
+                    Arc::new(diff),
+                    None,
+                ));
             }
             trim_cache(state);
         }
@@ -1910,6 +2189,11 @@ fn stats_loaded(
         }
     }
     refresh_palette(state);
+    let mut effects = Vec::new();
+    if loaded && let Some(effect) = guide::settle_effect(state, &workspace) {
+        effects.push(effect);
+    }
+    effects
 }
 
 fn list_revisions(state: &mut AppState) -> Vec<Effect> {
@@ -2100,11 +2384,13 @@ fn active_request(state: &AppState, request: u64) -> bool {
         .is_some_and(|open| &open.name == name && open.request == request)
 }
 
-fn diff_loaded(state: &mut AppState, request: u64, result: Result<Diff, String>) -> Option<Effect> {
+fn diff_loaded(state: &mut AppState, request: u64, result: Result<Diff, String>) -> Vec<Effect> {
     if !active_request(state, request) {
-        return None;
+        return Vec::new();
     }
-    let open = state.open.as_ref()?;
+    let Some(open) = state.open.as_ref() else {
+        return Vec::new();
+    };
     match result {
         Ok(diff) => {
             let choice = open.pending_comparison.as_ref().unwrap_or(&open.comparison);
@@ -2114,25 +2400,33 @@ fn diff_loaded(state: &mut AppState, request: u64, result: Result<Diff, String>)
                 Comparison::Range { head: Some(_), .. } => true,
                 _ => stack.checkout.as_str() == diff.range.head.checkout_id(),
             });
-            match choice.clone() {
+            let mut effects = match choice.clone() {
                 Comparison::Task => accept_task_diff(state, diff),
-                comparison => accept_comparison_diff(state, diff, comparison),
-            }
+                comparison => {
+                    accept_comparison_diff(state, diff, comparison);
+                    Vec::new()
+                }
+            };
             // Choosing a fixed range doesn't move the checkout. Avoid hiding
             // and rebuilding its header control on every comparison.
             if switching && same_checkout {
-                return None;
+                return effects;
             }
-            let open = state.open.as_mut()?;
+            let Some(open) = state.open.as_mut() else {
+                return effects;
+            };
             open.stack = None;
-            let entry = state
+            if let Some(entry) = state
                 .workspaces
                 .iter()
-                .find(|e| e.workspace.name == open.name)?;
-            Some(Effect::LoadStack {
-                workspace: entry.workspace.clone(),
-                request,
-            })
+                .find(|e| e.workspace.name == open.name)
+            {
+                effects.push(Effect::LoadStack {
+                    workspace: entry.workspace.clone(),
+                    request,
+                });
+            }
+            effects
         }
         Err(text) => {
             let pending = state
@@ -2159,14 +2453,14 @@ fn diff_loaded(state: &mut AppState, request: u64, result: Result<Diff, String>)
                 }
                 state.set_notice(NoticeKind::DiffLoad, "No se pudo cargar el diff");
             }
-            None
+            Vec::new()
         }
     }
 }
 
-fn accept_task_diff(state: &mut AppState, diff: Diff) {
+fn accept_task_diff(state: &mut AppState, diff: Diff) -> Vec<Effect> {
     let Some(name) = state.open.as_ref().map(|open| open.name.clone()) else {
-        return;
+        return Vec::new();
     };
     let palette_selection = selected_palette(state);
     if let Some(cached) = take_cached(state, &name)
@@ -2189,6 +2483,9 @@ fn accept_task_diff(state: &mut AppState, diff: Diff) {
         entry.stats = Load::Ready(DiffStats::of(&diff));
     }
     install_open_diff(state, diff, palette_selection);
+    let mut effects = Vec::new();
+    effects.extend(guide::settle_effect(state, &name));
+    effects
 }
 
 fn accept_comparison_diff(state: &mut AppState, diff: Diff, comparison: Comparison) {
@@ -2204,6 +2501,18 @@ fn accept_comparison_diff(state: &mut AppState, diff: Diff, comparison: Comparis
         open.pending_comparison = None;
     }
     install_open_diff(state, diff, palette_selection);
+}
+
+fn folded_paths(diff: &Diff, old: Option<&Diff>, settings: &Settings) -> Vec<RepoPath> {
+    let existing: BTreeSet<&str> = old
+        .map(|old| old.files.iter().map(|file| file.path.as_str()).collect())
+        .unwrap_or_default();
+    diff.files
+        .iter()
+        .filter(|file| settings.rule_for(file.path.as_str()) == FileRule::Fold)
+        .filter(|file| old.is_none() || !existing.contains(file.path.as_str()))
+        .map(|file| file.path.clone())
+        .collect()
 }
 
 fn install_open_diff(
@@ -2273,6 +2582,7 @@ fn install_open_diff(
     if let Some(open) = state.open.as_mut() {
         retain_visible_indices(open, &settings, &diff);
     }
+    let folded = folded_paths(&diff, old_diff.as_deref(), &settings);
     if first {
         let collapsed: BTreeSet<RepoPath> = state
             .workspaces
@@ -2288,7 +2598,10 @@ fn install_open_diff(
             .unwrap_or_default();
         if let Some(open) = state.open.as_mut() {
             open.collapsed = collapsed;
+            open.collapsed.extend(folded);
         }
+    } else if let Some(open) = state.open.as_mut() {
+        open.collapsed.extend(folded);
     }
     let measured = diff_bytes(&diff);
     let diff_arc = Arc::new(diff);
@@ -2357,6 +2670,7 @@ fn remember_open(state: &mut AppState) {
                     collapsed_dirs: open.collapsed_dirs.clone(),
                     selected: open.selected.clone(),
                     select_anchor: open.select_anchor,
+                    guide_stop: open.guide_stop.clone(),
                 },
                 open.diff_bytes,
                 open.expanded_bytes,
@@ -2421,6 +2735,7 @@ fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64
                 collapsed_dirs: open.collapsed_dirs.clone(),
                 selected: open.selected.clone(),
                 select_anchor: open.select_anchor,
+                guide_stop: open.guide_stop.clone(),
             },
         );
         open.pending_context.clear();
@@ -2432,6 +2747,7 @@ fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64
         open.collapsed_dirs = view.collapsed_dirs;
         open.selected = view.selected;
         open.select_anchor = view.select_anchor;
+        open.guide_stop = view.guide_stop;
         cleared_expanded = true;
     }
     if let Some(open) = state.open.as_mut() {
@@ -2457,6 +2773,11 @@ fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64
 
 fn restore_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64) {
     let fresh = cached.view.is_none();
+    let folded = if fresh {
+        folded_paths(&cached.diff, None, &state.settings)
+    } else {
+        Vec::new()
+    };
     let view = cached.view.unwrap_or_default();
     let file_count = cached.diff.files.len();
     let mut open = OpenWorkspace::new(cached.name, request);
@@ -2481,6 +2802,7 @@ fn restore_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u
         .filter(|&index| index < file_count)
         .collect();
     open.select_anchor = view.select_anchor.filter(|&index| index < file_count);
+    open.guide_stop = view.guide_stop;
     let name = open.name.clone();
     state.open = Some(open);
     if fresh {
@@ -2505,6 +2827,7 @@ fn restore_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u
         };
         if let Some(open) = state.open.as_mut() {
             open.collapsed = collapsed;
+            open.collapsed.extend(folded);
         }
     }
     prune_hidden_selection(state);
@@ -2954,10 +3277,10 @@ fn set_reviewed(
         if entry.review_error.is_some() {
             return Vec::new();
         }
+        let head = displayed.unwrap_or_else(|| entry.workspace.head.commit.clone());
         let edit = if reviewed {
-            let head = displayed.unwrap_or_else(|| entry.workspace.head.commit.clone());
             entry.review.mark_reviewed(&head);
-            ReviewEdit::Reviewed(Some(head))
+            ReviewEdit::Reviewed(Some(head.clone()))
         } else {
             entry.review.unmark_reviewed();
             ReviewEdit::Reviewed(None)
@@ -2965,11 +3288,13 @@ fn set_reviewed(
         (entry.review.clone(), edit)
     };
     record_review_edit(state, &workspace, edit);
-    vec![Effect::SaveReview {
-        repo,
-        workspace,
+    let mut effects = vec![Effect::SaveReview {
+        repo: repo.clone(),
+        workspace: workspace.clone(),
         review,
-    }]
+    }];
+    effects.extend(guide::settle_effect(state, &workspace));
+    effects
 }
 
 fn set_hidden(state: &mut AppState, workspace: String, hidden: bool) -> Vec<Effect> {
@@ -3059,6 +3384,7 @@ fn anchor_excerpt(file: &FileDiff, side: Side, start: u32, end: u32) -> Option<S
 enum DraftTargetInput {
     File,
     Lines { side: Side, start: u32, end: u32 },
+    Guide { point: String, title: String },
 }
 
 struct DraftInput {
@@ -3083,9 +3409,10 @@ fn add_draft(state: &mut AppState, draft: DraftInput) -> Vec<Effect> {
         body,
         target,
     } = draft;
-    let stale_target = match target {
+    let stale_target = match &target {
         DraftTargetInput::File => "El diff ha cambiado. Vuelve a seleccionar el archivo.",
         DraftTargetInput::Lines { .. } => "El diff ha cambiado; vuelve a seleccionar las líneas",
+        DraftTargetInput::Guide { .. } => "La guía ha cambiado; vuelve a intentarlo",
     };
     let body = body.trim().to_string();
     if body.is_empty() {
@@ -3104,7 +3431,7 @@ fn add_draft(state: &mut AppState, draft: DraftInput) -> Vec<Effect> {
     let Some(repo) = state.repo.ready().cloned() else {
         return reject_add_draft(state, FAILED);
     };
-    let target_result: Result<Target, &'static str> = (|| {
+    let target_result: Result<(Target, CommitId), &'static str> = (|| {
         let active = matches!(
             &state.route,
             Route::Workspace { name, .. } if name == &workspace
@@ -3118,10 +3445,6 @@ fn add_draft(state: &mut AppState, draft: DraftInput) -> Vec<Effect> {
         let Some(diff) = open.diff.ready() else {
             return Err(stale_target);
         };
-        let task = matches!(open.comparison, Comparison::Task);
-        if diff.range.head != head {
-            return Err(stale_target);
-        }
         let Some(entry) = state
             .workspaces
             .iter()
@@ -3131,6 +3454,22 @@ fn add_draft(state: &mut AppState, draft: DraftInput) -> Vec<Effect> {
         };
         if entry.review_error.is_some() {
             return Err(FAILED);
+        }
+        if let DraftTargetInput::Guide { point, title } = &target {
+            if point.trim().is_empty() || title.trim().is_empty() {
+                return Err(stale_target);
+            }
+            return Ok((
+                Target::Guide {
+                    point: point.clone(),
+                    title: title.clone(),
+                },
+                diff.range.head.clone(),
+            ));
+        }
+        let task = matches!(open.comparison, Comparison::Task);
+        if diff.range.head != head {
+            return Err(stale_target);
         }
         if task && entry.workspace.head.commit != head {
             return Err(stale_target);
@@ -3145,30 +3484,34 @@ fn add_draft(state: &mut AppState, draft: DraftInput) -> Vec<Effect> {
             return Err(stale_target);
         };
         match target {
-            DraftTargetInput::File => Ok(Target::File(path)),
+            DraftTargetInput::File => Ok((Target::File(path), head)),
             DraftTargetInput::Lines { side, start, end } => {
                 let Some(excerpt) = anchor_excerpt(file, side, start, end) else {
                     return Err(stale_target);
                 };
-                Ok(Target::Lines(Anchor {
-                    path,
-                    side,
-                    start,
-                    end,
-                    excerpt,
-                }))
+                Ok((
+                    Target::Lines(Anchor {
+                        path,
+                        side,
+                        start,
+                        end,
+                        excerpt,
+                    }),
+                    head,
+                ))
             }
+            DraftTargetInput::Guide { .. } => Err(stale_target),
         }
     })();
-    let target = match target_result {
-        Ok(target) => target,
+    let (target, made_at) = match target_result {
+        Ok(result) => result,
         Err(text) => return reject_add_draft(state, text),
     };
     let comment = Comment {
         id,
         target,
         body,
-        made_at: head,
+        made_at,
     };
     let Some(entry) = state
         .workspaces
@@ -3254,32 +3597,6 @@ fn set_review_note(state: &mut AppState, workspace: String, note: String) -> Vec
         entry.review.clone()
     };
     record_review_edit(state, &workspace, ReviewEdit::Note(note));
-    vec![Effect::SaveReview {
-        repo,
-        workspace,
-        review,
-    }]
-}
-
-fn clear_guide_response(state: &mut AppState, workspace: String, id: String) -> Vec<Effect> {
-    let Some(repo) = state.repo.ready().cloned() else {
-        return Vec::new();
-    };
-    let review = {
-        let Some(entry) = state
-            .workspaces
-            .iter_mut()
-            .find(|entry| entry.workspace.name == workspace)
-        else {
-            return Vec::new();
-        };
-        if entry.review_error.is_some() || !entry.review.guide_responses.contains_key(&id) {
-            return Vec::new();
-        }
-        entry.review.guide_responses.remove(&id);
-        entry.review.clone()
-    };
-    record_review_edit(state, &workspace, ReviewEdit::GuideResponseCleared { id });
     vec![Effect::SaveReview {
         repo,
         workspace,
@@ -3389,6 +3706,17 @@ fn palette_update(state: &mut AppState, msg: PaletteMsg) -> Vec<Effect> {
                 Command::ShowHidden(show) => update(state, Msg::ShowHidden(show)),
                 Command::ToggleReviewed => update(state, Msg::ToggleDisplayedReview),
                 Command::SendFeedback => update(state, Msg::Feedback(FeedbackMsg::Open)),
+                Command::OpenGuideStop { workspace, stop } => {
+                    let mut effects = Vec::new();
+                    let active =
+                        matches!(&state.route, Route::Workspace { name, .. } if name == &workspace);
+                    if !active {
+                        effects.extend(update(state, Msg::OpenWorkspace(workspace)));
+                    }
+                    effects.extend(update(state, Msg::SetTab(Tab::Guide)));
+                    effects.extend(update(state, Msg::SelectStop(stop)));
+                    effects
+                }
             }
         }
     }
@@ -3544,20 +3872,47 @@ fn prune_hidden_selection(state: &mut AppState) {
     retain_visible_indices(open, settings, diff.as_ref());
 }
 
-fn set_hide_generated(state: &mut AppState, hide: bool) -> Vec<Effect> {
-    if state.settings.hide_generated != hide {
-        state.settings.hide_generated = hide;
+fn set_file_rule(state: &mut AppState, kind: FileKind, rule: FileRule) -> Vec<Effect> {
+    let previous = state.settings.files.rule(kind);
+    if previous != rule {
+        state.settings.files.set(kind, rule);
+        if previous == FileRule::Apart && rule == FileRule::Fold {
+            collapse_folded_kind(state, kind);
+        }
         apply_file_visibility_change(state);
     }
     save_settings_if_loaded(state)
 }
 
-fn set_hide_lockfiles(state: &mut AppState, hide: bool) -> Vec<Effect> {
-    if state.settings.hide_lockfiles != hide {
-        state.settings.hide_lockfiles = hide;
-        apply_file_visibility_change(state);
+fn collapse_folded_kind(state: &mut AppState, kind: FileKind) {
+    let settings = state.settings.clone();
+    let matches = |file: &FileDiff| {
+        crate::domain::settings::file_kind(file.path.as_str()) == Some(kind)
+            && settings.rule_for(file.path.as_str()) == FileRule::Fold
+    };
+    if let Some(open) = state.open.as_mut()
+        && let Load::Ready(diff) = &open.diff
+    {
+        let paths: Vec<RepoPath> = diff
+            .files
+            .iter()
+            .filter(|file| matches(file))
+            .map(|file| file.path.clone())
+            .collect();
+        open.collapsed.extend(paths);
     }
-    save_settings_if_loaded(state)
+    for cached in &mut state.ready_cache {
+        let paths: Vec<RepoPath> = cached
+            .diff
+            .files
+            .iter()
+            .filter(|file| matches(file))
+            .map(|file| file.path.clone())
+            .collect();
+        if let Some(view) = cached.view.as_mut() {
+            view.collapsed.extend(paths);
+        }
+    }
 }
 
 fn set_hide_empty(state: &mut AppState, hide: bool) -> Vec<Effect> {

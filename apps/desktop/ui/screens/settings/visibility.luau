@@ -1,14 +1,29 @@
 --!strict
--- Visibilidad settings: generated files, lockfiles, empty workspaces and the
--- count of currently hidden files.
+-- Visibilidad settings: what to do with each kind of file, empty workspaces and
+-- the count of currently hidden files.
 
 require("../../ds/theme")
+local Segmented = require("../../ds/segmented")
 local Layout = require("./layout")
 local Model = require("./model")
 
 export type Props = {
 	read: () -> any,
 	dispatch: (string, any?) -> (),
+}
+
+local KINDS = {
+	{ kind = "generated", label = "Generados y compilación" },
+	{ kind = "lockfiles", label = "Lockfiles de dependencias" },
+	{ kind = "vendored", label = "Código de terceros" },
+	{ kind = "agent_config", label = "Configuración de agentes" },
+	{ kind = "tests", label = "Tests" },
+}
+
+local RULES = {
+	{ label = "Mostrar", value = "show" },
+	{ label = "Plegar", value = "fold" },
+	{ label = "Apartar", value = "apart" },
 }
 
 local function snapshot(read: () -> any): any
@@ -27,6 +42,12 @@ local function hidden_files(read: () -> any): number
 	return 0
 end
 
+local function rule_of(read: () -> any, kind: string): string
+	local rules = snapshot(read).file_rules
+	local value = if type(rules) == "table" then rules[kind] else nil
+	return if type(value) == "string" then value else "show"
+end
+
 local Visibility = ui.component(function(props: Props): Node
 	local function switch(id: string, label: string, key: string): Node
 		return Layout.switch_row {
@@ -40,15 +61,26 @@ local Visibility = ui.component(function(props: Props): Node
 			end,
 		}
 	end
+	local files: { Node } = {}
+	for _, entry in KINDS do
+		table.insert(files, Layout.row(entry.label, Segmented {
+			id = `settings-files-{entry.kind}-control`,
+			label = entry.label,
+			value = function(): string
+				return rule_of(props.read, entry.kind)
+			end,
+			options = RULES,
+			on_change = function(value: string)
+				props.dispatch("set_file_rule", { kind = entry.kind, rule = value })
+			end,
+		}))
+	end
 	return ui.column {
 		id = "settings-visibility",
 		w_full = true,
 		gap = "$space.7",
 		items = "stretch",
-		Layout.section("Ocultar archivos", Layout.rows {
-			switch("settings-hide-generated", "Generados y compilación", "hide_generated"),
-			switch("settings-hide-lockfiles", "Lockfiles de dependencias", "hide_lockfiles"),
-		}, ui.text {
+		Layout.section("Archivos", Layout.rows(files), ui.text {
 			id = "settings-hidden-files",
 			function(): string
 				local hidden = hidden_files(props.read)

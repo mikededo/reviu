@@ -5,11 +5,11 @@ use serde::Serialize;
 use crate::app::context;
 use crate::app::diff_rows::{FileNote, Row};
 use crate::app::file_tree::{TreeKind, TreeRow};
+pub use crate::app::guide_view::*;
 use crate::app::state::{
     AppState, DiffStats, Load, Route, ThemeDraft, WorkspaceEntry, workspace_visible,
 };
 use crate::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
-use crate::domain::guide::GuideResponse;
 use crate::domain::review::{Anchor, Comment, ReviewStatus, Side, Target};
 use crate::domain::theme::{
     Appearance, CustomTheme, ThemeId, ThemeNameError, TokenGroup, TokenKind, catalog,
@@ -184,6 +184,8 @@ pub struct DraftView {
     pub end: Option<u32>,
     pub excerpt: String,
     pub outdated: bool,
+    pub point: Option<String>,
+    pub title: Option<String>,
 }
 
 pub fn drafts(state: &AppState) -> Vec<DraftView> {
@@ -246,6 +248,8 @@ pub fn drafts(state: &AppState) -> Vec<DraftView> {
                 outdated: line_maps
                     .get(anchor.path.as_str())
                     .is_none_or(|lines| !lines.matches(anchor)),
+                point: None,
+                title: None,
             },
             Target::File(path) => DraftView {
                 id: draft.id.clone(),
@@ -256,6 +260,20 @@ pub fn drafts(state: &AppState) -> Vec<DraftView> {
                 end: None,
                 excerpt: String::new(),
                 outdated: !files.contains_key(path.as_str()),
+                point: None,
+                title: None,
+            },
+            Target::Guide { point, title } => DraftView {
+                id: draft.id.clone(),
+                body: draft.body.clone(),
+                path: String::new(),
+                side: None,
+                start: None,
+                end: None,
+                excerpt: String::new(),
+                outdated: false,
+                point: Some(point.clone()),
+                title: Some(title.clone()),
             },
         })
         .collect()
@@ -315,7 +333,7 @@ pub struct ReviewPreview {
     pub message: String,
     pub editable: bool,
     pub files: Vec<ReviewFileGroup>,
-    pub responses: Vec<GuideResponseView>,
+    pub guide: Vec<ReviewGuideItemView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -334,11 +352,11 @@ pub struct ReviewItemView {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
-pub struct GuideResponseView {
+pub struct ReviewGuideItemView {
     pub id: String,
-    pub verdict: String,
-    pub label: String,
-    pub text: String,
+    pub point: String,
+    pub title: String,
+    pub body: String,
 }
 
 pub fn review_preview(state: &AppState) -> ReviewPreview {
@@ -352,8 +370,9 @@ pub fn review_preview(state: &AppState) -> ReviewPreview {
     else {
         return ReviewPreview::empty();
     };
-    let files = grouped_files(&drafts(state));
-    let responses = guide_response_views(&entry.review.guide_responses);
+    let drafts = drafts(state);
+    let files = grouped_files(&drafts);
+    let guide = guide_items(&drafts);
     let revision = state
         .open
         .as_ref()
@@ -367,13 +386,13 @@ pub fn review_preview(state: &AppState) -> ReviewPreview {
             &revision,
             super::state::feedback::new_thread_path(state),
             &files,
-            &responses,
+            &guide,
             &entry.review.note,
         ),
         note: entry.review.note.clone(),
         editable: entry.review_error.is_none() && state.repo.ready().is_some(),
         files,
-        responses,
+        guide,
     }
 }
 
@@ -384,14 +403,14 @@ impl ReviewPreview {
             message: String::new(),
             editable: false,
             files: Vec::new(),
-            responses: Vec::new(),
+            guide: Vec::new(),
         }
     }
 }
 
 fn grouped_files(drafts: &[DraftView]) -> Vec<ReviewFileGroup> {
     let mut groups: BTreeMap<&str, Vec<ReviewItemView>> = BTreeMap::new();
-    for draft in drafts {
+    for draft in drafts.iter().filter(|draft| draft.point.is_none()) {
         groups
             .entry(draft.path.as_str())
             .or_default()
@@ -425,21 +444,18 @@ fn draft_location(draft: &DraftView) -> String {
     }
 }
 
-fn guide_response_views(responses: &BTreeMap<String, GuideResponse>) -> Vec<GuideResponseView> {
-    responses
+fn guide_items(drafts: &[DraftView]) -> Vec<ReviewGuideItemView> {
+    drafts
         .iter()
-        .map(|(id, response)| {
-            let (verdict, label, text) = match response {
-                GuideResponse::Ok => ("ok", "Ok", String::new()),
-                GuideResponse::Comment(text) => ("comment", "Comentario", text.clone()),
-                GuideResponse::Question(text) => ("question", "Cuestionada", text.clone()),
-            };
-            GuideResponseView {
-                id: id.clone(),
-                verdict: verdict.to_string(),
-                label: label.to_string(),
-                text,
-            }
+        .filter_map(|draft| {
+            let point = draft.point.as_ref()?;
+            let title = draft.title.clone().unwrap_or_default();
+            Some(ReviewGuideItemView {
+                id: draft.id.clone(),
+                point: point.clone(),
+                title,
+                body: draft.body.clone(),
+            })
         })
         .collect()
 }
@@ -449,7 +465,7 @@ fn review_message(
     revision: &str,
     workspace_path: Option<&std::path::Path>,
     files: &[ReviewFileGroup],
-    responses: &[GuideResponseView],
+    guide: &[ReviewGuideItemView],
     note: &str,
 ) -> String {
     let mut body = Vec::new();
@@ -467,19 +483,13 @@ fn review_message(
             body.push(String::new());
         }
     }
-    if !responses.is_empty() {
-        body.push("Decisiones de la guía".to_string());
-        for response in responses {
-            if response.text.is_empty() {
-                body.push(format!("- Decisión {} · {}", response.id, response.label));
-            } else {
-                body.push(format!(
-                    "- Decisión {} · {}: {}",
-                    response.id, response.label, response.text
-                ));
-            }
+    if !guide.is_empty() {
+        body.push("Sobre la guía".to_string());
+        for item in guide {
+            body.push(item.title.clone());
+            body.push(item.body.clone());
+            body.push(String::new());
         }
-        body.push(String::new());
     }
     if let Some(note) = trimmed(note) {
         body.push("Nota general".to_string());
@@ -520,6 +530,8 @@ fn draft_view_without_diff(draft: &Comment) -> DraftView {
             end: Some(anchor.end),
             excerpt: anchor.excerpt.clone(),
             outdated: false,
+            point: None,
+            title: None,
         },
         Target::File(path) => DraftView {
             id: draft.id.clone(),
@@ -530,6 +542,20 @@ fn draft_view_without_diff(draft: &Comment) -> DraftView {
             end: None,
             excerpt: String::new(),
             outdated: false,
+            point: None,
+            title: None,
+        },
+        Target::Guide { point, title } => DraftView {
+            id: draft.id.clone(),
+            body: draft.body.clone(),
+            path: String::new(),
+            side: None,
+            start: None,
+            end: None,
+            excerpt: String::new(),
+            outdated: false,
+            point: Some(point.clone()),
+            title: Some(title.clone()),
         },
     }
 }
@@ -1082,6 +1108,7 @@ fn draft_counts_by_path<'a>(state: &'a AppState, workspace: &str) -> HashMap<&'a
         let path = match &draft.target {
             Target::File(path) => path.as_str(),
             Target::Lines(anchor) => anchor.path.as_str(),
+            Target::Guide { .. } => continue,
         };
         let count = counts.entry(path).or_insert(0_u32);
         *count = count.saturating_add(1);

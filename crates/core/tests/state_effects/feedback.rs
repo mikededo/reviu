@@ -1,9 +1,8 @@
-use std::collections::{BTreeMap, VecDeque};
+use std::collections::VecDeque;
 
 use reviu_core::app::state::feedback::{Choice, FeedbackEffect, FeedbackMsg, FeedbackPanel, panel};
 use reviu_core::app::state::{AppState, Route, update};
 use reviu_core::app::view::review_preview;
-use reviu_core::domain::guide::GuideResponse;
 use reviu_core::domain::review::{Comment, FeedbackThread, Target};
 use reviu_core::domain::workspace::RepoPath;
 
@@ -223,10 +222,6 @@ fn existing_send_matches_the_preview_and_clears_only_the_snapshot_across_a_reloa
             draft("unchanged", "Keep this"),
             draft("changed", "Old text"),
         ],
-        guide_responses: BTreeMap::from([
-            ("one".into(), GuideResponse::Ok),
-            ("two".into(), GuideResponse::Ok),
-        ]),
         note: "Original note".into(),
         ..WorkspaceReview::default()
     };
@@ -268,13 +263,6 @@ fn existing_send_matches_the_preview_and_clears_only_the_snapshot_across_a_reloa
             note: "New note".into(),
         },
     );
-    update(
-        &mut state,
-        Msg::ClearGuideResponse {
-            workspace: "a".into(),
-            id: "two".into(),
-        },
-    );
     state.workspaces[0]
         .review
         .drafts
@@ -302,7 +290,6 @@ fn existing_send_matches_the_preview_and_clears_only_the_snapshot_across_a_reloa
             draft("new", "Added during the send")
         ]
     );
-    assert!(review.guide_responses.is_empty());
     assert_eq!(review.note, "New note");
 
     update(

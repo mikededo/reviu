@@ -10,7 +10,7 @@ use reviu_core::app::state::{Load, Msg, Ports, WorkspaceEntry};
 use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::guide::Guide;
 use reviu_core::domain::review::WorkspaceReview;
-use reviu_core::domain::settings::Settings;
+use reviu_core::domain::settings::{FileKind, FileRule, Settings};
 use reviu_core::domain::workspace::{
     ChangeId, CommitId, DiffRange, Repo, Revision, StackGraph, StackNode, Workspace,
 };
@@ -518,29 +518,58 @@ impl SettingsStore for FakeSettingsStore {
         self.log.push("settings.save");
         self.save.clone().map_err(port_err)
     }
+
+    fn guide_rules(&self, _repo: &Repo) -> Result<String, PortError> {
+        Ok(String::new())
+    }
+
+    fn save_guide_rules(&self, _repo: &Repo, _rules: &str) -> Result<(), PortError> {
+        Ok(())
+    }
 }
 
 struct FakeGuideStore;
 
 impl GuideStore for FakeGuideStore {
-    fn latest(&self, _repo: &Repo, _workspace: &str) -> Result<Option<Guide>, PortError> {
+    fn load(&self, _repo: &Repo, _workspace: &str) -> Result<Option<Guide>, PortError> {
         Ok(None)
     }
 
-    fn path_for(
+    fn save(&self, _repo: &Repo, _workspace: &str, _guide: &Guide) -> Result<(), PortError> {
+        Ok(())
+    }
+
+    fn images_dir(&self, _repo: &Repo, _workspace: &str) -> PathBuf {
+        PathBuf::new()
+    }
+
+    fn settle(
         &self,
         _repo: &Repo,
         _workspace: &str,
-        _head: &CommitId,
-    ) -> Result<PathBuf, PortError> {
-        Ok(PathBuf::new())
+        _reviewed_head: Option<&CommitId>,
+        _days: u32,
+        _verify: &dyn Fn(&CommitId) -> Result<bool, PortError>,
+    ) -> Result<bool, PortError> {
+        Ok(false)
+    }
+
+    fn settle_gone(
+        &self,
+        _repo: &Repo,
+        _live: &[String],
+        _days: u32,
+        _verify: &dyn Fn() -> Result<Vec<String>, PortError>,
+    ) -> Result<(), PortError> {
+        Ok(())
     }
 }
-
 struct Harness {
     vcs: Arc<FakeVcs>,
     reviews: Arc<FakeReviewStore>,
     settings: Arc<FakeSettingsStore>,
+    guides: Option<Arc<dyn GuideStore>>,
+    threads: Option<Arc<dyn Threads>>,
     log: Log,
 }
 
@@ -549,8 +578,14 @@ impl Harness {
         Ports {
             vcs: self.vcs.clone(),
             reviews: self.reviews.clone(),
-            guides: Arc::new(FakeGuideStore) as Arc<dyn GuideStore>,
-            threads: Arc::new(NoThreads) as Arc<dyn Threads>,
+            guides: self
+                .guides
+                .clone()
+                .unwrap_or_else(|| Arc::new(FakeGuideStore) as Arc<dyn GuideStore>),
+            threads: self
+                .threads
+                .clone()
+                .unwrap_or_else(|| Arc::new(NoThreads) as Arc<dyn Threads>),
             settings: self.settings.clone(),
         }
     }
@@ -686,6 +721,8 @@ fn harness() -> Harness {
             save: Ok(()),
             log: log.clone(),
         }),
+        guides: None,
+        threads: None,
         log,
     }
 }
@@ -3709,6 +3746,10 @@ fn returning_to_the_full_task_restores_the_reading_position_after_hiding_a_file(
     assert!(app.wait_until(|app| app.shown("workspace-a")));
     app.click("workspace-a");
     assert!(app.wait_until(|app| app.find("diff-list").is_some()));
+    desktop.apply(Msg::SetFileRule {
+        kind: FileKind::Lockfile,
+        rule: FileRule::Show,
+    });
     desktop.apply(Msg::ClickFile {
         file: 5,
         shift: false,
@@ -3739,7 +3780,10 @@ fn returning_to_the_full_task_restores_the_reading_position_after_hiding_a_file(
                 && open.diff.ready().is_some()
         })
     }));
-    desktop.apply(Msg::SetHideLockfiles(true));
+    desktop.apply(Msg::SetFileRule {
+        kind: FileKind::Lockfile,
+        rule: FileRule::Apart,
+    });
     app.frames(2);
     desktop.apply(Msg::SelectComparison(Comparison::Task));
     assert!(app.wait_until(|_| {
@@ -3762,6 +3806,7 @@ fn returning_to_the_full_task_restores_the_reading_position_after_hiding_a_file(
 #[path = "tests/comments.rs"]
 mod comments;
 mod feedback;
+mod guide;
 #[path = "tests/model.rs"]
 mod model;
 #[path = "tests/settings.rs"]
@@ -3772,6 +3817,8 @@ mod syntax;
 mod theme_tokens;
 #[path = "tests/themes.rs"]
 mod themes;
+#[path = "tests/visuals.rs"]
+mod visuals;
 
 #[test]
 fn launching_outside_a_repository_keeps_home_and_the_project_picker() {

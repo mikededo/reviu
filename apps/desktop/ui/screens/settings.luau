@@ -9,6 +9,7 @@ local Chrome = require("./settings/chrome")
 local Model = require("./settings/model")
 local AppearancePage = require("./settings/appearance")
 local CodePage = require("./settings/code")
+local GuidePage = require("./settings/guide")
 local VisibilityPage = require("./settings/visibility")
 local EditorPage = require("./settings/editor")
 local Preview = require("./settings/preview")
@@ -184,7 +185,13 @@ local SettingsBody = ui.component(function(props: SettingsProps): Node
 			end, function(): Node
 				return CodePage.Code { read = props.read, dispatch = props.update }
 			end, function(): Node
-				return VisibilityPage.Visibility { read = props.read, dispatch = props.update }
+				return ui.show(function(): boolean
+					return section:get() == "guide"
+				end, function(): Node
+					return GuidePage.Guide { read = props.read, dispatch = props.update }
+				end, function(): Node
+					return VisibilityPage.Visibility { read = props.read, dispatch = props.update }
+				end)
 			end)
 		end)
 	end)
@@ -316,6 +323,8 @@ local function view(
 	end
 
 	local function request_leave(kind: string)
+		update("save_guide_rules")
+		update("save_repo_guide_rules")
 		local draft = Model.draft(read)
 		if draft == nil then
 			if kind == "palette" then

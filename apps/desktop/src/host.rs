@@ -19,6 +19,7 @@ use reviu_core::app::state::{
 };
 use reviu_core::app::view;
 use reviu_core::domain::diff::{Diff, LineKind};
+use reviu_core::domain::settings::{FileKind, FileRule};
 use reviu_core::domain::theme::{Appearance, ThemeId};
 use reviu_core::domain::workspace::{CommitId, RepoPath};
 use reviu_core::ports::Vcs;
@@ -144,6 +145,7 @@ pub(crate) fn install(
     host.action(DISPATCH_ACTION, move |arg| dispatch.dispatch(arg));
     let rows = desktop.clone();
     host.function("diff.row", move |arg| rows.row(arg));
+    host.function("guide.syntax", |arg| guide_syntax(&arg));
     host.function("draft.trim", |body| {
         Value::from(as_text(&body).unwrap_or_default().trim())
     });
@@ -155,6 +157,7 @@ pub(crate) fn install(
     });
     host.function("diff.composer_layout", drafts::composer_layout);
     host.function("diff.composer_reveal_delta", drafts::composer_reveal_delta);
+    host.function("draft.new_id", |_| Value::from(drafts::new_id().as_str()));
     host.function("draft.new_session", |_| {
         Value::Num(drafts::new_session() as f64)
     });
@@ -187,7 +190,7 @@ pub(crate) struct Desktop {
     repo_generation: Arc<AtomicU64>,
     project_generation: Cell<u64>,
     saver: RefCell<Option<SaveWorker>>,
-    review_writes: Arc<Mutex<HashMap<String, Arc<Mutex<ReviewWrite>>>>>,
+    review_writes: Arc<ReviewWrites>,
     deliveries: RefCell<HashMap<u64, JoinHandle<Msg>>>,
     delivery_waiters: RefCell<Vec<Reply>>,
     close_refused: Cell<bool>,
@@ -297,6 +300,13 @@ enum ReviewWrite {
     Pending,
     Saved,
     Failed,
+}
+
+type ReviewWrites = Mutex<HashMap<(PathBuf, String), TrackedReviewWrite>>;
+
+struct TrackedReviewWrite {
+    status: Arc<Mutex<ReviewWrite>>,
+    retry: Option<Effect>,
 }
 
 enum WorkerJob {
@@ -1030,7 +1040,7 @@ impl Desktop {
         ]));
     }
 
-    fn apply(&self, msg: Msg) {
+    pub(crate) fn apply(&self, msg: Msg) {
         if self.shutting_down.get() && matches!(msg, Msg::Feedback(_)) {
             return;
         }
@@ -1133,6 +1143,15 @@ impl Desktop {
 
     fn publish(&self) {
         let system_dark = (self.system_dark)();
+        let images_dir = {
+            let state = self.state.borrow();
+            state.repo.ready().and_then(|repo| {
+                let Route::Workspace { name, .. } = &state.route else {
+                    return None;
+                };
+                Some(self.ports.borrow().guides.images_dir(repo, name))
+            })
+        };
         let value = {
             let state = self.state.borrow();
             self.sync_syntax_generation(&state);
@@ -1142,6 +1161,7 @@ impl Desktop {
                 system_dark,
                 self.code_version.get(),
                 self.rows_version.get(),
+                images_dir.as_deref(),
             )
         };
         if let Some(value) = value {
@@ -1360,12 +1380,22 @@ impl Desktop {
 
     fn retry_failed_feedback(&self) {
         let retries = {
-            let failed: BTreeSet<String> = lock(&self.review_writes)
-                .iter()
-                .filter(|(_, status)| *lock(status) == ReviewWrite::Failed)
-                .map(|(name, _)| name.clone())
-                .collect();
-            self.state.borrow().failed_feedback_retries(&failed)
+            let state = self.state.borrow();
+            let writes = lock(&self.review_writes);
+            let mut failed = BTreeSet::new();
+            let mut retries = Vec::new();
+            for ((root, name), write) in writes.iter() {
+                if *lock(&write.status) != ReviewWrite::Failed {
+                    continue;
+                }
+                if let Some(retry) = &write.retry {
+                    retries.push(retry.clone());
+                } else if state.retains_repo_root(root) {
+                    failed.insert(name.clone());
+                }
+            }
+            retries.extend(state.failed_feedback_retries(&failed));
+            retries
         };
         self.spawn_effects(retries, false);
     }
@@ -1388,8 +1418,8 @@ impl Desktop {
         let key = model::workspace_identity(root, name);
         self.composing.get().field(&key).and_then(as_bool) == Some(true)
             || lock(&self.review_writes)
-                .get(name)
-                .is_some_and(|status| *lock(status) != ReviewWrite::Saved)
+                .get(&(root.to_path_buf(), name.to_string()))
+                .is_some_and(|write| *lock(&write.status) != ReviewWrite::Saved)
     }
 
     fn enqueue_save(&self, effect: Effect, feedback_edit: bool) -> bool {
@@ -1401,20 +1431,34 @@ impl Desktop {
         // Each write replaces a full review. An older success must never acknowledge
         // a newer edit, including one made while another project was loading.
         let mut writes = lock(&self.review_writes);
-        let write_status = match &effect {
-            Effect::SaveReview { workspace, .. }
-                if feedback_edit
-                    || writes
-                        .get(workspace)
-                        .is_some_and(|status| *lock(status) != ReviewWrite::Saved) =>
-            {
-                let status = Arc::new(Mutex::new(ReviewWrite::Pending));
-                writes.insert(workspace.clone(), Arc::clone(&status));
-                Some(status)
-            }
+        let review = match &effect {
+            Effect::SaveReview {
+                repo, workspace, ..
+            } => Some((repo, workspace, None)),
+            Effect::SaveGuideRequest {
+                repo, workspace, ..
+            } => Some((repo, workspace, Some(effect.clone()))),
             _ => None,
         };
-        let review_write = matches!(&effect, Effect::SaveReview { .. });
+        let review_write = review.is_some();
+        let write_status = review.and_then(|(repo, workspace, retry)| {
+            let key = (repo.root.clone(), workspace.clone());
+            let tracked = writes
+                .get(&key)
+                .is_some_and(|write| *lock(&write.status) != ReviewWrite::Saved);
+            if !(feedback_edit || retry.is_some() || tracked) {
+                return None;
+            }
+            let status = Arc::new(Mutex::new(ReviewWrite::Pending));
+            writes.insert(
+                key,
+                TrackedReviewWrite {
+                    status: Arc::clone(&status),
+                    retry,
+                },
+            );
+            Some(status)
+        });
         let sent = worker
             .sender
             .send(WorkerJob::Effect(Box::new(effect), write_status.clone()))
@@ -1534,7 +1578,13 @@ enum Reply {
 }
 
 fn is_save(effect: &Effect) -> bool {
-    matches!(effect, Effect::SaveSettings(_) | Effect::SaveReview { .. })
+    matches!(
+        effect,
+        Effect::SaveSettings(_)
+            | Effect::SaveReview { .. }
+            | Effect::SaveGuideRequest { .. }
+            | Effect::SaveGuideRules { .. }
+    )
 }
 
 fn row_file(row: &Row) -> usize {
@@ -1584,9 +1634,33 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "set_theme" => Some(Msg::SetTheme(parse_theme(as_text(value?)?)?)),
         "set_tab" => Some(Msg::SetTab(parse_tab(as_text(value?)?)?)),
         "set_compact_headers" => Some(Msg::SetCompactHeaders(as_bool(value?)?)),
-        "set_hide_generated" => Some(Msg::SetHideGenerated(as_bool(value?)?)),
-        "set_hide_lockfiles" => Some(Msg::SetHideLockfiles(as_bool(value?)?)),
+        "set_file_rule" => {
+            let value = value?;
+            let kind = match as_text(value.field("kind")?)? {
+                "generated" => FileKind::Generated,
+                "lockfiles" => FileKind::Lockfile,
+                "vendored" => FileKind::Vendored,
+                "agent_config" => FileKind::AgentConfig,
+                "tests" => FileKind::Test,
+                _ => return None,
+            };
+            let rule = match as_text(value.field("rule")?)? {
+                "show" => FileRule::Show,
+                "fold" => FileRule::Fold,
+                "apart" => FileRule::Apart,
+                _ => return None,
+            };
+            Some(Msg::SetFileRule { kind, rule })
+        }
         "set_hide_empty" => Some(Msg::SetHideEmpty(as_bool(value?)?)),
+        "set_guide_rules" => Some(Msg::SetGuideRules(as_text(value?)?.to_string())),
+        "save_guide_rules" => Some(Msg::SaveGuideRules),
+        "set_repo_guide_rules" => Some(Msg::SetRepoGuideRules(as_text(value?)?.to_string())),
+        "save_repo_guide_rules" => Some(Msg::SaveRepoGuideRules),
+        "set_guide_days" => {
+            let days = u32::try_from(as_u64(value?)?).ok()?;
+            Some(Msg::SetGuideDays(days))
+        }
         "toggle_displayed_review" => Some(Msg::ToggleDisplayedReview),
         "set_reviewed" => {
             let value = value?;
@@ -1657,7 +1731,15 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         }
         "delete_draft" => drafts::parse_delete_draft(state, value?),
         "set_review_note" => drafts::parse_set_review_note(state, value?),
-        "clear_guide_response" => drafts::parse_clear_guide_response(state, value?),
+        "select_stop" => Some(Msg::SelectStop(as_text(value?)?.to_string())),
+        "next_stop" => Some(Msg::NextStop),
+        "prev_stop" => Some(Msg::PrevStop),
+        "read_stop" => parse_read_stop(value?),
+        "read_and_next" => Some(Msg::ReadAndNext),
+        "request_guide" if as_text(value?)? == model::workspace_key(state) => {
+            Some(Msg::RequestGuide)
+        }
+        "add_guide_draft" => drafts::parse_add_guide_draft(state, value?),
         "theme_create" => parse_theme_create(value?),
         "theme_edit" => Some(Msg::Theme(ThemeMsg::Edit(theme_id_arg(value?)?))),
         "theme_rename" => Some(Msg::Theme(ThemeMsg::Rename(as_text(value?)?.to_string()))),
@@ -1710,6 +1792,45 @@ fn parse_appearance(value: &str) -> Option<Appearance> {
 fn theme_id_arg(value: &Value) -> Option<ThemeId> {
     let text = as_text(value)?.trim();
     (!text.is_empty()).then(|| ThemeId::new(text))
+}
+
+fn guide_syntax(arg: &Value) -> Value {
+    let Some(path) = arg.field("path").and_then(as_text) else {
+        return Value::Nil;
+    };
+    let Some(Value::List(lines)) = arg.field("lines") else {
+        return Value::Nil;
+    };
+    let mut strings = Vec::with_capacity(lines.len());
+    for line in lines.iter() {
+        let Some(text) = as_text(line) else {
+            return Value::Nil;
+        };
+        strings.push(text);
+    }
+    let Some(start) = arg.field("start").and_then(as_index) else {
+        return Value::Nil;
+    };
+    let Ok(start) = u32::try_from(start) else {
+        return Value::Nil;
+    };
+    if strings.is_empty() {
+        return Value::List(Vec::new().into());
+    }
+    let source = strings.join("\n");
+    let spans = syntax::highlight_snippet(path, &source, start);
+    let rows: Vec<Value> = spans
+        .iter()
+        .map(|line| model::spans_value(Some(line)))
+        .collect();
+    Value::List(rows.into())
+}
+
+fn parse_read_stop(value: &Value) -> Option<Msg> {
+    Some(Msg::ReadStop {
+        id: as_text(value.field("id")?)?.to_string(),
+        read: as_bool(value.field("read")?)?,
+    })
 }
 
 fn parse_palette_click(state: &AppState, arg: &Value) -> Option<i32> {
@@ -1829,15 +1950,13 @@ fn one_based_index(value: &Value) -> Option<usize> {
     as_index(value)?.checked_sub(1)
 }
 
-fn feedback_write_state_of(
-    writes: &Mutex<HashMap<String, Arc<Mutex<ReviewWrite>>>>,
-) -> (bool, bool) {
+fn feedback_write_state_of(writes: &ReviewWrites) -> (bool, bool) {
     let mut writes = lock(writes);
-    writes.retain(|_, status| *lock(status) != ReviewWrite::Saved);
+    writes.retain(|_, write| *lock(&write.status) != ReviewWrite::Saved);
     let mut pending = false;
     let mut failed = false;
-    for status in writes.values() {
-        match *lock(status) {
+    for write in writes.values() {
+        match *lock(&write.status) {
             ReviewWrite::Pending => pending = true,
             ReviewWrite::Failed => failed = true,
             ReviewWrite::Saved => {}

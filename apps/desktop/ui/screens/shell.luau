@@ -602,7 +602,7 @@ local function workspace_view(read: () -> Model, peek: () -> Model, dispatch: (k
 							basis = 0,
 							min_h = 0,
 							workspace_tabs(read, dispatch),
-							Guide.view(),
+							Guide.view(read, dispatch),
 						}
 					end,
 					code = function(): Node

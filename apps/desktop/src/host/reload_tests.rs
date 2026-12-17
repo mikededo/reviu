@@ -154,25 +154,52 @@ impl SettingsStore for FakeSettingsStore {
     fn save(&self, _settings: &Settings) -> Result<(), PortError> {
         Ok(())
     }
+
+    fn guide_rules(&self, _repo: &Repo) -> Result<String, PortError> {
+        Ok(String::new())
+    }
+
+    fn save_guide_rules(&self, _repo: &Repo, _rules: &str) -> Result<(), PortError> {
+        Ok(())
+    }
 }
 
 struct FakeGuideStore;
 
 impl GuideStore for FakeGuideStore {
-    fn latest(&self, _repo: &Repo, _workspace: &str) -> Result<Option<Guide>, PortError> {
+    fn load(&self, _repo: &Repo, _workspace: &str) -> Result<Option<Guide>, PortError> {
         Ok(None)
     }
 
-    fn path_for(
+    fn save(&self, _repo: &Repo, _workspace: &str, _guide: &Guide) -> Result<(), PortError> {
+        Ok(())
+    }
+
+    fn images_dir(&self, _repo: &Repo, _workspace: &str) -> PathBuf {
+        PathBuf::new()
+    }
+
+    fn settle(
         &self,
         _repo: &Repo,
         _workspace: &str,
-        _head: &CommitId,
-    ) -> Result<PathBuf, PortError> {
-        Ok(PathBuf::new())
+        _reviewed_head: Option<&reviu_core::domain::workspace::CommitId>,
+        _days: u32,
+        _verify: &dyn Fn(&reviu_core::domain::workspace::CommitId) -> Result<bool, PortError>,
+    ) -> Result<bool, PortError> {
+        Ok(false)
+    }
+
+    fn settle_gone(
+        &self,
+        _repo: &Repo,
+        _live: &[String],
+        _days: u32,
+        _verify: &dyn Fn() -> Result<Vec<String>, PortError>,
+    ) -> Result<(), PortError> {
+        Ok(())
     }
 }
-
 fn mount(ports: Ports) -> TestApp {
     let slot: Rc<RefCell<Option<Rc<Desktop>>>> = Rc::new(RefCell::new(None));
     let set = slot.clone();

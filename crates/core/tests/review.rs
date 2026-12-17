@@ -1,9 +1,8 @@
 use std::collections::BTreeMap;
 
 use reviu_core::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
-use reviu_core::domain::guide::GuideResponse;
 use reviu_core::domain::review::{
-    Anchor, AnchorState, Comment, ReviewStatus, Side, Target, WorkspaceReview,
+    Anchor, AnchorState, Comment, GuideRequest, ReviewStatus, Side, Target, WorkspaceReview,
 };
 use reviu_core::domain::workspace::{CommitId, DiffRange, RepoPath};
 
@@ -232,24 +231,27 @@ fn anchor_is_outdated_in_each_invalid_case() {
 fn review_types_round_trip_through_json() {
     let mut seen = BTreeMap::new();
     seen.insert(RepoPath::new("src/a.rs"), 9u64);
-    let mut responses = BTreeMap::new();
-    responses.insert(
-        "cookie-ttl".to_string(),
-        GuideResponse::Comment("no".to_string()),
-    );
-    let review = WorkspaceReview {
+    let mut review = WorkspaceReview {
         reviewed_at: Some(commit("abc")),
         hidden: true,
         seen,
         drafts: vec![Comment {
             id: "c1".to_string(),
-            target: Target::Lines(anchor("src/a.rs", Side::Old, 2, 2, "old2")),
+            target: Target::Guide {
+                point: "fecha-de-alta/visual".to_string(),
+                title: "La tarjeta decía una fecha equivocada".to_string(),
+            },
             body: "check this".to_string(),
             made_at: commit("def"),
         }],
-        guide_responses: responses,
         ..WorkspaceReview::default()
     };
+    review.mark_stop_read("fecha-de-alta", 42);
+    assert!(review.is_stop_read("fecha-de-alta", 42));
+    assert!(!review.is_stop_read("fecha-de-alta", 41));
+    review.unmark_stop_read("fecha-de-alta");
+    assert!(!review.is_stop_read("fecha-de-alta", 42));
+    review.mark_stop_read("fecha-de-alta", 42);
 
     let json = serde_json::to_string(&review).unwrap();
     let parsed: WorkspaceReview = serde_json::from_str(&json).unwrap();
@@ -270,4 +272,60 @@ fn review_rejects_unknown_fields_and_defaults_missing_ones() {
     assert_eq!(partial.reviewed_at, None);
     assert!(partial.drafts.is_empty());
     assert!(serde_json::from_str::<WorkspaceReview>(r#"{"hidden":true,"draftz":[]}"#).is_err());
+}
+
+#[test]
+fn legacy_review_json_with_guide_responses_loads_and_is_not_rewritten() {
+    let legacy = r#"{
+      "reviewed_at": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "hidden": true,
+      "seen": { "src/a.rs": 11 },
+      "drafts": [
+        {
+          "id": "c1",
+          "target": { "guide": { "point": "fecha", "title": "La fecha" } },
+          "body": "Revisa esto",
+          "made_at": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+        }
+      ],
+      "guide_responses": { "old": { "type": "ok" } },
+      "note": "nota"
+    }"#;
+    let review: WorkspaceReview = serde_json::from_str(legacy).unwrap();
+    assert_eq!(
+        review.reviewed_at,
+        Some(commit("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+    );
+    assert!(review.hidden);
+    assert_eq!(review.note, "nota");
+    assert_eq!(review.read_stops, BTreeMap::new());
+    assert_eq!(review.guide_request, None);
+    assert_eq!(review.drafts.len(), 1);
+    let json = serde_json::to_string(&review).unwrap();
+    assert!(!json.contains("guide_responses"));
+    assert!(!json.contains("read_stops"));
+    assert!(!json.contains("guide_request"));
+
+    let other: WorkspaceReview = serde_json::from_str(r#"{"guide_responses":{}}"#).unwrap();
+    assert_eq!(other, WorkspaceReview::default());
+    assert!(serde_json::from_str::<WorkspaceReview>(r#"{"draftz":[]}"#).is_err());
+}
+
+#[test]
+fn guide_request_and_read_stops_round_trip_when_set() {
+    let review = WorkspaceReview {
+        read_stops: BTreeMap::from([("stop-a".to_string(), 7)]),
+        guide_request: Some(GuideRequest {
+            thread_id: "thread-1".to_string(),
+            thread_title: "Guía".to_string(),
+            thread_url: "https://t3.example/thread-1".to_string(),
+            previous: Some("2026-01-01T00:00:00Z".to_string()),
+        }),
+        ..WorkspaceReview::default()
+    };
+    let json = serde_json::to_string(&review).unwrap();
+    assert!(json.contains("read_stops"));
+    assert!(json.contains("guide_request"));
+    let parsed: WorkspaceReview = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed, review);
 }

@@ -4,7 +4,7 @@ use std::sync::Arc;
 #[cfg(debug_assertions)]
 use std::time::Duration;
 
-use reviu_core::app::state::Ports;
+use reviu_core::app::state::{Msg, Ports};
 use reviu_core::ports::{GuideStore, ReviewStore, SettingsStore, Threads};
 use reviu_store::FsStore;
 use reviu_t3::T3Threads;
@@ -12,6 +12,7 @@ use zgx::theme::Appearance;
 use zgx_desktop::{Application, Titlebar, WindowOptions};
 use zgx_script::ScriptHost;
 
+mod cli;
 mod host;
 mod model;
 mod performance;
@@ -29,16 +30,31 @@ fn entry() -> std::path::PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/app.luau")
 }
 
-fn main() -> Result<(), Box<dyn std::error::Error>> {
+fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
     let cwd = std::env::current_dir()?;
+    let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
+    let vcs_dir = cli::workspace_directory(&args, &cwd);
     let store = Arc::new(FsStore::default_location()?);
     let ports = Ports {
-        vcs: repository::vcs(&cwd),
+        vcs: repository::vcs(&vcs_dir),
         reviews: store.clone() as Arc<dyn ReviewStore>,
         guides: store.clone() as Arc<dyn GuideStore>,
         threads: Arc::new(T3Threads::new()) as Arc<dyn Threads>,
         settings: store as Arc<dyn SettingsStore>,
     };
+
+    if args.get(1).is_some_and(|arg| arg == "guide") {
+        let mut out = std::io::stdout();
+        let mut err = std::io::stderr();
+        return Ok(cli::run(
+            args,
+            &ports,
+            &cwd,
+            reviu_t3::current_thread(),
+            &mut out,
+            &mut err,
+        ));
+    }
 
     Application::new()
         .window(WindowOptions {
@@ -76,11 +92,18 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 sampling.performance.sample(runtime).await;
             });
             cx.tasks.spawn(desktop.clone().watch_project());
+            if let Ok(executable) = std::env::current_exe() {
+                desktop.apply(Msg::SetGuideCommand(cli::guide_command(
+                    &executable,
+                    std::env::var_os("PATH").as_deref(),
+                )));
+            }
             desktop.start();
             let _ = host.reload();
             #[cfg(debug_assertions)]
             cx.tasks.spawn(host.watch(Duration::from_millis(250)));
             let view = desktop.performance.observe_input(host.view());
             cx.render(view);
-        })
+        })?;
+    Ok(std::process::ExitCode::SUCCESS)
 }

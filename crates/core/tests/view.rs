@@ -1,8 +1,8 @@
 use std::path::PathBuf;
 
 use reviu_core::app::state::{
-    AppState, DiffLayout, DiffStats, Effect, Load, Msg, Route, Settings, Tab, WorkspaceEntry,
-    update,
+    AppState, DiffLayout, DiffStats, Effect, FileKind, FileRule, Load, Msg, Route, Settings, Tab,
+    WorkspaceEntry, update,
 };
 use reviu_core::app::view::{
     COMPOSER_MAX_WIDTH, COMPOSER_MIN_WIDTH, ComposerAnchor, ComposerLayout, RowView, SideLine,
@@ -132,8 +132,8 @@ fn thread(id: &str, working: bool) -> ThreadInfo {
         working,
         awaiting_user: false,
         url: format!("https://t3.example/{id}"),
-        updated_at: String::new(),
-        here: false,
+        updated_at: "2026-12-15T20:00:00Z".to_string(),
+        here: true,
     }
 }
 
@@ -182,6 +182,20 @@ fn open_diff(state: &mut AppState, name: &str, diff: Diff) {
 #[test]
 fn hidden_files_counts_files_omitted_by_settings_not_the_tree_filter() {
     let mut state = state_with_workspaces(&["a"]);
+    update(
+        &mut state,
+        Msg::SetFileRule {
+            kind: FileKind::Generated,
+            rule: FileRule::Show,
+        },
+    );
+    update(
+        &mut state,
+        Msg::SetFileRule {
+            kind: FileKind::Lockfile,
+            rule: FileRule::Show,
+        },
+    );
     open_diff(
         &mut state,
         "a",
@@ -191,17 +205,41 @@ fn hidden_files_counts_files_omitted_by_settings_not_the_tree_filter() {
     assert!(tree(&state).is_empty());
     assert_eq!(hidden_files(&state), 0);
 
-    update(&mut state, Msg::SetHideGenerated(true));
+    update(
+        &mut state,
+        Msg::SetFileRule {
+            kind: FileKind::Generated,
+            rule: FileRule::Apart,
+        },
+    );
     assert_eq!(hidden_files(&state), 1);
-    update(&mut state, Msg::SetHideLockfiles(true));
+    update(
+        &mut state,
+        Msg::SetFileRule {
+            kind: FileKind::Lockfile,
+            rule: FileRule::Apart,
+        },
+    );
     assert_eq!(hidden_files(&state), 2);
     assert_eq!(tree(&state).len(), 0);
 
     update(&mut state, Msg::SetFilter("main.rs".to_string()));
     assert_eq!(tree(&state).len(), 2);
     assert_eq!(hidden_files(&state), 2);
-    update(&mut state, Msg::SetHideGenerated(false));
-    update(&mut state, Msg::SetHideLockfiles(false));
+    update(
+        &mut state,
+        Msg::SetFileRule {
+            kind: FileKind::Generated,
+            rule: FileRule::Show,
+        },
+    );
+    update(
+        &mut state,
+        Msg::SetFileRule {
+            kind: FileKind::Lockfile,
+            rule: FileRule::Show,
+        },
+    );
     assert_eq!(hidden_files(&state), 0);
 }
 
@@ -1006,6 +1044,13 @@ fn seen_count_uses_full_ready_diff_independent_of_filter_collapse_and_stale_fing
 #[test]
 fn tree_progress_counts_visible_files_and_publishes_the_seen_ratio() {
     let mut state = state_with_workspaces(&["a"]);
+    update(
+        &mut state,
+        Msg::SetFileRule {
+            kind: FileKind::Lockfile,
+            rule: FileRule::Show,
+        },
+    );
     assert_eq!(
         tree_progress(&state),
         TreeProgress {
@@ -1036,7 +1081,13 @@ fn tree_progress_counts_visible_files_and_publishes_the_seen_ratio() {
             ratio: 1.0 / 3.0,
         }
     );
-    update(&mut state, Msg::SetHideLockfiles(true));
+    update(
+        &mut state,
+        Msg::SetFileRule {
+            kind: FileKind::Lockfile,
+            rule: FileRule::Apart,
+        },
+    );
     update(&mut state, Msg::SetFilter("zzz".to_string()));
     assert_eq!(
         tree_progress(&state),

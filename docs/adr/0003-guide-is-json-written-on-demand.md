@@ -1,9 +1,13 @@
 # The guide is a JSON file an agent writes on request
 
-A guide written while the agent works captures reasoning better, but it would make every small task pay for a guide nobody reads. The guide is requested from Reviu after the work is done, and an agent in a T3 thread writes it from the diff and the thread's conversation. It is JSON, not Markdown: every point needs a stable id (the reviewer's response attaches to it) and exact anchors into the diff, and Reviu must be able to reject a broken guide. The agent chooses the sections and their order, so the format can change without changing the model.
+A guide written while the agent works captures reasoning better, but it would make every small task pay for a guide nobody reads. The guide is requested from Reviu after the work is done, and the T3 thread that made the change writes it when possible, from the diff and its own conversation. Once it exists, that thread keeps it up to date as it continues. It is JSON, not Markdown: every point needs a stable id (the reviewer's comment attaches to it) and exact anchors into the code, and Reviu must be able to reject a broken guide.
+
+The agent hands a draft to `reviu guide save` instead of writing into Reviu's directory. Only a valid guide ever replaces the previous one, the commit ids and dates come from Reviu, and images are copied so they outlive the thread. `reviu guide brief` gives any agent the instructions, the reviewer's rules and the state of the workspace, so nothing has to be installed in the reviewed repository or in the agent.
 
 ## Considered Options
 
 - **A decision log the agent keeps while working, required in `AGENTS.md`.** Kept as a light, optional habit: it improves the guide, it is not a condition for one.
 - **Markdown with conventions.** Readable without Reviu, but anchors and ids break silently.
 - **Reviu runs its own agent.** T3 already knows the workspace and the conversation, and the guide stays traceable as a normal thread.
+- **The agent writes the final file itself.** Simpler, but a half-written or invalid file would replace a good guide, and every agent would have to know where and how Reviu stores it.
+- **An installed skill as the only instructions.** It goes stale, and cannot hold the rules I keep in Reviu. A skill may exist, but it only points to `reviu guide brief`.

@@ -1,21 +1,28 @@
 --!strict
 -- A workspace without a guide: the guide page itself, tilted away and fading
--- into the panel, above the title and the action. Generation is not built, so
--- the action stays disabled and its tooltip says so.
+-- into the panel, above the title and the request action.
 
-local Button = require("../ds/button")
-local Tooltip = require("../ds/tooltip")
+local Pill = require("../ds/pill")
+local RequestStatus = require("./request_status")
+require("../ds/theme")
+
+type Dispatch = (string, any?) -> ()
+
+export type Props = {
+	read: () -> any,
+	dispatch: Dispatch,
+}
 
 type Section = { title: string, answers: string }
 
 local SECTIONS: { Section } = {
-	{ title = "Intención", answers = "Qué pedía la tarea" },
-	{ title = "Enfoque", answers = "Cómo se resolvió" },
-	{ title = "Decisiones", answers = "Qué se eligió y qué se descartó" },
-	{ title = "Patrones seguidos", answers = "Qué código existente se tomó como base" },
-	{ title = "Dudas", answers = "Dónde mirar con más cuidado" },
-	{ title = "Eliminaciones e impacto", answers = "Qué se quitó y quién lo usaba" },
-	{ title = "Agrupación de cambios", answers = "Qué archivos leer juntos" },
+	{ title = "Todo el cambio", answers = "Qué mejora y para quién" },
+	{ title = "Antes y ahora", answers = "Qué cambia al usarlo" },
+	{ title = "El código", answers = "Las líneas que lo hacen" },
+	{ title = "Decisiones", answers = "Qué se eligió y por qué" },
+	{ title = "Preguntas", answers = "Lo que el agente no sabe" },
+	{ title = "Pruebas", answers = "Qué queda comprobado" },
+	{ title = "Otros archivos", answers = "Lo que no necesita explicación" },
 }
 local LIT = 3
 
@@ -25,11 +32,8 @@ local SHEET_W = 560
 local ROW_H = 66
 local SHEET_PAD = 10
 local SHEET_H = ROW_H * #SECTIONS + SHEET_PAD * 2
--- The sheet turns about the lit row, which keeps that row in the middle.
 local LIT_Y = SHEET_PAD + ROW_H * (LIT - 0.5)
 local LIT_X = 0.4
-
-local UNAVAILABLE = "Generar guía no está disponible"
 
 local function section_row(section: Section, index: number): Node
 	local lit = index == LIT
@@ -113,42 +117,7 @@ local function art(): Node
 	}
 end
 
-local function generate_action(): Node
-	local button = Button {
-		id = "guide-generate",
-		h = 32,
-		px = 14,
-		py = 0,
-		shrink = 0,
-		items = "center",
-		justify = "center",
-		border = 1,
-		border_color = "$border.strong",
-		bg = "$surface.raised",
-		color = "$text.secondary",
-		cursor = "default",
-		disabled = true,
-		pointer_events = "none",
-		label = "Generar guía",
-		description = UNAVAILABLE,
-		ui.text {
-			"Generar guía",
-			text_size = "$font.size.md",
-			weight = "$font.weight.medium",
-			color = "$text.secondary",
-		},
-	}
-	-- A disabled node takes the pointer and hovers nothing, its parents included:
-	-- the button lets the pointer through to a wrapper that holds the tip.
-	return ui.row {
-		shrink = 0,
-		tooltip = Tooltip.view(UNAVAILABLE),
-		tooltip_delay = Tooltip.delay,
-		button,
-	}
-end
-
-local function view(): Node
+local function view(props: Props): Node
 	return ui.scroll {
 		id = "guide-scroll",
 		w_full = true,
@@ -179,7 +148,28 @@ local function view(): Node
 				letter_spacing = -0.15,
 				color = "$text.primary",
 			},
-			generate_action(),
+			ui.row {
+				min_h = ui.raw(32, "guide request action height"),
+				max_w = 520,
+				items = "center",
+				justify = "center",
+				ui.switch(function(): string
+					return if RequestStatus.read(props.read) == nil then "generate" else "request"
+				end, {
+					generate = function(): Node
+						return Pill {
+							id = "guide-generate",
+							text = "Generar guía",
+							on_click = function()
+								RequestStatus.send(props.read, props.dispatch)
+							end,
+						}
+					end,
+					request = function(): Node
+						return RequestStatus.view(props.read, props.dispatch)
+					end,
+				}),
+			},
 		},
 	}
 end
