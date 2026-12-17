@@ -2171,6 +2171,89 @@ fn tree_and_header_share_the_seen_checkbox_and_toggle_once() {
     }
 }
 
+/// How much of a seen checkbox's check is drawn, 0 to 1 from its left.
+fn check_drawn(app: &mut TestApp, checkbox: &str) -> f32 {
+    let node = app
+        .find(checkbox)
+        .unwrap_or_else(|| panic!("no node `{checkbox}`"));
+    app.ui.prepare_frame();
+    let scene = app.ui.scene.borrow();
+    let mark = scene.children(node)[0];
+    scene
+        .clip_inset(mark)
+        .map_or(1., |inset| inset.apply(Rect::new(0., 0., 1., 1.)).width)
+}
+
+#[test]
+fn marking_a_file_seen_draws_the_check_and_unmarking_draws_it_back() {
+    let mut harness = code_harness(Settings::default());
+    Arc::get_mut(&mut harness.vcs)
+        .expect("unique vcs")
+        .workspaces = Ok(vec![
+        super::workspace("a", "bbbbbbbbbbbb2222"),
+        super::workspace("b", "bbbbbbbbbbbb2222"),
+    ]);
+    let (_, mut app) = open_shell(&harness);
+    let tree = r#"role:treeitem "a.rs" >> role:checkbox"#;
+    settle_motion(&mut app);
+    let place = app.bounds(tree);
+    let rest = box_fill(&mut app, tree);
+    assert_eq!(check_drawn(&mut app, tree), 0.);
+
+    app.click(tree);
+    app.frames(4);
+    let (part, tint) = (check_drawn(&mut app, tree), box_fill(&mut app, tree));
+    assert!(part > 0. && part < 1., "check did not draw on: {part}");
+    assert_eq!(app.bounds(tree), place);
+    settle_motion(&mut app);
+    let marked = box_fill(&mut app, tree);
+    assert_eq!(check_drawn(&mut app, tree), 1.);
+    assert!(
+        rest.3 < tint.3 && tint.3 < marked.3,
+        "{rest:?} {tint:?} {marked:?}"
+    );
+
+    app.click(tree);
+    app.frames(2);
+    let part = check_drawn(&mut app, tree);
+    assert!(part > 0. && part < 1., "check did not draw back: {part}");
+    // Marked again midway, it goes on from where it was.
+    app.click(tree);
+    assert!((check_drawn(&mut app, tree) - part).abs() < 0.3);
+    settle_motion(&mut app);
+    assert_eq!(check_drawn(&mut app, tree), 1.);
+
+    // The same path in another workspace is another file: no motion, not even
+    // the rest of this one's.
+    app.click(tree);
+    settle_motion(&mut app);
+    app.click(tree);
+    app.frames(2);
+    app.click("workspace-b");
+    assert!(app.wait_until(|app| { app.find(tree).is_some() && check_drawn(app, tree) < 1. }));
+    assert_eq!(check_drawn(&mut app, tree), 0.);
+    assert_eq!(box_fill(&mut app, tree), rest);
+
+    // Reduced motion ends a run under way at its final look.
+    settle_motion(&mut app);
+    app.click(tree);
+    app.frames(2);
+    assert!(check_drawn(&mut app, tree) < 1.);
+    app.ui.theme().set_system_preferences(SystemPreferences {
+        reduced_motion: true,
+        increased_contrast: false,
+        reduced_transparency: false,
+    });
+    app.frames(1);
+    assert_eq!(check_drawn(&mut app, tree), 1.);
+    assert_eq!(box_fill(&mut app, tree), marked);
+    app.click(tree);
+    app.frames(1);
+    assert_eq!(check_drawn(&mut app, tree), 0.);
+    assert_eq!(box_fill(&mut app, tree), rest);
+    assert_eq!(app.error(), None);
+}
+
 #[test]
 fn an_unreadable_review_blocks_both_seen_checkboxes() {
     let mut harness = code_harness(Settings::default());

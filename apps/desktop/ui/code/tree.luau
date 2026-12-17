@@ -505,6 +505,9 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 				seen = function(): boolean
 					return row_state:get().seen
 				end,
+				scope = function(): string
+					return workspace_key:get()
+				end,
 				disabled = has_review_error,
 				on_toggle = function()
 					toggle_seen(row_state:peek().file)

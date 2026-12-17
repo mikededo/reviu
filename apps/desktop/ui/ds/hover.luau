@@ -21,11 +21,13 @@ local function resolve(value: any): any
 	return value
 end
 
-local function motion(ref: Ref, transitions: Transitions, selected: (() -> boolean)?): (boolean) -> ()
+local function motion(ref: Ref, transitions: Transitions, selected: (() -> boolean)?): ((boolean) -> (), () -> ())
 	local clip: any = nil
+	-- The node's own style already holds the final look.
 	local function stop()
 		if clip then
-			clip:revert()
+			anime.utils.cleanInlineStyles(clip)
+			clip:cancel()
 			clip = nil
 		end
 	end
@@ -36,7 +38,7 @@ local function motion(ref: Ref, transitions: Transitions, selected: (() -> boole
 			stop()
 		end
 	end)
-	return function(inside: boolean)
+	local function play(inside: boolean)
 		local el = ref:get()
 		if not el or ui.prefers.reduced_motion:peek() or (selected and selected()) then
 			return
@@ -67,6 +69,7 @@ local function motion(ref: Ref, transitions: Transitions, selected: (() -> boole
 			clip:seek(duration * HOVER_INITIAL_PROGRESS)
 		end
 	end
+	return play, stop
 end
 
 local function row(ref: Ref, selected: () -> boolean): (() -> string, (boolean) -> ())
