@@ -13,13 +13,15 @@ use reviu_core::domain::workspace::{
 };
 use reviu_core::ports::{PortError, Snapshot, Vcs};
 
-const DIFF_CONFIG: [&str; 8] = [
+const DIFF_CONFIG: [&str; 10] = [
     "-c",
     "core.quotepath=true",
     "-c",
     "diff.noprefix=false",
     "-c",
     "diff.mnemonicPrefix=false",
+    "-c",
+    "diff.suppressBlankEmpty=false",
     "-c",
     "diff.renames=true",
 ];

@@ -1446,6 +1446,35 @@ fn historical_and_worktree_ranges_are_read_only_and_keep_snapshot_identity() {
 }
 
 #[test]
+fn patch_reads_preserve_blank_context_with_suppression_configured() {
+    use reviu_core::domain::workspace::CommitId;
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, "task.txt", "before\n\nunchanged\n");
+    let base = CommitId::new(commit_all(&root, "base"));
+    run_git(&root, &["switch", "-q", "-c", "feature"]);
+    write_file(&root, "task.txt", "after\n\nunchanged\n");
+    let head = CommitId::new(commit_all(&root, "change"));
+    run_git(&root, &["config", "diff.suppressBlankEmpty", "true"]);
+
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let workspace = find_workspace(&workspaces, &root);
+    let task = cli.diff(&repo, workspace, Snapshot::Skip).expect("task");
+    let fixed = cli
+        .compare(&repo, workspace, &base, Some(&head), Snapshot::Skip)
+        .expect("fixed comparison");
+    assert_eq!(task, fixed);
+    assert!(matches!(task.files.as_slice(), [file]
+        if file.hunks[0].lines.iter().any(|line| line.kind == LineKind::Context
+            && line.text.as_str().is_empty() && line.old_no == Some(2) && line.new_no == Some(2))));
+}
+
+#[test]
 fn historical_ranges_ignore_worktree_attributes_and_disambiguate_head_paths() {
     use reviu_core::domain::workspace::CommitId;
     if !git_available() {
