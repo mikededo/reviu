@@ -2896,22 +2896,41 @@ fn a_visible_file_body_folds_away_without_moving_the_pinned_header() {
             .iter()
             .any(|(text, _)| text.starts_with("f05-line"))
     );
-    let clipped_height = |app: &TestApp| {
+    let body = |app: &TestApp| {
         let scene = app.ui.scene.borrow();
-        let body = scene.children(overlay)[0];
-        let bounds = scene.bounds(body);
-        let clipped = scene.clip_inset(body).expect("body clip").apply(bounds);
-        assert_eq!(clipped.y, bounds.y);
-        clipped.height
+        scene.hit_bounds(scene.children(overlay)[0])
     };
-    let start = clipped_height(&app);
+    let next = |app: &TestApp| {
+        painted_diff(app)
+            .into_iter()
+            .find(|(text, _)| text == "f06.rs")
+            .map(|(_, y)| y)
+    };
+    let sticky = app.bounds("diff-sticky");
+    let pinned = bottom_edge(sticky);
+    // Where a header's name sits inside its row.
+    let inset = header.y - sticky.y;
+    let start = body(&app);
+    assert_eq!(start.y, pinned, "the body starts under its header");
     app.frames(3);
+    let shrinking = body(&app);
     assert!(
-        clipped_height(&app) < start,
+        shrinking.height < start.height,
         "the fold should shrink towards its header"
+    );
+    assert_eq!(shrinking.y, start.y, "the body stays under its header");
+    let riding = next(&app).expect("the next file rises into view");
+    assert!(
+        (riding - (bottom_edge(shrinking) + inset).round() as i32).abs() <= 1,
+        "the next file rides the body's bottom edge: {riding} vs {shrinking:?}"
     );
     assert_eq!(app.bounds(name), header);
     assert!(app.wait_until(|app| app.find(fold).is_none()));
+    assert_eq!(
+        next(&app),
+        Some((pinned + inset).round() as i32),
+        "the next file settles under the collapsed header"
+    );
 
     let (_fixture, _desktop, mut app) = reading_files(&[20; 12], 5, 90.);
     click_to_first_paint(
@@ -2946,16 +2965,16 @@ fn a_visible_file_body_folds_away_without_moving_the_pinned_header() {
 }
 
 #[test]
-fn clicking_outgoing_code_does_not_mark_the_header_behind_it_seen() {
+fn clicking_outgoing_code_does_not_mark_the_rising_header_seen() {
     let (_fixture, desktop, mut app) = reading_files(&[20; 12], 5, 90.);
     let checkbox = app.bounds(r#"#diff-sticky >> role:checkbox"#);
+    let sticky = app.bounds("diff-sticky");
     click_to_first_paint(&mut app, r#"#diff-sticky >> role:checkbox"#);
-    let next = painted_diff(&app)
-        .into_iter()
-        .find(|(text, _)| text == "f06.rs")
-        .expect("header packed behind the outgoing body");
+    assert!(app.handle.find("diff-collapsing-body").is_some());
+    // Where the next file's checkbox lands once the body is gone: the
+    // outgoing body still covers it.
     let x = checkbox.x + checkbox.width / 2.;
-    let y = next.1 as f32 + checkbox.height / 2.;
+    let y = bottom_edge(sticky) + checkbox.y - sticky.y + checkbox.height / 2.;
     let click = |app: &mut TestApp| {
         let button = zgx::input::PointerButton::Primary;
         app.ui
@@ -2969,7 +2988,11 @@ fn clicking_outgoing_code_does_not_mark_the_header_behind_it_seen() {
     let seen = || desktop.state.borrow().workspaces[0].review.seen.len();
     assert_eq!(seen(), 1);
     click(&mut app);
-    assert_eq!(seen(), 1, "an occluded checkbox must not receive the click");
+    assert_eq!(
+        seen(),
+        1,
+        "a checkbox still rising must not receive the click"
+    );
     assert!(app.wait_until(|app| app.find("diff-collapsing-body").is_none()));
     click(&mut app);
     assert_eq!(seen(), 2, "the same point now hits the revealed checkbox");
@@ -3023,7 +3046,7 @@ fn marking_two_visible_files_seen_folds_both_bodies() {
 }
 
 #[test]
-fn collapsing_the_pinned_file_paints_its_final_place_at_once() {
+fn collapsing_the_pinned_file_keeps_its_header_in_place() {
     // In the middle, with the next header pushing the pinned one, and last in
     // the list, where it can't reach the top once collapsed.
     for (case, lines, file, scroll) in [
@@ -3039,10 +3062,20 @@ fn collapsing_the_pinned_file_paints_its_final_place_at_once() {
         desktop.apply(Msg::ToggleSeen(file));
         app.settle();
         app.ui.prepare_frame();
-        let first = painted_diff(&app);
+        let header = |texts: Vec<(String, i32)>| {
+            texts
+                .into_iter()
+                .filter(|(text, _)| *text == name)
+                .collect::<Vec<_>>()
+        };
+        let first = header(painted_diff(&app));
+        assert!(app.wait_until(|app| app.find("diff-collapsing-body").is_none()));
+        let settled = painted_diff(&app);
+        assert_ne!(before, settled, "{case}: nothing collapsed");
+        // The files after it ride up, but the header is in place at once.
+        assert_eq!(first, header(settled.clone()), "{case}");
         app.frames(6);
-        assert_ne!(before, first, "{case}: nothing collapsed");
-        assert_eq!(first, painted_diff(&app), "{case}");
+        assert_eq!(settled, painted_diff(&app), "{case}");
         assert_eq!(app.error(), None);
     }
 }

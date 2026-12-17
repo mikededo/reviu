@@ -972,7 +972,10 @@ local function view(
 
 	local fold = ui.use_state(nil :: number?)
 	local fold_scroll_id: number? = nil
-	local folding: { [number]: CollapseMotion.Body } = {}
+	-- The folds the presence shows, for the rows that ride up with them.
+	local folding_now: { CollapseMotion.Fold } = {}
+	local folding: { CollapseMotion.Fold } = {}
+	local fold_remaining = ui.use_state(0)
 	local outgoing: { [number]: CollapseMotion.Body } = {}
 	local old_keys: any = {}
 	local previous = initial
@@ -1055,19 +1058,31 @@ local function view(
 		if request and request.id ~= bulk_scroll_id() then
 			return
 		end
-		local bodies: { [number]: CollapseMotion.Body } = {}
+		local folds: { CollapseMotion.Fold } = {}
 		for slot, body in candidates do
 			local before, after = old.sticky[slot], model.sticky[slot]
 			local key = keys[before]
 			if key ~= nil and key == row_key_at(after) then
 				local file = fetch_row(after)
-				if file and file.type == "file_header" and file.collapsed then
-					bodies[slot] = body
+				-- The pinned header covers the top of its own body.
+				local start = math.max(body.first, header_height())
+				if file and file.type == "file_header" and file.collapsed and body.last > start then
+					table.insert(folds, { after = after, start = start, height = body.last - start, above = 0, body = body })
 				end
 			end
 		end
-		if next(bodies) ~= nil then
-			folding = bodies
+		table.sort(folds, function(a: CollapseMotion.Fold, b: CollapseMotion.Fold): boolean
+			return a.after < b.after
+		end)
+		local above = 0
+		for _, item in folds do
+			item.above = above
+			above += item.height
+		end
+		if #folds > 0 then
+			folding = folds
+			folding_now = folds
+			fold_remaining:set(1)
 			fold_scroll_id = if request then request.id else nil
 			fold:set(model.version)
 		end
@@ -1199,7 +1214,19 @@ local function view(
 		scroll_padding = function(): { top: number }
 			return { top = header_height() }
 		end,
-		row = build_row,
+		row = function(key: string, index: State<number>): Node
+			-- Rows after a folding body ride up with its bottom edge.
+			return ui.div {
+				w_full = true,
+				y = function(): number
+					if fold:get() == nil then
+						return 0
+					end
+					return CollapseMotion.shift(folding_now, math.floor(index:get()), fold_remaining:get())
+				end,
+				build_row(key, index),
+			}
+		end,
 		row_text = row_text,
 	}
 
@@ -1273,9 +1300,9 @@ local function view(
 		ui.presence(function(): number?
 			return fold:get()
 		end, function(version: number): Node
-			local bodies = folding
+			local folds = folding
 			folding = {}
-			return CollapseMotion.view(bodies, current_layout(), function()
+			return CollapseMotion.view(folds, current_layout(), fold_remaining, function()
 				if fold:peek() == version then
 					fold:set(nil)
 				end
