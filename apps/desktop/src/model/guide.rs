@@ -493,6 +493,7 @@ pub(super) fn guide_value(state: &AppState, images_dir: Option<&Path>) -> Value 
         GuideScreen::Ready(guide) => {
             let mut fields = screen_common(state, "ready");
             fields.push(("stale", Value::Bool(guide.stale)));
+            fields.push(("stale_notice", Value::Bool(guide.stale_notice)));
             fields.push((
                 "request",
                 guide.request.as_ref().map_or(Value::Nil, request_value),
@@ -602,6 +603,7 @@ struct GuideReviewInput {
     drafts: Vec<reviu_core::domain::review::Comment>,
     read_stops: BTreeMap<String, u64>,
     guide_request: Option<reviu_core::domain::review::GuideRequest>,
+    ignored_stale_guide: Option<String>,
     review_error: Option<String>,
 }
 
@@ -632,6 +634,7 @@ impl GuideInput {
             drafts: entry.review.drafts.clone(),
             read_stops: entry.review.read_stops.clone(),
             guide_request: entry.review.guide_request.clone(),
+            ignored_stale_guide: entry.review.ignored_stale_guide.clone(),
             review_error: entry.review_error.clone(),
         });
         let watch =
@@ -710,6 +713,7 @@ impl GuideInput {
             drafts: entry.review.drafts.clone(),
             read_stops: entry.review.read_stops.clone(),
             guide_request: entry.review.guide_request.clone(),
+            ignored_stale_guide: entry.review.ignored_stale_guide.clone(),
             review_error: entry.review_error.clone(),
         });
         let same_review = match (&self.review, &review) {
@@ -720,6 +724,7 @@ impl GuideInput {
                     && stored.drafts == current.drafts
                     && stored.read_stops == current.read_stops
                     && stored.guide_request == current.guide_request
+                    && stored.ignored_stale_guide == current.ignored_stale_guide
                     && stored.review_error == current.review_error
             }
             _ => false,

@@ -130,6 +130,7 @@ enum ReviewEdit {
     },
     FeedbackSent(Box<SentEdit>),
     GuideRequest(Option<GuideRequest>),
+    StaleGuideIgnored(String),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -823,6 +824,9 @@ pub enum Msg {
     },
     ReadAndNext,
     RequestGuide,
+    /// Hides what is said of the guide on screen: that it is stale, or that a request
+    /// for another one came to nothing.
+    IgnoreGuideNotice,
     GuideRequested {
         request: u64,
         result: Result<ThreadInfo, guide::GuideRequestFailure>,
@@ -1532,6 +1536,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         | Msg::ReadStop { .. }
         | Msg::ReadAndNext
         | Msg::RequestGuide
+        | Msg::IgnoreGuideNotice
         | Msg::GuideRequested { .. }
         | Msg::GuideCandidatesLoaded { .. }
         | Msg::GuideProgressLoaded { .. }
@@ -1636,6 +1641,9 @@ fn apply_review_edits(workspaces: &mut [WorkspaceEntry], edits: &[PendingReviewE
                 None => entry.review.unmark_stop_read(id),
             },
             ReviewEdit::GuideRequest(request) => entry.review.guide_request = request.clone(),
+            ReviewEdit::StaleGuideIgnored(guide) => {
+                entry.review.ignored_stale_guide = Some(guide.clone());
+            }
         }
     }
 }
@@ -3778,6 +3786,7 @@ fn palette_update(state: &mut AppState, msg: PaletteMsg) -> Vec<Effect> {
                 Command::SetTab(tab) => update(state, Msg::SetTab(tab)),
                 Command::SetLayout(layout) => update(state, Msg::SetLayout(layout)),
                 Command::SetWrapCode(wrap) => update(state, Msg::SetWrapCode(wrap)),
+                Command::UpdateGuide => update(state, Msg::RequestGuide),
                 Command::SetTheme(theme) => update(state, Msg::SetTheme(theme)),
                 Command::MarkSelectedSeen => update(state, Msg::MarkSelectedSeen),
                 Command::ShowHidden(show) => update(state, Msg::ShowHidden(show)),

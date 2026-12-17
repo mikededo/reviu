@@ -1805,6 +1805,9 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "request_guide" if as_text(value?)? == model::workspace_key(state) => {
             Some(Msg::RequestGuide)
         }
+        "ignore_guide_notice" if as_text(value?)? == model::workspace_key(state) => {
+            Some(Msg::IgnoreGuideNotice)
+        }
         "add_guide_draft" => drafts::parse_add_guide_draft(state, value?),
         "theme_create" => parse_theme_create(value?),
         "theme_edit" => Some(Msg::Theme(ThemeMsg::Edit(theme_id_arg(value?)?))),

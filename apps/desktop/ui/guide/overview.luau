@@ -3,7 +3,6 @@
 
 local Button = require("../ds/button")
 require("../ds/theme")
-local Page = require("./page")
 local Prose = require("./prose")
 
 type Dispatch = (string, any?) -> ()
@@ -20,7 +19,6 @@ local LEAD_STYLE = {
 	text_size = ui.raw(17, "lead size"),
 	line_height = ui.raw(26.35, "lead line height 1.55"),
 	color = "$text.primary",
-	max_w = Page.TEXT_MAX_W,
 }
 
 local StopCard = ui.component(function(props: { card: any, read: () -> any, dispatch: Dispatch }): Node
@@ -208,7 +206,6 @@ local function view(props: Props): Node
 		dispatch = props.dispatch,
 		point = "overview",
 		title = title,
-		max_w = Page.TEXT_MAX_W,
 		button_top = 6,
 		content = ui.column {
 			w_full = true,
@@ -219,7 +216,6 @@ local function view(props: Props): Node
 				line_height = ui.raw(36.8, "stop title line height 1.15"),
 				color = "$text.primary",
 				weight = "$font.weight.semibold",
-				max_w = Page.TEXT_MAX_W,
 			}),
 			Prose.rich(lead, LEAD_STYLE),
 		},

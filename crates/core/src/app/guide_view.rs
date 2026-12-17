@@ -52,6 +52,8 @@ pub struct RailItem {
 #[derive(Debug, Clone, PartialEq)]
 pub struct GuideView {
     pub stale: bool,
+    /// Whether to say it is stale: not once the reader has ignored it for this guide.
+    pub stale_notice: bool,
     pub request: Option<RequestView>,
     pub rail: Vec<RailItem>,
     pub position: GuidePosition,
@@ -392,10 +394,9 @@ fn build_ready(
 ) -> GuideView {
     let draft = &resolved.guide.guide;
     let request = crate::app::state::guide_view_request(state, &open.name);
-    let stale = open
-        .diff
-        .ready()
-        .is_some_and(|diff| resolved.guide.is_stale_for(&diff.range));
+    let stale_guide = crate::app::state::guide::stale_guide(open);
+    let stale = stale_guide.is_some();
+    let stale_notice = stale && entry.review.ignored_stale_guide.as_deref() != stale_guide;
     let all_drafts = drafts(state);
     let (points, line_drafts) = guide_point_drafts(&all_drafts);
 
@@ -497,6 +498,7 @@ fn build_ready(
     };
     GuideView {
         stale,
+        stale_notice,
         request,
         rail,
         position,

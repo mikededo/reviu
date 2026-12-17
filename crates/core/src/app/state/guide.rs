@@ -1592,6 +1592,84 @@ fn request_guide(state: &mut AppState) -> Vec<Effect> {
     }]
 }
 
+/// When the guide on screen was written, if the code has changed since.
+pub(crate) fn stale_guide(open: &OpenWorkspace) -> Option<&str> {
+    let GuideLoad::Ready(resolved) = &open.guide_load else {
+        return None;
+    };
+    let diff = open.diff.ready()?;
+    resolved
+        .guide
+        .is_stale_for(&diff.range)
+        .then_some(resolved.guide.source.generated_at.as_str())
+}
+
+fn ignore_notice(state: &mut AppState) -> Vec<Effect> {
+    let Some(repo) = state.repo.ready().cloned() else {
+        return Vec::new();
+    };
+    let Some((name, open)) = active_open(state) else {
+        return Vec::new();
+    };
+    if !matches!(open.guide_load, GuideLoad::Ready(_)) {
+        return Vec::new();
+    }
+    let stale = stale_guide(open).map(str::to_string);
+    let Some(entry) = state
+        .workspaces
+        .iter_mut()
+        .find(|entry| entry.workspace.name == name)
+    else {
+        return Vec::new();
+    };
+    if entry.review_error.is_some() {
+        return Vec::new();
+    }
+    let key = request_key(&repo, &entry.workspace);
+    if state
+        .guide_request_errors
+        .get(&key)
+        .is_some_and(|failed| failed.failure.uncertain)
+    {
+        // It may have arrived: forgetting it would stop waiting for its guide and let
+        // the reader ask twice without knowing.
+        return Vec::new();
+    }
+    state.guide_request_errors.remove(&key);
+    let mut edits = Vec::new();
+    if entry.review.guide_request.is_some() {
+        if !state
+            .guide_watches
+            .get(&name)
+            .is_some_and(|watch| watch.stopped)
+        {
+            // Still at work on it: that is not for the reader to dismiss.
+            return Vec::new();
+        }
+        state.guide_watches.remove(&name);
+        entry.review.guide_request = None;
+        edits.push(super::ReviewEdit::GuideRequest(None));
+    }
+    if let Some(generated_at) = stale
+        && entry.review.ignored_stale_guide.as_ref() != Some(&generated_at)
+    {
+        entry.review.ignored_stale_guide = Some(generated_at.clone());
+        edits.push(super::ReviewEdit::StaleGuideIgnored(generated_at));
+    }
+    if edits.is_empty() {
+        return Vec::new();
+    }
+    let review = entry.review.clone();
+    for edit in edits {
+        super::record_review_edit(state, &name, edit);
+    }
+    vec![Effect::SaveReview {
+        repo,
+        workspace: name,
+        review,
+    }]
+}
+
 fn watch_again(state: &mut AppState, workspace: &str) {
     state.next_guide_request += 1;
     state.guide_watches.insert(
@@ -1944,6 +2022,7 @@ pub(super) fn handle(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         Msg::ReadStop { id, read } => read_stop(state, id, read),
         Msg::ReadAndNext => read_and_next(state),
         Msg::RequestGuide => request_guide(state),
+        Msg::IgnoreGuideNotice => ignore_notice(state),
         Msg::GuideRequested { request, result } => guide_requested(state, request, result),
         Msg::AddGuideLineDraft {
             id,

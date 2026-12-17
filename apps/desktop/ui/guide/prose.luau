@@ -13,7 +13,6 @@ export type Style = {
 	color: any,
 	weight: any?,
 	font: any?,
-	max_w: any?,
 	align: any?,
 }
 
@@ -64,9 +63,6 @@ local function base_props(style: Style): { [any]: any }
 	end
 	if style.align ~= nil then
 		props.align = style.align
-	end
-	if style.max_w ~= nil then
-		props.max_w = style.max_w
 	end
 	return props
 end
@@ -171,9 +167,6 @@ function M.prose(text: string, style: Style, gap: number?): Node
 		items = "start",
 		gap = 0,
 	}
-	if style.max_w ~= nil then
-		props.max_w = style.max_w
-	end
 	for _, child in children do
 		table.insert(props, child)
 	end
@@ -185,8 +178,6 @@ type CommentableProps = {
 	dispatch: Dispatch,
 	point: string,
 	title: string,
-	-- The measure of the text and of its comments. The block itself is full width.
-	max_w: any?,
 	-- Centres the button on the first line when that line is taller than it.
 	button_top: number?,
 	content: Node,
@@ -256,7 +247,7 @@ local Commentable = ui.component(function(props: CommentableProps): Node
 	local below = ui.show(has_below, function(): Node
 		return ui.column {
 			w_full = true,
-			max_w = props.max_w or COMMENTS_MAX_W,
+			max_w = COMMENTS_MAX_W,
 			gap = "$space.2",
 			mt = "$space.3",
 			ui.show(function(): boolean
@@ -281,7 +272,6 @@ local Commentable = ui.component(function(props: CommentableProps): Node
 		end,
 		ui.column {
 			w_full = true,
-			max_w = props.max_w,
 			items = "stretch",
 			props.content,
 		},

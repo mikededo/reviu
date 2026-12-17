@@ -2,9 +2,11 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use reviu_core::app::palette::{Command, PaletteMsg};
 use reviu_core::app::state::{
-    AppState, CodeKey, CodeRow, Effect, GuideLoad, GuideLoadResult, Load, Msg, Ports, Route, Tab,
-    WorkspaceEntry, guide_request_message, guide_view_request, known_guide, update,
+    AppState, CodeKey, CodeRow, Effect, GuideLoad, GuideLoadResult, Load, Msg, Ports,
+    ResolvedGuide, Route, Tab, WorkspaceEntry, guide_request_message, guide_view_request,
+    known_guide, update,
 };
 use reviu_core::app::view::{self, GuidePosition, GuideScreen};
 use reviu_core::domain::diff::{Diff, parse_git_patch};
@@ -1081,6 +1083,90 @@ fn an_unreadable_guide_from_a_stopped_thread_can_be_asked_again() {
     update(&mut state, result);
     state.accept_background(listed(true));
     assert_eq!(update(&mut state, Msg::RequestGuide).len(), 1);
+}
+
+#[test]
+fn an_ignored_notice_stays_away_until_another_guide_is_stale() {
+    let mut harness = Harness::new();
+    let mut state = harness.state();
+    let loaded = harness.open_guide(&mut state);
+    update(&mut state, loaded);
+    let notice = |state: &AppState| match view::guide(state) {
+        Some(GuideScreen::Ready(guide)) => (guide.stale_notice, guide.request),
+        other => panic!("expected a guide, got {other:?}"),
+    };
+    let set_guide = |state: &mut AppState, change: &dyn Fn(&mut ResolvedGuide)| {
+        let open = state.open.as_mut().expect("open");
+        let GuideLoad::Ready(resolved) = &mut open.guide_load else {
+            panic!("expected a guide");
+        };
+        change(Arc::make_mut(resolved));
+    };
+    assert!(
+        update(&mut state, Msg::IgnoreGuideNotice).is_empty(),
+        "nothing to ignore"
+    );
+    set_guide(&mut state, &|guide| {
+        guide.guide.source.base = CommitId::new("cccccccccccc3333");
+    });
+    assert_eq!(notice(&state), (true, None));
+
+    // A request under way is not a notice, one that came to nothing is.
+    state.workspaces[0].review.guide_request = Some(GuideRequest {
+        thread_id: "t3".into(),
+        thread_title: "Thread t3".into(),
+        thread_url: String::new(),
+        previous: None,
+    });
+    assert!(update(&mut state, Msg::IgnoreGuideNotice).is_empty());
+    assert!(state.workspaces[0].review.guide_request.is_some());
+    for _ in 0..2 {
+        state.accept_background(Msg::GuideCandidatesLoaded {
+            workspace: "a".into(),
+            attempt: 0,
+            result: Ok(vec![thread("t3", false, false)]),
+        });
+    }
+    let unchanged = Msg::GuideLoaded {
+        request: 0,
+        workspace: "a".into(),
+        known: known_guide(&state),
+        result: Ok(GuideLoadResult::Unchanged),
+    };
+    state.accept_background(unchanged);
+
+    // Another request that may have arrived is still awaited.
+    let mut unsure = state.clone();
+    let sent = update(&mut unsure, Msg::RequestGuide).remove(0);
+    Arc::get_mut(&mut harness.threads).unwrap().lost = true;
+    let unknown = reviu_core::app::state::run_effect(&harness.ports(), sent);
+    update(&mut unsure, unknown);
+    assert!(update(&mut unsure, Msg::IgnoreGuideNotice).is_empty());
+    assert!(matches!(
+        guide_view_request(&unsure, "a"),
+        Some(view::RequestView::Failed(failure)) if failure.uncertain
+    ));
+    assert!(unsure.awaits_guide());
+
+    let effects = update(&mut state, Msg::IgnoreGuideNotice);
+    assert!(
+        matches!(effects.as_slice(), [Effect::SaveReview { review, .. }]
+            if review.guide_request.is_none() && review.ignored_stale_guide.is_some())
+    );
+    assert_eq!(notice(&state), (false, None));
+
+    // It can still be updated from the palette, and another guide speaks for itself.
+    update(&mut state, Msg::Palette(PaletteMsg::Open));
+    let items = &state.palette.as_ref().expect("palette").items;
+    assert!(
+        items
+            .iter()
+            .any(|item| item.command == Command::UpdateGuide)
+    );
+    set_guide(&mut state, &|guide| {
+        guide.guide.source.generated_at = "2031-01-01T00:00:00Z".into();
+    });
+    assert_eq!(notice(&state), (true, None));
 }
 
 #[test]

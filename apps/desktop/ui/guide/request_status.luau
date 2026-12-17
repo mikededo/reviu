@@ -1,6 +1,9 @@
 --!strict
 
-local Button = require("../ds/button")
+local Tooltip = require("../ds/tooltip")
+local IconAction = require("../ds/icon_action")
+local Icon = require("../ds/icon")
+local InlineAction = require("./inline_action")
 require("../ds/theme")
 
 type Dispatch = (string, any?) -> ()
@@ -8,6 +11,21 @@ type Dispatch = (string, any?) -> ()
 local function guide(read: () -> any): any
 	local snapshot = read()
 	return if type(snapshot) == "table" then snapshot.guide else nil
+end
+
+local function ignore(read: () -> any, dispatch: Dispatch): Node
+	return IconAction {
+		id = "guide-ignore",
+		label = "Ignorar",
+		tooltip = "Ignorar",
+		icon = Icon.view("x", 14),
+		on_click = function()
+			local view = guide(read)
+			if type(view) == "table" then
+				dispatch("ignore_guide_notice", view.workspace_key)
+			end
+		end,
+	}
 end
 
 local M = {}
@@ -24,7 +42,7 @@ function M.send(read: () -> any, dispatch: Dispatch)
 	end
 end
 
-function M.view(read: () -> any, dispatch: Dispatch, centered: boolean?): Node
+function M.view(read: () -> any, dispatch: Dispatch, place: "page" | "center" | "bar"): Node
 	local function field(key: string): string
 		local request = M.read(read)
 		return if type(request) == "table" and type(request[key]) == "string" then request[key] else ""
@@ -32,40 +50,49 @@ function M.view(read: () -> any, dispatch: Dispatch, centered: boolean?): Node
 	local function retryable(): boolean
 		return field("state") == "stopped" or field("state") == "failed" or field("state") == "uncertain"
 	end
+	local function text(): string
+		local state = field("state")
+		if state == "sending" then
+			return "Pidiendo la guía…"
+		elseif state == "failed" or state == "uncertain" then
+			return field("error")
+		elseif state == "stopped" then
+			local view = guide(read)
+			if type(view) == "table" and view.state == "failed" then
+				return `«{field("thread_title")}» ha terminado, pero su guía no se puede leer.`
+			end
+			return `«{field("thread_title")}» terminó sin guardar la guía.`
+		elseif state == "waiting" then
+			-- The empty guide has its own place for it.
+			local view = guide(read)
+			if field("said") ~= "" and type(view) == "table" and view.state ~= "empty" then
+				return `«{field("thread_title")}»: {field("said")}`
+			end
+			return `Pedida a «{field("thread_title")}»`
+		end
+		return ""
+	end
+	local one_line = place == "bar"
 	return ui.row {
 		id = "guide-request-status",
-		justify = if centered then "center" else "start",
+		justify = if place == "center" then "center" else "start",
 		items = "center",
 		gap = "$space.2",
-		flex_wrap = true,
+		flex_wrap = not one_line,
+		shrink = 1,
+		min_w = 0,
 		ui.text {
-			function(): string
-				local state = field("state")
-				if state == "sending" then
-					return "Pidiendo la guía…"
-				elseif state == "failed" or state == "uncertain" then
-					return field("error")
-				elseif state == "stopped" then
-					local view = guide(read)
-					if type(view) == "table" and view.state == "failed" then
-						return `«{field("thread_title")}» ha terminado, pero su guía no se puede leer.`
-					end
-					return `«{field("thread_title")}» terminó sin guardar la guía.`
-				elseif state == "waiting" then
-					-- The empty guide has its own place for it.
-					local view = guide(read)
-					if field("said") ~= "" and type(view) == "table" and view.state ~= "empty" then
-						return `«{field("thread_title")}»: {field("said")}`
-					end
-					return `Pedida a «{field("thread_title")}»`
-				end
-				return ""
-			end,
+			text,
 			literal = true,
-			wrap = true,
+			wrap = not one_line,
+			truncate = one_line,
+			shrink = 1,
+			min_w = 1,
+			tooltip = if one_line then Tooltip.view(text) else nil,
+			tooltip_delay = Tooltip.delay,
 			text_size = "$font.size.md",
 			line_height = "$font.line.md",
-			align = if centered then "center" else "start",
+			align = if place == "center" then "center" else "start",
 			color = "$text.secondary",
 		},
 		ui.show(function(): boolean
@@ -74,6 +101,7 @@ function M.view(read: () -> any, dispatch: Dispatch, centered: boolean?): Node
 			local href = field("thread_url")
 			return ui.rich {
 				wrap = false,
+				shrink = 0,
 				text_size = "$font.size.md",
 				line_height = "$font.line.md",
 				color = "$reviu.accent.ink",
@@ -81,30 +109,77 @@ function M.view(read: () -> any, dispatch: Dispatch, centered: boolean?): Node
 			}
 		end),
 		ui.show(retryable, function(): Node
-			return Button {
-				id = "guide-request-again",
-				h = 24,
-				px = "$space.3",
-				py = 0,
-				gap = 0,
-				shrink = 0,
-				items = "center",
-				justify = "center",
-				rounded = "$radius.full",
-				bg = "transparent",
-				color = "$reviu.accent.ink",
-				cursor = "pointer",
-				hover = { bg = "$reviu.accent.soft" },
-				active = { bg = "$pressed" },
-				focus = { outline = 2, outline_offset = 1, outline_color = "$focus.ring", border = 0 },
-				on_click = function()
-					M.send(read, dispatch)
-				end,
-				ui.text { function(): string
-					return if field("state") == "failed" then "Reintentar" else "Pedir otra vez"
-				end, literal = true, text_size = "$font.size.md", weight = "$font.weight.medium" },
-			}
+			return InlineAction("guide-request-again", function(): string
+				return if field("state") == "failed" then "Reintentar" else "Pedir otra vez"
+			end, function()
+				M.send(read, dispatch)
+			end)
 		end),
+		ui.show(function(): boolean
+			-- One that may have arrived is still awaited.
+			return one_line and retryable() and field("state") ~= "uncertain"
+		end, function(): Node
+			return ignore(read, dispatch)
+		end),
+	}
+end
+
+-- What the reader should know of the guide on screen, in the row of the tabs.
+function M.bar(read: () -> any, dispatch: Dispatch): Node
+	local function ready(): any
+		local view = guide(read)
+		return if type(view) == "table" and view.state == "ready" then view else nil
+	end
+	local function state(): string
+		local view = ready()
+		if view == nil then
+			return ""
+		elseif view.request ~= nil then
+			return "request"
+		end
+		return if view.stale_notice == true then "stale" else ""
+	end
+	return ui.row {
+		id = "guide-status",
+		grow = 1,
+		shrink = 1,
+		basis = 0,
+		min_w = 0,
+		items = "center",
+		justify = "end",
+		gap = "$space.2",
+		pl = "$space.6",
+		pr = "$space.6",
+		ui.switch(state, {
+			request = function(): Node
+				return M.view(read, dispatch, "bar")
+			end,
+			stale = function(): Node
+				return ui.row {
+					items = "center",
+					gap = "$space.2",
+					shrink = 1,
+					min_w = 0,
+					ui.text {
+						id = "guide-stale",
+						"El código ha cambiado",
+						literal = true,
+						truncate = true,
+						shrink = 1,
+						min_w = 1,
+						tooltip = Tooltip.view("El código ha cambiado desde que se escribió esta guía"),
+						tooltip_delay = Tooltip.delay,
+						text_size = "$font.size.md",
+						line_height = "$font.line.md",
+						color = "$text.secondary",
+					},
+					InlineAction("guide-update", "Actualizar guía", function()
+						M.send(read, dispatch)
+					end),
+					ignore(read, dispatch),
+				}
+			end,
+		}),
 	}
 end
 

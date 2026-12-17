@@ -365,7 +365,12 @@ fn rail_selects_stops_and_marks_them_read_and_reviewed() {
     );
     assert!(app.find("guide-stop").is_some());
 
-    bring_into_view(&mut app, "guide-read");
+    let next = app.bounds("guide-read");
+    let page = app.bounds("guide-scroll");
+    assert!(next.y >= page.y + page.height, "{next:?} over {page:?}");
+    app.scroll("guide-scroll", 300.);
+    app.frames(2);
+    assert_eq!(app.bounds("guide-read"), next, "it moved with the page");
     app.click("guide-read");
     assert!(
         app.wait_until(|_| {
@@ -379,6 +384,7 @@ fn rail_selects_stops_and_marks_them_read_and_reviewed() {
         app.wait_until(|app| app.error().is_none() && app.find("guide-fold-tests-1").is_none()),
         "the second stop did not render"
     );
+    assert_eq!(app.bounds("guide-read").y, next.y);
 
     app.click("guide-rail-files");
     assert!(
@@ -871,25 +877,35 @@ fn guide_feedback_write_failures_recover_without_sending_the_request_again() {
 }
 
 #[test]
-fn stale_guide_shows_the_refresh_row() {
+fn a_stale_guide_says_so_beside_the_tabs_without_moving_the_page() {
     let mut guide = sample_guide();
     guide.source.base = CommitId::new("cccccccccccc3333");
     guide.guide.stops[0].changes.clear();
     guide.guide.stops[0].tests.clear();
     let harness = harness(Some(guide));
     let (desktop, app) = open_workspace(&harness, (1100., 720.));
-    let (_, mut app) = open_guide(desktop, app);
+    let (desktop, mut app) = open_guide(desktop, app);
     assert!(
         app.wait_until(|app| app.shown("guide-stale")),
         "the stale row did not show: {:?}",
         app.error()
     );
-    assert!(
-        app.texts()
-            .iter()
-            .any(|text| text == "El código ha cambiado desde que se escribió esta guía.")
-    );
-    assert!(app.shown("guide-update"));
+    let tabs = app.bounds("workspace-tabs");
+    let update = app.bounds("guide-update");
+    assert!(update.y > tabs.y && update.y + update.height < tabs.y + tabs.height);
+    assert!(update.x > app.bounds("guide-stale").x);
+    assert_eq!(app.bounds("guide-scroll").y, tabs.y + tabs.height);
+    app.click("guide-ignore");
+    assert!(app.wait_until(|app| !app.shown("guide-stale")));
+    assert!(!app.shown("guide-update"));
+    desktop.apply(reviu_core::app::state::Msg::RequestGuide);
+    // A request takes its place, however long the name of the thread is.
+    assert!(app.wait_until(|app| app.shown("guide-request-status")));
+    app.frames(2);
+    assert!(!app.shown("guide-stale"));
+    let status = app.bounds("guide-request-status");
+    assert!(status.y > tabs.y && status.y + status.height < tabs.y + tabs.height);
+    assert!(status.x + status.width <= tabs.x + tabs.width);
     assert_eq!(app.error(), None);
 }
 

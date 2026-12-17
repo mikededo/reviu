@@ -340,7 +340,7 @@ function M.view(props: Props): Node
 							w_full = true,
 							items = "center",
 							gap = "$space.3",
-							RequestStatus.view(read, props.dispatch, true),
+							RequestStatus.view(read, props.dispatch, "center"),
 							-- Full width, so a line that leaves stays centred.
 							ui.column {
 								w_full = true,

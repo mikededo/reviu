@@ -27,6 +27,7 @@ pub enum Command {
     SetTab(Tab),
     SetLayout(DiffLayout),
     SetWrapCode(bool),
+    UpdateGuide,
     SetTheme(ThemeChoice),
     ToggleReviewed,
     SendFeedback,
@@ -210,6 +211,12 @@ fn candidates(state: &AppState) -> Vec<PaletteItem> {
         };
         items.push(action(Command::SetTab(other), title));
         items.push(action(Command::SendFeedback, "Enviar feedback"));
+        if let Some(open) = &state.open
+            && super::state::guide::stale_guide(open).is_some()
+            && super::state::guide_view_request(state, &open.name).is_none()
+        {
+            items.push(action(Command::UpdateGuide, "Actualizar guía"));
+        }
     }
     let (other_layout, layout_title) = match state.settings.layout {
         DiffLayout::Unified => (DiffLayout::Split, "Vista: Dividido"),

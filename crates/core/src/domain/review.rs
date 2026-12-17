@@ -82,6 +82,9 @@ pub struct WorkspaceReview {
     pub read_stops: BTreeMap<String, u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub guide_request: Option<GuideRequest>,
+    /// When the guide was written whose age the reader does not want to hear about.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub ignored_stale_guide: Option<String>,
     pub note: String,
 }
 
@@ -98,6 +101,7 @@ struct WorkspaceReviewJson {
     _guide_responses: Option<IgnoredAny>,
     read_stops: BTreeMap<String, u64>,
     guide_request: Option<GuideRequest>,
+    ignored_stale_guide: Option<String>,
     note: String,
 }
 
@@ -116,6 +120,7 @@ impl<'de> Deserialize<'de> for WorkspaceReview {
             drafts: json.drafts,
             read_stops: json.read_stops,
             guide_request: json.guide_request,
+            ignored_stale_guide: json.ignored_stale_guide,
             note: json.note,
         })
     }

@@ -3,7 +3,6 @@
 
 local Button = require("../ds/button")
 require("../ds/theme")
-local Page = require("./page")
 local Prose = require("./prose")
 local Code = require("./code")
 
@@ -173,7 +172,6 @@ local function view(props: Props): Node
 		text_size = ui.raw(17, "lead size"),
 		line_height = ui.raw(26.35, "lead line height 1.55"),
 		color = "$text.primary",
-		max_w = Page.TEXT_MAX_W,
 	})
 	local rows: { Node } = {}
 	for _, file in files do
@@ -198,7 +196,6 @@ local function view(props: Props): Node
 			w_full = true,
 			items = "start",
 			gap = "$space.6",
-			max_w = Page.TEXT_MAX_W,
 			ui.text {
 				title,
 				literal = true,

@@ -266,6 +266,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::SetTab(_) => "set_tab",
         Command::SetLayout(_) => "set_layout",
         Command::SetWrapCode(_) => "set_wrap_code",
+        Command::UpdateGuide => "update_guide",
         Command::SetTheme(_) => "set_theme",
         Command::ToggleReviewed => "toggle_reviewed",
         Command::SendFeedback => "send_feedback",

@@ -1,9 +1,8 @@
 --!strict
--- The Guide tab: a rail of stops beside the current position, with the stale
--- and request rows and the image overlay.
+-- The Guide tab: a rail of stops beside the current position, over a fixed footer, and
+-- the image overlay.
 
 local Action = require("../ds/action")
-local Button = require("../ds/button")
 local EmptyMotif = require("../ds/empty")
 local Icon = require("../ds/icon")
 local Width = require("../ds/width")
@@ -14,6 +13,7 @@ local Overview = require("../guide/overview")
 local Stop = require("../guide/stop")
 local Files = require("../guide/files")
 local RequestStatus = require("../guide/request_status")
+local InlineAction = require("../guide/inline_action")
 local ImageOverlay = require("../guide/image_overlay")
 local Comments = require("../guide/comments")
 
@@ -24,7 +24,6 @@ export type Props = {
 	dispatch: Dispatch,
 }
 
-local MAX_W = 2000
 local SCROLL_OFFSETS: { [string]: number } = {}
 local SKIP_SIGNATURE: { [string]: boolean } = {
 	drafts = true,
@@ -98,79 +97,6 @@ local function initial_area(): number
 	return math.max(0, window.width - sidebar - 16)
 end
 
-local function inline_action(id: string, label: string, on_click: () -> ()): Node
-	return Button {
-		id = id,
-		h = 24,
-		px = "$space.3",
-		py = 0,
-		gap = 0,
-		shrink = 0,
-		items = "center",
-		justify = "center",
-		rounded = "$radius.full",
-		bg = "transparent",
-		color = "$reviu.accent.ink",
-		cursor = "pointer",
-		hover = { bg = "$reviu.accent.soft" },
-		active = { bg = "$pressed" },
-		focus = { outline = 2, outline_offset = 1, outline_color = "$focus.ring", border = 0 },
-		on_click = on_click,
-		ui.text {
-			label,
-			literal = true,
-			text_size = "$font.size.md",
-			weight = "$font.weight.medium",
-		},
-	}
-end
-
-local function status_bar(props: Props, pad: () -> number): Node
-	local function stale(): boolean
-		local guide = guide_of(props.read)
-		return type(guide) == "table" and guide.stale == true
-	end
-	local function request(): boolean
-		return RequestStatus.read(props.read) ~= nil
-	end
-	return ui.show(function(): boolean
-		return stale() or request()
-	end, function(): Node
-		return ui.row {
-			id = "guide-status",
-			w_full = true,
-			shrink = 0,
-			items = "center",
-			flex_wrap = true,
-			gap = "$space.3",
-			px = pad,
-			pt = "$space.5",
-			pb = "$space.2",
-			ui.show(stale, function(): Node
-				return ui.text {
-					id = "guide-stale",
-					"El código ha cambiado desde que se escribió esta guía.",
-					literal = true,
-					wrap = true,
-					text_size = "$font.size.md",
-					line_height = "$font.line.md",
-					color = "$text.secondary",
-				}
-			end),
-			ui.show(function(): boolean
-				return stale() and not request()
-			end, function(): Node
-				return inline_action("guide-update", "Actualizar guía", function()
-					RequestStatus.send(props.read, props.dispatch)
-				end)
-			end),
-			ui.show(request, function(): Node
-				return RequestStatus.view(props.read, props.dispatch)
-			end),
-		}
-	end)
-end
-
 local Ready = ui.component(function(props: Props): Node
 	local read = props.read
 	local dispatch = props.dispatch
@@ -210,7 +136,7 @@ local Ready = ui.component(function(props: Props): Node
 		return if width() < 1080 then 32 else 40
 	end
 	local function inner(): number
-		return math.max(0, math.min(width(), MAX_W) - pad() * 2)
+		return math.max(0, width() - pad() * 2)
 	end
 	local function block_gap(): number
 		return if width() < 1080 then 48 else 64
@@ -265,17 +191,11 @@ local Ready = ui.component(function(props: Props): Node
 			ui.column {
 				id = "guide-content",
 				w_full = true,
-				max_w = MAX_W,
 				items = "stretch",
 				px = pad,
-				pt = pad,
-				-- The last button keeps the same distance to the bottom as to the sidebar.
-				pb = function(): number
-					return pad() + Rail.strip(read, area:get())
-				end,
+				py = pad,
 				gap = block_gap,
 				position_content(),
-				Stop.actions(read, dispatch),
 			},
 		}
 	end)
@@ -310,7 +230,6 @@ local Ready = ui.component(function(props: Props): Node
 			items = "stretch",
 			gap = 0,
 			bg = "$surface.base",
-			status_bar(props, pad),
 			ui.scroll {
 				id = "guide-scroll",
 				w_full = true,
@@ -327,6 +246,7 @@ local Ready = ui.component(function(props: Props): Node
 				end,
 				content,
 			},
+			Stop.actions(read, dispatch, pad),
 		},
 	}
 end)
@@ -396,13 +316,13 @@ local function failed_view(read: () -> any, dispatch: Dispatch): Node
 			ui.show(function(): boolean
 				return not requested()
 			end, function(): Node
-				return inline_action("guide-request-another", "Pedir otra guía", function()
+				return InlineAction("guide-request-another", "Pedir otra guía", function()
 					RequestStatus.send(read, dispatch)
 				end)
 			end),
 		},
 		ui.show(requested, function(): Node
-			return RequestStatus.view(read, dispatch)
+			return RequestStatus.view(read, dispatch, "page")
 		end),
 	}
 end

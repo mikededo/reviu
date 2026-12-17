@@ -10,6 +10,7 @@ local Sidebar = require("./sidebar")
 local Stack = require("./stack")
 local progress = require("../ds/progress")
 local Guide = require("./guide")
+local RequestStatus = require("../guide/request_status")
 local Pane = require("../code/pane")
 local Comments = require("../code/comments")
 
@@ -221,26 +222,36 @@ local function tab_button(
 	}
 end
 
-local function workspace_tabs(read: () -> Model, dispatch: (kind: string, value: any?) -> ()): Node
+local function workspace_tabs(
+	read: () -> Model,
+	dispatch: (kind: string, value: any?) -> (),
+	trailing: Node?
+): Node
 	return ui.row {
 		id = "workspace-tabs",
-		role = "tablist",
-		label = "Vistas",
 		w_full = true,
 		h = "$reviu.size.bar",
 		shrink = 0,
 		items = "stretch",
-		gap = "$space.2",
+		gap = 0,
 		pl = "$space.3",
 		bg = "$surface.base",
 		border_sides = { 0, 0, 1, 0 },
 		border_color = "$border",
-		tab_button("tab-code", "Código", "code", "code", function(): boolean
-			return current_tab(read) == "code"
-		end, dispatch, false),
-		tab_button("tab-guide", "Guía", "guide", "guide", function(): boolean
-			return current_tab(read) == "guide"
-		end, dispatch, true),
+		ui.row {
+			role = "tablist",
+			label = "Vistas",
+			shrink = 0,
+			items = "stretch",
+			gap = "$space.2",
+			tab_button("tab-code", "Código", "code", "code", function(): boolean
+				return current_tab(read) == "code"
+			end, dispatch, false),
+			tab_button("tab-guide", "Guía", "guide", "guide", function(): boolean
+				return current_tab(read) == "guide"
+			end, dispatch, true),
+		},
+		trailing,
 	}
 end
 
@@ -618,7 +629,7 @@ local function workspace_view(read: () -> Model, peek: () -> Model, dispatch: (k
 							grow = 1,
 							basis = 0,
 							min_h = 0,
-							workspace_tabs(read, dispatch),
+							workspace_tabs(read, dispatch, RequestStatus.bar(read, dispatch)),
 							Guide.view(read, dispatch),
 						}
 					end,
