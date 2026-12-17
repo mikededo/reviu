@@ -4262,3 +4262,42 @@ fn replacing_the_project_drops_queued_stats_and_ignores_stale_results() {
             })
     }));
 }
+
+#[test]
+fn collapse_all_folds_every_file_keeps_the_read_file_and_expands_back() {
+    let mut fixture = harness();
+    Arc::get_mut(&mut fixture.vcs).expect("unique vcs").diff =
+        Box::new(|_, _| Ok(tall_diff("a", 40)));
+    let (desktop, mut app) = mount_shell_at(&fixture, Some((1000., 420.)));
+    app.ui.scene.borrow_mut().resize(1000., 420.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| {
+        app.error().is_none() && app.find(r#"#diff-list >> "f00.rs""#).is_some()
+    }));
+    app.scroll("diff-list", 620.);
+    app.frames(3);
+    let reading = app.text("diff-sticky");
+
+    app.click(r#"role:button "Colapsar todo""#);
+    let collapsed = |desktop: &Desktop| {
+        desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .map_or(0, |open| open.collapsed.len())
+    };
+    assert!(app.wait_until(|_| collapsed(&desktop) == 40));
+    assert!(app.wait_until(|app| app.find(r#"role:button "Expandir todo""#).is_some()));
+    app.frames(4);
+    assert_eq!(
+        app.text("diff-sticky"),
+        reading,
+        "the read file left the top"
+    );
+
+    app.click(r#"role:button "Expandir todo""#);
+    assert!(app.wait_until(|_| collapsed(&desktop) == 0));
+    assert!(app.wait_until(|app| app.find(r#"role:button "Colapsar todo""#).is_some()));
+}

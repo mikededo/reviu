@@ -9,6 +9,8 @@ local Seen = require("../ds/seen")
 local Icon = require("../ds/icon")
 local Empty = require("../ds/empty")
 local FileIcon = require("./file_icon")
+local Diff = require("./diff")
+local Tooltip = require("../ds/tooltip")
 
 local CHEVRON: number = 10
 local ICON: number = 14
@@ -39,6 +41,7 @@ export type Model = {
 	files: number,
 	seen_count: number,
 	seen_ratio: number,
+	all_collapsed: boolean?,
 	review_error: string?,
 }
 
@@ -51,6 +54,7 @@ local EMPTY_MODEL: Model = {
 	files = 0,
 	seen_count = 0,
 	seen_ratio = 0,
+	all_collapsed = false,
 	review_error = nil,
 }
 
@@ -126,6 +130,49 @@ end
 
 local function icon_indent(depth: number): number
 	return ui.raw(Metrics.block() + (depth + 1) * level(), "file checkbox lines up with the folder icon at this depth")
+end
+
+-- One toggle for every file at the end of the filter row. It expands only once
+-- all files are collapsed, so a partly collapsed diff collapses first, as on
+-- GitHub. The diff's reading row keeps the reader's file in view.
+local function collapse_all_button(get_model: () -> any, dispatch: Dispatch): Node
+	local function collapsed(): boolean
+		return get_model().all_collapsed == true
+	end
+	local function label(): string
+		return if collapsed() then "Expandir todo" else "Colapsar todo"
+	end
+	return Button {
+		id = "collapse-all",
+		absolute = true,
+		right = "$space.4",
+		top = ui.raw(8, "centres the 20 pt button in the 36 pt filter row"),
+		w = 20,
+		h = 20,
+		p = 0,
+		items = "center",
+		justify = "center",
+		bg = "transparent",
+		color = "$text.tertiary",
+		hover = { bg = "$hover", color = "$text.primary" },
+		active = { bg = "$pressed", color = "$text.primary" },
+		focus = { outline = 2, outline_offset = 0, outline_color = "$focus.ring" },
+		cursor = "pointer",
+		selectable = false,
+		disabled = function(): boolean
+			local files: any = get_model().files
+			return type(files) ~= "number" or files <= 0
+		end,
+		label = label,
+		tooltip = Tooltip.view(label),
+		on_click = function()
+			dispatch("set_all_collapsed", {
+				collapsed = not collapsed(),
+				row = Diff.current_row(),
+			})
+		end,
+		ui.show(collapsed, Icon.view("arrows-out-line-vertical", 12), Icon.view("arrows-in-line-vertical", 12)),
+	}
 end
 
 local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, current: () -> number?, leading: (() -> Node)? }): Node
@@ -743,34 +790,41 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 		ui.show(props.leading ~= nil, function(): Node
 			return (props.leading :: () -> Node)()
 		end),
-		ui.input {
-			id = "filter",
-			ref = filter_ref,
-			value = function(): string
-				local filter: any = get_model().filter
-				return if type(filter) == "string" then filter else ""
-			end,
-			on_change = function(text: string)
-				dispatch("set_filter", text)
-			end,
-			label = "Filtrar archivos",
-			placeholder = "Filtrar archivos…",
-			placeholder_color = "$text.tertiary",
+		ui.div {
 			w_full = true,
 			shrink = 0,
-			min_w = 0,
-			h = "$reviu.size.bar",
-			px = "$reviu.size.contentInset",
-			py = 0,
-			bg = "#00000000",
-			border_sides = { 0, 0, 1, 0 },
-			border_color = "$reviu.line",
-			rounded = 0,
-			color = "$text.primary",
-			font = "$font.sans",
-			text_size = "$font.size.md",
-			focus = { outline = 0 },
-			on_key = on_filter_key,
+			relative = true,
+			ui.input {
+				id = "filter",
+				ref = filter_ref,
+				value = function(): string
+					local filter: any = get_model().filter
+					return if type(filter) == "string" then filter else ""
+				end,
+				on_change = function(text: string)
+					dispatch("set_filter", text)
+				end,
+				label = "Filtrar archivos",
+				placeholder = "Filtrar archivos…",
+				placeholder_color = "$text.tertiary",
+				w_full = true,
+				shrink = 0,
+				min_w = 0,
+				h = "$reviu.size.bar",
+				pl = "$reviu.size.contentInset",
+				pr = ui.raw(36, "keeps typed text clear of the collapse-all button"),
+				py = 0,
+				bg = "#00000000",
+				border_sides = { 0, 0, 1, 0 },
+				border_color = "$reviu.line",
+				rounded = 0,
+				color = "$text.primary",
+				font = "$font.sans",
+				text_size = "$font.size.md",
+				focus = { outline = 0 },
+				on_key = on_filter_key,
+			},
+			collapse_all_button(get_model, dispatch),
 		},
 		ui.div {
 			w_full = true,

@@ -10,6 +10,7 @@ export type Name =
 	| "arrow-right"
 	| "arrow-square-out"
 	| "arrow-up"
+	| "arrows-in-line-vertical"
 	| "arrows-out-line-vertical"
 	| "book-open-text"
 	| "caret-down"

@@ -38,6 +38,7 @@ export type Snapshot = {
 	files: number,
 	seen_count: number,
 	seen_ratio: number,
+	all_collapsed: boolean?,
 	hidden_files: number?,
 	review_error: string?,
 }
@@ -62,6 +63,7 @@ local EMPTY: Snapshot = {
 	files = 0,
 	seen_count = 0,
 	seen_ratio = 0,
+	all_collapsed = false,
 	hidden_files = 0,
 	review_error = nil,
 }

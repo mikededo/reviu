@@ -690,6 +690,23 @@ pub fn hidden_files(state: &AppState) -> usize {
         .count()
 }
 
+/// Whether every visible file is collapsed, which turns the global action
+/// into "expand all". With no visible file there is nothing to expand.
+pub fn all_collapsed(state: &AppState) -> bool {
+    let Some(open) = state.open.as_ref() else {
+        return false;
+    };
+    let Some(diff) = open.diff.ready() else {
+        return false;
+    };
+    let mut visible = diff
+        .files
+        .iter()
+        .filter(|file| !state.settings.hides_file(file.path.as_str()))
+        .peekable();
+    visible.peek().is_some() && visible.all(|file| open.collapsed.contains(&file.path))
+}
+
 pub fn seen_count(state: &AppState) -> usize {
     let Some(open) = state.open.as_ref() else {
         return 0;

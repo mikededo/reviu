@@ -713,6 +713,12 @@ pub enum Msg {
         result: Result<ExpandedFile, String>,
     },
     ToggleCollapsed(usize),
+    /// Collapses or expands every visible file at once. `from_row` is the
+    /// row being read, so its file stays in view after the rows change.
+    SetAllCollapsed {
+        collapsed: bool,
+        from_row: Option<usize>,
+    },
     ToggleSeen(usize),
     MarkSelectedSeen,
     NextChange {
@@ -1323,6 +1329,13 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::ToggleCollapsed(file) => {
             toggle_collapsed(state, file);
+            Vec::new()
+        }
+        Msg::SetAllCollapsed {
+            collapsed,
+            from_row,
+        } => {
+            set_all_collapsed(state, collapsed, from_row);
             Vec::new()
         }
         Msg::ToggleSeen(file) => toggle_seen(state, file),
@@ -3030,6 +3043,34 @@ fn toggle_collapsed(state: &mut AppState, file_index: usize) {
         toggle_set(&mut open.collapsed, path);
     }
     rebuild_rows(state);
+}
+
+fn set_all_collapsed(state: &mut AppState, collapsed: bool, from_row: Option<usize>) {
+    let AppState { open, settings, .. } = &mut *state;
+    let Some(open) = open.as_mut() else {
+        return;
+    };
+    let Load::Ready(diff) = &open.diff else {
+        return;
+    };
+    let reading = from_row.and_then(|row| open.rows.file_at(row));
+    let visible = diff
+        .files
+        .iter()
+        .filter(|file| !settings.hides_file(file.path.as_str()));
+    for file in visible {
+        if collapsed {
+            open.collapsed.insert(file.path.clone());
+        } else {
+            open.collapsed.remove(&file.path);
+        }
+    }
+    rebuild_rows(state);
+    let row = state
+        .open
+        .as_ref()
+        .and_then(|open| open.rows.row_of_file(reading?));
+    set_scroll(state, row);
 }
 
 fn record_review_edit(state: &mut AppState, workspace: &str, edit: ReviewEdit) {

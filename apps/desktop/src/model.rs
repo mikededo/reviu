@@ -436,6 +436,7 @@ fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
         ("selected_count", count(selected_count)),
         ("seen_count", count(progress.seen)),
         ("seen_ratio", Value::Num(progress.ratio)),
+        ("all_collapsed", Value::Bool(view::all_collapsed(state))),
         ("files", count(progress.files)),
         ("hidden_files", count(hidden_files)),
         ("review_error", optional_text(review_error)),

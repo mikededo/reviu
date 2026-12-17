@@ -36,6 +36,10 @@ export type Model = {
 
 local LANDING_PASSES = 8
 
+-- The mounted diff's reading row, for actions outside the list (the header's
+-- collapse-all) that must keep the reader's file in view.
+local reading_row: (() -> number?)? = nil
+
 local function header_height(): number
 	return Metrics.bar()
 end
@@ -342,6 +346,15 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 		end
 		return nil
 	end
+
+	ui.effect(function()
+		reading_row = current_row
+		ui.on_cleanup(function()
+			if reading_row == current_row then
+				reading_row = nil
+			end
+		end)
+	end)
 
 	local anchor: string? = nil
 	local focus: string? = nil
@@ -1159,6 +1172,12 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 	}
 end
 
+local function current_row(): number?
+	local read = reading_row
+	return if read then read() else nil
+end
+
 return {
 	view = view,
+	current_row = current_row,
 }

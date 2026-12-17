@@ -1687,6 +1687,13 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "palette_confirm" => Some(Msg::Palette(PaletteMsg::Confirm)),
         "toggle_seen" => Some(Msg::ToggleSeen(file_arg(state, value?)?)),
         "toggle_collapsed" => Some(Msg::ToggleCollapsed(file_arg(state, value?)?)),
+        "set_all_collapsed" => {
+            let value = value?;
+            Some(Msg::SetAllCollapsed {
+                collapsed: as_bool(value.field("collapsed")?)?,
+                from_row: value.field("row").and_then(|row| row_arg(state, row)),
+            })
+        }
         "set_layout" => Some(Msg::SetLayout(parse_layout(as_text(value?)?)?)),
         "scroll_applied" => Some(Msg::ScrollApplied(as_u64(value?)?)),
         "next_change" => Some(Msg::NextChange {

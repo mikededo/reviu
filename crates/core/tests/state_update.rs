@@ -13,7 +13,7 @@ use reviu_core::app::state::{
     ScrollAlign, ScrollRequest, Settings, Tab, ThemeChoice, WorkspaceEntry, refresh_workspaces,
     update,
 };
-use reviu_core::app::view::hidden_files;
+use reviu_core::app::view::{all_collapsed, hidden_files};
 use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::review::{Comment, ReviewStatus, Side, Target, WorkspaceReview};
 use reviu_core::domain::settings::FileRules;
@@ -1513,6 +1513,53 @@ fn toggle_collapsed_toggles_file_path_and_rebuilds_rows() {
     let rows = workspace.rows.clone();
     update(&mut state, Msg::ToggleCollapsed(99));
     assert!(Arc::ptr_eq(&open(&state).rows, &rows));
+}
+
+#[test]
+fn set_all_collapsed_covers_visible_files_and_keeps_the_read_file_in_view() {
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(
+        &mut state,
+        "a",
+        diff_of(&["a.rs", "Cargo.lock", "b.rs"], "a-head"),
+    );
+    update(
+        &mut state,
+        Msg::SetFileRule {
+            kind: FileKind::Lockfile,
+            rule: FileRule::Apart,
+        },
+    );
+    let b = open(&state).rows.row_of_file(2).expect("b.rs header");
+    assert!(!all_collapsed(&state));
+
+    update(
+        &mut state,
+        Msg::SetAllCollapsed {
+            collapsed: true,
+            from_row: Some(b + 1),
+        },
+    );
+    let workspace = open(&state);
+    assert_eq!(
+        workspace.collapsed,
+        BTreeSet::from([RepoPath::new("a.rs"), RepoPath::new("b.rs")])
+    );
+    assert!(all_collapsed(&state));
+    assert_eq!(
+        workspace.scroll_to.as_ref().map(|scroll| scroll.row),
+        workspace.rows.row_of_file(2)
+    );
+
+    update(
+        &mut state,
+        Msg::SetAllCollapsed {
+            collapsed: false,
+            from_row: None,
+        },
+    );
+    assert!(open(&state).collapsed.is_empty());
+    assert!(!all_collapsed(&state));
 }
 
 #[test]
