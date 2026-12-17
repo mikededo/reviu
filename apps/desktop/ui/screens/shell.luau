@@ -750,13 +750,20 @@ local Shell = ui.component(function(props: ShellProps): Node
 	local notice = ui.show(function(): boolean
 		return notice_text(read, project_error) ~= ""
 	end, ui.row {
+		-- Bottom right, as far from the panel's right edge as from its bottom:
+		-- the panel's 8 pt inset plus 12 pt inside it, on both sides.
 		absolute = true,
 		left = 0,
 		right = 0,
-		bottom = 22,
-		justify = "center",
+		top = 0,
+		bottom = 0,
+		pr = "$space.7",
+		pb = "$space.7",
+		justify = "end",
+		items = "end",
 		pointer_events = "none",
 		ui.row {
+			id = "notice-toast",
 			pointer_events = "auto",
 			items = "center",
 			gap = "$space.4",

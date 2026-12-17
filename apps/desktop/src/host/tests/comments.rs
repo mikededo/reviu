@@ -2420,6 +2420,14 @@ fn reselecting_a_file_after_a_refresh_preserves_the_composer_body() {
     assert!(app.wait_until(|app| app.text("workspace-range") == "aaaaaaaaaaaa → cccccccccccc"));
     app.click("comment-composer-save");
     assert!(app.wait_until(|app| app.shown("notice-dismiss")));
+    let panel = app.bounds("main-panel");
+    let toast = app.bounds("notice-toast");
+    let right_gap = panel.x + panel.width - (toast.x + toast.width);
+    let bottom_gap = panel.y + panel.height - (toast.y + toast.height);
+    assert!(
+        (right_gap - 12.).abs() < 0.01 && (bottom_gap - 12.).abs() < 0.01,
+        "the notice sits 12 pt from the panel's right and bottom edges: {right_gap} {bottom_gap}"
+    );
     assert!(drafts_of(&desktop).is_empty());
     app.click(action);
     assert_eq!(composer_value(&mut app).as_deref(), Some("Sigue pendiente"));
