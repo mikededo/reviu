@@ -667,10 +667,14 @@ pub fn seen_count(state: &AppState) -> usize {
         .count()
 }
 
-pub fn row_view(state: &AppState, row: usize) -> Option<RowView> {
+pub fn row_view(state: &AppState, index: usize) -> Option<RowView> {
+    let open = state.open.as_ref()?;
+    row_view_of(state, open.rows.rows.get(index)?)
+}
+
+pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
     let open = state.open.as_ref()?;
     let diff = open.diff.ready()?;
-    let row = open.rows.rows.get(row)?;
     match row {
         Row::FileHeader { file } => {
             let file_diff = diff.files.get(file)?;

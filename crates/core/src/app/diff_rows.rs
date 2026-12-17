@@ -1,6 +1,7 @@
 use crate::app::context::{self, ExpandedFile};
 use crate::app::file_tree::file_display_order;
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::Serialize;
 
@@ -130,17 +131,37 @@ impl RowChunk {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug)]
 pub struct RowIndex {
     len: usize,
     chunks: Vec<RowChunk>,
+    hint: AtomicUsize,
 }
+
+impl Clone for RowIndex {
+    fn clone(&self) -> Self {
+        Self {
+            len: self.len,
+            chunks: self.chunks.clone(),
+            hint: AtomicUsize::new(self.hint.load(Ordering::Relaxed)),
+        }
+    }
+}
+
+impl PartialEq for RowIndex {
+    fn eq(&self, other: &Self) -> bool {
+        self.len == other.len && self.chunks == other.chunks
+    }
+}
+
+impl Eq for RowIndex {}
 
 impl RowIndex {
     fn empty() -> RowIndex {
         RowIndex {
             len: 0,
             chunks: Vec::new(),
+            hint: AtomicUsize::new(0),
         }
     }
 
@@ -162,9 +183,31 @@ impl RowIndex {
     }
 
     pub fn get(&self, row: usize) -> Option<Row> {
+        if row >= self.len {
+            return None;
+        }
+        let hint = self.hint.load(Ordering::Relaxed);
+        if let Some(chunk) = self.chunk_of(hint, row) {
+            return Some(chunk.row(row - chunk.start));
+        }
+        let next = hint.saturating_add(1);
+        if let Some(chunk) = self.chunk_of(next, row) {
+            self.hint.store(next, Ordering::Relaxed);
+            return Some(chunk.row(row - chunk.start));
+        }
         let position = self.chunk_at(row)?;
+        self.hint.store(position, Ordering::Relaxed);
         let chunk = self.chunks.get(position)?;
         Some(chunk.row(row - chunk.start))
+    }
+
+    fn chunk_of(&self, position: usize, row: usize) -> Option<RowChunk> {
+        let chunk = *self.chunks.get(position)?;
+        let end = self
+            .chunks
+            .get(position + 1)
+            .map_or(self.len, |next| next.start);
+        (row >= chunk.start && row < end).then_some(chunk)
     }
 
     pub fn iter(&self) -> RowIndexIter<'_> {
@@ -755,6 +798,55 @@ mod tests {
         let index = DiffRows::build(&diff, DiffLayout::Split, &BTreeSet::new()).rows;
         assert_eq!(index.len(), 2002);
         assert!(index.chunks.capacity() * size_of::<RowChunk>() <= index.len() * size_of::<Row>());
+    }
+
+    #[test]
+    fn hinted_get_matches_iteration_across_access_orders() {
+        let diff = synthetic_diff(vec![
+            line(LineKind::Context),
+            line(LineKind::Removed),
+            line(LineKind::Removed),
+            line(LineKind::Added),
+            line(LineKind::Context),
+            line(LineKind::Context),
+            line(LineKind::Removed),
+            line(LineKind::Added),
+            line(LineKind::Added),
+            line(LineKind::Context),
+        ]);
+        for layout in [DiffLayout::Unified, DiffLayout::Split] {
+            let index = DiffRows::build(&diff, layout, &BTreeSet::new()).rows;
+            let expected: Vec<Row> = index.iter().collect();
+            assert_eq!(index.len(), expected.len());
+            for (row, &expected_row) in expected.iter().enumerate() {
+                assert_eq!(index.get(row), Some(expected_row));
+            }
+            for (row, &expected_row) in expected.iter().enumerate().rev() {
+                assert_eq!(index.get(row), Some(expected_row));
+            }
+            let mut seed = 0x9e37_79b9_usize;
+            for _ in 0..expected.len() * 4 {
+                seed = seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                let row = seed % (expected.len() + 2);
+                assert_eq!(index.get(row), expected.get(row).copied());
+            }
+            // Equality must ignore the hint, so compare indexes whose hints differ.
+            let jumped = index.clone();
+            let _ = index.get(0);
+            let _ = jumped.get(expected.len() - 1);
+            assert_ne!(
+                index.hint.load(Ordering::Relaxed),
+                jumped.hint.load(Ordering::Relaxed)
+            );
+            assert_eq!(jumped, index);
+            assert_eq!(index.get(expected.len()), None);
+            assert_eq!(index.get(usize::MAX), None);
+        }
+        let empty = RowIndex::empty();
+        assert_eq!(empty.get(0), None);
+        assert_eq!(empty.iter().count(), 0);
     }
 
     #[test]

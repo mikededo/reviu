@@ -307,20 +307,26 @@ impl Desktop {
     }
 
     fn row(&self, arg: Value) -> Value {
-        let Some(row) = one_based_index(&arg) else {
+        let Some(index) = one_based_index(&arg) else {
             return Value::Nil;
         };
         let state = self.state.borrow();
+        let Some(row) = state
+            .open
+            .as_ref()
+            .and_then(|open| open.rows.rows.get(index))
+        else {
+            return Value::Nil;
+        };
         let syntax = self.row_syntax(&state, row);
-        view::row_view(&state, row).map_or(Value::Nil, |view| {
-            model::row_view_value(&view, syntax.as_ref(), row + 1)
+        view::row_view_of(&state, row).map_or(Value::Nil, |view| {
+            model::row_view_value(&view, syntax.as_ref(), index + 1)
         })
     }
 
-    fn row_syntax(&self, state: &AppState, row: usize) -> Option<RowSyntax> {
+    fn row_syntax(&self, state: &AppState, row: Row) -> Option<RowSyntax> {
         let open = state.open.as_ref()?;
         let diff = open.diff.ready()?;
-        let row = open.rows.rows.get(row)?;
         let file = match row {
             Row::Line { file, .. } | Row::SplitLine { file, .. } => file,
             _ => return None,
