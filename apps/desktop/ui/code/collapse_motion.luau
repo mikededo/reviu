@@ -38,6 +38,7 @@ local function view(
 	folds: { Fold },
 	layout: "split" | "unified",
 	remaining: State<number>,
+	scope: string,
 	done: () -> (),
 	on_wheel: (WheelEvent) -> boolean
 ): Node
@@ -70,6 +71,7 @@ local function view(
 					preview = true,
 					syntax = piece.syntax,
 					layout = layout,
+					scope = scope,
 					generation = zero,
 					row_index = zero,
 					attach_top = piece.attach_top,

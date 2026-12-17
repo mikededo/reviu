@@ -16,6 +16,8 @@ local Comments = require("../code/comments")
 -- 26 holds the icon-only layout switch and centres the 22 px revision box; fixed
 -- so loading or error labels never change the header height.
 local HEADER_LINE = 40
+-- In a narrower window the title needs the room: settings and the palette still wrap.
+local WRAP_MIN_W = 900
 
 export type SidebarItem = {
 	name: string,
@@ -242,13 +244,12 @@ local function workspace_tabs(read: () -> Model, dispatch: (kind: string, value:
 	}
 end
 
-local function layout_button(
+local function view_button(
 	id: string,
 	label: string,
 	icon_name: Icon.Name,
-	value: "unified" | "split",
 	active: () -> boolean,
-	dispatch: (kind: string, value: any?) -> ()
+	on_click: () -> ()
 ): Node
 	return Button {
 		id = id,
@@ -276,18 +277,22 @@ local function layout_button(
 		pressed = active,
 		label = label,
 		tooltip = label,
-		on_click = function()
-			dispatch("set_layout", value)
-		end,
+		on_click = on_click,
 		Icon.view(icon_name, 12),
 	}
 end
 
 local function layout_control(read: () -> Model, dispatch: (kind: string, value: any?) -> ()): Node
-	local function active(value: string): () -> boolean
-		return function(): boolean
+	local function layout_button(id: string, label: string, value: "unified" | "split"): Node
+		return view_button(id, label, value, function(): boolean
 			return current_layout(read) == value
-		end
+		end, function()
+			dispatch("set_layout", value)
+		end)
+	end
+	local function wrap(): boolean
+		local code = read().code
+		return code == nil or code.wrap ~= false
 	end
 	return ui.row {
 		id = "workspace-layout",
@@ -302,8 +307,20 @@ local function layout_control(read: () -> Model, dispatch: (kind: string, value:
 		selectable = false,
 		role = "group",
 		label = "Vista",
-		layout_button("view-unified", "Unificado", "unified", "unified", active("unified"), dispatch),
-		layout_button("view-split", "Dividido", "split", "split", active("split"), dispatch),
+		layout_button("view-unified", "Unificado", "unified"),
+		layout_button("view-split", "Dividido", "split"),
+		ui.show(function(): boolean
+			return ui.window.size:get().width > WRAP_MIN_W
+		end, function(): Node
+			return ui.row {
+				items = "center",
+				gap = "$space.1",
+				ui.div { w = 1, h = 12, shrink = 0, bg = "$border" },
+				view_button("view-wrap", "Ajustar las líneas largas", "wrap", wrap, function()
+					dispatch("set_wrap_code", not wrap())
+				end),
+			}
+		end),
 	}
 end
 

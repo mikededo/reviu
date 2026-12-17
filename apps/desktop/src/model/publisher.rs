@@ -825,6 +825,7 @@ impl ComparisonOpenInput {
 struct CodeInput {
     layout: DiffLayout,
     compact_headers: bool,
+    wrap_code: bool,
     files: FileRules,
     code_version: u64,
     rows_version: u64,
@@ -851,6 +852,7 @@ impl CodeInput {
         Self {
             layout: state.settings.layout,
             compact_headers: state.settings.compact_headers,
+            wrap_code: state.settings.wrap_code,
             files: state.settings.files,
             code_version,
             rows_version,
@@ -865,6 +867,7 @@ impl CodeInput {
     fn update(&mut self, state: &AppState, code_version: u64, rows_version: u64) {
         self.layout = state.settings.layout;
         self.compact_headers = state.settings.compact_headers;
+        self.wrap_code = state.settings.wrap_code;
         self.files = state.settings.files;
         self.code_version = code_version;
         self.rows_version = rows_version;
@@ -886,6 +889,7 @@ impl CodeInput {
     fn matches(&self, state: &AppState, code_version: u64, rows_version: u64) -> bool {
         if self.layout != state.settings.layout
             || self.compact_headers != state.settings.compact_headers
+            || self.wrap_code != state.settings.wrap_code
             || self.files != state.settings.files
             || self.code_version != code_version
             || self.rows_version != rows_version

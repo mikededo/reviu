@@ -29,6 +29,7 @@ export type Model = {
 	review_error: string?,
 	layout: Layout,
 	compact_headers: boolean?,
+	wrap: boolean?,
 	count: number,
 	sticky: { number },
 	version: number,
@@ -681,6 +682,7 @@ local function view(
 					end,
 					row_index = row_now,
 					layout = layout,
+					scope = workspace_key,
 					attach_top = attach_top,
 					line_ref = line_ref,
 					on_gutter = function(row_number: number?, side: string, shift: boolean)
@@ -712,6 +714,7 @@ local function view(
 					end,
 					row_index = row_now,
 					layout = layout,
+					scope = workspace_key,
 					attach_top = attach_top,
 					on_expand = function()
 						dispatch("expand_context", row_now_peek())
@@ -729,10 +732,9 @@ local function view(
 			ref = entry.ref,
 			on_visible = set_visible,
 			ui.presence(function(): string
-				return tostring(row_now())
-			end, function(at_key: string): Node
-				local current_at = tonumber(at_key) or row_now_peek()
-				current_at = math.floor(current_at)
+				return `{row_now()}|{if read().wrap == false then "across" else "wrap"}`
+			end, function(_key: string): Node
+				local current_at = row_now_peek()
 				local current_payload = fetch_row(current_at) or payload
 				entry.payload = current_payload
 				return render_content(current_payload, current_at)
@@ -1302,7 +1304,7 @@ local function view(
 		end, function(version: number): Node
 			local folds = folding
 			folding = {}
-			return CollapseMotion.view(folds, current_layout(), fold_remaining, function()
+			return CollapseMotion.view(folds, current_layout(), fold_remaining, workspace_key, function()
 				if fold:peek() == version then
 					fold:set(nil)
 				end

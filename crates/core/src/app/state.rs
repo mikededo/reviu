@@ -684,6 +684,7 @@ pub enum Msg {
     SetTheme(ThemeChoice),
     SetCompactHeaders(bool),
     SetGuideRailOpen(bool),
+    SetWrapCode(bool),
     SetFileRule {
         kind: FileKind,
         rule: FileRule,
@@ -1285,6 +1286,10 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::SetCompactHeaders(compact) => {
             state.settings.compact_headers = compact;
+            save_settings_if_loaded(state)
+        }
+        Msg::SetWrapCode(wrap) => {
+            state.settings.wrap_code = wrap;
             save_settings_if_loaded(state)
         }
         Msg::SetGuideRailOpen(open) => {
@@ -3763,6 +3768,7 @@ fn palette_update(state: &mut AppState, msg: PaletteMsg) -> Vec<Effect> {
                 Command::Reload => update(state, Msg::Reload),
                 Command::SetTab(tab) => update(state, Msg::SetTab(tab)),
                 Command::SetLayout(layout) => update(state, Msg::SetLayout(layout)),
+                Command::SetWrapCode(wrap) => update(state, Msg::SetWrapCode(wrap)),
                 Command::SetTheme(theme) => update(state, Msg::SetTheme(theme)),
                 Command::MarkSelectedSeen => update(state, Msg::MarkSelectedSeen),
                 Command::ShowHidden(show) => update(state, Msg::ShowHidden(show)),

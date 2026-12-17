@@ -9,7 +9,7 @@ use zgx_script::testing::TestApp;
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
-fn temp_dir(label: &str) -> PathBuf {
+pub(super) fn temp_dir(label: &str) -> PathBuf {
     let n = NEXT.fetch_add(1, Ordering::Relaxed);
     let dir = std::env::temp_dir().join(format!("reviu-visual-{label}-{}-{n}", std::process::id()));
     std::fs::create_dir_all(&dir).expect("temp dir");
@@ -315,7 +315,7 @@ const IMAGES_VISUAL: &str = r#"{
 	},
 }"#;
 
-const TINY_PNG: &[u8] = &[
+pub(super) const TINY_PNG: &[u8] = &[
     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 4, 0, 0, 0, 2, 8, 2, 0,
     0, 0, 240, 202, 234, 52, 0, 0, 0, 20, 73, 68, 65, 84, 120, 156, 99, 228, 170, 56, 193, 0, 3,
     76, 112, 22, 3, 3, 3, 0, 30, 128, 1, 78, 174, 44, 75, 165, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66,

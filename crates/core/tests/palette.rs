@@ -138,6 +138,7 @@ fn home_candidates_list_visible_workspaces_then_actions_without_files() {
             Command::GoHome,
             Command::Reload,
             Command::SetLayout(DiffLayout::Split),
+            Command::SetWrapCode(false),
             Command::SetTheme(ThemeChoice::Dark),
             Command::SetTheme(ThemeChoice::Light),
             Command::ShowHidden(true),
@@ -151,6 +152,7 @@ fn home_candidates_list_visible_workspaces_then_actions_without_files() {
             "Ir a Inicio",
             "Recargar",
             "Vista: Dividido",
+            "No ajustar las líneas largas",
             "Cambiar tema: Oscuro",
             "Cambiar tema: Claro",
             "Mostrar ocultos",
@@ -423,6 +425,7 @@ fn workspace_context_adds_files_and_only_currently_meaningful_actions() {
             Command::SetTab(reviu_core::app::state::Tab::Guide),
             Command::SendFeedback,
             Command::SetLayout(DiffLayout::Split),
+            Command::SetWrapCode(false),
             Command::SetTheme(ThemeChoice::Dark),
             Command::SetTheme(ThemeChoice::Light),
             Command::ToggleReviewed,
@@ -430,7 +433,7 @@ fn workspace_context_adds_files_and_only_currently_meaningful_actions() {
     );
     assert_eq!(titles(&list)[4], "Cambiar a Guía");
     assert_eq!(titles(&list)[5], "Enviar feedback");
-    assert_eq!(titles(&list)[9], "Marcar workspace como revisado");
+    assert_eq!(titles(&list)[10], "Marcar workspace como revisado");
 
     let files = items(&state, "@");
     assert_eq!(

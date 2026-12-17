@@ -1015,6 +1015,28 @@ pub fn row_view(state: &AppState, index: usize) -> Option<RowView> {
     row_view_of(state, open.rows.rows.get(index)?)
 }
 
+/// The most columns a line of the file can take. A tab is shown as two at most, and a
+/// character outside ASCII can be twice as wide: too much only leaves room at the end.
+pub fn longest_line(file: &FileDiff) -> usize {
+    file.hunks
+        .iter()
+        .flat_map(|hunk| &hunk.lines)
+        .map(|line| {
+            line.text
+                .chars()
+                .map(|char| {
+                    if char == '\t' || !char.is_ascii() {
+                        2
+                    } else {
+                        1
+                    }
+                })
+                .sum()
+        })
+        .max()
+        .unwrap_or_default()
+}
+
 pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
     let open = state.open.as_ref()?;
     let diff = open.diff.ready()?;

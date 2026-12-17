@@ -22,6 +22,8 @@ export type Env = {
 	generation: () -> number,
 	row_index: () -> number,
 	layout: Layout,
+	-- The workspace the rows belong to.
+	scope: string,
 	attach_top: boolean,
 	preview: boolean?,
 	syntax: SyntaxPaint?,
@@ -84,7 +86,76 @@ local function token_color(token: string?): string
 	return TEXT_COLOR
 end
 
-local function code_props(pl: Inset?): { [any]: any }
+-- Lines that do not wrap: the position they share and the room the longest one needs.
+export type Across = { offset: State<number>, columns: number }
+
+-- Past the insets of the code on both sides.
+local ACROSS_SLACK = 32
+
+local char_w = ui.computed(function(): number
+	local function token(name: string, fallback: any): any
+		local value = ui.theme.get(name)
+		return if value == nil then fallback else value
+	end
+	local sample = string.rep("0", 100)
+	return ui.measure_text(sample, {
+		size = token("reviu.font.size.12", 12),
+		font = token("font.mono", nil),
+		weight = token("font.weight.light", 300),
+	}).w / #sample
+end)
+
+-- Every line gets the same width, or the short ones would hold back the long ones.
+local function scrolled(code: Node, across: Across): Node
+	return ui.scroll_x {
+		grow = 1,
+		shrink = 1,
+		basis = 0,
+		min_w = 0,
+		scrollbar = false,
+		offset = across.offset,
+		ui.row {
+			min_w = function(): number
+				return math.ceil(across.columns * char_w:get()) + ACROSS_SLACK
+			end,
+			shrink = 0,
+			items = "start",
+			code,
+		},
+	}
+end
+
+-- One position per file and workspace: it stays while its rows come and go.
+local function file_offset(scope: string, path: string): State<number>
+	return ui.state(`diff.across|{scope}|{path}`, 0)
+end
+
+-- As `view::longest_line` counts them.
+local function columns_of(text: string): number
+	local columns = 0
+	for char in string.gmatch(rv.expand_tabs(text), utf8.charpattern) do
+		columns += if #char > 1 then 2 else 1
+	end
+	return columns
+end
+
+local function code_props(pl: Inset?, wrap: boolean): { [any]: any }
+	if not wrap then
+		return {
+			literal = true,
+			grow = 1,
+			shrink = 0,
+			pl = pl,
+			pr = CODE_PAD_R,
+			y = INK_Y,
+			font = "$font.mono",
+			weight = "$font.weight.light",
+			text_size = CODE_SIZE,
+			line_height = LINE_H,
+			color = TEXT_COLOR,
+			wrap = false,
+		}
+	end
 	return {
 		literal = true,
 		grow = 1,
@@ -103,18 +174,18 @@ local function code_props(pl: Inset?): { [any]: any }
 	}
 end
 
-local function render_code(
+local function paint_code(
 	text: string,
 	spans: { rv.SyntaxSpan }?,
-	pl: Inset?
+	pl: Inset?,
+	wrap: boolean
 ): Node
 	local display = rv.expand_tabs(text)
+	local props = code_props(pl, wrap)
 	if not spans or #spans == 0 or #display == 0 then
-		local props = code_props(pl)
 		props[1] = display
 		return ui.text(props)
 	end
-	local props = code_props(pl)
 	local at = 1
 	for _, span in spans do
 		local token = span.token or ""
@@ -150,22 +221,28 @@ local function render_code(
 	return ui.rich(props)
 end
 
+local function render_code(text: string, spans: { rv.SyntaxSpan }?, pl: Inset?, across: Across?): Node
+	local code = paint_code(text, spans, pl, across == nil)
+	return if across then scrolled(code, across) else code
+end
+
 local function code_text(
 	text: string,
 	spans: { rv.SyntaxSpan }?,
 	pl: Inset?,
 	row: rv.RowView?,
 	side: string?,
-	env: Env
+	env: Env,
+	wrap: boolean
 ): Node
 	local slot = side or "unified"
 	local paint = env.syntax
 	if env.preview then
-		return render_code(text, spans or (paint and paint[slot]), pl)
+		return paint_code(text, spans or (paint and paint[slot]), pl, wrap)
 	end
 	local row_number = if row then row.row else nil
 	if row_number == nil or spans ~= nil or text == "" then
-		return render_code(text, spans, pl)
+		return paint_code(text, spans, pl, wrap)
 	end
 	local function current_row_number(): number
 		return env.row_index()
@@ -197,9 +274,9 @@ local function code_text(
 		return if resolved ~= nil and #resolved > 0 then "colored" else `plain:{line_code:get()}`
 	end, function(mode: string): Node
 		if mode == "colored" then
-			return render_code(text, resolved, pl)
+			return paint_code(text, resolved, pl, wrap)
 		end
-		local props = code_props(pl)
+		local props = code_props(pl, wrap)
 		props[1] = rv.expand_tabs(text)
 		props.visible_margin = syntax_margin()
 		props.on_visible = function(visible: boolean)
@@ -207,6 +284,22 @@ local function code_text(
 		end
 		return ui.text(props)
 	end)
+end
+
+local function row_code(
+	text: string,
+	spans: { rv.SyntaxSpan }?,
+	pl: Inset?,
+	row: Line | SplitLine,
+	side: string?,
+	env: Env
+): Node
+	local across = row.across
+	local code = code_text(text, spans, pl, row, side, env, across == nil)
+	if across == nil then
+		return code
+	end
+	return scrolled(code, { offset = file_offset(env.scope, across.path), columns = across.columns })
 end
 
 -- Leave enough room after the context action for a meaningful range.
@@ -436,7 +529,7 @@ local function line(row: Line, env: Env): Node
 		on_drop = if env.preview then nil else function(payload) Comments.range_end(payload, env.row_index(), env.generation(), true) end,
 		on_visible = env.on_visible,
 		margin,
-		code_text(row.text, row.spans, "$reviu.space.3", row, nil, env),
+		row_code(row.text, row.spans, "$reviu.space.3", row, nil, env),
 		if env.preview then nil else selection_overlay(`range-unified-{row.row}`, function(): boolean
 			return (old ~= nil and old()) or (new ~= nil and new())
 		end),
@@ -465,7 +558,7 @@ local function side_code(side: SideLine?, row: SplitLine, side_name: string, env
 		}, (ui.theme.get("reviu.size.gutter") :: number?) or 0))
 	end
 	local bg = kind_colors(side.kind)
-	local code = code_text(side.text, side.spans, "$reviu.space.compact", row, side_name, env)
+	local code = row_code(side.text, side.spans, "$reviu.space.compact", row, side_name, env)
 	local selected = if side_name == "left" then env.old_selected else env.new_selected
 	return ui.row {
 		bg = bg,
@@ -534,4 +627,5 @@ end
 return {
 	render = render,
 	render_code = render_code,
+	columns_of = columns_of,
 }

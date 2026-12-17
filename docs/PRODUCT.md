@@ -9,7 +9,7 @@ See [status](STATUS.md) for verification and known limits.
 ## First cut
 
 1. Launch `reviu` inside a jj workspace, a Git checkout or a linked Git worktree. See the repository's workspaces even without a thread. Prefer jj in colocated repositories.
-2. Open one workspace and read its diff: changed-files tree, all files in one scroll, unified or split.
+2. Open one workspace and read its diff: changed-files tree, all files in one scroll, unified or split, with long lines wrapped or not.
 3. Mark files as seen and a workspace as reviewed. Hide a workspace. The state survives a restart.
 4. Home, command palette, both themes.
 

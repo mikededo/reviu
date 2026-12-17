@@ -815,6 +815,14 @@ fn settings_defaults_and_file_rule_setters_save_only_once_loaded() {
     );
     update(&mut ready, Msg::SetGuideRailOpen(false));
     assert_eq!(
+        update(&mut ready, Msg::SetWrapCode(false)),
+        vec![Effect::SaveSettings(Settings {
+            wrap_code: false,
+            ..Settings::default()
+        })]
+    );
+    update(&mut ready, Msg::SetWrapCode(true));
+    assert_eq!(
         update(&mut ready, Msg::SetCompactHeaders(true)),
         vec![Effect::SaveSettings(Settings {
             compact_headers: true,

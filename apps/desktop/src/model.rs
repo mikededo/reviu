@@ -262,6 +262,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::Reload => "reload",
         Command::SetTab(_) => "set_tab",
         Command::SetLayout(_) => "set_layout",
+        Command::SetWrapCode(_) => "set_wrap_code",
         Command::SetTheme(_) => "set_theme",
         Command::ToggleReviewed => "toggle_reviewed",
         Command::SendFeedback => "send_feedback",
@@ -430,6 +431,7 @@ fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
             "compact_headers",
             Value::Bool(state.settings.compact_headers),
         ),
+        ("wrap", Value::Bool(state.settings.wrap_code)),
         ("count", count(view::row_count(state))),
         ("sticky", Value::List(sticky.into())),
         ("version", Value::Num(version as f64)),
@@ -561,7 +563,14 @@ pub(crate) fn row_view_value(
     row: &RowView,
     syntax: Option<&crate::syntax::RowSyntax>,
     row_number: usize,
+    across: Option<(&str, usize)>,
 ) -> Value {
+    let across = (
+        "across",
+        across.map_or(Value::Nil, |(path, columns)| {
+            Value::record([("path", Value::from(path)), ("columns", count(columns))])
+        }),
+    );
     let row_field = ("row", count(row_number));
     match row {
         RowView::FileHeader {
@@ -606,6 +615,7 @@ pub(crate) fn row_view_value(
         } => Value::record([
             ("type", Value::from("line")),
             row_field,
+            across,
             ("kind", Value::from(line_kind_name(*kind))),
             ("old_no", old_no.map_or(Value::Nil, number)),
             ("new_no", new_no.map_or(Value::Nil, number)),
@@ -615,6 +625,7 @@ pub(crate) fn row_view_value(
         RowView::SplitLine { left, right } => Value::record([
             ("type", Value::from("split_line")),
             row_field,
+            across,
             (
                 "left",
                 left.as_ref().map_or(Value::Nil, |line| {

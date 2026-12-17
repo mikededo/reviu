@@ -37,6 +37,7 @@ const DISPATCH_ACTION: &str = "app.dispatch";
 
 mod drafts;
 mod feedback;
+mod images;
 mod refresh;
 
 #[cfg(test)]
@@ -82,6 +83,7 @@ pub(crate) fn install(
     let desktop = Rc::new(Desktop {
         state: RefCell::new(AppState::new()),
         performance: Performance::new(host),
+        guide_images: RefCell::new(images::GuideImages::new(host)),
         diff_started: Cell::new(None),
         ports: RefCell::new(Arc::new(ports)),
         model: host.shared(model::MODEL_KEY, Value::Nil),
@@ -139,22 +141,32 @@ pub(crate) fn install(
         syntax_jobs: Cell::new(0),
         syntax_version: Cell::new(0),
         syntax_signal: host.shared(syntax::VERSION_KEY, Value::Num(0.)),
+        longest_lines: RefCell::default(),
     });
     desktop.publish();
-    let dispatch = desktop.clone();
-    host.action(DISPATCH_ACTION, move |arg| dispatch.dispatch(arg));
-    let rows = desktop.clone();
-    host.function("diff.row", move |arg| rows.row(arg));
+    // The desktop keeps the host to hand it images: the host must not keep the desktop.
+    let call = |run: fn(&Desktop, Value) -> Value| {
+        let desktop = Rc::downgrade(&desktop);
+        move |arg| {
+            desktop
+                .upgrade()
+                .map_or(Value::Nil, |desktop| run(&desktop, arg))
+        }
+    };
+    let dispatch = call(|desktop, arg| {
+        desktop.dispatch(arg);
+        Value::Nil
+    });
+    host.action(DISPATCH_ACTION, move |arg| {
+        dispatch(arg);
+    });
+    host.function("diff.row", call(Desktop::row));
     host.function("guide.syntax", |arg| guide_syntax(&arg));
     host.function("draft.trim", |body| {
         Value::from(as_text(&body).unwrap_or_default().trim())
     });
-    let targets = desktop.clone();
-    host.function("diff.target", move |arg| drafts::target(&targets, arg));
-    let anchors = desktop.clone();
-    host.function("diff.composer_row", move |arg| {
-        drafts::composer_row(&anchors, arg)
-    });
+    host.function("diff.target", call(drafts::target));
+    host.function("diff.composer_row", call(drafts::composer_row));
     host.function("diff.composer_layout", drafts::composer_layout);
     host.function("diff.composer_reveal_delta", drafts::composer_reveal_delta);
     host.function("draft.new_id", |_| Value::from(drafts::new_id().as_str()));
@@ -166,6 +178,7 @@ pub(crate) fn install(
 
 pub(crate) struct Desktop {
     pub(crate) performance: Performance,
+    guide_images: RefCell<images::GuideImages>,
     diff_started: Cell<Option<(u64, Instant)>>,
     state: RefCell<AppState>,
     ports: RefCell<Arc<Ports>>,
@@ -207,6 +220,14 @@ pub(crate) struct Desktop {
     syntax_jobs: Cell<u64>,
     syntax_version: Cell<u64>,
     syntax_signal: Shared,
+    longest_lines: RefCell<LongestLines>,
+}
+
+/// Measured once per file: every row on screen asks for it.
+#[derive(Default)]
+struct LongestLines {
+    rows: Weak<DiffRows>,
+    columns: HashMap<usize, usize>,
 }
 
 #[derive(Default)]
@@ -604,9 +625,41 @@ impl Desktop {
             return Value::Nil;
         };
         let syntax = self.row_syntax(&state, row);
+        let across = self.row_across(&state, row);
+        let across = across
+            .as_ref()
+            .map(|(path, columns)| (path.as_str(), *columns));
         view::row_view_of(&state, row).map_or(Value::Nil, |view| {
-            model::row_view_value(&view, syntax.as_ref(), index + 1)
+            model::row_view_value(&view, syntax.as_ref(), index + 1, across)
         })
+    }
+
+    /// The file of a line that does not wrap, and the length of its longest line.
+    fn row_across(&self, state: &AppState, row: Row) -> Option<(RepoPath, usize)> {
+        if state.settings.wrap_code {
+            return None;
+        }
+        let (Row::Line { file: index, .. } | Row::SplitLine { file: index, .. }) = row else {
+            return None;
+        };
+        let open = state.open.as_ref()?;
+        let file = open.rows.file(open.diff.ready()?, index)?;
+        let mut cache = self.longest_lines.borrow_mut();
+        if !cache
+            .rows
+            .upgrade()
+            .is_some_and(|rows| Arc::ptr_eq(&rows, &open.rows))
+        {
+            *cache = LongestLines {
+                rows: Arc::downgrade(&open.rows),
+                columns: HashMap::new(),
+            };
+        }
+        let columns = *cache
+            .columns
+            .entry(index)
+            .or_insert_with(|| view::longest_line(file));
+        Some((file.path.clone(), columns))
     }
 
     fn row_syntax(&self, state: &AppState, row: Row) -> Option<RowSyntax> {
@@ -1152,6 +1205,9 @@ impl Desktop {
                 Some(self.ports.borrow().guides.images_dir(repo, name))
             })
         };
+        self.guide_images
+            .borrow_mut()
+            .sync(&self.state.borrow(), images_dir.as_deref());
         let value = {
             let state = self.state.borrow();
             self.sync_syntax_generation(&state);
@@ -1634,6 +1690,7 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "set_theme" => Some(Msg::SetTheme(parse_theme(as_text(value?)?)?)),
         "set_tab" => Some(Msg::SetTab(parse_tab(as_text(value?)?)?)),
         "set_compact_headers" => Some(Msg::SetCompactHeaders(as_bool(value?)?)),
+        "set_wrap_code" => Some(Msg::SetWrapCode(as_bool(value?)?)),
         "set_guide_rail_open" => Some(Msg::SetGuideRailOpen(as_bool(value?)?)),
         "set_file_rule" => {
             let value = value?;

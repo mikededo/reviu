@@ -145,7 +145,7 @@ local function collapse_all_button(get_model: () -> any, dispatch: Dispatch): No
 	return Button {
 		id = "collapse-all",
 		absolute = true,
-		right = "$space.4",
+		right = 8,
 		top = ui.raw(8, "centres the 20 pt button in the 36 pt filter row"),
 		w = 20,
 		h = 20,

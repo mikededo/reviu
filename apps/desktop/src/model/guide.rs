@@ -270,7 +270,8 @@ fn visual_value(visual: &VisualView, images_dir: Option<&Path>) -> Value {
                 .iter()
                 .map(|image| {
                     let path = match images_dir {
-                        Some(dir) => dir.join(&image.file).to_string_lossy().into_owned(),
+                        // What `GuideImages` hands to the script.
+                        Some(dir) => format!("host:{}", dir.join(&image.file).display()),
                         None => image.file.clone(),
                     };
                     Value::record([

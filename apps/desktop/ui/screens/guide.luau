@@ -268,8 +268,11 @@ local Ready = ui.component(function(props: Props): Node
 				max_w = MAX_W,
 				items = "stretch",
 				px = pad,
-				pt = ui.raw(44, "guide content top padding"),
-				pb = ui.raw(96, "guide content bottom padding"),
+				pt = pad,
+				-- The last button keeps the same distance to the bottom as to the sidebar.
+				pb = function(): number
+					return pad() + Rail.strip(read, area:get())
+				end,
 				gap = block_gap,
 				position_content(),
 				Stop.actions(read, dispatch),

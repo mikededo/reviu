@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 use reviu_core::app::view::{GuideScreen, RailItem};
 use reviu_core::domain::guide::{
     Change, CodeRef, Context, Decision, FlowGraph, FlowNode, FlowVisual, GUIDE_SCHEMA, Guide,
-    GuideDraft, GuideSource, Question, Stop, Tone, Visual,
+    GuideDraft, GuideImage, GuideSource, ImagesVisual, Question, Stop, Tone, Visual,
 };
 use reviu_core::domain::review::{Side, Target};
 use reviu_core::domain::settings::Settings;
@@ -20,6 +20,7 @@ use crate::host::Desktop;
 struct FakeGuides {
     guide: Mutex<Option<Guide>>,
     plan: Mutex<Vec<String>>,
+    images: std::path::PathBuf,
 }
 
 impl GuideStore for FakeGuides {
@@ -54,7 +55,7 @@ impl GuideStore for FakeGuides {
         _repo: &reviu_core::domain::workspace::Repo,
         _workspace: &str,
     ) -> std::path::PathBuf {
-        std::path::PathBuf::new()
+        self.images.clone()
     }
 
     fn settle(
@@ -309,6 +310,40 @@ fn bring_into_view(app: &mut TestApp, id: &str) {
         app.scroll("guide-scroll", target.y - viewport.y - 200.);
         app.frames(2);
     }
+}
+
+#[test]
+fn the_installed_interface_shows_the_images_of_the_guide() {
+    let dir = super::visuals::temp_dir("guide-images");
+    std::fs::write(dir.join("captura.png"), super::visuals::TINY_PNG).expect("png");
+    let mut guide = sample_guide();
+    let image = |label: &str, file: &str| GuideImage {
+        label: label.into(),
+        file: file.into(),
+    };
+    guide.guide.stops[0].visual = Some(Visual::Images(ImagesVisual {
+        items: vec![image("Hay", "captura.png"), image("Falta", "no-existe.png")],
+    }));
+    let mut harness = harness(None);
+    harness.guides = Some(Arc::new(FakeGuides {
+        guide: Mutex::new(Some(guide)),
+        images: dir.clone(),
+        ..FakeGuides::default()
+    }) as Arc<dyn GuideStore>);
+    let (desktop, app) = open_workspace(&harness, (1400., 900.));
+    let (_desktop, mut app) = open_guide(desktop, app);
+    app.click("guide-rail-uno");
+    app.frames(3);
+    assert!(
+        app.find(r#"role:button "Ampliar captura: Hay""#).is_some(),
+        "{}",
+        app.tree()
+    );
+    assert!(
+        app.find(r#"role:button "Ampliar captura: Falta""#)
+            .is_none()
+    );
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]
@@ -1001,6 +1036,34 @@ fn unified_code_shows_what_was_there_before_what_replaces_it() {
     app.frames(2);
     let tops = lines.map(|id| app.bounds(&id).y);
     assert!(tops.is_sorted(), "{tops:?}");
+}
+
+#[test]
+fn guide_code_follows_the_choice_to_wrap() {
+    let long = "x".repeat(400);
+    let mut harness = harness(Some(sample_guide()));
+    Arc::get_mut(&mut harness.vcs).expect("unique vcs").diff = Box::new(move |_, _| {
+        let mut diff = super::code_diff();
+        diff.files = reviu_core::domain::diff::parse_git_patch(&format!(
+            "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n\
+             @@ -1,2 +1,3 @@\n ctx\n-old\n+{long}\n+short\n"
+        ))
+        .expect("patch parses");
+        Ok(diff)
+    });
+    let (desktop, app) = open_workspace(&harness, (1100., 900.));
+    let (_desktop, mut app) = open_guide(desktop, app);
+    app.click("guide-rail-uno");
+    let [first, next] = ["new:2", "new:3"].map(|line| format!("guide-line:change|uno|0|0:{line}"));
+    assert!(app.wait_until(|app| app.find(&next).is_some()));
+    let step = |app: &mut TestApp| app.bounds(&next).y - app.bounds(&first).y;
+    app.frames(2);
+    let line = app.bounds(&first).height;
+    assert!(step(&mut app) > 2. * line);
+    app.click("view-wrap");
+    app.frames(3);
+    assert_eq!(step(&mut app), line);
+    assert_eq!(app.error(), None);
 }
 
 #[test]

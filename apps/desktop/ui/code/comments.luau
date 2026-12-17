@@ -1234,25 +1234,44 @@ local function composer_body(
 		shadow = "$shadow.md",
 		p = "$space.4",
 		gap = "$space.3",
-		ui.text {
+		ui.row {
 			id = "comment-composer-target",
-			function(): string
-				local target = target_state:get() or closing_target:get()
-				if type(target) ~= "table" then
-					return ""
-				end
-				local lead = if target.mode == "edit" then "Editar comentario" else "Nuevo comentario"
-				local detail = target_label(target)
-				return if detail ~= "" then `{lead} · {detail}` else lead
-			end,
-			literal = true,
-			truncate = true,
 			grow = 1,
 			min_w = 0,
-			text_size = "$font.size.sm",
-			weight = "$font.weight.medium",
-			color = "$text.primary",
+			items = "center",
+			gap = "$space.2",
+			ui.text {
+				function(): string
+					local target = target_state:get() or closing_target:get()
+					if type(target) ~= "table" then
+						return ""
+					end
+					local lead = if target.mode == "edit" then "Editar comentario" else "Nuevo comentario"
+					return if target_label(target) ~= "" then `{lead} ·` else lead
+				end,
+				literal = true,
+				shrink = 0,
+				text_size = "$font.size.sm",
+				weight = "$font.weight.medium",
+				color = "$text.primary",
+			},
+			ui.text {
+				id = "comment-composer-place",
+				function(): string
+					local target = target_state:get() or closing_target:get()
+					return if type(target) == "table" then target_label(target) else ""
+				end,
+				literal = true,
+				truncate = true,
+				grow = 1,
+				min_w = 0,
+				font = "$font.mono",
+				weight = "$font.weight.light",
+				text_size = "$font.size.sm",
+				color = "$text.primary",
+			},
 		},
+
 		ui.textarea {
 			id = "comment-composer-input",
 			ref = input_ref,

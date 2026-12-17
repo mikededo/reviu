@@ -345,6 +345,10 @@ return {
 	width = function(read: () -> any, area: number): number
 		return if pinned(read) and fits(area) then OPEN_W + EDGE else WIDTH
 	end,
+	-- The room the closed rail leaves beside the page.
+	strip = function(read: () -> any, area: number): number
+		return if pinned(read) and fits(area) then 0 else WIDTH
+	end,
 	view = function(read: () -> any, dispatch: Dispatch, area: () -> number): Node
 		return View { read = read, dispatch = dispatch, area = area }
 	end,

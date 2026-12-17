@@ -80,7 +80,7 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
             let desktop = install(&host, ports, cwd, move || {
                 matches!(themes.system_appearance(), Appearance::Dark)
             });
-            project::install(&host, cx.dialogs.clone(), desktop.clone());
+            project::install(&host, cx.dialogs.clone(), &desktop);
             let closing = desktop.clone();
             cx.on_close_requested(move || closing.prepare_to_close());
             let shutdown = desktop.clone();

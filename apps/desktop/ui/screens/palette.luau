@@ -222,6 +222,8 @@ local function item_icon(item: Item): Node
 		return Icon.view(if string.find(item.title, "Guía", 1, true) then "guide" else "code", 16)
 	elseif command == "set_layout" then
 		return Icon.view(if string.find(item.title, "Dividido", 1, true) then "split" else "unified", 16)
+	elseif command == "set_wrap_code" then
+		return Icon.view("wrap", 16)
 	elseif command == "set_theme" then
 		return Icon.view(if string.find(item.title, "Claro", 1, true) then "sun" else "moon", 16)
 	elseif command == "toggle_reviewed" then

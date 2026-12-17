@@ -12,7 +12,9 @@ const NOT_A_REPOSITORY: &str = "La carpeta elegida no es un repositorio";
 const DIALOG_FAILED: &str = "No se pudo abrir el selector de carpetas";
 const OPEN_FAILED: &str = "No se pudo abrir el proyecto";
 
-pub(crate) fn install(host: &ScriptHost, dialogs: FileDialogs, desktop: Rc<Desktop>) {
+pub(crate) fn install(host: &ScriptHost, dialogs: FileDialogs, desktop: &Rc<Desktop>) {
+    // The desktop keeps the host: the host must not keep the desktop.
+    let desktop = Rc::downgrade(desktop);
     let opening = Rc::new(Cell::new(false));
     host.async_action(OPEN_PROJECT, move |_arg| {
         let dialogs = dialogs.clone();
@@ -28,6 +30,9 @@ pub(crate) fn install(host: &ScriptHost, dialogs: FileDialogs, desktop: Rc<Deskt
                 .await
                 .map_err(|_| DIALOG_FAILED.to_string())?;
             let Some(path) = chosen else {
+                return Ok(Value::Bool(false));
+            };
+            let Some(desktop) = desktop.upgrade() else {
                 return Ok(Value::Bool(false));
             };
             let mut result = desktop.switch_project(path);

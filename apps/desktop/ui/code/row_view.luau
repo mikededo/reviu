@@ -11,6 +11,13 @@ export type SyntaxSpan = {
 	token: string,
 }
 
+-- Without wrapping, the lines of a file move sideways together.
+export type Across = {
+	path: string,
+	-- Characters in the file's longest line.
+	columns: number,
+}
+
 export type SideLine = {
 	kind: LineKind,
 	no: number,
@@ -49,10 +56,12 @@ export type Line = {
 	new_no: number?,
 	text: string,
 	spans: { SyntaxSpan }?,
+	across: Across?,
 }
 
 export type SplitLine = {
 	type: "split_line",
+	across: Across?,
 	row: number?,
 	left: SideLine?,
 	right: SideLine?,

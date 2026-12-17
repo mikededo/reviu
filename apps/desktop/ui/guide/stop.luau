@@ -8,6 +8,7 @@ local StatusCircle = require("../ds/status_circle")
 require("../ds/theme")
 local Prose = require("./prose")
 local Code = require("./code")
+local Page = require("./page")
 local Pill = require("../ds/pill")
 local Visual = require("./visual")
 local ImageOverlay = require("./image_overlay")
@@ -38,28 +39,25 @@ local function columns(inner: number): number
 	return 1
 end
 
--- Wider than this, the boxes of a diagram drift apart.
-local FIGURE_MAX_W = 1120
-
 local BODY = {
 	text_size = ui.raw(15, "guide body size"),
 	line_height = ui.raw(24, "guide body line height 1.6"),
 	color = "$text.primary",
-	max_w = ui.raw(660, "body measure"),
+	max_w = Page.TEXT_MAX_W,
 }
 
 local BODY_SECONDARY = {
 	text_size = ui.raw(15, "guide body size"),
 	line_height = ui.raw(24, "guide body line height 1.6"),
 	color = "$text.secondary",
-	max_w = ui.raw(660, "body measure"),
+	max_w = Page.TEXT_MAX_W,
 }
 
 local LEAD = {
 	text_size = ui.raw(17, "lead size"),
 	line_height = ui.raw(26.35, "lead line height 1.55"),
 	color = "$text.primary",
-	max_w = ui.raw(600, "lead measure"),
+	max_w = Page.TEXT_MAX_W,
 }
 
 local BLOCK_TITLE = {
@@ -82,21 +80,21 @@ local DECISION_BODY = {
 	text_size = ui.raw(14, "decision body size"),
 	line_height = ui.raw(22.4, "decision body line height 1.6"),
 	color = "$text.secondary",
-	max_w = ui.raw(660, "decision measure"),
+	max_w = Page.TEXT_MAX_W,
 }
 
 local REASON = {
 	text_size = "$font.size.md",
 	line_height = ui.raw(19, "reason line height"),
 	color = "$text.tertiary",
-	max_w = ui.raw(660, "decision measure"),
+	max_w = Page.TEXT_MAX_W,
 }
 
 local SOURCE = {
 	text_size = "$font.size.md",
 	line_height = ui.raw(19, "source line height"),
 	color = "$text.tertiary",
-	max_w = ui.raw(660, "context measure"),
+	max_w = Page.TEXT_MAX_W,
 }
 
 local function open_images(visual: any, index: number)
@@ -108,7 +106,7 @@ end
 local function visual_block(visual: any, props: Props, point: string?, title: string?, width_fn: () -> number): Node
 	local node = ui.column {
 		w_full = true,
-		max_w = FIGURE_MAX_W,
+		max_w = Page.TEXT_MAX_W,
 		items = "stretch",
 		Visual.view {
 			visual = visual,
@@ -206,7 +204,9 @@ local FoldedCode = ui.component(function(props: {
 				max_w = ui.raw(420, "folded row metadata measure"),
 				truncate = true,
 				align = "right",
-				text_size = "$font.size.sm",
+				font = "$font.mono",
+				weight = "$font.weight.light",
+				text_size = "$reviu.font.size.12",
 				line_height = "$font.line.sm",
 				color = "$text.tertiary",
 			},
@@ -238,7 +238,7 @@ local function with_figure(props: Props, text: Node, visual: any, point: string?
 		gap = ui.raw(28, "space between a text and its figure"),
 		text,
 		visual_block(visual, props, point, title, function(): number
-			return math.min(props.inner(), FIGURE_MAX_W)
+			return math.min(props.inner(), Page.TEXT_MAX_W)
 		end),
 	}
 end
@@ -251,7 +251,7 @@ local function header(stop: any, props: Props): Node
 		dispatch = props.dispatch,
 		point = tostring(stop.point or stop.id or ""),
 		title = tostring(stop.point_title or stop.title or ""),
-		max_w = ui.raw(820, "header title measure"),
+		max_w = Page.TEXT_MAX_W,
 		button_top = 6,
 		content = ui.column {
 			w_full = true,
@@ -262,7 +262,7 @@ local function header(stop: any, props: Props): Node
 				line_height = ui.raw(36.8, "stop title line height 1.15"),
 				color = "$text.primary",
 				weight = "$font.weight.semibold",
-				max_w = ui.raw(820, "header title measure"),
+				max_w = Page.TEXT_MAX_W,
 			}),
 			Prose.rich(lead, LEAD),
 		},
@@ -313,7 +313,7 @@ local function context_section(stop: any, props: Props): Node?
 		dispatch = props.dispatch,
 		point = tostring(context.point or ""),
 		title = tostring(context.title or stop.point_title or stop.title or ""),
-		max_w = ui.raw(660, "context measure"),
+		max_w = Page.TEXT_MAX_W,
 		content = ui.column(text_props),
 	}
 	if context.visual == nil then
@@ -328,7 +328,7 @@ local function change_section(change: any, props: Props): Node
 		dispatch = props.dispatch,
 		point = tostring(change.id or ""),
 		title = tostring(change.title or ""),
-		max_w = ui.raw(660, "change text measure"),
+		max_w = Page.TEXT_MAX_W,
 		content = ui.column {
 			w_full = true,
 			items = "start",
@@ -400,7 +400,7 @@ local function decision_block(decision: any, props: Props): Node
 		dispatch = props.dispatch,
 		point = tostring(decision.id or ""),
 		title = tostring(decision.title or ""),
-		max_w = ui.raw(660, "decision measure"),
+		max_w = Page.TEXT_MAX_W,
 		content = ui.column(props_table),
 	}
 end
@@ -411,7 +411,7 @@ local function question_block(question: any, props: Props): Node
 		dispatch = props.dispatch,
 		point = tostring(question.id or ""),
 		title = tostring(question.title or ""),
-		max_w = ui.raw(660, "question measure"),
+		max_w = Page.TEXT_MAX_W,
 		content = ui.column {
 			w_full = true,
 			items = "start",

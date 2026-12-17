@@ -35,7 +35,10 @@ fn code_harness(settings: Settings) -> super::Harness {
 }
 
 fn open_shell(harness: &super::Harness) -> (Rc<Desktop>, TestApp) {
-    let (desktop, mut app) = super::mount_real_shell_with_desktop(harness);
+    open_mounted(super::mount_real_shell_with_desktop(harness))
+}
+
+fn open_mounted((desktop, mut app): (Rc<Desktop>, TestApp)) -> (Rc<Desktop>, TestApp) {
     app.ui.scene.borrow_mut().resize(1100., 720.);
     app.frames(2);
     assert!(
@@ -91,16 +94,21 @@ fn wait_saved(
     );
 }
 
+fn composer_target(app: &mut TestApp) -> String {
+    let lead = app.text("comment-composer-target");
+    format!("{lead} {}", app.text("comment-composer-place"))
+}
+
 fn wait_composer(app: &mut TestApp, expected: &str) {
     assert!(
         app.wait_until(|app| {
             app.error().is_none()
                 && app.shown("comment-composer")
-                && app.text("comment-composer-target") == expected
+                && composer_target(app) == expected
         }),
         "composer target was {:?}, expected {expected:?}; error {:?}",
         if app.find("comment-composer-target").is_some() {
-            app.text("comment-composer-target")
+            composer_target(app)
         } else {
             String::new()
         },
@@ -547,7 +555,7 @@ fn edit_buttons_keep_unsaved_inline_and_panel_compositions() {
     app.click("comment-edit-draft-first");
     app.frames(2);
     assert_eq!(
-        app.text("comment-composer-target"),
+        composer_target(&mut app),
         "Nuevo comentario · src/a.rs · L2"
     );
     assert_eq!(
@@ -565,7 +573,7 @@ fn edit_buttons_keep_unsaved_inline_and_panel_compositions() {
     app.click("comment-edit-draft-second");
     app.frames(2);
     assert_eq!(
-        app.text("comment-composer-target"),
+        composer_target(&mut app),
         "Editar comentario · src/a.rs · L2"
     );
     assert_eq!(
@@ -595,7 +603,7 @@ fn edit_buttons_keep_unsaved_inline_and_panel_compositions() {
     app.click("comment-list-edit-draft-second");
     app.frames(2);
     assert_eq!(
-        app.text("comment-composer-target"),
+        composer_target(&mut app),
         "Nuevo comentario · src/a.rs · L2"
     );
     assert_eq!(
@@ -628,7 +636,7 @@ fn edit_buttons_keep_unsaved_inline_and_panel_compositions() {
     app.click("comment-list-edit-draft-second");
     app.frames(2);
     assert_eq!(
-        app.text("comment-composer-target"),
+        composer_target(&mut app),
         "Editar comentario · src/a.rs · L2"
     );
     assert_eq!(
@@ -1437,7 +1445,7 @@ fn composer_opens_and_closes_coherently_and_restores_focus() {
     let input = app.find("comment-composer-input").expect("composer input");
     assert_eq!(app.ui.input.focused(), Some(input));
     let input_center = button_center(&mut app, "comment-composer-input");
-    let label = app.text("comment-composer-target");
+    let label = composer_target(&mut app);
     app.fill("comment-composer-input", "Comentario");
     app.keys("Escape");
     assert_close(
@@ -1449,7 +1457,7 @@ fn composer_opens_and_closes_coherently_and_restores_focus() {
     app.frames(3);
     let closing_opacity = app.opacity("comment-composer");
     let closing_bounds = app.bounds("comment-composer");
-    assert_eq!(app.text("comment-composer-target"), label);
+    assert_eq!(composer_target(&mut app), label);
     assert_eq!(first_value(&app.ui, input).as_deref(), Some("Comentario"));
     assert!(closing_opacity > 0. && closing_opacity < 1.);
     assert!(
@@ -2222,7 +2230,7 @@ new file mode 100644
         "the edit composer closed after its anchor became outdated"
     );
     assert_eq!(
-        app.text("comment-composer-target"),
+        composer_target(&mut app),
         "Editar comentario · src/a.rs · L2–L3"
     );
     assert_eq!(composer_value(&mut app).as_deref(), Some("Editando"));
@@ -2426,7 +2434,17 @@ fn reselecting_a_file_after_a_refresh_preserves_the_composer_body() {
 
 #[test]
 fn split_copy_keeps_one_column_in_either_direction() {
-    let harness = base_harness(Settings::default(), |_, _| {
+    for wrap_code in [true, false] {
+        split_copy_keeps_one_column(wrap_code);
+    }
+}
+
+fn split_copy_keeps_one_column(wrap_code: bool) {
+    let settings = Settings {
+        wrap_code,
+        ..Settings::default()
+    };
+    let harness = base_harness(settings, |_, _| {
         let patch = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,4 @@\n-antes\n-versión anterior\n+inicio\n+\tactual 🦀\n+extra\n final\n";
         Ok(Diff {
             files: parse_git_patch(patch).unwrap(),
@@ -2501,6 +2519,74 @@ fn split_copy_keeps_one_column_in_either_direction() {
         assert!(content.text.contains("antes\tinicio"), "{}", content.text);
         true
     }));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn lines_that_do_not_wrap_move_sideways_with_their_file_only() {
+    let long = "x".repeat(400);
+    let patch = ["a", "b"].map(|name| {
+        format!(
+            "diff --git a/{name}.rs b/{name}.rs\n--- a/{name}.rs\n+++ b/{name}.rs\n\
+             @@ -1,2 +1,2 @@\n {name}_first\n-{name}_old\n+{name}_{long}\n"
+        )
+    });
+    let mut harness = base_harness(Settings::default(), move |_, _| {
+        Ok(Diff {
+            files: parse_git_patch(&patch.concat()).unwrap(),
+            ..super::code_diff()
+        })
+    });
+    Arc::get_mut(&mut harness.vcs)
+        .expect("unique vcs")
+        .workspaces = Ok(["a", "b"]
+        .map(|name| super::workspace(name, "bbbbbbbbbbbb2222"))
+        .to_vec());
+    let (desktop, mut app) = open_mounted(super::mount_shell_at(&harness, Some((1100., 720.))));
+    app.click("view-split");
+    let end = "line-gutter-new-4";
+    assert!(app.wait_until(|app| app.shown(end)));
+    let line = app.bounds("line-gutter-new-3").height;
+    assert!(app.bounds(end).height > 2. * line);
+
+    app.click("view-wrap");
+    assert!(app.wait_until(|app| app.bounds(end).height == line));
+    assert!(!desktop.state.borrow().settings.wrap_code);
+
+    let left = |app: &mut TestApp, text: &str| app.bounds(&format!("\"{text}\"[1]")).x;
+    let lefts = |app: &mut TestApp| ["a_first", "a_old", "b_first"].map(|text| left(app, text));
+    let before = lefts(&mut app);
+    let swipe = |app: &mut TestApp, by: f32| {
+        let row = app.find("split-right-4").expect("long line");
+        zgx_script::driver::wheel(&mut app.ui, row, by, 0., None);
+        app.frames(2);
+    };
+    swipe(&mut app, 60.);
+    let after = lefts(&mut app);
+    assert_eq!(after[0], before[0] - 60.);
+    assert_eq!(after[1], before[1] - 60.);
+    assert_eq!(after[2], before[2]);
+
+    swipe(&mut app, 10_000.);
+    // A new layout holds the offset of each row to its own range.
+    app.ui.scene.borrow_mut().resize(1096., 720.);
+    app.frames(2);
+    let text = app.bounds(&format!("\"a_{long}\""));
+    let view = app.bounds("split-right-4");
+    assert!(text.x + text.width <= view.x + view.width + 1.);
+
+    app.click("workspace-b");
+    assert!(app.wait_until(|app| app.error().is_none() && app.text("workspace-title") == "b"));
+    assert!(app.wait_until(|app| app.shown(end)));
+    app.frames(3);
+    assert_eq!(
+        lefts(&mut app),
+        before,
+        "another workspace starts at its left"
+    );
+
+    app.click("view-wrap");
+    assert!(app.wait_until(|app| app.bounds(end).height > 2. * line));
     assert_eq!(app.error(), None);
 }
 

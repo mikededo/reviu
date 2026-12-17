@@ -4455,6 +4455,8 @@ fn collapse_all_folds_every_file_keeps_the_read_file_and_expands_back() {
     assert!(app.wait_until(|app| {
         app.error().is_none() && app.find(r#"#diff-list >> "f00.rs""#).is_some()
     }));
+    let (button, filter) = (app.bounds("collapse-all"), app.bounds("filter"));
+    assert_eq!(button.x + button.width, filter.x + filter.width - 8.);
     app.scroll("diff-list", 620.);
     app.frames(3);
     let reading = app.text("diff-sticky");

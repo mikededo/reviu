@@ -7,7 +7,7 @@ use reviu_core::app::state::{
 use reviu_core::app::view::{
     COMPOSER_MAX_WIDTH, COMPOSER_MIN_WIDTH, ComposerAnchor, ComposerLayout, RowView, SideLine,
     TreeProgress, composer_layout, composer_reveal_delta, composer_row, header, hidden_files, home,
-    needs_project, row_count, row_view, seen_count, sidebar, tree, tree_progress,
+    longest_line, needs_project, row_count, row_view, seen_count, sidebar, tree, tree_progress,
 };
 use reviu_core::domain::diff::{Diff, LineKind, parse_git_patch};
 use reviu_core::domain::review::{Comment, ReviewStatus, Side, Target, WorkspaceReview};
@@ -1390,4 +1390,17 @@ fn only_a_missing_repository_shows_the_project_picker_on_home() {
     assert!(!needs_project(&state));
     state.repo = Load::Failed(reviu_core::ports::PortError::NotARepo("/tmp".into()).to_string());
     assert!(needs_project(&state));
+}
+
+#[test]
+fn the_longest_line_leaves_room_for_tabs_and_wide_characters() {
+    let file = |line: &str| {
+        let patch = format!(
+            "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,1 +1,2 @@\n ab\n+{line}\n"
+        );
+        parse_git_patch(&patch).unwrap().remove(0)
+    };
+    assert_eq!(longest_line(&file("abcd")), 4);
+    assert_eq!(longest_line(&file("\tcd")), 4);
+    assert_eq!(longest_line(&file("漢字漢")), 6);
 }

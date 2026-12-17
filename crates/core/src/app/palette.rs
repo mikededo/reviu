@@ -26,6 +26,7 @@ pub enum Command {
     Reload,
     SetTab(Tab),
     SetLayout(DiffLayout),
+    SetWrapCode(bool),
     SetTheme(ThemeChoice),
     ToggleReviewed,
     SendFeedback,
@@ -215,6 +216,13 @@ fn candidates(state: &AppState) -> Vec<PaletteItem> {
         DiffLayout::Split => (DiffLayout::Unified, "Vista: Unificado"),
     };
     items.push(action(Command::SetLayout(other_layout), layout_title));
+    let wrap = state.settings.wrap_code;
+    let wrap_title = if wrap {
+        "No ajustar las líneas largas"
+    } else {
+        "Ajustar las líneas largas"
+    };
+    items.push(action(Command::SetWrapCode(!wrap), wrap_title));
     for theme in [ThemeChoice::System, ThemeChoice::Dark, ThemeChoice::Light] {
         if theme != state.settings.theme {
             items.push(action(

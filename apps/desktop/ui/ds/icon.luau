@@ -9,6 +9,7 @@ export type Name =
 	| "arrow-down"
 	| "arrow-right"
 	| "arrow-square-out"
+	| "arrow-u-down-left"
 	| "arrow-up"
 	| "arrows-in-line-vertical"
 	| "arrows-out-line-vertical"
@@ -76,6 +77,7 @@ export type Name =
 	| "refresh"
 	| "split"
 	| "unified"
+	| "wrap"
 	| "ext"
 	| "decision"
 	| "section"
@@ -98,6 +100,7 @@ local ALIASES: { [string]: string } = {
 	refresh = "arrow-clockwise",
 	split = "columns",
 	unified = "rows",
+	wrap = "arrow-u-down-left",
 	ext = "arrow-square-out",
 	decision = "signpost",
 	section = "hash",

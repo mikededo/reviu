@@ -10,6 +10,7 @@ require("../ds/theme")
 local Comments = require("./comments")
 
 type Dispatch = (string, any?) -> ()
+type Across = Rows.Across
 
 export type Props = {
 	reference: any,
@@ -254,7 +255,7 @@ local function number_button(props: Props, reference: any, side: string, cell: a
 	}
 end
 
-local function cell_row(props: Props, reference: any, side: string, cell: any, spans: any): Node
+local function cell_row(props: Props, reference: any, side: string, cell: any, spans: any, across: Across?): Node
 	local row_bg = kind_paint(tostring(cell.kind or "context"))
 	return ui.row {
 		w_full = true,
@@ -263,17 +264,11 @@ local function cell_row(props: Props, reference: any, side: string, cell: any, s
 		gap = NUMBER_GAP,
 		bg = row_bg,
 		number_button(props, reference, side, cell),
-		ui.column {
-			grow = 1,
-			shrink = 1,
-			basis = 0,
-			min_w = 0,
-			Rows.render_code(tostring(cell.text or ""), spans, 0),
-		},
+		Rows.render_code(tostring(cell.text or ""), spans, 0, across),
 	}
 end
 
-local function split_side(props: Props, reference: any, side: string, cell: any, spans: any): Node
+local function split_side(props: Props, reference: any, side: string, cell: any, spans: any, across: Across?): Node
 	if cell == nil then
 		return ui.row(Hatch.fill {
 			grow = 1,
@@ -294,13 +289,7 @@ local function split_side(props: Props, reference: any, side: string, cell: any,
 		gap = NUMBER_GAP,
 		bg = row_bg,
 		number_button(props, reference, side, cell),
-		ui.column {
-			grow = 1,
-			shrink = 1,
-			basis = 0,
-			min_w = 0,
-			Rows.render_code(tostring(cell.text or ""), spans, 0),
-		},
+		Rows.render_code(tostring(cell.text or ""), spans, 0, across),
 	}
 end
 
@@ -426,6 +415,19 @@ local Block = ui.component(function(props: Props): Node
 	local width = ui.use_state(0)
 	local file_index = find_file(props.read, path)
 
+	local columns = 0
+	for _, row in rows do
+		if type(row) == "table" and row.type == "line" then
+			for _, cell in { row.left or false, row.right or false } do
+				if type(cell) == "table" then
+					columns = math.max(columns, Rows.columns_of(tostring(cell.text or "")))
+				end
+			end
+		end
+	end
+	local shared: Across = { offset = ui.use_state(0), columns = columns }
+	local across: Across? = nil
+
 	local function cell_slot(side: string, cell: any): any
 		return { side = side, number = cell.number }
 	end
@@ -465,8 +467,8 @@ local Block = ui.component(function(props: Props): Node
 						w_full = true,
 						items = "stretch",
 						gap = 0,
-						split_side(props, reference, "old", left, left_spans[index]),
-						split_side(props, reference, "new", right, right_spans[index]),
+						split_side(props, reference, "old", left, left_spans[index], across),
+						split_side(props, reference, "new", right, right_spans[index], across),
 					})
 					local cells: { any } = {}
 					if type(left) == "table" then
@@ -508,15 +510,15 @@ local Block = ui.component(function(props: Props): Node
 					local right = row.right
 					if type(left) == "table" and type(right) == "table" and left.kind == "context" and right.kind == "context" then
 						flush()
-						table.insert(children, cell_row(props, reference, "new", right, right_spans[index]))
+						table.insert(children, cell_row(props, reference, "new", right, right_spans[index], across))
 						table.insert(children, row_area(props, reference, { cell_slot("old", left), cell_slot("new", right) }, drafts))
 					else
 						if type(left) == "table" then
-							table.insert(children, cell_row(props, reference, "old", left, left_spans[index]))
+							table.insert(children, cell_row(props, reference, "old", left, left_spans[index], across))
 							table.insert(children, row_area(props, reference, { cell_slot("old", left) }, drafts))
 						end
 						if type(right) == "table" then
-							table.insert(added, cell_row(props, reference, "new", right, right_spans[index]))
+							table.insert(added, cell_row(props, reference, "new", right, right_spans[index], across))
 							table.insert(added, row_area(props, reference, { cell_slot("new", right) }, drafts))
 						end
 					end
@@ -542,7 +544,7 @@ local Block = ui.component(function(props: Props): Node
 					local side = if type(row.right) == "table" then "new" else "old"
 					local spans = if side == "new" then right_spans[index] else left_spans[index]
 					if type(cell) == "table" then
-						table.insert(children, cell_row(props, reference, side, cell, spans))
+						table.insert(children, cell_row(props, reference, side, cell, spans, across))
 						table.insert(children, row_area(props, reference, { cell_slot(side, cell) }, drafts))
 					end
 				end
@@ -562,11 +564,19 @@ local Block = ui.component(function(props: Props): Node
 		return "single"
 	end
 
-	local body = ui.switch(mode, {
-		split = split_body,
-		unified = unified_body,
-		single = single_body,
-	})
+	local bodies: { [string]: () -> Node } = { split = split_body, unified = unified_body, single = single_body }
+	local function wrap(): boolean
+		local snapshot = props.read()
+		local code = if type(snapshot) == "table" then snapshot.code else nil
+		return type(code) ~= "table" or code.wrap ~= false
+	end
+	local body = ui.presence(function(): string
+		return `{mode()}|{if wrap() then "wrap" else "across"}`
+	end, function(key: string): Node
+		local parts = string.split(key, "|")
+		across = if parts[2] == "across" then shared else nil
+		return bodies[parts[1]]()
+	end)
 	return ui.column {
 		id = `guide-code-{Comments.key_string(reference.key)}`,
 		w_full = true,

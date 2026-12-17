@@ -83,18 +83,16 @@ fn settings_read_legacy_visibility_booleans_without_writing_them() {
 }
 
 #[test]
-fn a_pinned_guide_rail_is_stored_only_while_it_is_pinned() {
-    let pinned = Settings {
+fn recent_choices_are_stored_only_when_they_differ_from_the_default() {
+    let chosen = Settings {
         guide_rail_open: true,
+        wrap_code: false,
         ..Settings::default()
     };
-    let json = serde_json::to_string(&pinned).unwrap();
-    assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), pinned);
-    assert!(
-        !serde_json::to_string(&Settings::default())
-            .unwrap()
-            .contains("guide_rail_open")
-    );
+    let json = serde_json::to_string(&chosen).unwrap();
+    assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), chosen);
+    let default = serde_json::to_string(&Settings::default()).unwrap();
+    assert!(!default.contains("guide_rail_open") && !default.contains("wrap_code"));
 }
 
 #[test]

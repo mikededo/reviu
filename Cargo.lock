@@ -2828,6 +2828,7 @@ dependencies = [
  "zeron-syntax",
  "zgx",
  "zgx-desktop",
+ "zgx-gpu",
  "zgx-script",
 ]
 
