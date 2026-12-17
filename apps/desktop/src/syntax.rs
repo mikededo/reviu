@@ -324,8 +324,7 @@ fn clipped_jsx_prefix(lines: &[SideLine<'_>]) -> usize {
         let Some((_, tail)) = text.strip_prefix("</").and_then(|tag| tag.split_once('>')) else {
             break;
         };
-        let rest = tail.trim_start_matches([' ', '\t', ')', '}', ']', ',', ';']);
-        if rest.is_empty() || rest.starts_with("//") {
+        if is_tag_tail(tail) {
             end = index + 1;
         } else {
             break;
@@ -334,8 +333,14 @@ fn clipped_jsx_prefix(lines: &[SideLine<'_>]) -> usize {
     end
 }
 
-// Use a stand-alone self-closing terminator to distinguish clipped props
-// from ordinary assignments before `>`. Let the highlighter parse values.
+fn is_tag_tail(rest: &str) -> bool {
+    let rest = rest.trim_start_matches([' ', '\t', ')', '}', ']', ',', ';']);
+    rest.is_empty() || rest.starts_with("//")
+}
+
+// A hunk can start inside a clipped tag's props with no opener in sight.
+// Accept a leading run of complete props, or props closed by `/>`/`>`, and
+// let the highlighter parse the values only when the hunk has that evidence.
 fn starts_in_jsx_props(lines: &[SideLine<'_>], language: Option<LanguageId>) -> bool {
     if !matches!(language, Some(LanguageId::Tsx | LanguageId::Jsx))
         || !lines
@@ -345,45 +350,422 @@ fn starts_in_jsx_props(lines: &[SideLine<'_>], language: Option<LanguageId>) -> 
     {
         return false;
     }
-    let mut leading_prop = false;
-    for text in lines
+    let texts: Vec<&str> = lines
         .iter()
         .map(|line| line.text.trim())
         .filter(|text| !text.is_empty())
-    {
-        if let Some(rest) = text.strip_prefix("/>") {
-            let rest = rest.trim_start_matches([' ', '\t', ')', '}', ']', ',', ';']);
-            return leading_prop && (rest.is_empty() || rest.starts_with("//"));
-        }
-        if !is_jsx_prop(text) {
-            return false;
-        }
-        leading_prop = true;
-    }
-    false
+        .collect();
+    jsx_prop_lines(&texts)
 }
 
-fn is_jsx_prop(text: &str) -> bool {
-    if text.starts_with("{...") {
-        return text.ends_with('}');
+fn jsx_prop_lines(lines: &[&str]) -> bool {
+    let mut cursor = PropsCursor::new(lines);
+    scan_jsx_props(&mut cursor)
+}
+
+#[cfg(test)]
+fn jsx_prop_lines_with_steps(lines: &[&str]) -> (bool, usize) {
+    let mut cursor = PropsCursor::new(lines);
+    let recovered = scan_jsx_props(&mut cursor);
+    (recovered, cursor.steps)
+}
+
+fn scan_jsx_props(cursor: &mut PropsCursor<'_, '_>) -> bool {
+    let mut props = 0usize;
+    let mut tight = false;
+    let mut first_on_line = true;
+    loop {
+        if cursor.line >= cursor.lines.len() {
+            return false;
+        }
+        cursor.skip_horizontal();
+        if cursor.at_end_of_line() {
+            cursor.line += 1;
+            cursor.col = 0;
+            first_on_line = true;
+            continue;
+        }
+        let rest = cursor.rest();
+        if first_on_line {
+            if let Some(tail) = rest.strip_prefix("/>") {
+                return props > 0 && is_tag_tail(tail);
+            }
+            if let Some(tail) = rest.strip_prefix('>') {
+                return tight && is_tag_tail(tail);
+            }
+        }
+        match cursor.parse_prop() {
+            Some(PropKind::TightValued) => {
+                props += 1;
+                tight = true;
+            }
+            Some(PropKind::LooseValued | PropKind::Unvalued) => {
+                props += 1;
+            }
+            None => return false,
+        }
+        first_on_line = false;
     }
-    let Some((name, value)) = text.split_once('=') else {
-        return false;
-    };
-    let mut name = name.trim_end().bytes();
-    if !name
-        .next()
-        .is_some_and(|first| first.is_ascii_alphabetic() || matches!(first, b'_' | b'$'))
-        || !name.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'$' | b'-' | b':'))
-    {
-        return false;
+}
+
+enum PropKind {
+    TightValued,
+    LooseValued,
+    Unvalued,
+}
+
+enum BraceFailure {
+    Unclosed,
+    Uncertain,
+}
+
+#[derive(Clone, Copy)]
+enum ExprMode {
+    Normal { depth: usize, regex_ok: bool },
+    Template,
+}
+
+struct PropsCursor<'a, 'text> {
+    lines: &'a [&'text str],
+    line: usize,
+    col: usize,
+    #[cfg(test)]
+    steps: usize,
+}
+
+impl<'a, 'text> PropsCursor<'a, 'text> {
+    fn new(lines: &'a [&'text str]) -> Self {
+        Self {
+            lines,
+            line: 0,
+            col: 0,
+            #[cfg(test)]
+            steps: 0,
+        }
     }
-    let value = value.trim_start();
-    value.len() >= 2
-        && matches!(
-            (value.as_bytes().first(), value.as_bytes().last()),
-            (Some(b'\''), Some(b'\'')) | (Some(b'"'), Some(b'"')) | (Some(b'{'), Some(b'}'))
-        )
+
+    #[cfg(test)]
+    fn count_step(&mut self) {
+        self.steps += 1;
+    }
+
+    #[cfg(not(test))]
+    fn count_step(&mut self) {}
+
+    #[cfg(test)]
+    fn count_bytes(&mut self, bytes: usize) {
+        self.steps += bytes;
+    }
+
+    #[cfg(not(test))]
+    fn count_bytes(&mut self, _bytes: usize) {}
+
+    fn rest(&self) -> &str {
+        &self.lines[self.line][self.col..]
+    }
+
+    fn at_end_of_line(&self) -> bool {
+        self.col >= self.lines[self.line].len()
+    }
+
+    fn skip_horizontal(&mut self) {
+        let bytes = self.lines[self.line].as_bytes();
+        while matches!(bytes.get(self.col), Some(b' ' | b'\t')) {
+            self.col += 1;
+        }
+    }
+
+    fn parse_prop(&mut self) -> Option<PropKind> {
+        if self.rest().starts_with('{') {
+            let spread = self.rest()[1..].trim_start_matches([' ', '\t']);
+            if !spread.starts_with("...") {
+                return None;
+            }
+            let line = self.line;
+            let col = self.col;
+            match self.parse_brace_expression() {
+                Ok(()) => {}
+                Err(BraceFailure::Uncertain)
+                    if self.line == line && self.legacy_single_line(line, col) =>
+                {
+                    self.line = line;
+                    self.col = self.lines[line].len();
+                }
+                Err(_) => return None,
+            }
+            return Some(PropKind::Unvalued);
+        }
+        let bytes = self.rest().as_bytes();
+        let first = *bytes.first()?;
+        if !(first.is_ascii_alphabetic() || matches!(first, b'_' | b'$')) {
+            return None;
+        }
+        let mut length = 1;
+        while let Some(byte) = bytes.get(length) {
+            if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'$' | b'-' | b':') {
+                length += 1;
+            } else {
+                break;
+            }
+        }
+        self.col += length;
+        let after_name = self.col;
+        self.skip_horizontal();
+        let loose_before = self.col != after_name;
+        if !self.rest().starts_with('=') {
+            return Some(PropKind::Unvalued);
+        }
+        self.col += 1;
+        let value_start = self.col;
+        self.skip_horizontal();
+        let loose_after = self.col != value_start;
+        if self.at_end_of_line() {
+            return None;
+        }
+        let line = self.line;
+        let col = self.col;
+        let value = *self.rest().as_bytes().first()?;
+        match value {
+            b'{' => match self.parse_brace_expression() {
+                Ok(()) => {}
+                Err(BraceFailure::Uncertain)
+                    if self.line == line && self.legacy_single_line(line, col) =>
+                {
+                    self.line = line;
+                    self.col = self.lines[line].len();
+                }
+                Err(_) => return None,
+            },
+            b'\'' | b'"' => {
+                self.col += 1;
+                self.skip_raw_quoted(value)?;
+            }
+            _ => return None,
+        }
+        if loose_before || loose_after {
+            Some(PropKind::LooseValued)
+        } else {
+            Some(PropKind::TightValued)
+        }
+    }
+
+    fn legacy_single_line(&self, line: usize, col: usize) -> bool {
+        let rest = &self.lines[line][col..];
+        rest.len() >= 2 && rest.starts_with('{') && rest.ends_with('}')
+    }
+
+    fn parse_brace_expression(&mut self) -> Result<(), BraceFailure> {
+        self.col += 1;
+        let mut modes = vec![ExprMode::Normal {
+            depth: 1,
+            regex_ok: true,
+        }];
+        loop {
+            if self.line >= self.lines.len() {
+                return Err(BraceFailure::Unclosed);
+            }
+            let bytes = self.lines[self.line].as_bytes();
+            if self.col >= bytes.len() {
+                self.line += 1;
+                self.col = 0;
+                continue;
+            }
+            self.count_step();
+            match *modes.last().ok_or(BraceFailure::Unclosed)? {
+                ExprMode::Normal { depth, regex_ok } => match bytes[self.col] {
+                    b' ' | b'\t' | b'\r' => self.col += 1,
+                    b'{' => {
+                        *modes.last_mut().ok_or(BraceFailure::Unclosed)? = ExprMode::Normal {
+                            depth: depth + 1,
+                            regex_ok: true,
+                        };
+                        self.col += 1;
+                    }
+                    b'}' => {
+                        self.col += 1;
+                        if depth == 1 {
+                            modes.pop();
+                            if modes.is_empty() {
+                                return Ok(());
+                            }
+                        } else {
+                            *modes.last_mut().ok_or(BraceFailure::Unclosed)? = ExprMode::Normal {
+                                depth: depth - 1,
+                                regex_ok: false,
+                            };
+                        }
+                    }
+                    b'\'' | b'"' => {
+                        let quote = bytes[self.col];
+                        self.col += 1;
+                        self.skip_quoted(quote).ok_or(BraceFailure::Unclosed)?;
+                        *modes.last_mut().ok_or(BraceFailure::Unclosed)? = ExprMode::Normal {
+                            depth,
+                            regex_ok: false,
+                        };
+                    }
+                    b'`' => {
+                        modes.push(ExprMode::Template);
+                        self.col += 1;
+                    }
+                    b'(' | b',' | b'=' | b':' | b'[' | b'!' | b'&' | b'|' | b'?' | b';' => {
+                        *modes.last_mut().ok_or(BraceFailure::Unclosed)? = ExprMode::Normal {
+                            depth,
+                            regex_ok: true,
+                        };
+                        self.col += 1;
+                    }
+                    b'/' if bytes.get(self.col + 1) == Some(&b'/') => {
+                        self.col = bytes.len();
+                    }
+                    b'/' if bytes.get(self.col + 1) == Some(&b'*') => {
+                        self.skip_block_comment().ok_or(BraceFailure::Unclosed)?;
+                    }
+                    b'/' if regex_ok => {
+                        self.skip_regex().ok_or(BraceFailure::Uncertain)?;
+                        *modes.last_mut().ok_or(BraceFailure::Unclosed)? = ExprMode::Normal {
+                            depth,
+                            regex_ok: false,
+                        };
+                    }
+                    _ => {
+                        *modes.last_mut().ok_or(BraceFailure::Unclosed)? = ExprMode::Normal {
+                            depth,
+                            regex_ok: false,
+                        };
+                        self.col += 1;
+                    }
+                },
+                ExprMode::Template => match bytes[self.col] {
+                    b'\\' => {
+                        self.col += 1;
+                        if self.col < bytes.len() {
+                            self.col += 1;
+                        }
+                    }
+                    b'`' => {
+                        modes.pop();
+                        self.col += 1;
+                        if let Some(ExprMode::Normal { regex_ok, .. }) = modes.last_mut() {
+                            *regex_ok = false;
+                        }
+                    }
+                    b'$' if bytes.get(self.col + 1) == Some(&b'{') => {
+                        modes.push(ExprMode::Normal {
+                            depth: 1,
+                            regex_ok: true,
+                        });
+                        self.col += 2;
+                    }
+                    _ => self.col += 1,
+                },
+            }
+        }
+    }
+
+    fn skip_regex(&mut self) -> Option<()> {
+        self.col += 1;
+        let mut in_class = false;
+        let bytes = self.lines[self.line].as_bytes();
+        while self.col < bytes.len() {
+            self.count_step();
+            match bytes[self.col] {
+                b'\\' => {
+                    self.col += 2;
+                    if self.col > bytes.len() {
+                        return None;
+                    }
+                }
+                b'[' if !in_class => {
+                    in_class = true;
+                    self.col += 1;
+                }
+                b']' if in_class => {
+                    in_class = false;
+                    self.col += 1;
+                }
+                b'/' if !in_class => {
+                    self.col += 1;
+                    while self.col < bytes.len() && bytes[self.col].is_ascii_alphabetic() {
+                        self.col += 1;
+                    }
+                    return Some(());
+                }
+                _ => self.col += 1,
+            }
+        }
+        None
+    }
+
+    fn skip_raw_quoted(&mut self, quote: u8) -> Option<()> {
+        loop {
+            if self.line >= self.lines.len() {
+                return None;
+            }
+            let rest = &self.lines[self.line].as_bytes()[self.col..];
+            if let Some(offset) = rest.iter().position(|&byte| byte == quote) {
+                self.count_bytes(offset + 1);
+                self.col += offset + 1;
+                return Some(());
+            }
+            self.count_bytes(rest.len().max(1));
+            self.line += 1;
+            self.col = 0;
+        }
+    }
+
+    fn skip_quoted(&mut self, quote: u8) -> Option<()> {
+        loop {
+            if self.line >= self.lines.len() {
+                return None;
+            }
+            let bytes = self.lines[self.line].as_bytes();
+            let mut continued = false;
+            while self.col < bytes.len() {
+                self.count_step();
+                match bytes[self.col] {
+                    b'\\' => {
+                        if self.col + 1 == bytes.len() {
+                            self.line += 1;
+                            self.col = 0;
+                            continued = true;
+                            break;
+                        }
+                        self.col += 2;
+                    }
+                    byte if byte == quote => {
+                        self.col += 1;
+                        return Some(());
+                    }
+                    _ => self.col += 1,
+                }
+            }
+            if !continued {
+                return None;
+            }
+        }
+    }
+
+    fn skip_block_comment(&mut self) -> Option<()> {
+        self.col += 2;
+        loop {
+            if self.line >= self.lines.len() {
+                return None;
+            }
+            let bytes = self.lines[self.line].as_bytes();
+            if self.col >= bytes.len() {
+                self.line += 1;
+                self.col = 0;
+                continue;
+            }
+            self.count_step();
+            if bytes[self.col] == b'*' && bytes.get(self.col + 1) == Some(&b'/') {
+                self.col += 2;
+                return Some(());
+            }
+            self.col += 1;
+        }
+    }
 }
 
 fn highlight_source(
@@ -755,6 +1137,679 @@ diff --git a/src/comment.rs b/src/comment.rs
                         .any(|(_, token)| *token == SyntaxToken::Attribute),
                     "{extension}: {tokens:?}"
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_jsx_boolean_props_are_highlighted() {
+        for extension in ["tsx", "jsx"] {
+            let file = file(&format!(
+                "diff --git a/app.{extension} b/app.{extension}
+--- a/app.{extension}
++++ b/app.{extension}
+@@ -20,4 +20,4 @@
+     value={{x}}
+-    hidden
++    disabled
+   />
+   <span>done</span>
+"
+            ));
+            let highlight = highlighted(&file);
+            let hunk = &file.hunks[0];
+            let value = fragments(&hunk.lines[0].text, highlight.new_spans(0, 0));
+            assert!(
+                has_fragment(&value, "value", SyntaxToken::Attribute),
+                "{extension}: {value:?}"
+            );
+            let hidden = fragments(&hunk.lines[1].text, highlight.old_spans(0, 1));
+            assert!(
+                has_fragment(&hidden, "hidden", SyntaxToken::Attribute),
+                "{extension}: {hidden:?}"
+            );
+            let disabled = fragments(&hunk.lines[2].text, highlight.new_spans(0, 2));
+            assert!(
+                has_fragment(&disabled, "disabled", SyntaxToken::Attribute),
+                "{extension}: {disabled:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn clipped_jsx_multiline_prop_values_are_highlighted() {
+        for extension in ["tsx", "jsx"] {
+            let file = file(&format!(
+                "diff --git a/app.{extension} b/app.{extension}
+--- a/app.{extension}
++++ b/app.{extension}
+@@ -20,10 +20,10 @@
+     onClick={{() => {{
+       handle();
+     }}}}
+     style={{{{
+       color: 'red'
+     }}}}
+     className={{`flex
+       items`}}
+-    label={{`old`}}
++    label={{`new`}}
+   />
+"
+            ));
+            let highlight = highlighted(&file);
+            let hunk = &file.hunks[0];
+            for (line, name) in [(0, "onClick"), (3, "style"), (6, "className")] {
+                let tokens = fragments(&hunk.lines[line].text, highlight.new_spans(0, line));
+                assert!(
+                    has_fragment(&tokens, name, SyntaxToken::Attribute),
+                    "{extension}: {tokens:?}"
+                );
+            }
+            let old_label = fragments(&hunk.lines[8].text, highlight.old_spans(0, 8));
+            let new_label = fragments(&hunk.lines[9].text, highlight.new_spans(0, 9));
+            for tokens in [&old_label, &new_label] {
+                assert!(
+                    has_fragment(tokens, "label", SyntaxToken::Attribute),
+                    "{extension}: {tokens:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_jsx_props_without_terminator_are_not_highlighted() {
+        for extension in ["tsx", "jsx"] {
+            let file = file(&format!(
+                "diff --git a/app.{extension} b/app.{extension}
+--- a/app.{extension}
++++ b/app.{extension}
+@@ -40,5 +40,6 @@
+     alpha={{1}}
+     beta={{2}}
+     gamma={{3}}
++    delta={{4}}
+     epsilon={{5}}
+     zeta={{6}}
+"
+            ));
+            let highlight = highlighted(&file);
+            let hunk = &file.hunks[0];
+            for (index, line) in hunk.lines.iter().enumerate() {
+                for spans in [highlight.old_spans(0, index), highlight.new_spans(0, index)] {
+                    let tokens = fragments(&line.text, spans);
+                    assert!(
+                        !tokens
+                            .iter()
+                            .any(|(_, token)| *token == SyntaxToken::Attribute),
+                        "{extension} line {index}: {tokens:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_jsx_props_before_non_self_closing_opener_are_highlighted() {
+        for extension in ["tsx", "jsx"] {
+            let file = file(&format!(
+                "diff --git a/app.{extension} b/app.{extension}
+--- a/app.{extension}
++++ b/app.{extension}
+@@ -40,4 +40,4 @@
+     alpha={{1}}
+-    old
++    delta={{4}}
+   >
+   children
+"
+            ));
+            let highlight = highlighted(&file);
+            let hunk = &file.hunks[0];
+            let delta = fragments(&hunk.lines[2].text, highlight.new_spans(0, 2));
+            assert!(
+                has_fragment(&delta, "delta", SyntaxToken::Attribute),
+                "{extension}: {delta:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn clipped_tsx_plain_constructs_are_not_props() {
+        for extension in ["tsx", "jsx"] {
+            let cases = [
+                ("a: 1,", "a: 2,"),
+                ("x = \"y\";", "x = \"z\";"),
+                ("let count: number;", "let count: string;"),
+                ("old text", "new text"),
+            ];
+            for (old, new) in cases {
+                let file = file(&format!(
+                    "diff --git a/app.{extension} b/app.{extension}
+--- a/app.{extension}
++++ b/app.{extension}
+@@ -40,2 +40,2 @@
+     value={{x}}
+-    {old}
++    {new}
+"
+                ));
+                let highlight = highlighted(&file);
+                let hunk = &file.hunks[0];
+                let old_value = fragments(&hunk.lines[0].text, highlight.old_spans(0, 0));
+                let new_value = fragments(&hunk.lines[0].text, highlight.new_spans(0, 0));
+                let old_line = fragments(&hunk.lines[1].text, highlight.old_spans(0, 1));
+                let new_line = fragments(&hunk.lines[2].text, highlight.new_spans(0, 2));
+                for tokens in [&old_value, &new_value, &old_line, &new_line] {
+                    assert!(
+                        !tokens
+                            .iter()
+                            .any(|(_, token)| *token == SyntaxToken::Attribute),
+                        "{extension} {old:?}/{new:?}: {tokens:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_tsx_semicolonless_assignments_are_not_props() {
+        for extension in ["tsx", "jsx"] {
+            let fixtures = [
+                "diff --git a/app.{extension} b/app.{extension}
+--- a/app.{extension}
++++ b/app.{extension}
+@@ -40,2 +40,2 @@
+     x = \"new\"
+-    y = {{ count: 1 }}
++    y = {{ count: 2 }}
+",
+                "diff --git a/app.{extension} b/app.{extension}
+--- a/app.{extension}
++++ b/app.{extension}
+@@ -40,2 +40,2 @@
+     x=\"new\"
+-    y={{ count: 1 }}
++    y={{ count: 2 }}
+",
+            ];
+            for fixture in fixtures {
+                let file = file(&fixture.replace("{extension}", extension));
+                let highlight = highlighted(&file);
+                let hunk = &file.hunks[0];
+                for (index, line) in hunk.lines.iter().enumerate() {
+                    for spans in [highlight.old_spans(0, index), highlight.new_spans(0, index)] {
+                        let tokens = fragments(&line.text, spans);
+                        assert!(
+                            !tokens
+                                .iter()
+                                .any(|(_, token)| *token == SyntaxToken::Attribute),
+                            "{extension} line {index}: {tokens:?}"
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_jsx_multiline_braced_value_is_highlighted() {
+        for extension in ["tsx", "jsx"] {
+            let file = file(&format!(
+                "diff --git a/app.{extension} b/app.{extension}
+--- a/app.{extension}
++++ b/app.{extension}
+@@ -20,3 +20,3 @@
+-    options={{{{ defaults: {{}}
++    options={{{{ defaults: {{ x: 1 }}
+     }}}}
+   />
+"
+            ));
+            let highlight = highlighted(&file);
+            let hunk = &file.hunks[0];
+            let old_options = fragments(&hunk.lines[0].text, highlight.old_spans(0, 0));
+            let new_options = fragments(&hunk.lines[1].text, highlight.new_spans(0, 1));
+            for tokens in [&old_options, &new_options] {
+                assert!(
+                    has_fragment(tokens, "options", SyntaxToken::Attribute),
+                    "{extension}: {tokens:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_jsx_unclosed_braced_value_is_not_highlighted() {
+        for extension in ["tsx", "jsx"] {
+            let file = file(&format!(
+                "diff --git a/app.{extension} b/app.{extension}
+--- a/app.{extension}
++++ b/app.{extension}
+@@ -20,2 +20,2 @@
+-    options={{{{ defaults: {{}}
++    options={{{{ defaults: {{ x: 1 }}
+   />
+"
+            ));
+            let highlight = highlighted(&file);
+            let hunk = &file.hunks[0];
+            for (index, line) in hunk.lines.iter().enumerate() {
+                for spans in [highlight.old_spans(0, index), highlight.new_spans(0, index)] {
+                    let tokens = fragments(&line.text, spans);
+                    assert!(
+                        !tokens
+                            .iter()
+                            .any(|(_, token)| *token == SyntaxToken::Attribute),
+                        "{extension} line {index}: {tokens:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_jsx_spread_then_valued_prop_is_highlighted() {
+        for extension in ["tsx", "jsx"] {
+            let file = file(&format!(
+                "diff --git a/app.{extension} b/app.{extension}
+--- a/app.{extension}
++++ b/app.{extension}
+@@ -20,2 +20,2 @@
+-    hidden
++    {{...first}} value={{x}}
+   >
+"
+            ));
+            let highlight = highlighted(&file);
+            let hunk = &file.hunks[0];
+            let props = fragments(&hunk.lines[1].text, highlight.new_spans(0, 1));
+            assert!(
+                has_fragment(&props, "value", SyntaxToken::Attribute),
+                "{extension}: {props:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn clipped_jsx_loose_equals_prop_before_self_closing_terminator_is_highlighted() {
+        for extension in ["tsx", "jsx"] {
+            let file = file(&format!(
+                "diff --git a/app.{extension} b/app.{extension}
+--- a/app.{extension}
++++ b/app.{extension}
+@@ -20,2 +20,2 @@
+-    hidden
++    value= {{x}}
+   />
+"
+            ));
+            let highlight = highlighted(&file);
+            let hunk = &file.hunks[0];
+            let prop = fragments(&hunk.lines[1].text, highlight.new_spans(0, 1));
+            assert!(
+                has_fragment(&prop, "value", SyntaxToken::Attribute),
+                "{extension}: {prop:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn clipped_jsx_loose_equals_prop_before_opener_terminator_is_not_highlighted() {
+        for extension in ["tsx", "jsx"] {
+            let file = file(&format!(
+                "diff --git a/app.{extension} b/app.{extension}
+--- a/app.{extension}
++++ b/app.{extension}
+@@ -20,2 +20,2 @@
+-    hidden
++    value= {{x}}
+   >
+"
+            ));
+            let highlight = highlighted(&file);
+            let hunk = &file.hunks[0];
+            for (index, line) in hunk.lines.iter().enumerate() {
+                for spans in [highlight.old_spans(0, index), highlight.new_spans(0, index)] {
+                    let tokens = fragments(&line.text, spans);
+                    assert!(
+                        !tokens
+                            .iter()
+                            .any(|(_, token)| *token == SyntaxToken::Attribute),
+                        "{extension} line {index}: {tokens:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_jsx_multiline_raw_string_is_highlighted() {
+        for extension in ["tsx", "jsx"] {
+            let file = file(&format!(
+                "diff --git a/app.{extension} b/app.{extension}
+--- a/app.{extension}
++++ b/app.{extension}
+@@ -20,2 +20,3 @@
+-    hidden
++    label=\"first
++    second\"
+   />
+"
+            ));
+            let highlight = highlighted(&file);
+            let hunk = &file.hunks[0];
+            let label = fragments(&hunk.lines[1].text, highlight.new_spans(0, 1));
+            assert!(
+                has_fragment(&label, "label", SyntaxToken::Attribute),
+                "{extension}: {label:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn clipped_tsx_pipe_after_closed_braced_value_is_not_props() {
+        for extension in ["tsx", "jsx"] {
+            let file = file(&format!(
+                "diff --git a/app.{extension} b/app.{extension}
+--- a/app.{extension}
++++ b/app.{extension}
+@@ -20,3 +20,3 @@
+     value={{x}}||{{y}}
+     >
+-    threshold;
++    limit;
+"
+            ));
+            let highlight = highlighted(&file);
+            let hunk = &file.hunks[0];
+            for (index, line) in hunk.lines.iter().enumerate() {
+                for spans in [highlight.old_spans(0, index), highlight.new_spans(0, index)] {
+                    let tokens = fragments(&line.text, spans);
+                    assert!(
+                        !tokens
+                            .iter()
+                            .any(|(_, token)| *token == SyntaxToken::Attribute),
+                        "{extension} line {index}: {tokens:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_tsx_long_unterminated_braced_scan_is_linear() {
+        let mut lines = vec!["p={{ x: {}"; 8000];
+        lines.push("!/unterminated");
+        lines.push("/>");
+        let input_bytes: usize = lines.iter().map(|line| line.len()).sum();
+        let (recovered, steps) = jsx_prop_lines_with_steps(&lines);
+        assert!(!recovered);
+        assert!(
+            steps <= input_bytes * 4,
+            "{steps} scanner steps for {input_bytes} input bytes"
+        );
+    }
+
+    #[test]
+    fn clipped_tsx_long_raw_string_scan_is_linear() {
+        let mut lines = vec!["label=\"start"];
+        lines.extend(vec!["text inside a raw attribute string"; 8000]);
+        lines.push("end\" hidden");
+        lines.push("/>");
+        let input_bytes: usize = lines.iter().map(|line| line.len()).sum();
+        let (recovered, steps) = jsx_prop_lines_with_steps(&lines);
+        assert!(recovered);
+        assert!(
+            steps <= input_bytes * 4,
+            "{steps} scanner steps for {input_bytes} input bytes"
+        );
+    }
+
+    #[test]
+    fn clipped_jsx_inline_terminator_is_not_recovered() {
+        for extension in ["tsx", "jsx"] {
+            let file = file(&format!(
+                "diff --git a/app.{extension} b/app.{extension}
+--- a/app.{extension}
++++ b/app.{extension}
+@@ -40,2 +40,2 @@
+     isLater=\"2026-02-01\" >
+-    cutoff;
++    limit;
+"
+            ));
+            let highlight = highlighted(&file);
+            let hunk = &file.hunks[0];
+            for (index, line) in hunk.lines.iter().enumerate() {
+                for spans in [highlight.old_spans(0, index), highlight.new_spans(0, index)] {
+                    let tokens = fragments(&line.text, spans);
+                    assert!(
+                        !tokens
+                            .iter()
+                            .any(|(_, token)| *token == SyntaxToken::Attribute),
+                        "{extension} line {index}: {tokens:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_jsx_js_string_line_continuation_is_highlighted() {
+        for extension in ["tsx", "jsx"] {
+            let continued = file(&format!(
+                "diff --git a/app.{extension} b/app.{extension}
+--- a/app.{extension}
++++ b/app.{extension}
+@@ -20,2 +20,3 @@
+-    hidden
++    label={{\"first\\
++    second\"}}
+   />
+"
+            ));
+            let highlight = highlighted(&continued);
+            let hunk = &continued.hunks[0];
+            let label = fragments(&hunk.lines[1].text, highlight.new_spans(0, 1));
+            assert!(
+                has_fragment(&label, "label", SyntaxToken::Attribute),
+                "{extension}: {label:?}"
+            );
+
+            let unescaped = file(&format!(
+                "diff --git a/app.{extension} b/app.{extension}
+--- a/app.{extension}
++++ b/app.{extension}
+@@ -20,2 +20,3 @@
+-    hidden
++    label={{\"first
++    second\"}}
+   />
+"
+            ));
+            let highlight = highlighted(&unescaped);
+            let hunk = &unescaped.hunks[0];
+            for (index, line) in hunk.lines.iter().enumerate().skip(1) {
+                let tokens = fragments(&line.text, highlight.new_spans(0, index));
+                assert!(
+                    !tokens
+                        .iter()
+                        .any(|(_, token)| *token == SyntaxToken::Attribute),
+                    "{extension} unescaped line {index}: {tokens:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_tsx_semicolon_terminated_props_are_not_props() {
+        for extension in ["tsx", "jsx"] {
+            let file = file(&format!(
+                "diff --git a/app.{extension} b/app.{extension}
+--- a/app.{extension}
++++ b/app.{extension}
+@@ -40,1 +40,1 @@
+-    value={{x}};
++    other={{y}};
+"
+            ));
+            let highlight = highlighted(&file);
+            let hunk = &file.hunks[0];
+            for (index, spans) in [
+                (0, highlight.old_spans(0, 0)),
+                (1, highlight.new_spans(0, 1)),
+            ] {
+                let tokens = fragments(&hunk.lines[index].text, spans);
+                assert!(
+                    !tokens
+                        .iter()
+                        .any(|(_, token)| *token == SyntaxToken::Attribute),
+                    "{extension}: {tokens:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_tsx_comparison_split_over_lines_is_not_props() {
+        for extension in ["tsx", "jsx"] {
+            let file = file(&format!(
+                "diff --git a/app.{extension} b/app.{extension}
+--- a/app.{extension}
++++ b/app.{extension}
+@@ -40,3 +40,3 @@
+     score
+     >
+-    threshold;
++    limit;
+"
+            ));
+            let highlight = highlighted(&file);
+            let hunk = &file.hunks[0];
+            for (index, line) in hunk.lines.iter().enumerate() {
+                for spans in [highlight.old_spans(0, index), highlight.new_spans(0, index)] {
+                    let tokens = fragments(&line.text, spans);
+                    assert!(
+                        !tokens
+                            .iter()
+                            .any(|(_, token)| *token == SyntaxToken::Attribute),
+                        "{extension} line {index}: {tokens:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_jsx_raw_attribute_strings_and_regex_are_highlighted() {
+        for extension in ["tsx", "jsx"] {
+            let file = file(&format!(
+                "diff --git a/app.{extension} b/app.{extension}
+--- a/app.{extension}
++++ b/app.{extension}
+@@ -20,4 +20,4 @@
+     match={{/}}/}}
+     path=\"C:\\\"
+   />
+   <span>done</span>
+"
+            ));
+            let highlight = highlighted(&file);
+            let hunk = &file.hunks[0];
+            for (line, name) in [(0, "match"), (1, "path")] {
+                let tokens = fragments(&hunk.lines[line].text, highlight.new_spans(0, line));
+                assert!(
+                    has_fragment(&tokens, name, SyntaxToken::Attribute),
+                    "{extension}: {tokens:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_jsx_multiple_props_per_line_are_highlighted() {
+        for extension in ["tsx", "jsx"] {
+            let file = file(&format!(
+                "diff --git a/app.{extension} b/app.{extension}
+--- a/app.{extension}
++++ b/app.{extension}
+@@ -20,4 +20,4 @@
+     disabled required
+-    hidden
++    value={{x}} required
+   />
+   <span>done</span>
+"
+            ));
+            let highlight = highlighted(&file);
+            let hunk = &file.hunks[0];
+            let bare = fragments(&hunk.lines[0].text, highlight.new_spans(0, 0));
+            for name in ["disabled", "required"] {
+                assert!(
+                    has_fragment(&bare, name, SyntaxToken::Attribute),
+                    "{extension}: {bare:?}"
+                );
+            }
+            let valued = fragments(&hunk.lines[2].text, highlight.new_spans(0, 2));
+            for name in ["value", "required"] {
+                assert!(
+                    has_fragment(&valued, name, SyntaxToken::Attribute),
+                    "{extension}: {valued:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_jsx_valued_prop_before_terminator_is_highlighted() {
+        for extension in ["tsx", "jsx"] {
+            let file = file(&format!(
+                "diff --git a/app.{extension} b/app.{extension}
+--- a/app.{extension}
++++ b/app.{extension}
+@@ -20,2 +20,2 @@
+-    hidden
++    x=\"a\"
+   />
+"
+            ));
+            let highlight = highlighted(&file);
+            let hunk = &file.hunks[0];
+            let prop = fragments(&hunk.lines[1].text, highlight.new_spans(0, 1));
+            assert!(
+                has_fragment(&prop, "x", SyntaxToken::Attribute),
+                "{extension}: {prop:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn clipped_jsx_props_at_file_start_are_not_recovered() {
+        for extension in ["tsx", "jsx"] {
+            let file = file(&format!(
+                "diff --git a/app.{extension} b/app.{extension}
+--- a/app.{extension}
++++ b/app.{extension}
+@@ -1,3 +1,3 @@
+     value={{x}}
+-    hidden
++    disabled
+   />
+"
+            ));
+            let highlight = highlighted(&file);
+            let hunk = &file.hunks[0];
+            for (index, line) in hunk.lines.iter().enumerate() {
+                for spans in [highlight.old_spans(0, index), highlight.new_spans(0, index)] {
+                    let tokens = fragments(&line.text, spans);
+                    assert!(
+                        !tokens
+                            .iter()
+                            .any(|(_, token)| *token == SyntaxToken::Attribute),
+                        "{extension} line {index}: {tokens:?}"
+                    );
+                }
             }
         }
     }
