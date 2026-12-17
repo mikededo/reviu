@@ -423,7 +423,6 @@ fn tree_value(row: &TreeRowView) -> Value {
         ("seen", Value::Bool(row.seen)),
         ("selected", Value::Bool(row.selected)),
         ("drafts", number(row.drafts)),
-        ("current", Value::Bool(row.current)),
     ])
 }
 

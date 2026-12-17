@@ -493,10 +493,12 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 				old = if payload.left then payload.left.no else nil
 				new = if payload.right then payload.right.no else nil
 			end
+			local line_ref = ui.ref()
 			local node = rows.render(payload, {
 				generation = generation,
 				layout = layout,
 				attach_top = attach_top,
+				line_ref = line_ref,
 				on_gutter = function(_row: number?, side: string, shift: boolean)
 					Comments.gutter_click(index, side, shift)
 				end,
@@ -505,6 +507,7 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 			})
 			if node then
 				local inline = Comments.inline(read, drafts, index, old, new, layout, dispatch)
+				Comments.place_composer(index, old, new, layout, line_ref, list_ref, scroll_offset)
 				return ui.column { w_full = true, gap = 0, on_visible = on_row_visible, node, inline }
 			end
 		else

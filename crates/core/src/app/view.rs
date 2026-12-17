@@ -755,7 +755,6 @@ pub struct TreeRowView {
     pub seen: bool,
     pub selected: bool,
     pub drafts: u32,
-    pub current: bool,
 }
 
 pub fn tree(state: &AppState) -> Vec<TreeRowView> {
@@ -821,7 +820,6 @@ fn tree_row(
         seen,
         selected: file.is_some_and(|file| selected.contains(&file)),
         drafts,
-        current: false,
     }
 }
 

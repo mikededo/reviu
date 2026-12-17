@@ -20,6 +20,7 @@ export type Env = {
 	attach_top: boolean,
 	on_expand: (() -> ())?,
 	on_visible: ((boolean, Element) -> ())?,
+	line_ref: Ref?,
 	on_gutter: ((row: number?, side: string, shift: boolean) -> ())?,
 	old_selected: (() -> boolean)?,
 	new_selected: (() -> boolean)?,
@@ -405,6 +406,7 @@ local function line(row: Line, env: Env): Node
 		on_drag_leave = function() Comments.leave_row(row.row, env.generation) end,
 		on_drop = function(payload) Comments.range_end(payload, row.row, env.generation, true) end,
 		on_visible = env.on_visible,
+		ref = env.line_ref,
 		margin,
 		code_text(row.text, row.spans, Metrics.icon_gap, row, nil),
 		selection_overlay(`range-unified-{row.row}`, function(): boolean
@@ -462,6 +464,7 @@ local function split(row: SplitLine, env: Env): Node
 		on_drag_leave = function() Comments.leave_row(row.row, env.generation) end,
 		on_drop = function(payload) Comments.range_end(payload, row.row, env.generation, true) end,
 		on_visible = env.on_visible,
+		ref = env.line_ref,
 		side_gutter(row.left, row.row, "old", env),
 		side_code(row.left, row, "left", env),
 		side_gutter(row.right, row.row, "new", env),

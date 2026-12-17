@@ -1,12 +1,13 @@
 --!strict
 -- Local draft comments: inline cards under the anchored diff lines, a side
--- panel listing every draft, and one docked composer for new and edited text.
+-- panel listing every draft, and one composer for new and edited text.
 
 local Metrics = require("../ds/metrics")
 local Icon = require("../ds/icon")
 local Action = require("../ds/action")
 local IconAction = require("../ds/icon_action")
 local Empty = require("../ds/empty")
+local Width = require("../ds/width")
 
 type Dispatch = (string, any?) -> ()
 
@@ -20,7 +21,7 @@ export type Target = {
 	line: number,
 }
 
-local COMPOSER_W = ui.raw(720, "maximum width of the docked comment editor")
+local COMPOSER_W = ui.raw(720, "maximum width of the comment editor")
 local COMPOSER_INPUT_H = ui.raw(72, "compact multi-line composer field")
 local COMPOSER_RISE: number = 8
 local PANEL_W: number = (ui.theme.get("reviu.size.panel") :: number?) or 448
@@ -38,6 +39,10 @@ local selection = ui.state("comments.selection", nil :: any)
 local anchor = ui.state("comments.anchor", nil :: any)
 local pending_state = ui.state("comments.pending_save", nil :: any)
 local input_ref = ui.ref()
+local composer_ref = ui.ref()
+local placement_version = ui.state("comments.placement_version", 0)
+type AnchorSpace = { below: number, left: number }
+local measure_anchor: (() -> AnchorSpace?)? = nil
 local M = {}
 
 local panel_return_focus: any = nil
@@ -989,6 +994,7 @@ local function composer_body(read: () -> any, dispatch: Dispatch, in_code: () ->
 	end)
 	return ui.column {
 		id = "comment-composer",
+		ref = composer_ref,
 		role = "group",
 		label = function(): string
 			return if editing() then "Editar comentario" else "Nuevo comentario"
@@ -1130,12 +1136,35 @@ function M.composer(read: any, dispatch: Dispatch, in_code: () -> boolean): Node
 			end
 		end
 	end)
+	local position = ui.use_state({ bottom = 0, left = 0 })
+	ui.effect(function()
+		local _version = placement_version:get()
+		local measure = measure_anchor
+		local height = composer_ref.height
+		if not measure or not in_code() or not height or height <= 0 then
+			position:set({ bottom = 0, left = 0 })
+			return
+		end
+		-- Follow scrolling and sizing, then measure the line in the new layout.
+		measure()
+		local cancel = ui.after(0, function()
+			local room = measure()
+			local padding = ui.theme.get("space.5") :: number
+			local below = if room then room.below - Metrics.compact - height - padding else 0
+			position:set({ bottom = math.max(0, below), left = if room and below > 0 then room.left else 0 })
+		end)
+		ui.on_cleanup(cancel)
+	end)
 	return ui.column {
 		id = "comment-composer-host",
 		absolute = true,
-		left = 0,
+		left = function(): number
+			return position:get().left
+		end,
 		right = 0,
-		bottom = 0,
+		bottom = function(): number
+			return position:get().bottom
+		end,
 		z = 10,
 		items = "center",
 		px = "$space.6",
@@ -1143,6 +1172,49 @@ function M.composer(read: any, dispatch: Dispatch, in_code: () -> boolean): Node
 		pointer_events = "none",
 		composer_body(read, dispatch, in_code),
 	}
+end
+
+function M.place_composer(row: number, old: number?, new: number?, layout: string, line_ref: Ref, list_ref: Ref, offset: State<number>)
+	ui.effect(function()
+		local current = target_state:get() or closing_target:get()
+		if not current or current.mode ~= "create" or not current.side then
+			return
+		end
+		local line_no = if current.side == "old" then old else new
+		if line_no ~= current["end"] or not same_target(current, target_at(row, current.side)) then
+			return
+		end
+		local function room_below(): AnchorSpace?
+			local _offset = offset:get()
+			local line, list = line_ref:get(), list_ref:get()
+			local line_h, list_h, list_w = line_ref.height, list_ref.height, list_ref.width
+			local line_y, list_y = if line then line.y else nil, if list then list.y else nil
+			if not line_y or not line_h or not list_y or not list_h or not list_w then
+				return nil
+			end
+			local end_y = line_y + line_h - list_y
+			if end_y <= Metrics.bar or end_y >= list_h then
+				return nil
+			end
+			-- Keep the active gutter free so the reader can extend the range.
+			local indent = if layout == "unified" then Metrics.unified_start
+				elseif current.side == "new" then list_w / 2 + Metrics.split_start
+				else Metrics.split_start
+			-- Leave room for both actions rather than clipping them in a narrow split.
+			if list_w - indent < 220 then
+				return nil
+			end
+			return { below = list_h - end_y, left = Width.files() + indent }
+		end
+		measure_anchor = room_below
+		placement_version:set(placement_version:peek() + 1)
+		ui.on_cleanup(function()
+			if measure_anchor == room_below then
+				measure_anchor = nil
+				placement_version:set(placement_version:peek() + 1)
+			end
+		end)
+	end)
 end
 
 function M.inline(

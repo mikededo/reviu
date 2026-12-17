@@ -29,11 +29,11 @@ export type TreeRowView = {
 	seen: boolean,
 	drafts: number,
 	selected: boolean,
-	current: boolean,
 }
 
 export type Model = {
 	workspace: string,
+	workspace_key: string,
 	filter: string,
 	tree: { TreeRowView },
 	selected_count: number,
@@ -44,6 +44,7 @@ export type Model = {
 
 local EMPTY_MODEL: Model = {
 	workspace = "",
+	workspace_key = "",
 	filter = "",
 	tree = {},
 	selected_count = 0,
@@ -161,6 +162,35 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 		return if type(value) == "number" then value else 0
 	end)
 
+	local workspace_key = ui.computed(function(): string
+		return get_model().workspace_key
+	end)
+	local function seen_ratio(): number
+		local total = file_count:get()
+		return if total > 0 then math.clamp(seen_count:get() / total, 0, 1) else 0
+	end
+	local ratio = ui.computed(seen_ratio)
+	local fill = ui.use_state(seen_ratio())
+	local previous_workspace = workspace_key:peek()
+	ui.effect(function()
+		local goal = ratio:get()
+		local key = workspace_key:get()
+		local reduced = ui.prefers.reduced_motion:get()
+		if previous_workspace ~= key or reduced then
+			previous_workspace = key
+			fill:set(goal)
+		elseif fill:peek() ~= goal then
+			local clip = anime.animate(fill, {
+				value = goal,
+				duration = ui.theme.get("motion.duration.fast") :: number,
+				ease = ui.theme.get("motion.ease.standard") :: string,
+			})
+			ui.on_cleanup(function()
+				clip:cancel()
+			end)
+		end
+	end)
+
 	local function has_review_error(): boolean
 		local error_text: any = get_model().review_error
 		return type(error_text) == "string" and error_text ~= ""
@@ -253,12 +283,7 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 			end
 		end
 		if at == 0 then
-			for i, row in list do
-				if row.current then
-					at = i
-					break
-				end
-			end
+			at = pinned_row:peek() or 0
 		end
 		if at == 0 then
 			for i, row in list do
@@ -378,18 +403,11 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 			local row = row_state:get()
 			return not row.dir and row.selected == true
 		end
-		local function highlighted(): boolean
+		local function current(): boolean
 			local row = row_state:get()
-			if row.dir then
-				return false
-			end
-			if row.selected == true or row.current == true then
-				return true
-			end
-			local current = current_file()
-			return current ~= nil and row.file == current
+			return row.file ~= nil and row.file == current_file()
 		end
-		local background, on_hover = Hover.row(focus_ref, highlighted)
+		local background, on_hover = Hover.row(focus_ref, current)
 
 		if item.dir then
 			return ui.row {
@@ -509,6 +527,9 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 				truncate = true,
 				text_size = "$reviu.font.size.12",
 				color = function(): string
+					if selected() and selected_count:get() > 1 then
+						return "$reviu.accent.ink"
+					end
 					return if row_state:get().seen then "$text.tertiary" else "$text.primary"
 				end,
 				ui.span {
@@ -656,6 +677,7 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 				},
 			},
 			ui.div {
+				id = "tree-progress-track",
 				w_full = true,
 				h = 3,
 				mt = "$space.4",
@@ -663,14 +685,13 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 				bg = "$pressed",
 				overflow = "hidden",
 				ui.div {
+					id = "tree-progress-fill",
 					h_full = true,
 					rounded = ui.raw(2, "the mockup's progress bar radius is 2px"),
 					bg = "$success",
 					opacity = 0.8,
 					w = function(): string
-						local total = file_count:get()
-						local ratio = if total > 0 then math.clamp(seen_count:get() / total, 0, 1) else 0
-						return string.format("%.2f%%", ratio * 100)
+						return string.format("%.2f%%", fill:get() * 100)
 					end,
 				},
 			},

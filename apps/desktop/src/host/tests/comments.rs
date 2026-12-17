@@ -197,6 +197,13 @@ fn gutter_clicks_save_single_and_range_drafts_across_unified_and_split() {
     wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2");
     shift_click(&mut app, "line-gutter-new-6");
     wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2–L3");
+    settle_motion(&mut app);
+    let last = app.bounds("line-gutter-new-6");
+    let composer = app.bounds("comment-composer");
+    assert!(
+        (0. ..=12.).contains(&(composer.y - last.y - last.height)),
+        "composer {composer:?} is not below the last selected line {last:?}"
+    );
     app.fill("comment-composer-input", "Comentario de rango");
     app.click("comment-composer-save");
     wait_draft_count(&desktop, &mut app, 2);
@@ -1364,11 +1371,15 @@ fn composer_opens_and_closes_coherently_and_restores_focus() {
     settle_motion(&mut app);
     assert_close("composer open opacity", 1., app.opacity("comment-composer"));
     let open_bounds = app.bounds("comment-composer");
-    assert_close("composer width", 720., open_bounds.width);
-    assert_close(
-        "composer width flicker",
-        open_bounds.width,
-        opening_bounds.width,
+    assert!(open_bounds.width <= 720.);
+    let line = app.bounds("line-gutter-new-5");
+    assert!(
+        (0. ..=12.).contains(&(open_bounds.y - line.y - line.height)),
+        "composer {open_bounds:?} is not below line {line:?}"
+    );
+    assert!(
+        open_bounds.x >= line.x + line.width,
+        "the composer covers the gutter: {open_bounds:?} vs {line:?}"
     );
     assert!(
         open_bounds.y < opening_bounds.y,

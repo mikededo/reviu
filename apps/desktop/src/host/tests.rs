@@ -173,7 +173,6 @@ local function tree(): string
 				tostring(t.status or ""),
 				tostring(t.seen),
 				tostring(t.selected),
-				tostring(t.current),
 			}, ":")
 		)
 	end
@@ -1534,7 +1533,7 @@ fn code_snapshot_exposes_model_fields_and_rows_on_demand() {
     assert_eq!(app.text("code_review_error"), "");
     assert_eq!(
         app.text("code_tree"),
-        "0:src:src:true:false:::false:false:false;1:a.rs:src/a.rs:false:false:0:modified:false:false:false;1:b.rs:src/b.rs:false:false:1:added:false:false:false"
+        "0:src:src:true:false:::false:false;1:a.rs:src/a.rs:false:false:0:modified:false:false;1:b.rs:src/b.rs:false:false:1:added:false:false"
     );
     assert_eq!(app.error(), None);
     assert_eq!(
@@ -1589,7 +1588,7 @@ fn code_bridge_actions_update_rows_tree_scroll_and_selection() {
     assert_eq!(app.text("code_selected"), "1");
     assert!(
         app.text("code_tree")
-            .contains("1:b.rs:src/b.rs:false:false:1:added:false:true:false")
+            .contains("1:b.rs:src/b.rs:false:false:1:added:false:true")
     );
     let selected_version = code_version(&mut app);
     assert!(selected_version > base);
@@ -1623,7 +1622,7 @@ fn code_bridge_actions_update_rows_tree_scroll_and_selection() {
     );
     assert!(
         app.text("code_tree")
-            .contains("1:a.rs:src/a.rs:false:false:0:modified:true:true:false")
+            .contains("1:a.rs:src/a.rs:false:false:0:modified:true:true")
     );
     assert!(app.wait_until(|_| harness.log.contains("review.save:a")));
 
@@ -1667,17 +1666,14 @@ fn code_bridge_actions_update_rows_tree_scroll_and_selection() {
     wait_text(&mut app, "code_filter", "b");
     assert_eq!(
         app.text("code_tree"),
-        "0:src:src:true:false:::false:false:false;1:b.rs:src/b.rs:false:false:1:added:false:false:false"
+        "0:src:src:true:false:::false:false;1:b.rs:src/b.rs:false:false:1:added:false:false"
     );
     assert_eq!(code_version(&mut app), before_filter);
     app.click("set-filter-empty");
     wait_text(&mut app, "code_filter", "");
     assert_eq!(code_version(&mut app), before_filter);
     app.click("toggle-dir");
-    assert_eq!(
-        app.text("code_tree"),
-        "0:src:src:true:true:::false:false:false"
-    );
+    assert_eq!(app.text("code_tree"), "0:src:src:true:true:::false:false");
     assert_eq!(code_version(&mut app), before_filter);
     app.click("toggle-dir");
     assert!(app.text("code_tree").contains("1:a.rs:src/a.rs"));
@@ -2250,6 +2246,13 @@ fn reading_follows_the_pinned_file_without_changing_selection_or_focus() {
     app.frames(5);
     app.click("filter");
     let filter = app.find("filter").expect("filter");
+    let active = quad_style(&mut app, r#"role:treeitem "f00.rs""#).expect("active row");
+    assert_ne!(active.fill.3, 0);
+    assert!(
+        quad_style(&mut app, r#"role:treeitem "f01.rs""#)
+            .is_none_or(|selected| selected.fill.3 == 0),
+        "a selected file looked current"
+    );
     // Recycle rows before their deferred visibility events are delivered.
     for delta in [880., -880.] {
         for _ in 0..8 {
@@ -2295,6 +2298,56 @@ fn reading_follows_the_pinned_file_without_changing_selection_or_focus() {
     app.click("filter");
     app.frames(5);
     assert!(app.find(&format!(r#"role:treeitem "{name}""#)).is_some());
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn review_progress_animates_from_its_current_width_and_respects_reduced_motion() {
+    let mut fixture = harness();
+    Arc::get_mut(&mut fixture.vcs).expect("unique vcs").diff =
+        Box::new(|_, _| Ok(tall_diff("a", 4)));
+    let (desktop, mut app) = mount_shell_at(&fixture, Some((1100., 720.)));
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.shown("tree-progress-track")));
+    let track = app.bounds("tree-progress-track").width;
+    let width = |app: &mut TestApp| app.bounds("tree-progress-fill").width;
+    assert_eq!(width(&mut app), 0.);
+
+    desktop.apply(Msg::ToggleSeen(0));
+    app.frames(3);
+    let rising = width(&mut app);
+    assert!(
+        rising > 0. && rising < track / 4.,
+        "width was {rising} of {track}"
+    );
+    assert!(app.find(r#""1/4 vistos""#).is_some());
+
+    desktop.apply(Msg::ToggleSeen(0));
+    assert!((width(&mut app) - rising).abs() < 0.5);
+    app.frames(3);
+    let falling = width(&mut app);
+    assert!(
+        falling > 0. && falling < rising,
+        "reversal: {rising} → {falling}"
+    );
+    app.frames(10);
+    assert_eq!(width(&mut app), 0.);
+
+    desktop.apply(Msg::ToggleSeen(1));
+    app.frames(3);
+    assert!(width(&mut app) < track / 4.);
+    app.ui
+        .theme()
+        .set_system_preferences(zgx::theme::SystemPreferences {
+            reduced_motion: true,
+            ..Default::default()
+        });
+    app.frame();
+    assert!((width(&mut app) - track / 4.).abs() < 0.5);
+    desktop.apply(Msg::ToggleSeen(2));
+    app.frames(2);
+    assert!((width(&mut app) - track / 2.).abs() < 0.5);
     assert_eq!(app.error(), None);
 }
 

@@ -850,7 +850,6 @@ fn tree_maps_dirs_files_selection_seen_and_collapse() {
     assert_eq!(dir.deletions, 0);
     assert!(!dir.seen);
     assert!(!dir.selected);
-    assert!(!dir.current);
 
     let file = rows
         .iter()
