@@ -26,6 +26,7 @@ pub(crate) enum Section {
     Guide,
     Palette,
     Themes,
+    Files,
 }
 
 // A section's inputs are captured only on a miss. In particular, comparing a
@@ -44,6 +45,15 @@ impl<K> Cached<K> {
             value,
             #[cfg(test)]
             builds: 1,
+        }
+    }
+
+    fn passive(input: K, value: Value) -> Self {
+        Self {
+            input,
+            value,
+            #[cfg(test)]
+            builds: 0,
         }
     }
 
@@ -72,6 +82,7 @@ struct CachedModel {
     header: Cached<HeaderInput>,
     comparison: Cached<ComparisonInput>,
     code: Cached<CodeInput>,
+    files: Cached<super::files::FilesInput>,
     guide: Cached<super::guide::GuideInput>,
     palette: Cached<Option<PaletteState>>,
     themes: Cached<ThemesInput>,
@@ -289,6 +300,10 @@ impl Publisher {
                     CodeInput::capture(state, code_version, rows_version),
                     code_value(state, code_version, rows_version),
                 ),
+                files: Cached::passive(
+                    super::files::FilesInput::capture(state),
+                    super::files::section(state),
+                ),
                 guide: Cached::new(
                     super::guide::guide_input(state, images_dir),
                     super::guide::guide_section(state, images_dir),
@@ -351,6 +366,14 @@ impl Publisher {
             }
             changed = true;
         }
+        if !model.files.input.matches(state) {
+            let value =
+                super::files::section_reusing(state, &model.files.input, &model.files.value);
+            model
+                .files
+                .replace(super::files::FilesInput::capture(state), value);
+            changed = true;
+        }
         if !model.guide.input.matches(state, images_dir) {
             model.guide.replace(
                 super::guide::guide_input(state, images_dir),
@@ -386,6 +409,7 @@ impl Publisher {
             ("header", &mut model.header.value),
             ("comparison", &mut model.comparison.value),
             ("code", &mut model.code.value),
+            ("files", &mut model.files.value),
             ("guide", &mut model.guide.value),
             ("palette", &mut model.palette.value),
             ("themes", &mut model.themes.value),
@@ -417,6 +441,7 @@ impl Publisher {
             Section::Guide => model.guide.builds,
             Section::Palette => model.palette.builds,
             Section::Themes => model.themes.builds,
+            Section::Files => model.files.builds,
         }
     }
 
@@ -461,6 +486,7 @@ impl CachedModel {
             ("header", self.header.value.clone()),
             ("comparison", self.comparison.value.clone()),
             ("code", self.code.value.clone()),
+            ("files", self.files.value.clone()),
             ("guide", self.guide.value.clone()),
             ("palette", self.palette.value.clone()),
             ("themes", self.themes.value.clone()),

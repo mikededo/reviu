@@ -205,11 +205,17 @@ fn candidates(state: &AppState) -> Vec<PaletteItem> {
     items.push(action(Command::GoHome, "Ir a Inicio"));
     items.push(action(Command::Reload, "Recargar"));
     if let Route::Workspace { tab, .. } = &state.route {
-        let (other, title) = match tab {
-            Tab::Code => (Tab::Guide, "Cambiar a Guía"),
-            Tab::Guide => (Tab::Code, "Cambiar a Código"),
-        };
-        items.push(action(Command::SetTab(other), title));
+        for other in [Tab::Code, Tab::Guide, Tab::Files] {
+            if other == *tab {
+                continue;
+            }
+            let title = match other {
+                Tab::Code => "Cambiar a Código",
+                Tab::Guide => "Cambiar a Guía",
+                Tab::Files => "Cambiar a Archivos",
+            };
+            items.push(action(Command::SetTab(other), title));
+        }
         items.push(action(Command::SendFeedback, "Enviar feedback"));
         if let Some(open) = &state.open
             && super::state::guide::stale_guide(open).is_some()

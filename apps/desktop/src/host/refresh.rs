@@ -119,6 +119,22 @@ impl Desktop {
             .load(std::sync::atomic::Ordering::SeqCst);
         let project = self.project_generation.get();
         let request = self.state.borrow().next_request;
+        let files = matches!(effect, Effect::ListFiles { .. } | Effect::ReadFile { .. })
+            .then(|| self.state.borrow().file_request_mark());
+        // A foreground read already in flight may finish first: this one would then be older.
+        if files.is_some() && self.state.borrow().file_reads_pending() {
+            return true;
+        }
+        let snapshots = matches!(
+            effect,
+            Effect::ListFiles {
+                snapshot: reviu_core::ports::Snapshot::Refresh,
+                ..
+            }
+        );
+        if snapshots && self.composer_open() {
+            return true;
+        }
         let active = matches!(
             effect,
             Effect::LoadDiff { .. } | Effect::LoadComparison { .. }
@@ -162,6 +178,10 @@ impl Desktop {
             return false;
         }
         if active && self.composer_open() {
+            return true;
+        }
+        // A file opened or reloaded since: its own read is newer than this one.
+        if files.is_some_and(|mark| mark != self.state.borrow().file_request_mark()) {
             return true;
         }
         let Some(mut msg) = msg else { return true };

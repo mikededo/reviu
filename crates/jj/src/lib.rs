@@ -2,11 +2,12 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use reviu_core::domain::diff::{Diff, parse_git_patch};
+use reviu_core::domain::files::{FileContent, MAX_FILE_BYTES};
 use reviu_core::domain::workspace::{
     ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, StackGraph, StackNode, Workspace,
 };
@@ -455,6 +456,32 @@ impl Vcs for JjCli {
         ])
     }
 
+    fn list_files(&self, ws: &Workspace, snapshot: Snapshot) -> Result<Vec<RepoPath>, PortError> {
+        let mut args = Vec::new();
+        if snapshot == Snapshot::Skip {
+            args.push(OsString::from("--ignore-working-copy"));
+        }
+        args.extend([
+            OsString::from("-R"),
+            ws.path.as_os_str().to_os_string(),
+            OsString::from("file"),
+            OsString::from("list"),
+            OsString::from("-r"),
+            OsString::from("@"),
+            OsString::from("-T"),
+            OsString::from(r#"path ++ "\0""#),
+        ]);
+        let stdout = self.run(&args)?;
+        let mut paths = parse_file_list(&stdout)?;
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+
+    fn read_file(&self, ws: &Workspace, path: &RepoPath) -> Result<FileContent, PortError> {
+        read_worktree_content(&ws.path, path)
+    }
+
     fn diff(&self, _repo: &Repo, ws: &Workspace, snapshot: Snapshot) -> Result<Diff, PortError> {
         let range = self.diff_range(&ws.path, snapshot)?;
         self.diff_between(&ws.path, range.base, range.head)
@@ -503,6 +530,102 @@ impl Vcs for JjCli {
             }
         }
     }
+}
+
+fn parse_file_list(stdout: &str) -> Result<Vec<RepoPath>, PortError> {
+    if stdout.is_empty() {
+        return Ok(Vec::new());
+    }
+    let mut fields: Vec<&str> = stdout.split('\0').collect();
+    if fields.last() != Some(&"") {
+        return Err(PortError::InvalidData(
+            "file list output is missing its trailing separator".to_string(),
+        ));
+    }
+    fields.pop();
+    Ok(fields.into_iter().map(RepoPath::new).collect())
+}
+
+fn read_bounded(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    fs::File::open(path)?
+        .take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut data)?;
+    Ok(data)
+}
+
+fn is_gone(error: &std::io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
+
+fn read_worktree_content(worktree: &Path, path: &RepoPath) -> Result<FileContent, PortError> {
+    let relative = Path::new(path.as_str());
+    if relative.as_os_str().is_empty()
+        || !relative
+            .components()
+            .all(|component| matches!(component, std::path::Component::Normal(_)))
+    {
+        return Err(PortError::InvalidData(format!(
+            "invalid working tree path `{path}`"
+        )));
+    }
+    let root = fs::canonicalize(worktree)?;
+    let outside =
+        || PortError::InvalidData(format!("working tree path `{path}` escapes the checkout"));
+    let parent = relative.parent().ok_or_else(outside)?;
+    let parent = match fs::canonicalize(root.join(parent)) {
+        Ok(parent) => parent,
+        Err(error) if is_gone(&error) => return Ok(FileContent::Missing),
+        Err(error) => return Err(PortError::Io(error)),
+    };
+    if !parent.starts_with(&root) {
+        return Err(outside());
+    }
+    let file = parent.join(relative.file_name().ok_or_else(outside)?);
+    let metadata = match fs::symlink_metadata(&file) {
+        Ok(metadata) => metadata,
+        Err(error) if is_gone(&error) => return Ok(FileContent::Missing),
+        Err(error) => return Err(PortError::Io(error)),
+    };
+    let kind = metadata.file_type();
+    if kind.is_symlink() {
+        let target = fs::read_link(&file)?;
+        let bytes = target.to_string_lossy().into_owned().into_bytes();
+        if bytes.len() as u64 > MAX_FILE_BYTES {
+            return Ok(FileContent::TooLarge {
+                bytes: bytes.len() as u64,
+            });
+        }
+        return Ok(FileContent::from_bytes(bytes));
+    }
+    if !kind.is_file() {
+        return Err(PortError::InvalidData(format!(
+            "working tree path `{path}` is not a file"
+        )));
+    }
+    let resolved = match fs::canonicalize(&file) {
+        Ok(resolved) => resolved,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(FileContent::Missing),
+        Err(error) => return Err(PortError::Io(error)),
+    };
+    if !resolved.starts_with(&root) {
+        return Err(outside());
+    }
+    let metadata = match fs::metadata(&resolved) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(FileContent::Missing),
+        Err(error) => return Err(PortError::Io(error)),
+    };
+    let bytes = metadata.len();
+    if bytes > MAX_FILE_BYTES {
+        return Ok(FileContent::TooLarge { bytes });
+    }
+    let data = match read_bounded(&resolved) {
+        Ok(data) => data,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(FileContent::Missing),
+        Err(error) => return Err(PortError::Io(error)),
+    };
+    Ok(FileContent::from_bytes(data))
 }
 
 fn parse_workspaces(stdout: &str) -> Result<Vec<Workspace>, PortError> {

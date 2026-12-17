@@ -14,11 +14,12 @@ use reviu_core::app::diff_rows::{DiffRows, Row, RowIndex};
 use reviu_core::app::palette::PaletteMsg;
 use reviu_core::app::state::feedback::FeedbackEffect;
 use reviu_core::app::state::{
-    AppState, Comparison, DiffLayout, Effect, Load, Msg, Ports, Route, Tab, ThemeChoice, ThemeMsg,
-    ThemeSource, run_effect, update,
+    AppState, Comparison, DiffLayout, Effect, FilesMsg, Load, Msg, Ports, Route, Tab, ThemeChoice,
+    ThemeMsg, ThemeSource, run_effect, update,
 };
 use reviu_core::app::view;
 use reviu_core::domain::diff::{Diff, LineKind};
+use reviu_core::domain::files::FileContent;
 use reviu_core::domain::settings::{FileKind, FileRule};
 use reviu_core::domain::theme::{Appearance, ThemeId};
 use reviu_core::domain::workspace::{CommitId, RepoPath};
@@ -141,6 +142,8 @@ pub(crate) fn install(
         syntax_jobs: Cell::new(0),
         syntax_version: Cell::new(0),
         syntax_signal: host.shared(syntax::VERSION_KEY, Value::Num(0.)),
+        file_syntax_in_flight: RefCell::new(HashMap::new()),
+        file_syntax_jobs: Cell::new(0),
         longest_lines: RefCell::default(),
     });
     desktop.publish();
@@ -161,6 +164,7 @@ pub(crate) fn install(
         dispatch(arg);
     });
     host.function("diff.row", call(Desktop::row));
+    host.function("files.line", call(Desktop::files_line));
     host.function("guide.syntax", |arg| guide_syntax(&arg));
     host.function("draft.trim", |body| {
         Value::from(as_text(&body).unwrap_or_default().trim())
@@ -220,6 +224,8 @@ pub(crate) struct Desktop {
     syntax_jobs: Cell<u64>,
     syntax_version: Cell<u64>,
     syntax_signal: Shared,
+    file_syntax_in_flight: RefCell<HashMap<FileKey, u64>>,
+    file_syntax_jobs: Cell<u64>,
     longest_lines: RefCell<LongestLines>,
 }
 
@@ -493,6 +499,7 @@ impl Desktop {
                 write_seq,
             } => self.continue_project(generation, ports, msg, reply, cwd, write_seq),
             Reply::Syntax(completion) => self.complete_syntax(completion),
+            Reply::FileSyntax(completion) => self.complete_file_syntax(completion),
         }
     }
 
@@ -632,6 +639,91 @@ impl Desktop {
         view::row_view_of(&state, row).map_or(Value::Nil, |view| {
             model::row_view_value(&view, syntax.as_ref(), index + 1, across)
         })
+    }
+
+    fn files_line(&self, arg: Value) -> Value {
+        let Some(path) = arg.field("path").and_then(as_text) else {
+            return Value::Nil;
+        };
+        let Some(line_index) = arg.field("line").and_then(one_based_index) else {
+            return Value::Nil;
+        };
+        let (line_text, key, source) = {
+            let state = self.state.borrow();
+            let Some(browser) = state.file_browser() else {
+                return Value::Nil;
+            };
+            let Some(tab) = browser.tabs.iter().find(|tab| tab.path.as_str() == path) else {
+                return Value::Nil;
+            };
+            let Load::Ready(content) = &tab.content else {
+                return Value::Nil;
+            };
+            let FileContent::Text(text) = content.as_ref() else {
+                return Value::Nil;
+            };
+            let Some(line) = text.line(line_index) else {
+                return Value::Nil;
+            };
+            let key = FileKey::from_text(path, text.fingerprint());
+            if let Some(entry) = self.syntax.borrow_mut().get(&key) {
+                let spans = entry.line_spans(line_index);
+                return Value::record([
+                    ("text", Value::from(line)),
+                    ("spans", model::spans_value(Some(spans))),
+                ]);
+            }
+            if self.file_syntax_in_flight.borrow().contains_key(&key) {
+                return Value::record([("text", Value::from(line)), ("spans", Value::Nil)]);
+            }
+            (line.to_string(), key, text.as_str().to_string())
+        };
+        self.schedule_file_highlight(key, path.to_string(), source);
+        Value::record([
+            ("text", Value::from(line_text.as_str())),
+            ("spans", Value::Nil),
+        ])
+    }
+
+    fn schedule_file_highlight(&self, key: FileKey, path: String, source: String) {
+        if self.file_syntax_in_flight.borrow().contains_key(&key) {
+            return;
+        }
+        let job = self.file_syntax_jobs.get().saturating_add(1);
+        self.file_syntax_jobs.set(job);
+        self.file_syntax_in_flight
+            .borrow_mut()
+            .insert(key.clone(), job);
+        let results = self.results.clone();
+        std::thread::spawn(move || {
+            let started = Instant::now();
+            let highlighted = syntax::highlight_text(&path, &source);
+            results.push(Reply::FileSyntax(FileSyntaxCompletion {
+                key,
+                job,
+                highlighted,
+                elapsed: started.elapsed(),
+            }));
+        });
+    }
+
+    fn complete_file_syntax(&self, completion: FileSyntaxCompletion) {
+        {
+            let mut in_flight = self.file_syntax_in_flight.borrow_mut();
+            if in_flight.get(&completion.key) != Some(&completion.job) {
+                return;
+            }
+            in_flight.remove(&completion.key);
+        }
+        if matches!(self.state.borrow().route, Route::Workspace { .. }) {
+            self.performance.record_syntax(completion.elapsed);
+        }
+        self.syntax
+            .borrow_mut()
+            .insert(completion.key, completion.highlighted);
+        let version = self.syntax_version.get().saturating_add(1);
+        self.syntax_version.set(version);
+        let _ = self.syntax_signal.set(Value::Num(version as f64));
     }
 
     /// The file of a line that does not wrap, and the length of its longest line.
@@ -1602,6 +1694,13 @@ struct SyntaxCompletion {
     elapsed: Duration,
 }
 
+struct FileSyntaxCompletion {
+    key: FileKey,
+    job: u64,
+    highlighted: HighlightedFile,
+    elapsed: Duration,
+}
+
 enum Reply {
     Msg(Msg),
     Repo {
@@ -1631,6 +1730,7 @@ enum Reply {
     },
     FeedbackReady(u64),
     Syntax(SyntaxCompletion),
+    FileSyntax(FileSyntaxCompletion),
 }
 
 fn is_save(effect: &Effect) -> bool {
@@ -1744,6 +1844,29 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         ))),
         "palette_move" => Some(Msg::Palette(PaletteMsg::Move(as_i32(value?)?))),
         "palette_confirm" => Some(Msg::Palette(PaletteMsg::Confirm)),
+        "files_filter" => Some(Msg::Files(FilesMsg::Filter(as_text(value?)?.to_string()))),
+        "files_toggle_dir" => {
+            let path = as_text(value?)?;
+            if path.is_empty() {
+                return None;
+            }
+            Some(Msg::Files(FilesMsg::ToggleDir(RepoPath::new(path))))
+        }
+        "files_open" => {
+            let path = as_text(value?)?;
+            if path.is_empty() {
+                return None;
+            }
+            Some(Msg::Files(FilesMsg::Open(RepoPath::new(path))))
+        }
+        "files_close" => {
+            let path = as_text(value?)?;
+            if path.is_empty() {
+                return None;
+            }
+            Some(Msg::Files(FilesMsg::Close(RepoPath::new(path))))
+        }
+        "files_step" => Some(Msg::Files(FilesMsg::Step(as_i32(value?)?))),
         "toggle_seen" => Some(Msg::ToggleSeen(file_arg(state, value?)?)),
         "toggle_collapsed" => Some(Msg::ToggleCollapsed(file_arg(state, value?)?)),
         "set_all_collapsed" => {
@@ -1938,6 +2061,7 @@ fn parse_tab(value: &str) -> Option<Tab> {
     match value {
         "code" => Some(Tab::Code),
         "guide" => Some(Tab::Guide),
+        "files" => Some(Tab::Files),
         _ => None,
     }
 }

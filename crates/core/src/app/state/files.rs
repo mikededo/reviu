@@ -1,0 +1,716 @@
+use std::collections::BTreeSet;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use serde::Serialize;
+
+use crate::app::repo_tree::{RepoFiles, RepoRow};
+use crate::domain::files::FileContent;
+use crate::domain::workspace::{RepoPath, Workspace};
+use crate::ports::Snapshot;
+
+use super::{AppState, Effect, Load, Msg, Ports, Route, Tab};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FileBrowser {
+    pub files: Load<Arc<RepoFiles>>,
+    pub filter: String,
+    pub expanded: BTreeSet<RepoPath>,
+    pub rows: Arc<Vec<RepoRow>>,
+    pub tabs: Vec<OpenFile>,
+    pub active: Option<RepoPath>,
+    list_request: Option<u64>,
+}
+
+impl FileBrowser {
+    fn new() -> Self {
+        Self {
+            files: Load::Loading,
+            filter: String::new(),
+            expanded: BTreeSet::new(),
+            rows: Arc::new(Vec::new()),
+            tabs: Vec::new(),
+            active: None,
+            list_request: None,
+        }
+    }
+
+    pub fn active_file(&self) -> Option<&OpenFile> {
+        let active = self.active.as_ref()?;
+        self.tabs.iter().find(|tab| &tab.path == active)
+    }
+
+    pub fn tab_views(&self) -> Vec<FileTabView> {
+        let parents: Vec<&str> = self
+            .tabs
+            .iter()
+            .map(|tab| {
+                tab.path
+                    .as_str()
+                    .rsplit_once('/')
+                    .map_or("", |(folder, _)| folder)
+            })
+            .collect();
+        let names: Vec<&str> = self
+            .tabs
+            .iter()
+            .map(|tab| {
+                tab.path
+                    .as_str()
+                    .rsplit_once('/')
+                    .map_or(tab.path.as_str(), |(_, name)| name)
+            })
+            .collect();
+        let mut folders = vec![String::new(); self.tabs.len()];
+        let mut seen = vec![false; self.tabs.len()];
+        for index in 0..self.tabs.len() {
+            if seen[index] {
+                continue;
+            }
+            let group: Vec<usize> = (index..self.tabs.len())
+                .filter(|&other| names[other] == names[index])
+                .collect();
+            for &other in &group {
+                seen[other] = true;
+            }
+            if group.len() < 2 {
+                continue;
+            }
+            let max_depth = group
+                .iter()
+                .map(|&member| parent_segments(parents[member]).len())
+                .max()
+                .unwrap_or_default();
+            for &member in &group {
+                let mut folder = parents[member].to_string();
+                for depth in 1..=max_depth {
+                    let candidate = parent_suffix(parents[member], depth);
+                    let unique = group.iter().all(|&other| {
+                        other == member || parent_suffix(parents[other], depth) != candidate
+                    });
+                    if unique {
+                        folder = candidate;
+                        break;
+                    }
+                }
+                folders[member] = folder;
+            }
+        }
+        self.tabs
+            .iter()
+            .enumerate()
+            .map(|(index, tab)| FileTabView {
+                path: tab.path.clone(),
+                name: names[index].to_string(),
+                folder: folders[index].clone(),
+                active: self.active.as_ref() == Some(&tab.path),
+            })
+            .collect()
+    }
+}
+
+fn parent_segments(folder: &str) -> Vec<&str> {
+    if folder.is_empty() {
+        Vec::new()
+    } else {
+        folder.split('/').collect()
+    }
+}
+
+fn parent_suffix(folder: &str, depth: usize) -> String {
+    let segments = parent_segments(folder);
+    let start = segments.len().saturating_sub(depth);
+    segments[start..].join("/")
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenFile {
+    pub path: RepoPath,
+    pub content: Load<Arc<FileContent>>,
+    request: Option<u64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FilesMsg {
+    Filter(String),
+    ToggleDir(RepoPath),
+    Open(RepoPath),
+    Close(RepoPath),
+    Step(i32),
+    Listed {
+        request: u64,
+        result: Result<Arc<RepoFiles>, String>,
+    },
+    Read {
+        request: u64,
+        path: RepoPath,
+        result: Result<FileContent, String>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct FileTabView {
+    pub path: RepoPath,
+    pub name: String,
+    pub folder: String,
+    pub active: bool,
+}
+
+impl AppState {
+    pub fn file_request_mark(&self) -> u64 {
+        self.next_file_request
+    }
+
+    pub fn file_reads_pending(&self) -> bool {
+        self.file_browsers.values().any(|browser| {
+            browser.list_request.is_some() || browser.tabs.iter().any(|tab| tab.request.is_some())
+        })
+    }
+
+    pub fn file_browser(&self) -> Option<&FileBrowser> {
+        let Route::Workspace { name, .. } = &self.route else {
+            return None;
+        };
+        let entry = self
+            .workspaces
+            .iter()
+            .find(|entry| &entry.workspace.name == name)?;
+        self.file_browsers.get(&entry.workspace.path)
+    }
+}
+
+pub(super) fn enter(state: &mut AppState, snapshot: Snapshot) -> Vec<Effect> {
+    enter_inner(state, snapshot, false)
+}
+
+pub(super) fn refresh(state: &mut AppState) -> Vec<Effect> {
+    enter_inner(state, Snapshot::Refresh, true)
+}
+
+fn enter_inner(state: &mut AppState, snapshot: Snapshot, force: bool) -> Vec<Effect> {
+    let Some((workspace, checkout)) = active_workspace(state) else {
+        return Vec::new();
+    };
+    if state.recovery.contains(&workspace.name) {
+        return Vec::new();
+    }
+    let existing = state.file_browsers.get(&checkout);
+    let need_list = force || existing.is_none_or(|browser| browser.list_request.is_none());
+    let active_path = existing
+        .and_then(|browser| browser.active.clone())
+        .filter(|path| {
+            existing.is_some_and(|browser| browser.tabs.iter().any(|tab| &tab.path == path))
+        });
+    let list_request = need_list.then(|| next_file_request(state));
+    let read_request = active_path.as_ref().map(|_| next_file_request(state));
+    let browser = state
+        .file_browsers
+        .entry(checkout)
+        .or_insert_with(FileBrowser::new);
+    let mut effects = Vec::new();
+    if let Some(request) = list_request {
+        browser.list_request = Some(request);
+        if matches!(browser.files, Load::Idle) {
+            browser.files = Load::Loading;
+        }
+        effects.push(Effect::ListFiles {
+            workspace: workspace.clone(),
+            request,
+            snapshot,
+        });
+    }
+    if let (Some(path), Some(request)) = (active_path, read_request)
+        && let Some(tab) = browser.tabs.iter_mut().find(|tab| tab.path == path)
+    {
+        tab.request = Some(request);
+        if !matches!(tab.content, Load::Ready(_)) {
+            tab.content = Load::Loading;
+        }
+        effects.push(Effect::ReadFile {
+            workspace,
+            request,
+            path,
+        });
+    }
+    effects
+}
+
+pub(super) fn handle(state: &mut AppState, msg: FilesMsg) -> Vec<Effect> {
+    match msg {
+        FilesMsg::Filter(filter) => {
+            if let Some(browser) = active_browser_mut(state)
+                && browser.filter != filter
+            {
+                browser.filter = filter;
+                rebuild_rows(browser);
+            }
+            Vec::new()
+        }
+        FilesMsg::ToggleDir(path) => {
+            let Some(browser) = active_browser_mut(state) else {
+                return Vec::new();
+            };
+            if !browser.filter.trim().is_empty() {
+                return Vec::new();
+            }
+            if !browser.expanded.remove(&path) {
+                browser.expanded.insert(path);
+            }
+            rebuild_rows(browser);
+            Vec::new()
+        }
+        FilesMsg::Open(path) => open_file(state, path),
+        FilesMsg::Close(path) => close_file(state, path),
+        FilesMsg::Step(delta) => step(state, delta),
+        FilesMsg::Listed { request, result } => {
+            apply_listed(state, request, result);
+            Vec::new()
+        }
+        FilesMsg::Read {
+            request,
+            path,
+            result,
+        } => {
+            apply_read(state, request, &path, result);
+            Vec::new()
+        }
+    }
+}
+
+fn open_file(state: &mut AppState, path: RepoPath) -> Vec<Effect> {
+    let Some((workspace, checkout)) = active_workspace(state) else {
+        return Vec::new();
+    };
+    if state.recovery.contains(&workspace.name) {
+        return Vec::new();
+    }
+    let Some(browser) = state.file_browsers.get(&checkout) else {
+        return Vec::new();
+    };
+    let accepted = browser.tabs.iter().any(|tab| tab.path == path)
+        || matches!(&browser.files, Load::Ready(files) if files.contains(&path));
+    if !accepted {
+        return Vec::new();
+    }
+    let request = next_file_request(state);
+    let browser = state
+        .file_browsers
+        .get_mut(&checkout)
+        .expect("checked browser");
+    if !browser.tabs.iter().any(|tab| tab.path == path) {
+        browser.tabs.push(OpenFile {
+            path: path.clone(),
+            content: Load::Loading,
+            request: None,
+        });
+    }
+    browser.active = Some(path.clone());
+    if add_ancestors(&mut browser.expanded, &path) {
+        rebuild_rows(browser);
+    }
+    let tab = browser
+        .tabs
+        .iter_mut()
+        .find(|tab| tab.path == path)
+        .expect("opened tab");
+    tab.request = Some(request);
+    if !matches!(tab.content, Load::Ready(_)) {
+        tab.content = Load::Loading;
+    }
+    vec![Effect::ReadFile {
+        workspace,
+        request,
+        path,
+    }]
+}
+
+fn close_file(state: &mut AppState, path: RepoPath) -> Vec<Effect> {
+    let Some((workspace, checkout)) = active_workspace(state) else {
+        return Vec::new();
+    };
+    let recovering = state.recovery.contains(&workspace.name);
+    let next = {
+        let Some(browser) = state.file_browsers.get_mut(&checkout) else {
+            return Vec::new();
+        };
+        let Some(index) = browser.tabs.iter().position(|tab| tab.path == path) else {
+            return Vec::new();
+        };
+        let was_active = browser.active.as_ref() == Some(&path);
+        browser.tabs.remove(index);
+        if !was_active {
+            return Vec::new();
+        }
+        let next = if index < browser.tabs.len() {
+            browser.tabs.get(index).map(|tab| tab.path.clone())
+        } else if index > 0 {
+            browser.tabs.get(index - 1).map(|tab| tab.path.clone())
+        } else {
+            None
+        };
+        browser.active = next.clone();
+        next
+    };
+    let Some(next) = next else {
+        return Vec::new();
+    };
+    if recovering {
+        return Vec::new();
+    }
+    read_tab(state, &checkout, workspace, next)
+}
+
+fn step(state: &mut AppState, delta: i32) -> Vec<Effect> {
+    let Some((workspace, checkout)) = active_workspace(state) else {
+        return Vec::new();
+    };
+    if state.recovery.contains(&workspace.name) {
+        return Vec::new();
+    }
+    let next = {
+        let Some(browser) = state.file_browsers.get(&checkout) else {
+            return Vec::new();
+        };
+        let len = browser.tabs.len();
+        if len == 0 {
+            return Vec::new();
+        }
+        let Some(current) = browser
+            .active
+            .as_ref()
+            .and_then(|active| browser.tabs.iter().position(|tab| &tab.path == active))
+        else {
+            return Vec::new();
+        };
+        let next = (current as i64 + i64::from(delta)).rem_euclid(len as i64) as usize;
+        browser.tabs[next].path.clone()
+    };
+    let request = next_file_request(state);
+    let browser = state
+        .file_browsers
+        .get_mut(&checkout)
+        .expect("checked browser");
+    browser.active = Some(next.clone());
+    if let Some(tab) = browser.tabs.iter_mut().find(|tab| tab.path == next) {
+        tab.request = Some(request);
+        if !matches!(tab.content, Load::Ready(_)) {
+            tab.content = Load::Loading;
+        }
+    }
+    vec![Effect::ReadFile {
+        workspace,
+        request,
+        path: next,
+    }]
+}
+
+fn read_tab(
+    state: &mut AppState,
+    checkout: &PathBuf,
+    workspace: Workspace,
+    path: RepoPath,
+) -> Vec<Effect> {
+    let request = next_file_request(state);
+    let Some(browser) = state.file_browsers.get_mut(checkout) else {
+        return Vec::new();
+    };
+    if let Some(tab) = browser.tabs.iter_mut().find(|tab| tab.path == path) {
+        tab.request = Some(request);
+        if !matches!(tab.content, Load::Ready(_)) {
+            tab.content = Load::Loading;
+        }
+    }
+    vec![Effect::ReadFile {
+        workspace,
+        request,
+        path,
+    }]
+}
+
+fn apply_listed(
+    state: &mut AppState,
+    request: u64,
+    result: Result<Arc<RepoFiles>, String>,
+) -> bool {
+    if request == 0 {
+        return false;
+    }
+    let Some(browser) = state
+        .file_browsers
+        .values_mut()
+        .find(|browser| browser.list_request == Some(request))
+    else {
+        return false;
+    };
+    browser.list_request = None;
+    match result {
+        Ok(files) => {
+            if let Load::Ready(old) = &browser.files
+                && old.as_ref() == files.as_ref()
+            {
+                return false;
+            }
+            browser.files = Load::Ready(files);
+            rebuild_rows(browser);
+            true
+        }
+        Err(text) => {
+            if matches!(browser.files, Load::Ready(_)) {
+                return false;
+            }
+            if matches!(&browser.files, Load::Failed(old) if *old == text) {
+                return false;
+            }
+            browser.files = Load::Failed(text);
+            rebuild_rows(browser);
+            true
+        }
+    }
+}
+
+fn apply_read(
+    state: &mut AppState,
+    request: u64,
+    path: &RepoPath,
+    result: Result<FileContent, String>,
+) -> bool {
+    if request == 0 {
+        return false;
+    }
+    for browser in state.file_browsers.values_mut() {
+        let Some(index) = browser
+            .tabs
+            .iter()
+            .position(|tab| tab.request == Some(request))
+        else {
+            continue;
+        };
+        if browser.tabs[index].path != *path {
+            return false;
+        }
+        browser.tabs[index].request = None;
+        let tab = &mut browser.tabs[index];
+        return match result {
+            Ok(content) => {
+                if let Load::Ready(old) = &tab.content
+                    && old.as_ref() == &content
+                {
+                    return false;
+                }
+                tab.content = Load::Ready(Arc::new(content));
+                true
+            }
+            Err(text) => {
+                if matches!(tab.content, Load::Ready(_)) {
+                    return false;
+                }
+                if matches!(&tab.content, Load::Failed(old) if *old == text) {
+                    return false;
+                }
+                tab.content = Load::Failed(text);
+                true
+            }
+        };
+    }
+    false
+}
+
+pub(super) fn run_effect(ports: &Ports, effect: Effect) -> Msg {
+    match effect {
+        Effect::ListFiles {
+            workspace,
+            request,
+            snapshot,
+        } => {
+            let result = ports
+                .vcs
+                .list_files(&workspace, snapshot)
+                .map(|paths| Arc::new(RepoFiles::new(paths)))
+                .map_err(|error| error.to_string());
+            Msg::Files(FilesMsg::Listed { request, result })
+        }
+        Effect::ReadFile {
+            workspace,
+            request,
+            path,
+        } => {
+            let result = ports
+                .vcs
+                .read_file(&workspace, &path)
+                .map_err(|error| error.to_string());
+            Msg::Files(FilesMsg::Read {
+                request,
+                path,
+                result,
+            })
+        }
+        _ => unreachable!("files::run_effect called with another effect"),
+    }
+}
+
+pub(super) fn retain_browsers(state: &mut AppState) {
+    let live: BTreeSet<PathBuf> = state
+        .workspaces
+        .iter()
+        .filter(|entry| !state.recovery.contains(&entry.workspace.name))
+        .map(|entry| entry.workspace.path.clone())
+        .collect();
+    state
+        .file_browsers
+        .retain(|checkout, _| live.contains(checkout));
+}
+
+pub(super) fn background_reads(state: &AppState, snapshotted: bool) -> Vec<Effect> {
+    let Route::Workspace {
+        name,
+        tab: Tab::Files,
+    } = &state.route
+    else {
+        return Vec::new();
+    };
+    if state.recovery.contains(name) {
+        return Vec::new();
+    }
+    let Some(entry) = state
+        .workspaces
+        .iter()
+        .find(|entry| &entry.workspace.name == name)
+    else {
+        return Vec::new();
+    };
+    let workspace = entry.workspace.clone();
+    let mut effects = vec![Effect::ListFiles {
+        workspace: workspace.clone(),
+        request: 0,
+        snapshot: if snapshotted {
+            Snapshot::Skip
+        } else {
+            Snapshot::Refresh
+        },
+    }];
+    if let Some(browser) = state.file_browsers.get(&entry.workspace.path)
+        && let Some(active) = browser.active_file()
+    {
+        effects.push(Effect::ReadFile {
+            workspace,
+            request: 0,
+            path: active.path.clone(),
+        });
+    }
+    effects
+}
+
+pub(super) fn accept_background(state: &mut AppState, msg: FilesMsg) -> Option<Vec<Effect>> {
+    match msg {
+        FilesMsg::Listed { request: 0, result } => {
+            let (workspace, checkout) = active_files_workspace(state)?;
+            if state.recovery.contains(&workspace.name) {
+                return None;
+            }
+            let browser = state
+                .file_browsers
+                .entry(checkout)
+                .or_insert_with(FileBrowser::new);
+            if browser.list_request.is_some() {
+                return None;
+            }
+            let Ok(files) = result else {
+                return None;
+            };
+            if let Load::Ready(old) = &browser.files
+                && old.as_ref() == files.as_ref()
+            {
+                return None;
+            }
+            browser.files = Load::Ready(files);
+            rebuild_rows(browser);
+            Some(Vec::new())
+        }
+        FilesMsg::Read {
+            request: 0,
+            path,
+            result,
+        } => {
+            let (workspace, checkout) = active_files_workspace(state)?;
+            if state.recovery.contains(&workspace.name) {
+                return None;
+            }
+            let browser = state.file_browsers.get_mut(&checkout)?;
+            let tab = browser.tabs.iter_mut().find(|tab| tab.path == path)?;
+            if tab.request.is_some() {
+                return None;
+            }
+            let Ok(content) = result else {
+                return None;
+            };
+            if let Load::Ready(old) = &tab.content
+                && old.as_ref() == &content
+            {
+                return None;
+            }
+            tab.content = Load::Ready(Arc::new(content));
+            Some(Vec::new())
+        }
+        _ => None,
+    }
+}
+
+fn rebuild_rows(browser: &mut FileBrowser) {
+    let rows = match &browser.files {
+        Load::Ready(files) if browser.filter.trim().is_empty() => files.rows(&browser.expanded),
+        Load::Ready(files) => files.search(&browser.filter),
+        Load::Idle | Load::Loading | Load::Failed(_) => Vec::new(),
+    };
+    browser.rows = Arc::new(rows);
+}
+
+fn add_ancestors(expanded: &mut BTreeSet<RepoPath>, path: &RepoPath) -> bool {
+    let text = path.as_str();
+    let mut changed = false;
+    for (index, character) in text.char_indices() {
+        if character == '/' && index > 0 {
+            changed |= expanded.insert(RepoPath::new(&text[..index]));
+        }
+    }
+    changed
+}
+
+fn active_workspace(state: &AppState) -> Option<(Workspace, PathBuf)> {
+    let Route::Workspace { name, .. } = &state.route else {
+        return None;
+    };
+    let entry = state
+        .workspaces
+        .iter()
+        .find(|entry| &entry.workspace.name == name)?;
+    Some((entry.workspace.clone(), entry.workspace.path.clone()))
+}
+
+fn active_files_workspace(state: &AppState) -> Option<(Workspace, PathBuf)> {
+    let Route::Workspace {
+        name,
+        tab: Tab::Files,
+    } = &state.route
+    else {
+        return None;
+    };
+    let entry = state
+        .workspaces
+        .iter()
+        .find(|entry| &entry.workspace.name == name)?;
+    Some((entry.workspace.clone(), entry.workspace.path.clone()))
+}
+
+fn active_checkout(state: &AppState) -> Option<PathBuf> {
+    active_workspace(state).map(|(_, checkout)| checkout)
+}
+
+fn active_browser_mut(state: &mut AppState) -> Option<&mut FileBrowser> {
+    let checkout = active_checkout(state)?;
+    state.file_browsers.get_mut(&checkout)
+}
+
+fn next_file_request(state: &mut AppState) -> u64 {
+    state.next_file_request += 1;
+    state.next_file_request
+}

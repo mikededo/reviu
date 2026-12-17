@@ -3,11 +3,12 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::fs;
-use std::io::ErrorKind;
+use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use reviu_core::domain::diff::{Diff, fnv1a_64, parse_git_patch};
+use reviu_core::domain::files::{FileContent, MAX_FILE_BYTES};
 use reviu_core::domain::workspace::{
     ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, StackGraph, StackNode, Workspace,
 };
@@ -949,6 +950,46 @@ impl Vcs for GitCli {
         self.run(&ws.path, &["cat-file", "blob", &object])
     }
 
+    fn list_files(&self, ws: &Workspace, _snapshot: Snapshot) -> Result<Vec<RepoPath>, PortError> {
+        let (git_dir, common_dir) = self.git_dirs(&ws.path)?;
+        let isolated = self.isolated_index_dir(&ws.path, &git_dir, &common_dir)?;
+        let dir = isolated.as_ref().map(IsolatedIndexDir::git_dir);
+        let options = RunOptions {
+            filters: &[],
+            temp: None,
+            git_dir: dir,
+        };
+        let listed = self.run_opts(
+            &ws.path,
+            &[
+                "ls-files",
+                "-z",
+                "--cached",
+                "--others",
+                "--exclude-standard",
+                "--deduplicate",
+            ],
+            &options,
+        )?;
+        let deleted = self.run_opts(&ws.path, &["ls-files", "-z", "--deleted"], &options)?;
+        let deleted: BTreeSet<&str> = deleted
+            .split('\0')
+            .filter(|path| !path.is_empty())
+            .collect();
+        let mut paths: Vec<RepoPath> = listed
+            .split('\0')
+            .filter(|path| !path.is_empty() && !deleted.contains(path))
+            .map(RepoPath::new)
+            .collect();
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+
+    fn read_file(&self, ws: &Workspace, path: &RepoPath) -> Result<FileContent, PortError> {
+        read_worktree_content(&ws.path, path)
+    }
+
     fn diff(&self, _repo: &Repo, ws: &Workspace, _snapshot: Snapshot) -> Result<Diff, PortError> {
         let context = self.worktree_context(&ws.path)?;
         let head = self.worktree_head(&ws.path, &context)?;
@@ -1155,7 +1196,15 @@ impl Vcs for GitCli {
     }
 }
 
-fn read_worktree_file(worktree: &Path, path: &RepoPath) -> Result<String, PortError> {
+enum ResolvedWorktreeEntry {
+    Symlink(PathBuf),
+    File(PathBuf),
+}
+
+fn resolve_worktree_entry(
+    worktree: &Path,
+    path: &RepoPath,
+) -> Result<ResolvedWorktreeEntry, PortError> {
     let relative = safe_worktree_path(path)?;
     let root = fs::canonicalize(worktree)?;
     let outside =
@@ -1168,12 +1217,7 @@ fn read_worktree_file(worktree: &Path, path: &RepoPath) -> Result<String, PortEr
     let file = parent.join(relative.file_name().ok_or_else(outside)?);
     let kind = fs::symlink_metadata(&file)?.file_type();
     if kind.is_symlink() {
-        return fs::read_link(&file)?
-            .into_os_string()
-            .into_string()
-            .map_err(|_| {
-                PortError::InvalidData(format!("symlink target for `{path}` is not UTF-8"))
-            });
+        return Ok(ResolvedWorktreeEntry::Symlink(fs::read_link(&file)?));
     }
     if !kind.is_file() {
         return Err(PortError::InvalidData(format!(
@@ -1184,7 +1228,72 @@ fn read_worktree_file(worktree: &Path, path: &RepoPath) -> Result<String, PortEr
     if !resolved.starts_with(&root) {
         return Err(outside());
     }
-    Ok(fs::read_to_string(resolved)?)
+    Ok(ResolvedWorktreeEntry::File(resolved))
+}
+
+fn read_worktree_file(worktree: &Path, path: &RepoPath) -> Result<String, PortError> {
+    match resolve_worktree_entry(worktree, path)? {
+        ResolvedWorktreeEntry::Symlink(target) => {
+            target.into_os_string().into_string().map_err(|_| {
+                PortError::InvalidData(format!("symlink target for `{path}` is not UTF-8"))
+            })
+        }
+        ResolvedWorktreeEntry::File(resolved) => Ok(fs::read_to_string(resolved)?),
+    }
+}
+
+fn read_bounded(path: &Path) -> std::io::Result<Vec<u8>> {
+    let mut data = Vec::new();
+    fs::File::open(path)?
+        .take(MAX_FILE_BYTES + 1)
+        .read_to_end(&mut data)?;
+    Ok(data)
+}
+
+fn is_gone(error: &std::io::Error) -> bool {
+    matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
+}
+
+fn read_worktree_content(worktree: &Path, path: &RepoPath) -> Result<FileContent, PortError> {
+    let entry = match resolve_worktree_entry(worktree, path) {
+        Ok(entry) => entry,
+        Err(PortError::Io(error)) if is_gone(&error) => {
+            return Ok(FileContent::Missing);
+        }
+        Err(error) => return Err(error),
+    };
+    match entry {
+        ResolvedWorktreeEntry::Symlink(target) => {
+            let bytes = target.to_string_lossy().into_owned().into_bytes();
+            if bytes.len() as u64 > MAX_FILE_BYTES {
+                return Ok(FileContent::TooLarge {
+                    bytes: bytes.len() as u64,
+                });
+            }
+            Ok(FileContent::from_bytes(bytes))
+        }
+        ResolvedWorktreeEntry::File(resolved) => {
+            let metadata = match fs::metadata(&resolved) {
+                Ok(metadata) => metadata,
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    return Ok(FileContent::Missing);
+                }
+                Err(error) => return Err(PortError::Io(error)),
+            };
+            let bytes = metadata.len();
+            if bytes > MAX_FILE_BYTES {
+                return Ok(FileContent::TooLarge { bytes });
+            }
+            let data = match read_bounded(&resolved) {
+                Ok(data) => data,
+                Err(error) if error.kind() == ErrorKind::NotFound => {
+                    return Ok(FileContent::Missing);
+                }
+                Err(error) => return Err(PortError::Io(error)),
+            };
+            Ok(FileContent::from_bytes(data))
+        }
+    }
 }
 
 fn safe_worktree_path(path: &RepoPath) -> Result<PathBuf, PortError> {

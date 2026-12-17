@@ -359,10 +359,10 @@ fn cmd_k_from_the_focused_filter_moves_and_confirms_an_action() {
     });
     assert!(mode, "actions mode chip did not show: {}", app.tree());
     wait_item(&mut app, 0, "Ir a Inicio");
-    wait_item(&mut app, 3, "Enviar feedback");
-    wait_item(&mut app, 4, "Vista: Dividido");
+    wait_item(&mut app, 4, "Enviar feedback");
+    wait_item(&mut app, 5, "Vista: Dividido");
 
-    for _ in 0..4 {
+    for _ in 0..5 {
         app.keys("ArrowDown");
     }
     app.keys("Enter");

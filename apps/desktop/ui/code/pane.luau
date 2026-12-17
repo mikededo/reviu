@@ -121,9 +121,9 @@ local function skeleton_bar(width: number, height: number): Node
 	}
 end
 
-local function loading_tree(leading: (() -> Node)?): Node
+local function skeleton_rows(widths: { number }): { Node }
 	local rows: { Node } = {}
-	for _, width in { 118, 86, 142, 102, 124, 78 } do
+	for _, width in widths do
 		table.insert(
 			rows,
 			ui.row {
@@ -143,6 +143,35 @@ local function loading_tree(leading: (() -> Node)?): Node
 			}
 		)
 	end
+	return rows
+end
+
+local function tree_skeleton_rows(): { Node }
+	return skeleton_rows({ 118, 86, 142, 102, 124, 78 })
+end
+
+local function diff_skeleton_rows(gutter: number): { Node }
+	local rows: { Node } = {}
+	for _, width in { 168, 124, 210, 96, 186, 142, 204, 112, 154, 90 } do
+		table.insert(
+			rows,
+			ui.row {
+				w_full = true,
+				h = "$reviu.font.line.code",
+				items = "center",
+				gap = "$space.4",
+				pl = "$reviu.size.contentInset",
+				pr = "$space.6",
+				skeleton_bar(gutter, 6),
+				skeleton_bar(width, 6),
+			}
+		)
+	end
+	return rows
+end
+
+local function loading_tree(leading: (() -> Node)?): Node
+	local rows = tree_skeleton_rows()
 
 	return ui.column {
 		id = "code-loading-tree",
@@ -210,22 +239,7 @@ local function loading_tree(leading: (() -> Node)?): Node
 end
 
 local function loading_diff(): Node
-	local rows: { Node } = {}
-	for _, width in { 168, 124, 210, 96, 186, 142, 204, 112, 154, 90 } do
-		table.insert(
-			rows,
-			ui.row {
-				w_full = true,
-				h = "$reviu.font.line.code",
-				items = "center",
-				gap = "$space.4",
-				pl = "$reviu.size.contentInset",
-				pr = "$space.6",
-				skeleton_bar(36, 6),
-				skeleton_bar(width, 6),
-			}
-		)
-	end
+	local rows = diff_skeleton_rows(36)
 
 	return ui.column {
 		id = "code-loading-diff",
@@ -554,5 +568,9 @@ local M = {}
 function M.view(read: any, dispatch: Dispatch, leading: (() -> Node)?): Node
 	return Pane { read = snapshot_reader(read), dispatch = dispatch, leading = leading }
 end
+
+M.skeleton_bar = skeleton_bar
+M.tree_skeleton_rows = tree_skeleton_rows
+M.diff_skeleton_rows = diff_skeleton_rows
 
 return M

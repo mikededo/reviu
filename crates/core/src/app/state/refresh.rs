@@ -118,6 +118,8 @@ impl AppState {
             ));
         }
 
+        let snapshotted = !reads.is_empty();
+
         let mut candidates = self.workspaces.iter().filter(|entry| {
             let name = &entry.workspace.name;
             !self.recovery.contains(name)
@@ -138,6 +140,7 @@ impl AppState {
         if !self.awaits_guide() {
             reads.extend(self.background_guide_reads(turn));
         }
+        reads.extend(super::files::background_reads(self, snapshotted));
         reads
     }
 
@@ -299,6 +302,7 @@ impl AppState {
             msg @ (Msg::GuideLoaded { .. }
             | Msg::GuideCandidatesLoaded { .. }
             | Msg::GuideProgressLoaded { .. }) => self.accept_guide_background(msg),
+            Msg::Files(msg) => super::files::accept_background(self, msg),
             _ => None,
         }
     }

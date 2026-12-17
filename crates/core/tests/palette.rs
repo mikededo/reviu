@@ -423,6 +423,7 @@ fn workspace_context_adds_files_and_only_currently_meaningful_actions() {
             Command::GoHome,
             Command::Reload,
             Command::SetTab(reviu_core::app::state::Tab::Guide),
+            Command::SetTab(reviu_core::app::state::Tab::Files),
             Command::SendFeedback,
             Command::SetLayout(DiffLayout::Split),
             Command::SetWrapCode(false),
@@ -432,8 +433,9 @@ fn workspace_context_adds_files_and_only_currently_meaningful_actions() {
         ]
     );
     assert_eq!(titles(&list)[4], "Cambiar a Guía");
-    assert_eq!(titles(&list)[5], "Enviar feedback");
-    assert_eq!(titles(&list)[10], "Marcar workspace como revisado");
+    assert_eq!(titles(&list)[5], "Cambiar a Archivos");
+    assert_eq!(titles(&list)[6], "Enviar feedback");
+    assert_eq!(titles(&list)[11], "Marcar workspace como revisado");
 
     let files = items(&state, "@");
     assert_eq!(

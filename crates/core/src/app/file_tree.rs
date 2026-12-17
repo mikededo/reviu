@@ -176,7 +176,7 @@ fn collect_files(order: &mut Vec<usize>, node: DirNode<'_>, diff: &Diff) {
     order.extend(files);
 }
 
-fn case_insensitive_cmp(left: &str, right: &str) -> Ordering {
+pub(crate) fn case_insensitive_cmp(left: &str, right: &str) -> Ordering {
     left.to_lowercase()
         .cmp(&right.to_lowercase())
         .then_with(|| left.cmp(right))

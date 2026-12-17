@@ -106,6 +106,8 @@ pub trait Vcs: Send + Sync {
     fn diff(&self, repo: &Repo, ws: &Workspace, snapshot: Snapshot) -> Result<Diff, PortError>;
     fn diff_if_changed(&self, repo: &Repo, ws: &Workspace, snapshot: Snapshot, previous: &Diff) -> Result<Option<Diff>, PortError>; // None only when proven equal
     fn file_at(&self, ws: &Workspace, revision: &CommitId, path: &RepoPath) -> Result<String, PortError>;
+    fn list_files(&self, ws: &Workspace, snapshot: Snapshot) -> Result<Vec<RepoPath>, PortError>; // tracked and new files, never ignored ones
+    fn read_file(&self, ws: &Workspace, path: &RepoPath) -> Result<FileContent, PortError>;       // the file on disk now, not a revision
 }
 pub trait ReviewStore: Send + Sync {
     fn load(&self, repo: &Repo, workspace: &str) -> Result<WorkspaceReview, PortError>;  // missing = default
@@ -244,7 +246,7 @@ pub fn file_tree(diff: &Diff, review: &WorkspaceReview, filter: &str, collapsed_
 ```rust
 pub enum Load<T> { Idle, Loading, Ready(T), Failed(String) }
 pub enum Route { Home, Workspace { name: String, tab: Tab } }
-pub enum Tab { Code, Guide }
+pub enum Tab { Code, Guide, Files }
 pub enum ThemeChoice { System, Dark, Light }
 pub struct Settings { pub theme: ThemeChoice, pub layout: DiffLayout, pub compact_headers: bool, pub hide_empty: bool, pub files: FileRules, pub guide_rules: String, pub guide_days: u32, pub guide_rail_open: bool, pub wrap_code: bool, pub projects: Vec<Repo> }
 pub enum FileKind { Generated, Lockfile, Vendored, AgentConfig, Test }
@@ -320,6 +322,74 @@ Acknowledgement removes only submitted items that still match, records the recei
 The T3 adapter checks for pending input and sends with `--json`. T3 can still take the message as an answer if input becomes pending between those calls. Map `delivery: "answered"` to `ThreadAnswered` and tell the reader what happened, with a web link when available. Missing or unreadable acknowledgements and command errors that may follow dispatch are `ThreadDeliveryUnknown`; only confirmed pre-dispatch failures are definite. None of these outcomes clears feedback.
 
 The host treats a delivery as a pending feedback write. Home reloads and project switches wait for it and for the existing save barrier. Discovery protects its original checkout while delivery or the resulting save is outstanding. Closing joins delivery workers before draining the save worker, so the window can stay up to the port's timeout while a send finishes. If a feedback write still fails, the first close request is refused with a notice and the next one closes. Core still validates the root, name and checkout path before applying a result.
+
+### Files of the checkout (`domain/files.rs`, `app/repo_tree.rs`, `app/state/files.rs`)
+
+The Files tab (*Archivos*) browses every file of the open workspace, not only the changed ones, and keeps several open at once. It reads the checkout on disk, so it shows what the agent has written even before a commit.
+
+```rust
+// domain/files.rs
+pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
+pub enum FileContent { Text(FileText), Binary, TooLarge { bytes: u64 }, Missing }
+impl FileContent { pub fn from_bytes(bytes: Vec<u8>) -> Self; }  // a NUL in the first 8000 bytes is Binary; otherwise lossy UTF-8
+pub struct FileText { /* text, line starts, columns, fingerprint */ }
+impl FileText {
+    pub fn new(text: String) -> Self;
+    pub fn as_str(&self) -> &str;
+    pub fn line_count(&self) -> usize;                  // a final newline opens no extra line
+    pub fn line(&self, index: usize) -> Option<&str>;   // without its `\n` or `\r\n`
+    pub fn columns(&self) -> usize;                     // longest line, counted as `view::longest_line` counts
+    pub fn fingerprint(&self) -> u64;                   // hash of the text
+}
+
+// app/repo_tree.rs
+pub enum RepoRowKind { Dir { collapsed: bool }, File }
+pub struct RepoRow { pub depth: u16, pub name: String, pub folder: String, pub path: RepoPath, pub kind: RepoRowKind }
+pub struct RepoFiles { /* sorted paths and the folder tree built from them */ }
+impl RepoFiles {
+    pub fn new(paths: Vec<RepoPath>) -> Self;
+    pub fn len(&self) -> usize;
+    pub fn is_empty(&self) -> bool;
+    pub fn contains(&self, path: &RepoPath) -> bool;
+    pub fn rows(&self, expanded: &BTreeSet<RepoPath>) -> Vec<RepoRow>;  // walks only open folders
+    pub fn search(&self, query: &str) -> Vec<RepoRow>;                  // flat, best first, at most SEARCH_LIMIT (200)
+}
+
+// app/state/files.rs
+pub struct FileBrowser {
+    pub files: Load<Arc<RepoFiles>>,
+    pub filter: String,
+    pub expanded: BTreeSet<RepoPath>,   // folders start closed
+    pub rows: Arc<Vec<RepoRow>>,        // rebuilt when files, filter or expanded change
+    pub tabs: Vec<OpenFile>,            // in the order they were opened
+    pub active: Option<RepoPath>,       // always one of `tabs`
+    list_request: Option<u64>,
+}
+pub struct OpenFile { pub path: RepoPath, pub content: Load<Arc<FileContent>>, request: Option<u64> }
+pub enum FilesMsg {
+    Filter(String), ToggleDir(RepoPath),
+    Open(RepoPath), Close(RepoPath), Step(i32),         // Step moves between open files and wraps
+    Listed { request: u64, result: Result<Arc<RepoFiles>, String> },
+    Read { request: u64, path: RepoPath, result: Result<FileContent, String> },
+}
+pub struct FileTabView { pub path: RepoPath, pub name: String, pub folder: String, pub active: bool }
+// Msg::Files(FilesMsg)
+// Effect::ListFiles { workspace: Workspace, request: u64, snapshot: Snapshot }, Effect::ReadFile { workspace: Workspace, request: u64, path: RepoPath }
+impl AppState { pub fn file_browser(&self) -> Option<&FileBrowser>; } // of the open workspace
+impl FileBrowser { pub fn active_file(&self) -> Option<&OpenFile>; pub fn tab_views(&self) -> Vec<FileTabView>; }
+```
+
+- `AppState` keeps one browser per checkout path, for the session. Its open files, filter and folders survive switching tab, workspace and Home. Drop it when its checkout leaves the listing or another repository loads. Never key it by workspace name: another checkout can take the name.
+- Entering the tab lists the files with `Snapshot::Refresh` and reads the active file again. The first visit shows `Loading`; later ones keep what they had until the reply arrives. `Reload` does the same while the tab is open. A workspace kept only for recovery is never listed or read.
+- `RepoFiles` is built in `run_effect`, off the UI thread. A chain of folders with a single child folder is one row, as in the changed-files tree. Folders come first, then files, each case-insensitive. `rows` costs what is open, not the size of the repository.
+- A query replaces the tree with flat results. `folder` holds the rest of the path and is empty in the tree. Files whose name matches come before those where only the path does, then tighter matches, then earlier ones, then shorter paths. A query with `/` matches the path only. Typing in a repository of 50,000 files must stay within a frame.
+- `Open` accepts a listed file or one that already has a tab. It activates the tab, adding it at the end when new, opens its folders in the tree and reads the file. A file already read stays on screen while it is read again. `Close` activates the next tab, or the previous one when it was the last.
+- `tab_views` sets `folder` only when two open files share a name: the shortest run of parent folders that tells them apart.
+- Request ids come from their own counter. `next_request` would cancel the background diff read of that pass. A reply applies to the browser and tab that asked for it, even after the reader changed workspace, and a late one is dropped.
+- While the tab is open, each background pass lists the files and reads the active file, both with request 0. The listing uses `Snapshot::Skip` when the pass queued the diff read, which has just taken the snapshot, and `Snapshot::Refresh` when the comparison has a fixed end and nothing else would; never while a comment is being written. The host skips both while a foreground file read is in flight and drops their replies when one started meanwhile, so an older read never replaces a newer one. A listing that arrives for a checkout that came back from recovery opens its browser again. An equal result publishes nothing and a failed one leaves what was there.
+- Adapters read the file from disk without following a link out of the checkout: a symbolic link shows its target, as Git stores it. A path with anything but plain components is rejected. A file that no longer exists is `Missing`, not an error.
+
+The desktop publishes the section `files` (nil outside a workspace or before the first visit): `key` (the checkout), `state`, `error`, `filter`, `count`, `rows` (`depth`, `name`, `folder`, `path`, `dir`, `collapsed`), `tabs` (`path`, `name`, `folder`, `active`) and `file` (`path`, `state` of `loading`, `text`, `binary`, `too_large`, `missing` or `failed`, `error`, `bytes`, `lines`, `columns`, `version`). The view asks for the text line by line with `files.line { path, line }`, which answers `{ text, spans }`. `spans` is nil until the highlighter finishes and `app.syntax.version` changes. Highlighting a file does not belong to the diff's syntax generation, so a diff refresh never cancels it. Actions: `files_filter`, `files_toggle_dir`, `files_open`, `files_close` and `files_step`.
 
 ### What the views read (`app/view.rs`)
 

@@ -1,18 +1,20 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, mpsc};
+use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
 use reviu_core::app::state::{Load, Msg, Ports, WorkspaceEntry};
 use reviu_core::domain::diff::{Diff, parse_git_patch};
+use reviu_core::domain::files::FileContent;
 use reviu_core::domain::guide::Guide;
 use reviu_core::domain::review::WorkspaceReview;
 use reviu_core::domain::settings::{FileKind, FileRule, Settings};
 use reviu_core::domain::workspace::{
-    ChangeId, CommitId, DiffRange, Repo, Revision, StackGraph, StackNode, Workspace,
+    ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, StackGraph, StackNode, Workspace,
 };
 use reviu_core::ports::{
     GuideStore, PortError, ReviewStore, SettingsStore, Snapshot, Threads, Vcs,
@@ -374,11 +376,37 @@ impl Log {
 
 type DiffFn = Box<dyn Fn(&Workspace, Snapshot) -> Result<Diff, String> + Send + Sync>;
 
+#[derive(Default)]
+struct Gate {
+    open: Mutex<bool>,
+    signal: Condvar,
+}
+
+impl Gate {
+    fn wait(&self) {
+        let mut open = self.open.lock().expect("gate lock");
+        while !*open {
+            open = self.signal.wait(open).expect("gate wait");
+        }
+    }
+
+    fn release(&self) {
+        *self.open.lock().expect("gate lock") = true;
+        self.signal.notify_all();
+    }
+}
+
 struct FakeVcs {
     repo: Result<Repo, String>,
     workspaces: Result<Vec<Workspace>, String>,
     diff: DiffFn,
     base_file: Option<String>,
+    files: Vec<RepoPath>,
+    list_error: Mutex<Option<String>>,
+    contents: Mutex<HashMap<String, FileContent>>,
+    read_error: Mutex<Option<String>>,
+    list_gate: Option<Arc<Gate>>,
+    read_gate: Option<Arc<Gate>>,
     log: Log,
 }
 
@@ -454,6 +482,35 @@ impl Vcs for FakeVcs {
         self.base_file
             .clone()
             .ok_or_else(|| port_err("missing base".into()))
+    }
+
+    fn list_files(&self, ws: &Workspace, snapshot: Snapshot) -> Result<Vec<RepoPath>, PortError> {
+        self.log
+            .push(format!("files.list:{}:{snapshot:?}", ws.name));
+        if let Some(gate) = &self.list_gate {
+            gate.wait();
+        }
+        if let Some(error) = self.list_error.lock().expect("list error").as_deref() {
+            return Err(port_err(error.to_string()));
+        }
+        Ok(self.files.clone())
+    }
+
+    fn read_file(&self, ws: &Workspace, path: &RepoPath) -> Result<FileContent, PortError> {
+        self.log.push(format!("files.read:{}:{path}", ws.name));
+        if let Some(gate) = &self.read_gate {
+            gate.wait();
+        }
+        if let Some(error) = self.read_error.lock().expect("read error").as_deref() {
+            return Err(port_err(error.to_string()));
+        }
+        Ok(self
+            .contents
+            .lock()
+            .expect("contents")
+            .get(path.as_str())
+            .cloned()
+            .unwrap_or(FileContent::Missing))
     }
 
     fn diff(&self, repo: &Repo, ws: &Workspace, snapshot: Snapshot) -> Result<Diff, PortError> {
@@ -700,6 +757,12 @@ fn harness() -> Harness {
     Harness {
         vcs: Arc::new(FakeVcs {
             base_file: None,
+            files: Vec::new(),
+            list_error: Mutex::new(None),
+            contents: Mutex::new(HashMap::new()),
+            read_error: Mutex::new(None),
+            list_gate: None,
+            read_gate: None,
             repo: Ok(repo()),
             workspaces: Ok(vec![
                 workspace("default", "bbbbbbbbbbbb2222"),
@@ -4622,6 +4685,9 @@ fn collapse_all_folds_every_file_keeps_the_read_file_and_expands_back() {
     assert!(app.wait_until(|_| collapsed(&desktop) == 0));
     assert!(app.wait_until(|app| app.find(r#"role:button "Colapsar todo""#).is_some()));
 }
+
+#[path = "tests/files.rs"]
+mod files;
 
 #[test]
 fn clicking_a_file_path_folds_and_unfolds_it_without_a_status_label() {

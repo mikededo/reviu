@@ -12,6 +12,7 @@ local progress = require("../ds/progress")
 local Guide = require("./guide")
 local RequestStatus = require("../guide/request_status")
 local Pane = require("../code/pane")
+local FilesPane = require("../files/pane")
 local Comments = require("../code/comments")
 
 -- 26 holds the icon-only layout switch and centres the 22 px revision box; fixed
@@ -84,6 +85,7 @@ export type Model = {
 	home: HomeModel,
 	header: HeaderModel?,
 	code: any?,
+	files: any?,
 }
 
 local TRANSPARENT = "#00000000"
@@ -119,7 +121,12 @@ end
 
 local function current_tab(read: () -> Model): string
 	local tab = read().tab
-	return if tab == "guide" then "guide" else "code"
+	if tab == "guide" then
+		return "guide"
+	elseif tab == "files" then
+		return "files"
+	end
+	return "code"
 end
 
 local function current_layout(read: () -> Model): string
@@ -154,7 +161,7 @@ local function tab_button(
 	id: string,
 	label: string,
 	icon_name: Icon.Name,
-	value: "code" | "guide",
+	value: "code" | "guide" | "files",
 	active: () -> boolean,
 	dispatch: (kind: string, value: any?) -> (),
 	empty_dot: boolean
@@ -166,10 +173,10 @@ local function tab_button(
 		id = id,
 		relative = true,
 		h = "$reviu.size.bar",
-		pl = "$space.4",
+		pl = "$space.2",
 		pr = "$reviu.space.compact",
 		py = 0,
-		gap = "$space.3",
+		gap = "$space.2",
 		shrink = 0,
 		items = "center",
 		justify = "center",
@@ -212,7 +219,7 @@ local function tab_button(
 			end,
 			absolute = true,
 			left = ui.raw(6, "mockup .tab::after side inset"),
-			w = "calc(100% + 6px)",
+			right = ui.raw(6, "mockup .tab::after side inset"),
 			bottom = 0,
 			h = 2,
 			rounded = ui.raw(2, "mockup .tab underline radius 2px"),
@@ -234,7 +241,7 @@ local function workspace_tabs(
 		shrink = 0,
 		items = "stretch",
 		gap = 0,
-		pl = "$space.3",
+		pl = "$space.2",
 		bg = "$surface.base",
 		border_sides = { 0, 0, 1, 0 },
 		border_color = "$border",
@@ -250,6 +257,9 @@ local function workspace_tabs(
 			tab_button("tab-guide", "Guía", "guide", "guide", function(): boolean
 				return current_tab(read) == "guide"
 			end, dispatch, true),
+			tab_button("tab-files", "Archivos", "folder", "files", function(): boolean
+				return current_tab(read) == "files"
+			end, dispatch, false),
 		},
 		trailing,
 	}
@@ -635,6 +645,11 @@ local function workspace_view(read: () -> Model, peek: () -> Model, dispatch: (k
 					end,
 					code = function(): Node
 						return Pane.view(read_code, dispatch, function(): Node
+							return workspace_tabs(read, dispatch)
+						end)
+					end,
+					files = function(): Node
+						return FilesPane.view(read, dispatch, function(): Node
 							return workspace_tabs(read, dispatch)
 						end)
 					end,

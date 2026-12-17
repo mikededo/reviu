@@ -628,4 +628,7 @@ return {
 	render = render,
 	render_code = render_code,
 	columns_of = columns_of,
+	LINE_H = LINE_H,
+	GUTTER_W = GUTTER_W,
+	CODE_SIZE = CODE_SIZE,
 }

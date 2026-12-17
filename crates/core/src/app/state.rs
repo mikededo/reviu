@@ -1,10 +1,12 @@
 pub mod feedback;
+pub mod files;
 pub mod guide;
 mod guide_rules;
 mod projects;
 mod refresh;
 use feedback::{Feedback, FeedbackEffect, FeedbackMsg, SentEdit};
 mod theme;
+pub use files::{FileBrowser, FileTabView, FilesMsg, OpenFile};
 pub use guide::{
     CodeCell, CodeKey, CodeRow, GuideLoad, GuideLoadResult, OtherFile, ResolvedCode, ResolvedGuide,
     choose_guide_thread, guide_request_message, guide_view_request, known_guide,
@@ -70,6 +72,7 @@ pub enum Tab {
     #[default]
     Code,
     Guide,
+    Files,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize)]
@@ -514,6 +517,8 @@ pub struct AppState {
     guide_gone_in_flight: bool,
     guide_gone_retry: bool,
     pub(super) next_guide_request: u64,
+    pub(super) file_browsers: BTreeMap<PathBuf, FileBrowser>,
+    pub(super) next_file_request: u64,
 }
 
 impl AppState {
@@ -556,6 +561,8 @@ impl AppState {
             guide_gone_in_flight: false,
             guide_gone_retry: false,
             next_guide_request: 0,
+            file_browsers: BTreeMap::new(),
+            next_file_request: 0,
         }
     }
 
@@ -858,6 +865,7 @@ pub enum Msg {
     Palette(PaletteMsg),
     Theme(ThemeMsg),
     Feedback(FeedbackMsg),
+    Files(FilesMsg),
     Saved(Result<(), String>),
     DismissNotice,
 }
@@ -916,6 +924,16 @@ pub enum Effect {
         repo: Repo,
         workspace: Workspace,
         snapshot: Snapshot,
+    },
+    ListFiles {
+        workspace: Workspace,
+        request: u64,
+        snapshot: Snapshot,
+    },
+    ReadFile {
+        workspace: Workspace,
+        request: u64,
+        path: RepoPath,
     },
     LoadStack {
         workspace: Workspace,
@@ -1128,6 +1146,9 @@ pub fn run_effect(ports: &Ports, effect: Effect) -> Msg {
                 })
                 .map_err(|error| error.to_string()),
         ),
+        effect @ (Effect::ListFiles { .. } | Effect::ReadFile { .. }) => {
+            files::run_effect(ports, effect)
+        }
         effect @ (Effect::LoadGuide { .. }
         | Effect::LoadGuideCandidates { .. }
         | Effect::LoadGuideProgress { .. }
@@ -1178,9 +1199,11 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
 fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     match msg {
         Msg::Feedback(msg) => feedback::update(state, msg),
+        Msg::Files(msg) => files::handle(state, msg),
         Msg::Started { cwd } => {
             state.cwd = Some(cwd.clone());
             state.ready_cache.clear();
+            state.file_browsers.clear();
             state.stats_requests.clear();
             state.repo_root = None;
             state.repo = Load::Loading;
@@ -1276,14 +1299,17 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 return Vec::new();
             };
             let changed = *tab != new_tab;
+            if new_tab == Tab::Files && !changed {
+                return Vec::new();
+            }
             *tab = new_tab;
             if changed && let Some(open) = state.open.as_mut() {
                 open.clear_composer_scroll();
             }
-            if new_tab == Tab::Guide {
-                guide::guide_load_effect(state, true)
-            } else {
-                Vec::new()
+            match new_tab {
+                Tab::Guide => guide::guide_load_effect(state, true),
+                Tab::Files => files::enter(state, Snapshot::Refresh),
+                Tab::Code => Vec::new(),
             }
         }
         Msg::SetLayout(layout) => {
@@ -1767,6 +1793,11 @@ fn repo_loaded(
     }
     state.workspaces = std::mem::take(workspaces);
     state.recovery = retained_recovery;
+    if same_repo {
+        files::retain_browsers(state);
+    } else {
+        state.file_browsers.clear();
+    }
     state.stack_refresh = None;
 
     if active_invalid {
@@ -1858,6 +1889,15 @@ fn repo_loaded(
         }
     ) {
         effects.extend(guide::guide_load_effect(state, true));
+    }
+    if matches!(
+        &state.route,
+        Route::Workspace {
+            tab: Tab::Files,
+            ..
+        }
+    ) {
+        effects.extend(files::refresh(state));
     }
     effects
 }
@@ -1966,6 +2006,7 @@ pub fn refresh_workspaces(
         merged.push(entry);
     }
     if merged == *state.workspaces && !active_invalid && !open_invalid {
+        files::retain_browsers(state);
         return (!effects.is_empty()).then_some(effects);
     }
     if active_invalid {
@@ -1993,6 +2034,7 @@ pub fn refresh_workspaces(
         });
     }
     state.workspaces = merged;
+    files::retain_browsers(state);
     state
         .ready_cache
         .retain(|cached| retained_names.contains(&cached.name));
@@ -2131,7 +2173,17 @@ fn reload(state: &mut AppState) -> Vec<Effect> {
             open.request = request;
             open.pending_comparison = Some(comparison.clone());
         }
-        return vec![comparison_effect(comparison, request, repo, workspace)];
+        let mut effects = vec![comparison_effect(comparison, request, repo, workspace)];
+        if matches!(
+            &state.route,
+            Route::Workspace {
+                tab: Tab::Files,
+                ..
+            }
+        ) {
+            effects.extend(files::refresh(state));
+        }
+        return effects;
     }
     if !restore_ready_task(state, &name, request) {
         if let Some(open) = state.open.as_mut().filter(|open| open.name == name) {
@@ -2145,12 +2197,22 @@ fn reload(state: &mut AppState) -> Vec<Effect> {
         open.comparison = Comparison::Task;
         open.pending_comparison = None;
     }
-    vec![Effect::LoadDiff {
+    let mut effects = vec![Effect::LoadDiff {
         request,
         repo,
         workspace,
         snapshot: Snapshot::Refresh,
-    }]
+    }];
+    if matches!(
+        &state.route,
+        Route::Workspace {
+            tab: Tab::Files,
+            ..
+        }
+    ) {
+        effects.extend(files::refresh(state));
+    }
+    effects
 }
 
 fn displayed_open_head(state: &AppState, workspace: &str) -> Option<CommitId> {

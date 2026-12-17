@@ -1067,18 +1067,7 @@ pub fn longest_line(file: &FileDiff) -> usize {
     file.hunks
         .iter()
         .flat_map(|hunk| &hunk.lines)
-        .map(|line| {
-            line.text
-                .chars()
-                .map(|char| {
-                    if char == '\t' || !char.is_ascii() {
-                        2
-                    } else {
-                        1
-                    }
-                })
-                .sum()
-        })
+        .map(|line| crate::domain::files::line_columns(line.text.as_str()))
         .max()
         .unwrap_or_default()
 }

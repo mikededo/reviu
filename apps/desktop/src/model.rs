@@ -1,3 +1,4 @@
+mod files;
 mod guide;
 mod publisher;
 
@@ -83,6 +84,7 @@ pub(crate) fn full_value_with_images(
         ("header", header_value(state)),
         ("comparison", comparison_value(state)),
         ("code", code_value(state, code_version, rows_version)),
+        ("files", files::section(state)),
         ("guide", guide::guide_section(state, images_dir)),
         ("palette", palette_value(state)),
         ("themes", themes_value(state)),
@@ -132,6 +134,9 @@ fn tab_name(state: &AppState) -> &'static str {
         Route::Workspace {
             tab: Tab::Guide, ..
         } => "guide",
+        Route::Workspace {
+            tab: Tab::Files, ..
+        } => "files",
         Route::Home | Route::Workspace { tab: Tab::Code, .. } => "code",
     }
 }

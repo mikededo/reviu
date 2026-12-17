@@ -5,6 +5,7 @@ local comparison = require("./screens/comparison")
 local settings = require("./screens/settings.luau")
 local performance = require("./screens/performance")
 local Theme = require("./ds/theme")
+local FileTree = require("./files/tree")
 
 local shared = ui.shared("app.model", nil :: any)
 local model = ui.computed(function(): any
@@ -21,6 +22,14 @@ end
 
 local function is_o(e: KeyEvent): boolean
 	return string.lower(e.key) == "o" or e.code == "KeyO"
+end
+
+local function is_p(e: KeyEvent): boolean
+	return string.lower(e.key) == "p" or e.code == "KeyP"
+end
+
+local function is_w(e: KeyEvent): boolean
+	return string.lower(e.key) == "w" or e.code == "KeyW"
 end
 
 local comparison_open = ui.state("comparison.open", false)
@@ -124,6 +133,14 @@ local function toggle_palette()
 	end
 end
 
+local function dialog_open(): boolean
+	if comparison_open:peek() or settings_open:peek() then
+		return true
+	end
+	local snapshot = model:peek()
+	return snapshot ~= nil and snapshot.palette ~= nil
+end
+
 local function on_key(e: KeyEvent): boolean
 	if e.cmd and not e.shift and not e.alt then
 		if string.lower(e.key) == "k" then
@@ -142,6 +159,39 @@ local function on_key(e: KeyEvent): boolean
 			end
 			return true
 		end
+	end
+	if e.ctrl and not e.meta and not e.alt and (e.key == "Tab" or e.code == "Tab") then
+		if not e["repeat"] and not dialog_open() then
+			local snapshot = model:peek()
+			if snapshot ~= nil and snapshot.route == "workspace" then
+				dispatch("files_step", if e.shift then -1 else 1)
+				return true
+			end
+		end
+		return false
+	end
+	if e.cmd and not e.shift and not e.alt and (is_p(e) or is_w(e)) then
+		if not e["repeat"] and not dialog_open() then
+			local snapshot = model:peek()
+			if snapshot ~= nil and snapshot.route == "workspace" then
+				if is_p(e) then
+					dispatch("set_tab", "files")
+					FileTree.request_focus()
+					return true
+				elseif
+					snapshot.tab == "files"
+					and type(snapshot.files) == "table"
+					and type(snapshot.files.file) == "table"
+				then
+					local path = snapshot.files.file.path
+					if type(path) == "string" and path ~= "" then
+						dispatch("files_close", path)
+						return true
+					end
+				end
+			end
+		end
+		return false
 	end
 	if comparison_open:peek() then
 		if e.key == "Escape" then
@@ -165,10 +215,10 @@ local function on_key(e: KeyEvent): boolean
 	then
 		return false
 	end
-	if e.key == "1" or e.key == "2" then
+	if e.key == "1" or e.key == "2" or e.key == "3" then
 		local snapshot = model:peek()
 		if snapshot ~= nil and snapshot.route == "workspace" and snapshot.palette == nil then
-			local tab = if e.key == "1" then "code" else "guide"
+			local tab = if e.key == "1" then "code" elseif e.key == "2" then "guide" else "files"
 			if snapshot.tab ~= tab then
 				dispatch("set_tab", tab)
 			end

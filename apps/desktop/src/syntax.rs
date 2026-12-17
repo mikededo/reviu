@@ -91,6 +91,13 @@ impl FileKey {
             fingerprint: file.fingerprint,
         }
     }
+
+    pub(crate) fn from_text(path: &str, fingerprint: u64) -> Self {
+        Self {
+            path: path.to_string(),
+            fingerprint,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -125,10 +132,31 @@ impl FileHighlight {
     }
 }
 
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct TextHighlight {
+    lines: Vec<Vec<SyntaxSpan>>,
+}
+
+impl TextHighlight {
+    pub(crate) fn line_spans(&self, line: usize) -> Option<&[SyntaxSpan]> {
+        self.lines.get(line).map(Vec::as_slice)
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum HighlightedFile {
     Plain,
     Highlighted(Arc<FileHighlight>),
+    Text(Arc<TextHighlight>),
+}
+
+impl HighlightedFile {
+    pub(crate) fn line_spans(&self, line: usize) -> &[SyntaxSpan] {
+        match self {
+            Self::Text(text) => text.line_spans(line).unwrap_or(&[]),
+            Self::Plain | Self::Highlighted(_) => &[],
+        }
+    }
 }
 
 pub(crate) struct SyntaxCache {
@@ -177,6 +205,21 @@ impl SyntaxCache {
             self.entries.remove(&oldest);
         }
     }
+}
+
+pub(crate) fn highlight_text(path: &str, text: &str) -> HighlightedFile {
+    let normalized;
+    let source = if text.contains("\r\n") {
+        normalized = text.replace("\r\n", "\n");
+        normalized.as_str()
+    } else {
+        text
+    };
+    let lines = highlight_snippet(path, source, 1);
+    if lines.is_empty() || lines.iter().all(Vec::is_empty) {
+        return HighlightedFile::Plain;
+    }
+    HighlightedFile::Text(Arc::new(TextHighlight { lines }))
 }
 
 pub(crate) fn highlight_file(file: &FileDiff) -> HighlightedFile {
@@ -896,7 +939,7 @@ mod tests {
     fn highlighted(file: &FileDiff) -> Arc<FileHighlight> {
         match highlight_file(file) {
             HighlightedFile::Highlighted(highlight) => highlight,
-            HighlightedFile::Plain => panic!("expected highlighted file"),
+            other => panic!("expected highlighted file, got {other:?}"),
         }
     }
 

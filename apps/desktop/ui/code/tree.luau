@@ -132,6 +132,241 @@ local function icon_indent(depth: number): number
 	return ui.raw(Metrics.block() + (depth + 1) * level(), "file checkbox lines up with the folder icon at this depth")
 end
 
+local function focus_row(row_refs: { [string]: any }, path: string, tries: number?)
+	ui.after(0, function()
+		local ref = row_refs[path]
+		local el = if ref then ref:peek() else nil
+		if el then
+			el:focus()
+		elseif (tries or 0) < 4 then
+			focus_row(row_refs, path, (tries or 0) + 1)
+		end
+	end)
+end
+
+local function focus_index(
+	rows: State<{ any }>,
+	cursor: State<string>,
+	list_ref: any,
+	row_refs: { [string]: any },
+	target: number
+)
+	local list = rows:peek()
+	local count = 0
+	for _ in list do
+		count += 1
+	end
+	if count == 0 then
+		return
+	end
+	local index = math.clamp(target, 1, count)
+	local chosen = list[index]
+	if not chosen then
+		return
+	end
+	cursor:set(chosen.path)
+	local list_el = list_ref:peek()
+	if list_el then
+		list_el:scroll_to_row(index, { align = "nearest" })
+	end
+	focus_row(row_refs, chosen.path)
+end
+
+local function focused_row(rows: { any }, path: string?): any?
+	for _, row in rows do
+		if row.path == path then
+			return row
+		end
+	end
+	return nil
+end
+
+local function toggle_dir(
+	rows: { any },
+	path: string?,
+	dispatch: Dispatch,
+	kind: string,
+	expand: boolean
+): boolean
+	local row = focused_row(rows, path)
+	if not row or not row.dir then
+		return false
+	end
+	local want_open = not row.collapsed
+	if want_open == expand then
+		return false
+	end
+	dispatch(kind, row.path)
+	return true
+end
+
+local function dir_row(
+	row_state: State<any>,
+	focus_ref: any,
+	background: () -> string,
+	on_hover: (boolean) -> (),
+	on_focus: () -> (),
+	on_blur: () -> (),
+	on_click: () -> ()
+): Node
+	return ui.row {
+		ref = focus_ref,
+		w_full = true,
+		h = "$reviu.size.row",
+		items = "center",
+		pl = function(): any
+			return indent(row_state:get().depth)
+		end,
+		pr = "$space.3",
+		gap = "$space.3",
+		rounded = 0,
+		focusable = true,
+		role = "treeitem",
+		label = function(): string
+			return row_state:get().name
+		end,
+		expanded = function(): boolean
+			return not row_state:get().collapsed
+		end,
+		color = "$text.secondary",
+		cursor = "pointer",
+		overflow = "hidden",
+		bg = background,
+		focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2 },
+		on_hover = on_hover,
+		on_focus = on_focus,
+		on_blur = on_blur,
+		on_click = on_click,
+		ui.show(function(): boolean
+			return row_state:get().collapsed
+		end, Icon.view("chevR", CHEVRON), Icon.view("chevD", CHEVRON)),
+		ui.show(function(): boolean
+			return row_state:get().collapsed
+		end, Icon.view("folder", ICON), Icon.view("folderOpen", ICON)),
+		ui.text {
+			function(): string
+				return row_state:get().name
+			end,
+			literal = true,
+			grow = 1,
+			min_w = 0,
+			truncate = true,
+			text_size = "$reviu.font.size.12",
+			color = "$text.secondary",
+		},
+	}
+end
+
+local function file_icon(row_state: State<any>, opacity: (() -> number)?): Node
+	local props: any = {
+		w = ICON,
+		h = ICON,
+		shrink = 0,
+		items = "center",
+		justify = "center",
+	}
+	if opacity then
+		props.opacity = opacity
+	end
+	table.insert(props, FileIcon.view(row_state:get().name, ICON))
+	return ui.div(props)
+end
+
+local function file_row(props: { [any]: any }): Node
+	local row_state = props.row
+	local base: any = {
+		ref = props.ref,
+		w_full = true,
+		h = "$reviu.size.row",
+		items = "center",
+		pl = function(): any
+			return icon_indent(row_state:get().depth)
+		end,
+		pr = "$space.3",
+		gap = "$space.3",
+		rounded = 0,
+		focusable = true,
+		role = "treeitem",
+		label = function(): string
+			return row_state:get().name
+		end,
+		selected = props.selected,
+		cursor = props.cursor,
+		overflow = "hidden",
+		bg = props.background,
+		focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2 },
+		on_hover = props.on_hover,
+		on_focus = props.on_focus,
+		on_blur = props.on_blur,
+		on_click = props.on_click,
+	}
+	if props.description then
+		base.description = props.description
+	end
+	for _, child in props.children do
+		table.insert(base, child)
+	end
+	return ui.row(base)
+end
+
+local function search_field(props: { [any]: any }): Node
+	return ui.input {
+		id = props.id,
+		ref = props.input_ref,
+		value = props.value,
+		on_change = props.on_change,
+		label = props.label,
+		placeholder = props.placeholder,
+		placeholder_color = "$text.tertiary",
+		w_full = true,
+		shrink = 0,
+		min_w = 0,
+		h = "$reviu.size.bar",
+		pl = "$reviu.size.contentInset",
+		pr = if props.trailing
+			then ui.raw(36, "keeps typed text clear of the collapse-all button")
+			else "$reviu.size.contentInset",
+		py = 0,
+		bg = "#00000000",
+		border_sides = { 0, 0, 1, 0 },
+		border_color = "$reviu.line",
+		rounded = 0,
+		color = "$text.primary",
+		font = "$font.sans",
+		text_size = "$font.size.md",
+		focus = { outline = 0 },
+		on_key = props.on_key,
+	}
+end
+
+local function row_heights(rows: State<{ any }>): State<{ number }>
+	return ui.computed(function(): { number }
+		local out: { number } = {}
+		local height = Metrics.row()
+		for _ in rows:get() do
+			table.insert(out, height)
+		end
+		return out
+	end)
+end
+
+local function tree_list(props: { [any]: any }): Node
+	return ui.list {
+		ref = props.list_ref,
+		id = props.id,
+		w_full = true,
+		h_full = true,
+		heights = props.heights,
+		overscan = 4,
+		scrollbar = false,
+		data = props.rows,
+		key = function(row: any): string
+			return tostring(row.path or "")
+		end,
+		row = props.row,
+	}
+end
+
 -- One toggle for every file at the end of the filter row. It expands only once
 -- all files are collapsed, so a partly collapsed diff collapses first, as on
 -- GitHub. The diff's reading row keeps the reader's file in view.
@@ -189,14 +424,7 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 		return rows_of(get_model())
 	end)
 
-	local heights = ui.computed(function(): { number }
-		local out: { number } = {}
-		local height = Metrics.row()
-		for _ in rows:get() do
-			table.insert(out, height)
-		end
-		return out
-	end)
+	local heights = row_heights(rows)
 
 	local seen_count = ui.computed(function(): number
 		local value: any = get_model().seen_count
@@ -301,39 +529,6 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 		end
 	end)
 
-	local function focus_row(path: string, tries: number?)
-		ui.after(0, function()
-			local ref = row_refs[path]
-			local el = if ref then ref:peek() else nil
-			if el then
-				el:focus()
-			elseif (tries or 0) < 4 then
-				focus_row(path, (tries or 0) + 1)
-			end
-		end)
-	end
-
-	local function focus_index(target: number)
-		local list = rows:peek()
-		local count = 0
-		for _ in list do
-			count += 1
-		end
-		if count == 0 then
-			return
-		end
-		local index = math.clamp(target, 1, count)
-		local chosen = list[index]
-		if not chosen then
-			return
-		end
-		cursor:set(chosen.path)
-		local list_el = list_ref:peek()
-		if list_el then
-			list_el:scroll_to_row(index, { align = "nearest" })
-		end
-		focus_row(chosen.path)
-	end
 
 	local function move(delta: number)
 		local list = rows:peek()
@@ -364,40 +559,28 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 			end
 		end
 		if at == 0 then
-			focus_index(if delta > 0 then 1 else count)
+			focus_index(rows, cursor, list_ref, row_refs, if delta > 0 then 1 else count)
 			return
 		end
-		focus_index(at + delta)
+		focus_index(rows, cursor, list_ref, row_refs, at + delta)
 	end
 
-	local function focused_row(): TreeRowView?
-		local path = cursor:peek()
-		for _, row in rows:peek() do
-			if row.path == path then
-				return row
-			end
-		end
-		return nil
-	end
-
-	local function toggle_focused_dir(expand: boolean)
-		local row = focused_row()
-		if not row or not row.dir then
-			return false
-		end
-		local want_open = not row.collapsed
-		if want_open == expand then
-			return false
-		end
-		dispatch("toggle_dir", row.path)
-		return true
-	end
 
 	local function on_tree_key(e: any): boolean?
 		if e.editing then
 			return nil
 		end
 		local key = e.key
+		if key == "/" or (e.cmd and not e.shift and not e.alt and key == "f") then
+			local field = filter_ref:peek()
+			if field then
+				field:focus()
+				return true
+			end
+		end
+		if e.cmd or e.ctrl or e.meta or e.alt or e.shift then
+			return nil
+		end
 		if key == "ArrowDown" or key == "j" then
 			move(1)
 			return true
@@ -405,28 +588,22 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 			move(-1)
 			return true
 		elseif key == "Home" then
-			focus_index(1)
+			focus_index(rows, cursor, list_ref, row_refs, 1)
 			return true
 		elseif key == "End" then
 			local count = row_count()
 			if count > 0 then
-				focus_index(count)
+				focus_index(rows, cursor, list_ref, row_refs, count)
 			end
 			return true
 		elseif key == "ArrowRight" then
-			return toggle_focused_dir(true)
+			return toggle_dir(rows:peek(), cursor:peek(), dispatch, "toggle_dir", true)
 		elseif key == "ArrowLeft" then
-			return toggle_focused_dir(false)
+			return toggle_dir(rows:peek(), cursor:peek(), dispatch, "toggle_dir", false)
 		elseif key == "Escape" then
 			local filter: any = get_model().filter
 			if type(filter) == "string" and filter ~= "" then
 				dispatch("set_filter", "")
-				return true
-			end
-		elseif key == "/" or (e.cmd and key == "f") then
-			local field = filter_ref:peek()
-			if field then
-				field:focus()
 				return true
 			end
 		end
@@ -442,7 +619,7 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 			end
 		elseif e.key == "Enter" or e.key == "ArrowDown" then
 			if row_count() > 0 then
-				focus_index(1)
+				focus_index(rows, cursor, list_ref, row_refs, 1)
 				return true
 			end
 		end
@@ -480,84 +657,24 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 		local background, on_hover = Hover.row(focus_ref, current)
 
 		if item.dir then
-			return ui.row {
-				ref = focus_ref,
-				w_full = true,
-				h = "$reviu.size.row",
-				items = "center",
-				pl = function(): any
-					return indent(row_state:get().depth)
-				end,
-				pr = "$space.3",
-				gap = "$space.3",
-				rounded = 0,
-				focusable = true,
-				role = "treeitem",
-				label = function(): string
-					return row_state:get().name
-				end,
-				expanded = function(): boolean
-					return not row_state:get().collapsed
-				end,
-				color = "$text.secondary",
-				cursor = "pointer",
-				overflow = "hidden",
-				bg = background,
-				focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2 },
-				on_hover = on_hover,
-				on_focus = on_focus,
-				on_blur = on_blur,
-				on_click = function()
-					dispatch("toggle_dir", item.path)
-				end,
-				ui.show(function(): boolean
-					return row_state:get().collapsed
-				end, Icon.view("chevR", CHEVRON), Icon.view("chevD", CHEVRON)),
-				ui.show(function(): boolean
-					return row_state:get().collapsed
-				end, Icon.view("folder", ICON), Icon.view("folderOpen", ICON)),
-				ui.text {
-					function(): string
-						return row_state:get().name
-					end,
-					literal = true,
-					grow = 1,
-					min_w = 0,
-					truncate = true,
-					text_size = "$reviu.font.size.12",
-					color = "$text.secondary",
-				},
-			}
+			return dir_row(row_state, focus_ref, background, on_hover, on_focus, on_blur, function()
+				dispatch("toggle_dir", item.path)
+			end)
 		end
 
-		return ui.row {
+		return file_row({
+			row = row_state,
 			ref = focus_ref,
-			w_full = true,
-			h = "$reviu.size.row",
-			items = "center",
-			pl = function(): any
-				return icon_indent(row_state:get().depth)
-			end,
-			pr = "$space.3",
-			gap = "$space.3",
-			rounded = 0,
-			focusable = true,
-			role = "treeitem",
-			label = function(): string
-				return row_state:get().name
-			end,
+			background = background,
+			on_hover = on_hover,
+			on_focus = on_focus,
+			on_blur = on_blur,
 			description = function(): string
 				local n = row_state:get().drafts
 				return if n == 0 then "" elseif n == 1 then "1 borrador" else `{n} borradores`
 			end,
 			selected = selected,
 			cursor = "default",
-			overflow = "hidden",
-			bg = background,
-			focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2 },
-			on_hover = on_hover,
-			on_focus = on_focus,
-			on_blur = on_blur,
 			on_click = function(e: any)
 				local row = row_state:peek()
 				if row.file == nil then
@@ -569,6 +686,7 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 					toggle = e ~= nil and e.cmd == true,
 				})
 			end,
+			children = {
 			Seen {
 				on_focus = on_focus,
 				on_blur = on_blur,
@@ -580,17 +698,9 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 					toggle_seen(row_state:peek().file)
 				end,
 			},
-			ui.div {
-				w = ICON,
-				h = ICON,
-				shrink = 0,
-				items = "center",
-				justify = "center",
-				opacity = function(): number
-					return if row_state:get().seen then 0.6 else 1
-				end,
-				FileIcon.view(item.name, ICON),
-			},
+			file_icon(row_state, function(): number
+				return if row_state:get().seen then 0.6 else 1
+			end),
 			ui.rich {
 				grow = 1,
 				min_w = 0,
@@ -674,7 +784,8 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 					tabular = true,
 				}),
 			},
-		}
+			},
+		})
 	end
 
 	local batch_button = Button {
@@ -791,9 +902,9 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 			w_full = true,
 			shrink = 0,
 			relative = true,
-			ui.input {
+			search_field({
 				id = "filter",
-				ref = filter_ref,
+				input_ref = filter_ref,
 				value = function(): string
 					local filter: any = get_model().filter
 					return if type(filter) == "string" then filter else ""
@@ -803,24 +914,9 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 				end,
 				label = "Filtrar archivos",
 				placeholder = "Filtrar archivos…",
-				placeholder_color = "$text.tertiary",
-				w_full = true,
-				shrink = 0,
-				min_w = 0,
-				h = "$reviu.size.bar",
-				pl = "$reviu.size.contentInset",
-				pr = ui.raw(36, "keeps typed text clear of the collapse-all button"),
-				py = 0,
-				bg = "#00000000",
-				border_sides = { 0, 0, 1, 0 },
-				border_color = "$reviu.line",
-				rounded = 0,
-				color = "$text.primary",
-				font = "$font.sans",
-				text_size = "$font.size.md",
-				focus = { outline = 0 },
 				on_key = on_filter_key,
-			},
+				trailing = true,
+			}),
 			collapse_all_button(get_model, dispatch),
 		},
 		ui.div {
@@ -828,19 +924,12 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 			grow = 1,
 			min_h = 0,
 			relative = true,
-			ui.list {
-				ref = list_ref,
-				w_full = true,
-				h_full = true,
+			tree_list({
+				list_ref = list_ref,
 				heights = heights,
-				overscan = 4,
-				scrollbar = false,
-				data = rows,
-				key = function(row: TreeRowView): string
-					return row.path
-				end,
+				rows = rows,
 				row = build_row,
-			},
+			}),
 			ui.show(function(): boolean
 				return row_count() == 0
 			end, ui.column {
@@ -871,5 +960,20 @@ local M = {}
 function M.view(model: any, dispatch: Dispatch, current: () -> number?, leading: (() -> Node)?): Node
 	return Tree { model = model, dispatch = dispatch, current = current, leading = leading }
 end
+
+M.CHEVRON = CHEVRON
+M.ICON = ICON
+M.indent = indent
+M.icon_indent = icon_indent
+M.focus_row = focus_row
+M.focus_index = focus_index
+M.focused_row = focused_row
+M.toggle_dir = toggle_dir
+M.dir_row = dir_row
+M.file_row = file_row
+M.file_icon = file_icon
+M.search_field = search_field
+M.tree_list = tree_list
+M.row_heights = row_heights
 
 return M
