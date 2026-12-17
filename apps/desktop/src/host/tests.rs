@@ -4449,3 +4449,52 @@ fn collapse_all_folds_every_file_keeps_the_read_file_and_expands_back() {
     assert!(app.wait_until(|_| collapsed(&desktop) == 0));
     assert!(app.wait_until(|app| app.find(r#"role:button "Colapsar todo""#).is_some()));
 }
+
+#[test]
+fn clicking_a_file_path_folds_and_unfolds_it_without_a_status_label() {
+    let mut fixture = harness();
+    Arc::get_mut(&mut fixture.vcs).expect("unique vcs").diff = Box::new(|_, _| Ok(code_diff()));
+    let (desktop, mut app) = mount_shell_at(&fixture, Some((1000., 600.)));
+    app.ui.scene.borrow_mut().resize(1000., 600.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.find(r#"#diff-list >> "added""#).is_some()));
+    assert!(app.find(r#"#diff-list >> "Modificado""#).is_none());
+    let b_row = desktop
+        .state
+        .borrow()
+        .open
+        .as_ref()
+        .and_then(|open| open.rows.row_of_file(1))
+        .expect("b.rs header")
+        + 1;
+    let collapsed = |desktop: &Desktop| {
+        desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .is_some_and(|open| open.collapsed.iter().any(|p| p.as_str() == "src/b.rs"))
+    };
+
+    let name = format!(r#"#diff-list row {b_row} >> "b.rs""#);
+    let underline = |app: &mut TestApp| {
+        let node = app.find(&name).expect("path text");
+        app.ui.scene.borrow().font(node).underline.is_some()
+    };
+    assert!(!underline(&mut app), "the path is not underlined at rest");
+    app.hover(&name);
+    assert!(
+        app.wait_until(|app| underline(app)),
+        "hover underlines the path"
+    );
+
+    // The path button holds the name, so the click lands on the text.
+    app.click(&format!(r#"#diff-list row {b_row} >> "b.rs""#));
+    assert!(app.wait_until(|_| collapsed(&desktop)));
+    assert!(app.wait_until(|app| app.find(r#"#diff-list >> "two""#).is_none()));
+
+    app.click(&format!(r#"#diff-list row {b_row} >> "b.rs""#));
+    assert!(app.wait_until(|_| !collapsed(&desktop)));
+    assert!(app.wait_until(|app| app.find(r#"#diff-list >> "two""#).is_some()));
+}

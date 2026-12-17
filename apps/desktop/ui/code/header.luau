@@ -1,6 +1,6 @@
 --!strict
--- The continuous diff's file header (mockup .dtb): icon, path, kind, counts and
--- seen toggle. Compact controls reveal file actions behind dots-three on
+-- The continuous diff's file header (mockup .dtb): icon, path, counts and seen
+-- toggle. The path itself folds and unfolds the file. Compact controls reveal file actions behind dots-three on
 -- hover and keyboard focus.
 
 local _theme = require("../ds/theme")
@@ -32,7 +32,6 @@ local function standard_ease(): string
 	return (ui.theme.get("motion.ease.standard") :: string?) or "out(3)"
 end
 
-local STATUS_MIN_W = 380
 local COMPACT_W = ui.raw(92, "room for collapse, comment, seen and the compact menu")
 
 local function path_nodes(payload: FileHeader): { Node }
@@ -231,7 +230,6 @@ local Header = ui.component(function(props: { payload: FileHeader, current: (() 
 	local function compact(): boolean
 		return env.compact()
 	end
-	local show_status = ui.use_state(false)
 	local hovered = ui.use_state(false)
 	local focused = ui.use_state(false)
 	local pinned = ui.use_state(false)
@@ -371,10 +369,6 @@ local Header = ui.component(function(props: { payload: FileHeader, current: (() 
 		}
 	end
 
-	local status = payload.status
-	local status_color = if status == "added"
-		then "$reviu.add"
-		elseif status == "deleted" then "$reviu.del" else "$text.tertiary"
 	local title = if payload.old_path and payload.old_path ~= payload.path
 		then `{payload.old_path} → {payload.path}`
 		else payload.path
@@ -391,9 +385,6 @@ local Header = ui.component(function(props: { payload: FileHeader, current: (() 
 		border_color = "$reviu.line",
 		ref = env.ref,
 		on_visible = env.on_visible,
-		on_resize = function(size: Size)
-			show_status:set(size.w >= STATUS_MIN_W)
-		end,
 		on_hover = function(inside: boolean)
 			hovered:set(inside)
 		end,
@@ -413,26 +404,31 @@ local Header = ui.component(function(props: { payload: FileHeader, current: (() 
 		overflow = "hidden",
 		items = "center",
 		gap = "$space.4",
-		ui.row {
+		-- The whole path is the fold target: a reader reaches for the name,
+		-- not the small icon, and the underline says it is clickable.
+		Button {
 			shrink = 1,
 			min_w = 0,
-			items = "center",
+			p = 0,
 			gap = 0,
-			description = title,
-			tooltip = Tooltip.view(title),
-			tooltip_delay = Tooltip.delay,
+			items = "center",
+			bg = "transparent",
+			rounded = 0,
+			cursor = "pointer",
+			selectable = false,
+			hover = { underline = true },
+			focus = { outline = 2, outline_offset = 0, outline_color = "$focus.ring" },
+			-- Announced as a disclosure named by the path; the icon button
+			-- beside it keeps the "Colapsar archivo" name.
+			label = title,
+			expanded = function(): boolean
+				return not live().collapsed
+			end,
+			on_click = function()
+				dispatch("toggle_collapsed", payload.file)
+			end,
 			path_nodes(payload),
 		},
-		ui.show(show_status, function(): Node
-			return ui.text {
-				rv.status_label(status),
-				literal = true,
-				shrink = 0,
-				font = "$font.sans",
-				text_size = "$font.size.sm",
-				color = status_color,
-			}
-		end),
 		counts(payload.additions, payload.deletions),
 	})
 	table.insert(row_props, ui.show(function(): boolean

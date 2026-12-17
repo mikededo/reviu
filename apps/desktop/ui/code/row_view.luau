@@ -87,19 +87,6 @@ local function expand_tabs(text: string): string
 	return table.concat(out)
 end
 
-local function status_label(status: FileStatus): string
-	if status == "added" then
-		return "Archivo nuevo"
-	elseif status == "deleted" then
-		return "Archivo eliminado"
-	elseif status == "renamed" then
-		return "Renombrado"
-	elseif status == "copied" then
-		return "Copiado"
-	end
-	return "Modificado"
-end
-
 local function note_label(note: FileNote): string
 	if note == "binary" then
 		return "Archivo binario"
@@ -145,7 +132,6 @@ end
 
 return {
 	expand_tabs = expand_tabs,
-	status_label = status_label,
 	note_label = note_label,
 	hunk_parts = hunk_parts,
 	row_text = row_text,
