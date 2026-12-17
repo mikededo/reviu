@@ -3008,6 +3008,51 @@ fn a_visible_file_body_folds_away_without_moving_the_pinned_header() {
 }
 
 #[test]
+fn an_opening_file_pushes_the_files_below_down_as_it_shows() {
+    for (case, lines) in [("short", [3; 12]), ("taller than the window", [40; 12])] {
+        let (_fixture, desktop, mut app) = reading_files(&lines, 5, 0.);
+        desktop.apply(Msg::ToggleCollapsed(5));
+        app.settle();
+        assert!(app.wait_until(|app| app.find("diff-collapsing-body").is_none()));
+        app.frames(2);
+        // Where the next file's name shows, in the list or sliding down.
+        let next = |app: &TestApp, root: &str| {
+            let scene = app.ui.scene.borrow();
+            let mut nodes = vec![app.handle.find(root)?];
+            while let Some(node) = nodes.pop() {
+                if matches!(scene.kind(node), NodeKind::Text { text, .. } if &**text == "f06.rs") {
+                    return Some(scene.hit_bounds(node).y.round() as i32);
+                }
+                nodes.extend(scene.children(node));
+            }
+            None
+        };
+        let closed = next(&app, "diff-list").expect("the next file under the closed one");
+        desktop.apply(Msg::ToggleCollapsed(5));
+        app.settle();
+        app.ui.prepare_frame();
+        assert_eq!(
+            next(&app, "diff-opening-body"),
+            Some(closed),
+            "{case}: the next file starts where it was"
+        );
+        app.frames(4);
+        let opening = next(&app, "diff-opening-body").expect("the next file sliding down");
+        assert!(
+            opening > closed,
+            "{case}: the body pushes the next file down"
+        );
+        assert!(app.wait_until(|app| app.find("diff-opening-body").is_none()));
+        app.frames(2);
+        match next(&app, "diff-list") {
+            Some(open) => assert!(open > opening, "{case}: {closed} -> {opening} -> {open}"),
+            None => assert_eq!(case, "taller than the window"),
+        }
+        assert_eq!(app.error(), None);
+    }
+}
+
+#[test]
 fn a_scroll_during_a_fold_carries_the_outgoing_body_with_the_list() {
     // macOS coasts a trackpad scroll on for up to two seconds after the
     // fingers lift, so the click that folds a file often lands in one.

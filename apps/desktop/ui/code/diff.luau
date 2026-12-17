@@ -973,6 +973,15 @@ local function view(
 	end)
 
 	local fold = ui.use_state(nil :: number?)
+	-- A body opening under its header: the rows that showed under the closed
+	-- header, captured before the rows change, then the opening itself once
+	-- the first layout measured the body.
+	local incoming: { CollapseMotion.Piece } = {}
+	local unfold_pending: { after: number, old_after: number, below: { CollapseMotion.Piece } }? = nil
+	local unfolding: CollapseMotion.Unfold? = nil
+	local unfold_live = ui.use_state(nil :: number?)
+	local unfold_count = 0
+	local unfold_progress = ui.use_state(0)
 	local fold_scroll_id: number? = nil
 	-- The folds the presence shows, for the rows that ride up with them.
 	local folding_now: { CollapseMotion.Fold } = {}
@@ -1055,13 +1064,46 @@ local function view(
 		return bodies
 	end
 
+	-- Every row in the window, headers included, as it shows.
+	local function capture_rows(model: Model): { CollapseMotion.Piece }
+		local pieces: { CollapseMotion.Piece } = {}
+		local list = list_ref:peek()
+		if not list or not list.y or not list.height then
+			return pieces
+		end
+		for _, entry in visible_rows do
+			local el, payload = entry.element, entry.payload
+			if el and el.y and el.height and payload then
+				local y = el.y - list.y
+				if y + el.height > 0 and y < list.height then
+					local index = math.floor(entry.index:peek())
+					local slot = sticky_position(model.sticky, index)
+					local inline_drafts = entry.inline_drafts :: (() -> { any })?
+					table.insert(pieces, {
+						y = y,
+						height = el.height,
+						payload = payload,
+						index = index,
+						header = entry.header,
+						attach_top = model.sticky[slot] == index - 1,
+						drafts = if inline_drafts then inline_drafts() else {},
+						syntax = if entry.syntax then table.clone(entry.syntax) else nil,
+					})
+				end
+			end
+		end
+		return pieces
+	end
+
 	ui.effect(function()
 		local map = row_projection:get()
 		local entry = if type(map) == "table" then map[workspace_key] else nil
 		local keys = if type(entry) == "table" and type(entry.keys) == "table" then entry.keys else {}
 		-- Capture before updating the list keys: surviving rows can be recycled
 		-- into indices vacated by a fold before the new model reaches this pane.
-		if #keys < #current_keys and not ui.prefers.reduced_motion:peek() then
+		local reduced = ui.prefers.reduced_motion:peek()
+		incoming = if #keys > #current_keys and not reduced then capture_rows(previous) else {}
+		if #keys < #current_keys and not reduced then
 			outgoing = capture_bodies(previous)
 			old_keys = current_keys
 		else
@@ -1080,9 +1122,11 @@ local function view(
 		if model.version == previous.version then
 			return
 		end
-		local old, candidates, keys = previous, outgoing, old_keys
-		previous, outgoing, old_keys = model, {}, {}
+		local old, candidates, keys, below = previous, outgoing, old_keys, incoming
+		previous, outgoing, old_keys, incoming = model, {}, {}, {}
 		fold:set(nil)
+		unfold_live:set(nil)
+		unfold_pending = nil
 
 		if reduced or old.workspace_key ~= model.workspace_key
 			or old.head ~= model.head or old.base ~= model.base
@@ -1093,6 +1137,21 @@ local function view(
 		local request = model.scroll_to
 		if request and request.id ~= bulk_scroll_id() then
 			return
+		end
+		-- A file that opens on its own: a header that had no rows after it
+		-- has some now. Opening every file moves the reader as well, so it
+		-- doesn't animate.
+		if not request and #below > 0 then
+			for slot, after in model.sticky do
+				local old_after = old.sticky[slot]
+				local old_next = old.sticky[slot + 1] or (old.count + 1)
+				local next_row = model.sticky[slot + 1] or (model.count + 1)
+				if old_next - old_after == 1 and next_row - after > 1 then
+					unfold_pending = { after = after, old_after = old_after, below = below }
+					layout_pass:set(layout_pass:peek() + 1)
+					break
+				end
+			end
 		end
 		local folds: { CollapseMotion.Fold } = {}
 		for slot, body in candidates do
@@ -1158,6 +1217,68 @@ local function view(
 		end
 	end)
 
+	-- Between the first layout of the opened rows and their paint: measure the
+	-- body, so the first frame already shows it closed.
+	ui.effect(function()
+		local _ = layout_ref.height
+		local pending = unfold_pending
+		if not pending then
+			return
+		end
+		local list = list_ref:peek()
+		if not list or not list.y or not list.height then
+			return
+		end
+		unfold_pending = nil
+		local laid: { [number]: any } = {}
+		local headers: { [number]: boolean } = {}
+		for entry in built_rows do
+			local el = entry.ref:peek()
+			if el and el.y and el.height then
+				local at = math.floor(entry.index:peek())
+				laid[at] = el
+				headers[at] = entry.header
+			end
+		end
+		local head = laid[pending.after]
+		local opened: CollapseMotion.Piece? = nil
+		for _, piece in pending.below do
+			if piece.index == pending.old_after then
+				opened = piece
+				break
+			end
+		end
+		if not head or not opened then
+			return
+		end
+		local old_start = opened.y + opened.height
+		local below: { CollapseMotion.Piece } = {}
+		for _, piece in pending.below do
+			if (piece.index or 0) > pending.old_after and piece.y + piece.height > old_start then
+				table.insert(below, piece)
+			end
+		end
+		local start = head.y + head.height - list.y
+		local room = list.height - start
+		-- From the rows' own heights: their places in this first layout still
+		-- count rows the list hasn't measured yet. A body past the built rows
+		-- runs past the window.
+		local total = 0
+		local index = pending.after + 1
+		while total < room and laid[index] and not headers[index] do
+			total += laid[index].height
+			index += 1
+		end
+		local shown = math.min(total, room)
+		if shown <= 0 then
+			return
+		end
+		unfolding = { start = start, shown = shown, old_start = old_start, below = below }
+		unfold_count += 1
+		unfold_progress:set(0)
+		unfold_live:set(unfold_count)
+	end)
+
 	local scroll_request = ui.computed(function(): any
 		return read().scroll_to
 	end)
@@ -1168,6 +1289,7 @@ local function view(
 			return
 		end
 		restore_row = nil
+		unfold_live:set(nil)
 		if request.id ~= fold_scroll_id then
 			fold:set(nil)
 		end
@@ -1367,6 +1489,7 @@ local function view(
 		on_key = on_key,
 		on_resize = function()
 			fold:set(nil)
+			unfold_live:set(nil)
 			-- The measured list adjusts its offset after the resize callback
 			-- when earlier rows rewrap, even if the top row stays the same.
 			ui.after(0, function()
@@ -1390,6 +1513,32 @@ local function view(
 			end, function(e: WheelEvent): boolean
 				restore_row = nil
 				heard_wheel()
+				scroll_offset:set(math.max(0, scroll_offset:peek() + e.dy))
+				return true
+			end)
+		end),
+		ui.presence(function(): number?
+			return unfold_live:get()
+		end, function(count: number): Node
+			local unfold = unfolding
+			if not unfold then
+				return ui.div {}
+			end
+			return CollapseMotion.unfold_view(unfold, current_layout(), unfold_progress, workspace_key, function(payload: any): Node
+				return header.view(payload, {
+					compact = current_compact,
+					dispatch = function() end,
+					comment_file = function() end,
+					comment_disabled = function(): boolean
+						return true
+					end,
+				})
+			end, function()
+				if unfold_live:peek() == count then
+					unfold_live:set(nil)
+				end
+			end, function(e: WheelEvent): boolean
+				restore_row = nil
 				scroll_offset:set(math.max(0, scroll_offset:peek() + e.dy))
 				return true
 			end)
