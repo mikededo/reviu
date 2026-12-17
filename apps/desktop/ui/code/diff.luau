@@ -984,6 +984,27 @@ local function view(
 	-- The first folded header's row and where it sat before, until the new
 	-- layout says where it went.
 	local drift_probe: { row: number, y: number }? = nil
+	-- How far the wheel scrolled the list since the fold began. A scroll keeps
+	-- the fold going: macOS coasts on for up to two seconds after the fingers
+	-- lift, and the click that folds a file often lands in it. Only the
+	-- wheel's moves count: the offset also moves as the new rows land.
+	local fold_scroll = ui.use_state(0)
+	local wheeled = false
+	local last_offset = scroll_offset:peek()
+	local function heard_wheel()
+		wheeled = true
+	end
+	ui.effect(function()
+		local offset = scroll_offset:get()
+		local moved = offset - last_offset
+		last_offset = offset
+		if wheeled and moved ~= 0 then
+			wheeled = false
+			if fold:peek() ~= nil then
+				fold_scroll:set(fold_scroll:peek() + moved)
+			end
+		end
+	end)
 	local outgoing: { [number]: CollapseMotion.Body } = {}
 	local old_keys: any = {}
 	local previous = initial
@@ -1099,6 +1120,9 @@ local function view(
 			folding_now = folds
 			fold_remaining:set(1)
 			fold_drift:set(0)
+			fold_scroll:set(0)
+			-- A wheel the list didn't move for must not claim the new rows' move.
+			wheeled = false
 			-- A header scrolled under the pinned one sat at the top.
 			drift_probe = { row = folds[1].after, y = math.max(0, folds[1].body.header or 0) }
 			layout_pass:set(layout_pass:peek() + 1)
@@ -1251,8 +1275,8 @@ local function view(
 		height = line_height(),
 		offset = scroll_offset,
 		on_wheel = function(): boolean?
-			fold:set(nil)
 			restore_row = nil
+			heard_wheel()
 			return nil
 		end,
 		scrollbar = false,
@@ -1357,13 +1381,15 @@ local function view(
 		end, function(version: number): Node
 			local folds = folding
 			folding = {}
-			return CollapseMotion.view(folds, current_layout(), fold_remaining, fold_drift, workspace_key, function()
+			return CollapseMotion.view(folds, current_layout(), fold_remaining, fold_drift, function(): number
+				return fold_scroll:get()
+			end, workspace_key, function()
 				if fold:peek() == version then
 					fold:set(nil)
 				end
 			end, function(e: WheelEvent): boolean
-				fold:set(nil)
 				restore_row = nil
+				heard_wheel()
 				scroll_offset:set(math.max(0, scroll_offset:peek() + e.dy))
 				return true
 			end)

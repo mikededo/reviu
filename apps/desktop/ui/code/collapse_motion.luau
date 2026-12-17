@@ -41,6 +41,7 @@ local function view(
 	layout: "split" | "unified",
 	remaining: State<number>,
 	drift: State<number>,
+	scrolled: () -> number,
 	scope: string,
 	done: () -> (),
 	on_wheel: (WheelEvent) -> boolean
@@ -84,13 +85,14 @@ local function view(
 		end
 		-- The body closes toward its header while the files after it rise with
 		-- its bottom edge, as an accordion does. Its header moves with the
-		-- folds above it and with the list's drift.
+		-- folds above it, with the list's drift and with any scroll since the
+		-- fold began.
 		table.insert(panels, ui.div {
 			absolute = true,
 			left = 0,
 			right = 0,
 			top = function(): number
-				return fold.start + (drift:get() - fold.above) * (1 - remaining:get())
+				return fold.start + (drift:get() - fold.above) * (1 - remaining:get()) - scrolled()
 			end,
 			h = function(): number
 				return fold.height * remaining:get()

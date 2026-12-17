@@ -2965,6 +2965,34 @@ fn a_visible_file_body_folds_away_without_moving_the_pinned_header() {
 }
 
 #[test]
+fn a_scroll_during_a_fold_carries_the_outgoing_body_with_the_list() {
+    // macOS coasts a trackpad scroll on for up to two seconds after the
+    // fingers lift, so the click that folds a file often lands in one.
+    let (_fixture, _desktop, mut app) = reading_files(&[20; 12], 5, 90.);
+    click_to_first_paint(&mut app, r#"#diff-sticky >> role:checkbox"#);
+    let overlay = app.handle.find("diff-collapsing-body").expect("a fold");
+    let body = |app: &TestApp| {
+        let scene = app.ui.scene.borrow();
+        scene.hit_bounds(scene.children(overlay)[0])
+    };
+    let before = body(&app);
+    app.scroll("diff-list", 20.);
+    app.ui.prepare_frame();
+    assert_eq!(
+        app.handle.find("diff-collapsing-body"),
+        Some(overlay),
+        "a scroll keeps the fold going"
+    );
+    let after = body(&app);
+    assert!(
+        (after.y - (before.y - 20.)).abs() < 0.5,
+        "the body scrolls with the list: {before:?} -> {after:?}"
+    );
+    assert!(app.wait_until(|app| app.find("diff-collapsing-body").is_none()));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn clicking_outgoing_code_does_not_mark_the_rising_header_seen() {
     let (_fixture, desktop, mut app) = reading_files(&[20; 12], 5, 90.);
     let checkbox = app.bounds(r#"#diff-sticky >> role:checkbox"#);
