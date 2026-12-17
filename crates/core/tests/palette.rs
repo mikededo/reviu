@@ -1215,6 +1215,7 @@ fn repo_loaded_fills_empty_palette_and_keeps_query_open() {
 #[test]
 fn confirm_with_empty_items_closes_without_effects() {
     let mut state = workspace_state();
+    let settings = state.settings.clone();
     update(&mut state, Msg::Palette(PaletteMsg::Open));
     update(
         &mut state,
@@ -1223,5 +1224,5 @@ fn confirm_with_empty_items_closes_without_effects() {
     let effects = update(&mut state, Msg::Palette(PaletteMsg::Confirm));
     assert!(effects.is_empty());
     assert!(state.palette.is_none());
-    assert_eq!(state.settings, Settings::default());
+    assert_eq!(state.settings, settings);
 }

@@ -671,3 +671,34 @@ fn themes_section_rebuilds_only_for_its_inputs_and_caches_groups_and_tokens() {
     assert_eq!(state.settings.dark_theme, Some(ThemeId::new("theme-1")));
     assert!(state.theme_draft.is_none());
 }
+
+#[test]
+fn projects_section_follows_the_known_list_only() {
+    let harness = code_diff_harness();
+    let (desktop, mut app) = mount(&harness);
+    wait_repo_ready(&desktop, &mut app);
+    let builds = || {
+        desktop
+            .model_publisher
+            .borrow()
+            .build_count(Section::Projects)
+    };
+    let initial = builds();
+
+    desktop.apply(Msg::ForgetProject(PathBuf::from("/never-known")));
+    desktop.apply(Msg::ShowHidden(true));
+    assert_eq!(builds(), initial, "unrelated changes keep the projects");
+
+    let mut settings = desktop.state.borrow().settings.clone();
+    settings.projects.push(Repo {
+        root: PathBuf::from("/src/lim"),
+        name: "lim".to_string(),
+    });
+    desktop.apply(Msg::SettingsLoaded(Ok(settings)));
+    assert_eq!(builds(), initial + 1);
+    assert_matches_full(&desktop, true);
+
+    desktop.apply(Msg::ForgetProject(PathBuf::from("/src/lim")));
+    assert_eq!(builds(), initial + 2);
+    assert_matches_full(&desktop, true);
+}

@@ -1,6 +1,7 @@
 pub mod feedback;
 pub mod guide;
 mod guide_rules;
+mod projects;
 mod refresh;
 use feedback::{Feedback, FeedbackEffect, FeedbackMsg, SentEdit};
 mod theme;
@@ -654,6 +655,7 @@ pub enum Msg {
     },
     SettingsLoaded(Result<Settings, String>),
     RepoLoaded(Result<(Repo, Vec<WorkspaceEntry>), String>),
+    ForgetProject(PathBuf),
     StatsLoaded {
         workspace: String,
         request: u64,
@@ -1211,9 +1213,16 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                     );
                 }
             }
-            guide::settle_all(state)
+            let mut effects = guide::settle_all(state);
+            effects.extend(projects::remember_open(state));
+            effects
         }
-        Msg::RepoLoaded(Ok((repo, mut workspaces))) => repo_loaded(state, repo, &mut workspaces),
+        Msg::RepoLoaded(Ok((repo, mut workspaces))) => {
+            let mut effects = repo_loaded(state, repo, &mut workspaces);
+            effects.extend(projects::remember_open(state));
+            effects
+        }
+        Msg::ForgetProject(root) => projects::forget(state, &root),
         Msg::RepoLoaded(Err(text)) => {
             let effects = guide_rules::repo_failed(state);
             state.stats_requests.clear();

@@ -9,7 +9,9 @@ use reviu_core::app::palette::{Command, PaletteGroup, PaletteItem};
 use reviu_core::app::state::{
     AppState, DiffLayout, DiffStats, Load, RepoGuideRulesView, Route, ScrollAlign, Tab, ThemeChoice,
 };
-use reviu_core::app::view::{self, HomeCard, RowView, SideLine, SidebarItem, TreeRowView};
+use reviu_core::app::view::{
+    self, HomeCard, ProjectItem, RowView, SideLine, SidebarItem, TreeRowView,
+};
 use reviu_core::domain::diff::{FileStatus, LineKind};
 use reviu_core::domain::review::ReviewStatus;
 use reviu_core::domain::settings::{FileRule, FileRules};
@@ -76,6 +78,7 @@ pub(crate) fn full_value_with_images(
             repo_guide_rules_value(reviu_core::app::state::repo_guide_rules_view(state)),
         ),
         ("sidebar", Value::List(sidebar.into())),
+        ("projects", projects_value(&view::projects(state))),
         ("home", home_value(state)),
         ("header", header_value(state)),
         ("comparison", comparison_value(state)),
@@ -708,6 +711,20 @@ fn sidebar_value(item: &SidebarItem) -> Value {
         ("active", Value::Bool(item.active)),
         ("hidden", Value::Bool(item.hidden)),
     ])
+}
+
+fn projects_value(items: &[ProjectItem]) -> Value {
+    let items: Vec<Value> = items
+        .iter()
+        .map(|item| {
+            Value::record([
+                ("name", Value::from(item.name.as_str())),
+                ("root", Value::from(item.root.as_str())),
+                ("active", Value::Bool(item.active)),
+            ])
+        })
+        .collect();
+    Value::List(items.into())
 }
 
 fn home_value(state: &AppState) -> Value {

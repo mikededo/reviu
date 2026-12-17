@@ -1685,6 +1685,7 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
             Some(Msg::SelectComparison(comparison))
         }
         "open_workspace" => Some(Msg::OpenWorkspace(as_text(value?)?.to_string())),
+        "forget_project" => Some(Msg::ForgetProject(PathBuf::from(as_text(value?)?))),
         "go_home" => Some(Msg::GoHome),
         "reload" => Some(Msg::Reload),
         "set_theme" => Some(Msg::SetTheme(parse_theme(as_text(value?)?)?)),

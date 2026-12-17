@@ -18,6 +18,7 @@ use std::sync::Arc;
 pub(crate) enum Section {
     Scalars,
     Sidebar,
+    Projects,
     Home,
     Header,
     Comparison,
@@ -66,6 +67,7 @@ struct CachedModel {
     #[cfg(test)]
     scalar_builds: u64,
     sidebar: Cached<SidebarInput>,
+    projects: Cached<Vec<ProjectItem>>,
     home: Cached<HomeInput>,
     header: Cached<HeaderInput>,
     comparison: Cached<ComparisonInput>,
@@ -275,6 +277,11 @@ impl Publisher {
                 #[cfg(test)]
                 scalar_builds: 1,
                 sidebar: Cached::new(SidebarInput::capture(state), sidebar_projection(state)),
+                projects: {
+                    let items = view::projects(state);
+                    let value = projects_value(&items);
+                    Cached::new(items, value)
+                },
                 home: Cached::new(HomeInput::capture(state), home_value(state)),
                 header: Cached::new(HeaderInput::capture(state), header_value(state)),
                 comparison: Cached::new(ComparisonInput::capture(state), comparison_value(state)),
@@ -308,6 +315,13 @@ impl Publisher {
             model
                 .sidebar
                 .replace(SidebarInput::capture(state), sidebar_projection(state));
+            changed = true;
+        }
+        // A handful of rows: projecting them is cheaper than tracking their inputs.
+        let projects = view::projects(state);
+        if model.projects.input != projects {
+            let value = projects_value(&projects);
+            model.projects.replace(projects, value);
             changed = true;
         }
         if !model.home.input.matches(state) {
@@ -367,6 +381,7 @@ impl Publisher {
         };
         for (key, slot) in [
             ("sidebar", &mut model.sidebar.value),
+            ("projects", &mut model.projects.value),
             ("home", &mut model.home.value),
             ("header", &mut model.header.value),
             ("comparison", &mut model.comparison.value),
@@ -394,6 +409,7 @@ impl Publisher {
         match section {
             Section::Scalars => model.scalar_builds,
             Section::Sidebar => model.sidebar.builds,
+            Section::Projects => model.projects.builds,
             Section::Home => model.home.builds,
             Section::Header => model.header.builds,
             Section::Comparison => model.comparison.builds,
@@ -440,6 +456,7 @@ impl CachedModel {
                 repo_guide_rules_value(input.repo_guide_rules.clone()),
             ),
             ("sidebar", self.sidebar.value.clone()),
+            ("projects", self.projects.value.clone()),
             ("home", self.home.value.clone()),
             ("header", self.header.value.clone()),
             ("comparison", self.comparison.value.clone()),

@@ -245,7 +245,7 @@ pub enum Load<T> { Idle, Loading, Ready(T), Failed(String) }
 pub enum Route { Home, Workspace { name: String, tab: Tab } }
 pub enum Tab { Code, Guide }
 pub enum ThemeChoice { System, Dark, Light }
-pub struct Settings { pub theme: ThemeChoice, pub layout: DiffLayout, pub compact_headers: bool, pub hide_empty: bool, pub files: FileRules, pub guide_rules: String, pub guide_days: u32, pub guide_rail_open: bool, pub wrap_code: bool }
+pub struct Settings { pub theme: ThemeChoice, pub layout: DiffLayout, pub compact_headers: bool, pub hide_empty: bool, pub files: FileRules, pub guide_rules: String, pub guide_days: u32, pub guide_rail_open: bool, pub wrap_code: bool, pub projects: Vec<Repo> }
 pub enum FileKind { Generated, Lockfile, Vendored, AgentConfig, Test }
 pub enum FileRule { Show, Fold, Apart } // Fold starts collapsed; Apart leaves the tree and the diff
 pub struct DiffStats { pub files: u32, pub additions: u32, pub deletions: u32 }
@@ -271,7 +271,7 @@ pub struct AppState {
     pub settings: Settings, pub settings_load: Load<()>, pub palette: Option<PaletteState>, pub notice: Option<Notice>,
 }
 pub enum Msg {
-    Started { cwd: PathBuf }, SettingsLoaded(Result<Settings, String>), RepoLoaded(Result<(Repo, Vec<WorkspaceEntry>), String>),
+    Started { cwd: PathBuf }, SettingsLoaded(Result<Settings, String>), RepoLoaded(Result<(Repo, Vec<WorkspaceEntry>), String>), ForgetProject(PathBuf),
     StatsLoaded { workspace: String, request: u64, result: Result<Diff, String> },
     GoHome, OpenWorkspace(String), Reload, ResumeRepoReload { cwd: PathBuf }, DiffLoaded { request: u64, result: Result<Diff, String> },
     SetTab(Tab), SetLayout(DiffLayout), SetTheme(ThemeChoice), SetFilter(String),
@@ -296,6 +296,7 @@ pub enum Effect {
 
 Behaviour `update` must hold, each with a test:
 
+- `settings.projects` lists every repository Reviu opened, keyed by root, in the order first opened (`app/state/projects.rs`). A ready repository is appended once both it and the settings are loaded, whichever arrives last, and saved. `ForgetProject` removes any project but the open one. Switching goes through the host's `project.switch` action, the same path as the folder picker.
 - `Started` returns `LoadSettings` and `LoadRepo`. `RepoLoaded` fills the workspaces and returns one `LoadStats` per workspace. Workspaces keep jj's order; the `default` workspace is listed last.
 - `OpenWorkspace` changes the route and restores that workspace's last ready view in the same update. Only a genuinely cold open uses `Loading`. Home already reads each diff with `Snapshot::Skip` for statistics: reuse that result for the first paint. Keep a repo-scoped cache in `AppState` of ready workspaces (including empty diffs). Target eight entries and 64 MiB of parsed diffs, expanded context and view state. Evict unvisited entries first. Protect the most recent visit, active task, recovery and draft work even over budget. Background stats do not count as visits. The desktop runs at most two stats reads at once across initial load and discovery; opening a workspace never waits for a slot. Never show another workspace's data. Revalidate with `LoadDiff` and `Snapshot::Refresh` in the background. Ignore late stats after accepting a newer diff, not when starting a request that the user might interrupt. Clear cached views on repository reload. An unchanged refresh must not replace the displayed rows or disturb scroll, filter, selection or collapsed files. `Reload` does the same and keeps filter, collapsed sets and selection. A `DiffLoaded` whose `request` is not the current one changes nothing.
 - A diff that arrives after the review's head changed updates the entry's `workspace.head` to `diff.range.head`, so the status is computed against what is on screen.
@@ -325,7 +326,9 @@ Pure functions from `&AppState` to plain data, one per region, so a view never i
 
 ```rust
 pub struct SidebarItem { pub name: String, pub status: ReviewStatus, pub working: bool, pub active: bool, pub hidden: bool }
-pub fn sidebar(state: &AppState) -> Vec<SidebarItem>;
+pub fn sidebar(state: &AppState) -> Vec<SidebarItem>;          // workspaces of the open project
+pub struct ProjectItem { pub name: String, pub root: String, pub active: bool }
+pub fn projects(state: &AppState) -> Vec<ProjectItem>;         // known projects, plus the open one if unsaved
 pub struct HomeModel { pub reviewed: u32, pub total: u32, pub additions: u32, pub deletions: u32, pub drafts: u32, pub has_hidden: bool, pub next: Option<String>, pub cards: Vec<HomeCard> }
 pub struct HomeCard { pub name: String, pub repo: String, pub title: String, pub status: ReviewStatus, pub working: bool, pub drafts: u32, pub stats: Load<DiffStats> }
 pub fn home(state: &AppState) -> HomeModel;

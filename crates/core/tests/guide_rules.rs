@@ -78,6 +78,7 @@ fn settings_and_repo_rules_save_only_changed_text_once() {
     assert_eq!(state.settings.guide_rules, "General");
     let expected = Settings {
         guide_rules: "Nueva".into(),
+        projects: vec![repo.clone()],
         ..Settings::default()
     };
     assert_eq!(

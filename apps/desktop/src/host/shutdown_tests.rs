@@ -137,9 +137,14 @@ struct FakeSettingsStore {
 
 impl SettingsStore for FakeSettingsStore {
     fn load(&self) -> Result<Settings, PortError> {
+        // The order of saves is the subject: a known project adds none at startup.
         Ok(Settings {
             theme: ThemeChoice::Dark,
             layout: DiffLayout::Unified,
+            projects: vec![Repo {
+                root: PathBuf::from("/work/repo"),
+                name: "reviu".to_string(),
+            }],
             ..Settings::default()
         })
     }

@@ -39,14 +39,14 @@ local settings_open = ui.state("settings.open", false)
 local project_error = ui.state("project.error", "")
 local project_opening = ui.state("project.opening", false)
 
-local function open_project()
+local function run_project_action(action: string, arg: any?)
 	comparison_open:set(false)
 	if project_opening:peek() then
 		return
 	end
 	project_opening:set(true)
 	project_error:set("")
-	ui.call("project.open"):after(function()
+	ui.call(action, arg):after(function()
 		project_opening:set(false)
 	end, function(err: any)
 		project_opening:set(false)
@@ -55,6 +55,10 @@ local function open_project()
 			project_error:set(message)
 		end
 	end)
+end
+
+local function open_project()
+	run_project_action("project.open")
 end
 
 local function open_settings()
@@ -92,6 +96,10 @@ local function dispatch(kind: string, value: any?)
 	end
 	if kind == "open_project" then
 		open_project()
+		return
+	end
+	if kind == "switch_project" then
+		run_project_action("project.switch", value)
 		return
 	end
 	if kind == "dismiss_project_error" then

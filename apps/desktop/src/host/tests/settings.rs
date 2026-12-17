@@ -234,7 +234,12 @@ diff --git a/src/a.rs b/src/a.rs
     )
 }
 
-fn harness_with(initial: Settings) -> Harness {
+fn harness_with(mut initial: Settings) -> Harness {
+    // These tests count saves: a project Reviu already knows adds none at startup.
+    initial.projects.push(Repo {
+        root: PathBuf::from("/work/repo"),
+        name: "reviu".to_string(),
+    });
     Harness {
         vcs: Arc::new(FakeVcs {
             diff: Box::new(|ws, _| match ws.name.as_str() {

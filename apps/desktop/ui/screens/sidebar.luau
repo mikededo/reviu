@@ -17,6 +17,12 @@ export type Item = {
 	hidden: boolean,
 }
 
+export type Project = {
+	name: string,
+	root: string,
+	active: boolean,
+}
+
 export type Options = {
 	collapse: State<number>,
 	on_collapse: (() -> ())?,
@@ -26,6 +32,7 @@ type Snapshot = {
 	theme: "dark" | "light",
 	route: string,
 	sidebar: { Item },
+	projects: { Project }?,
 	home: { reviewed: number, total: number },
 	palette: any?,
 }
@@ -176,6 +183,63 @@ local function workspace_row(item: Item, dispatch: (kind: string, value: any?) -
 	}
 end
 
+local function project_menu(project: Project, dispatch: (kind: string, value: any?) -> ()): { Node }
+	return {
+		ui.menu_item {
+			"Quitar de la lista",
+			disabled = project.active,
+			rounded = "$radius.sm",
+			on_click = function()
+				dispatch("forget_project", project.root)
+			end,
+		},
+	}
+end
+
+-- The open project leads to its Home; another one opens in this window.
+local function project_row(project: Project, dispatch: (kind: string, value: any?) -> ()): Node
+	return Button {
+		id = `project-{project.root}`,
+		w_full = true,
+		h = "$reviu.size.sidebarRow",
+		px = "$space.4",
+		py = 0,
+		gap = "$space.4",
+		items = "center",
+		justify = "start",
+		rounded = "$radius.md",
+		bg = TRANSPARENT,
+		color = "$text.tertiary",
+		cursor = "pointer",
+		hover = HOVER_STYLE,
+		active = PRESSED_STYLE,
+		focus = RING,
+		tooltip = project.root,
+		on_click = function()
+			if project.active then
+				dispatch("go_home")
+			else
+				dispatch("switch_project", project.root)
+			end
+		end,
+		context_menu = function()
+			return project_menu(project, dispatch)
+		end,
+		context_menu_style = MENU_STYLE,
+		Icon.view(if project.active then "folder-open" else "folder", 14),
+		ui.text {
+			project.name,
+			literal = true,
+			font = "$font.mono",
+			weight = "$font.weight.light",
+			text_size = "$reviu.font.size.12",
+			color = if project.active then "$text.primary" else "$text.secondary",
+			truncate = true,
+			min_w = 0,
+		},
+	}
+end
+
 local function titlebar_inset(): number
 	local area = ui.window.titlebar_area:get()
 	return if area then area.x + Metrics.block() else Metrics.inset()
@@ -235,8 +299,33 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 		return list
 	end)
 
+	local projects = ui.computed(function(): { Project }
+		local m = read()
+		local list: { Project } = if m.projects then m.projects else {}
+		return list
+	end)
+
 	local function row(item: Item): Node
 		return workspace_row(item, dispatch)
+	end
+
+	local function project_group(project: Project): Node
+		if not project.active then
+			return project_row(project, dispatch)
+		end
+		return ui.column {
+			w_full = true,
+			gap = 0,
+			project_row(project, dispatch),
+			ui.each(items, row, {
+				key = function(item: Item): string
+					return item.name
+				end,
+				direction = "column",
+				w_full = true,
+				gap = 0,
+			}),
+		}
 	end
 
 	local function worn_name(): string
@@ -347,15 +436,14 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 		px = "$space.4",
 		pb = "$space.5",
 		scrollbar = false,
-		ui.column {
+		ui.each(projects, project_group, {
+			key = function(project: Project): string
+				return project.root
+			end,
+			direction = "column",
 			w_full = true,
-			gap = 0,
-			ui.each(items, row, {
-				key = function(item: Item): string
-					return item.name
-				end,
-			}),
-		},
+			gap = "$space.4",
+		}),
 	}
 
 	local inicio = Button {

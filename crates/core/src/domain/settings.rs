@@ -1,6 +1,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::domain::theme::{CustomTheme, ThemeId};
+use crate::domain::workspace::Repo;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
@@ -102,6 +103,8 @@ pub struct Settings {
     pub guide_rail_open: bool,
     #[serde(skip_serializing_if = "is_true")]
     pub wrap_code: bool,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub projects: Vec<Repo>,
 }
 
 fn is_true(value: &bool) -> bool {
@@ -123,6 +126,7 @@ impl Default for Settings {
             guide_days: 14,
             guide_rail_open: false,
             wrap_code: true,
+            projects: Vec::new(),
         }
     }
 }
@@ -144,6 +148,7 @@ struct SettingsJson {
     guide_days: u32,
     guide_rail_open: bool,
     wrap_code: bool,
+    projects: Vec<Repo>,
 }
 
 impl Default for SettingsJson {
@@ -164,6 +169,7 @@ impl Default for SettingsJson {
             guide_days: defaults.guide_days,
             guide_rail_open: defaults.guide_rail_open,
             wrap_code: defaults.wrap_code,
+            projects: defaults.projects,
         }
     }
 }
@@ -187,6 +193,7 @@ impl<'de> Deserialize<'de> for Settings {
             guide_days: json.guide_days.min(365),
             guide_rail_open: json.guide_rail_open,
             wrap_code: json.wrap_code,
+            projects: json.projects,
         };
         if json.files.is_none() {
             if json.hide_generated == Some(true) {

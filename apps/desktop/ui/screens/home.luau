@@ -38,6 +38,7 @@ type Snapshot = {
 	theme: "dark" | "light",
 	show_hidden: boolean,
 	home: HomeModel,
+	projects: { Sidebar.Project }?,
 }
 
 local TRANSPARENT = "#00000000"
@@ -512,8 +513,86 @@ local function card_node(card: Card, dispatch: (kind: string, value: any?) -> ()
 	}
 end
 
+type ListedProject = Sidebar.Project & { first: boolean }
+
+local function project_row(project: ListedProject, dispatch: (kind: string, value: any?) -> ()): Node
+	return Button {
+		id = `home-project-{project.root}`,
+		w_full = true,
+		h = 44,
+		px = "$space.6",
+		py = 0,
+		gap = "$space.5",
+		items = "center",
+		justify = "start",
+		border_sides = if project.first then { 0, 0, 0, 0 } else { 1, 0, 0, 0 },
+		border_color = "$border",
+		bg = TRANSPARENT,
+		color = "$text.tertiary",
+		cursor = "pointer",
+		hover = { bg = "$hover" },
+		active = { bg = "$pressed" },
+		focus = Sidebar.RING,
+		on_click = function()
+			dispatch("switch_project", project.root)
+		end,
+		context_menu = function()
+			return {
+				ui.menu_item {
+					"Quitar de la lista",
+					rounded = "$radius.sm",
+					on_click = function()
+						dispatch("forget_project", project.root)
+					end,
+				},
+			}
+		end,
+		context_menu_style = Sidebar.MENU_STYLE,
+		Icon.view("folder", 14),
+		ui.text {
+			project.name,
+			literal = true,
+			font = "$font.mono",
+			weight = "$font.weight.light",
+			text_size = "$reviu.font.size.12",
+			color = "$text.primary",
+			shrink = 0,
+		},
+		ui.text {
+			project.root,
+			literal = true,
+			grow = 1,
+			min_w = 0,
+			align = "right",
+			text_size = "$font.size.sm",
+			color = "$text.tertiary",
+			truncate = true,
+		},
+	}
+end
+
 local function view(model: any, dispatch: (kind: string, value: any?) -> (), needs_project: boolean?): Node
 	local read, peek = reader(model)
+	-- A row knows whether it leads, so removing the first project redraws the new first.
+	local projects = ui.computed(function(): { ListedProject }
+		local list = read().projects
+		local listed: { ListedProject } = {}
+		if not needs_project or list == nil then
+			return listed
+		end
+		for index, project in list do
+			table.insert(listed, {
+				name = project.name,
+				root = project.root,
+				active = project.active,
+				first = index == 1,
+			})
+		end
+		return listed
+	end)
+	local function has_projects(): boolean
+		return #projects:get() > 0
+	end
 	local cards = ui.computed(function(): { Card }
 		local m = read()
 		if m.home == nil or m.home.cards == nil then
@@ -670,7 +749,14 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 	}
 
 	local empty_sub = ui.text {
-		if needs_project then "La carpeta actual no es un repositorio" else "Restaura los workspaces ocultos o abre uno desde la paleta de comandos.",
+		function(): string
+			if not needs_project then
+				return "Restaura los workspaces ocultos o abre uno desde la paleta de comandos."
+			end
+			return if has_projects()
+				then "La carpeta actual no es un repositorio. Elige un proyecto o abre otro."
+				else "La carpeta actual no es un repositorio"
+		end,
 		align = "center",
 		wrap = true,
 		max_w = 420,
@@ -822,6 +908,55 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 		grid,
 	})
 
+	local projects_header = ui.row {
+		w_full = true,
+		items = "center",
+		justify = "between",
+		px = "$space.1",
+		mb = "$reviu.space.compact",
+		ui.text {
+			"PROYECTOS",
+			text_size = "$font.size.sm",
+			weight = "$font.weight.semibold",
+			letter_spacing = 0.66,
+			color = "$text.tertiary",
+		},
+		ui.text {
+			function(): string
+				return tostring(#projects:get())
+			end,
+			font = "$font.mono",
+			weight = "$font.weight.light",
+			text_size = "$font.size.sm",
+			color = "$text.tertiary",
+			tabular = true,
+		},
+	}
+
+	local projects_list = ui.each(projects, function(project: ListedProject): Node
+		return project_row(project, dispatch)
+	end, {
+		key = function(project: ListedProject): string
+			return project.root
+		end,
+		direction = "column",
+		w_full = true,
+		gap = 0,
+		bg = "$surface.raised",
+		border = 1,
+		border_color = "$border",
+		rounded = "$radius.xl",
+		shadow = "$shadow.md",
+		overflow = "hidden",
+	})
+
+	local projects_section = ui.show(has_projects, ui.column {
+		w_full = true,
+		gap = 0,
+		projects_header,
+		projects_list,
+	})
+
 	local hint = ui.row {
 		items = "center",
 		justify = "center",
@@ -863,6 +998,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 		gap = 0,
 		hero,
 		section,
+		projects_section,
 		hint,
 	}
 

@@ -234,7 +234,12 @@ fn harness(guide: Option<Guide>) -> Harness {
     vcs.diff = Box::new(|_, _| Ok(super::code_diff()));
     Arc::get_mut(&mut harness.settings)
         .expect("unique settings")
-        .load = Ok(Settings::default());
+        // A known project saves no settings at startup, so the save worker starts
+        // only when a test has swapped in its own review store.
+        .load = Ok(Settings {
+        projects: vec![super::repo()],
+        ..Settings::default()
+    });
     harness.guides = Some(Arc::new(FakeGuides {
         guide: Mutex::new(guide),
         ..FakeGuides::default()

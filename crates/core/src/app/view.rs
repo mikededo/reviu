@@ -15,7 +15,7 @@ use crate::domain::theme::{
     Appearance, CustomTheme, ThemeId, ThemeNameError, TokenGroup, TokenKind, catalog,
     check_theme_name, resolve_custom, valid_tokens,
 };
-use crate::domain::workspace::CommitId;
+use crate::domain::workspace::{CommitId, Repo};
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct SidebarItem {
@@ -43,6 +43,31 @@ pub fn sidebar(state: &AppState) -> Vec<SidebarItem> {
             hidden: entry.review.hidden,
         })
         .collect()
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ProjectItem {
+    pub name: String,
+    pub root: String,
+    pub active: bool,
+}
+
+/// The known projects in the order they were first opened. The open one is
+/// listed even when the settings could not record it.
+pub fn projects(state: &AppState) -> Vec<ProjectItem> {
+    let open = state.repo.ready();
+    let item = |repo: &Repo| ProjectItem {
+        name: repo.name.clone(),
+        root: repo.root.display().to_string(),
+        active: open.is_some_and(|open| open.root == repo.root),
+    };
+    let mut items: Vec<ProjectItem> = state.settings.projects.iter().map(item).collect();
+    if let Some(open) = open
+        && !items.iter().any(|known| known.active)
+    {
+        items.push(item(open));
+    }
+    items
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

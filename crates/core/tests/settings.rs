@@ -228,3 +228,22 @@ fn rule_for_uses_file_kind_and_show_when_unknown() {
     assert_eq!(custom.rule_for("tests/a.rs"), FileRule::Show);
     assert_eq!(custom.rule_for("src/main.rs"), FileRule::Show);
 }
+
+#[test]
+fn known_projects_round_trip_and_are_left_out_when_empty() {
+    let chosen = Settings {
+        projects: vec![reviu_core::domain::workspace::Repo {
+            root: std::path::PathBuf::from("/src/lim"),
+            name: "lim".to_string(),
+        }],
+        ..Settings::default()
+    };
+    let json = serde_json::to_string(&chosen).unwrap();
+    assert!(json.contains(r#""projects":[{"root":"/src/lim","name":"lim"}]"#));
+    assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), chosen);
+    assert!(
+        !serde_json::to_string(&Settings::default())
+            .unwrap()
+            .contains("projects")
+    );
+}

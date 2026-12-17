@@ -7,7 +7,8 @@ use reviu_core::app::state::{
 use reviu_core::app::view::{
     COMPOSER_MAX_WIDTH, COMPOSER_MIN_WIDTH, ComposerAnchor, ComposerLayout, RowView, SideLine,
     TreeProgress, composer_layout, composer_reveal_delta, composer_row, header, hidden_files, home,
-    longest_line, needs_project, row_count, row_view, seen_count, sidebar, tree, tree_progress,
+    longest_line, needs_project, projects, row_count, row_view, seen_count, sidebar, tree,
+    tree_progress,
 };
 use reviu_core::domain::diff::{Diff, LineKind, parse_git_patch};
 use reviu_core::domain::review::{Comment, ReviewStatus, Side, Target, WorkspaceReview};
@@ -1403,4 +1404,38 @@ fn the_longest_line_leaves_room_for_tabs_and_wide_characters() {
     assert_eq!(longest_line(&file("abcd")), 4);
     assert_eq!(longest_line(&file("\tcd")), 4);
     assert_eq!(longest_line(&file("漢字漢")), 6);
+}
+
+#[test]
+fn projects_mark_the_open_one_and_keep_it_when_the_settings_failed() {
+    let lim = Repo {
+        root: PathBuf::from("/lim"),
+        name: "lim".to_string(),
+    };
+    let mut state = AppState::new();
+    update(
+        &mut state,
+        Msg::SettingsLoaded(Ok(Settings {
+            projects: vec![lim.clone()],
+            ..Settings::default()
+        })),
+    );
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), Vec::new()))));
+    let listed: Vec<(String, bool)> = projects(&state)
+        .into_iter()
+        .map(|item| (item.name, item.active))
+        .collect();
+    assert_eq!(
+        listed,
+        vec![("lim".to_string(), false), ("reviu".to_string(), true)]
+    );
+
+    let mut unsaved = AppState::new();
+    update(&mut unsaved, Msg::SettingsLoaded(Err("broken".to_string())));
+    update(&mut unsaved, Msg::RepoLoaded(Ok((repo(), Vec::new()))));
+    let listed: Vec<(String, bool)> = projects(&unsaved)
+        .into_iter()
+        .map(|item| (item.name, item.active))
+        .collect();
+    assert_eq!(listed, vec![("reviu".to_string(), true)]);
 }

@@ -250,6 +250,7 @@ fn settings_loaded_replaces_settings_and_rebuilds_rows() {
     let settings = Settings {
         theme: ThemeChoice::Dark,
         layout: DiffLayout::Split,
+        projects: vec![repo()],
         ..Settings::default()
     };
     let effects = update(&mut state, Msg::SettingsLoaded(Ok(settings.clone())));
@@ -928,6 +929,7 @@ fn hiding_files_filters_diff_tree_palette_jumps_selection_and_review_but_keeps_r
                 lockfiles: FileRule::Show,
                 ..FileRules::default()
             },
+            projects: vec![repo()],
             ..Settings::default()
         })]
     );
@@ -947,6 +949,7 @@ fn hiding_files_filters_diff_tree_palette_jumps_selection_and_review_but_keeps_r
                 lockfiles: FileRule::Apart,
                 ..FileRules::default()
             },
+            projects: vec![repo()],
             ..Settings::default()
         })]
     );
@@ -1218,6 +1221,7 @@ fn set_layout_updates_settings_rebuilds_rows_and_saves() {
     let effects = update(&mut state, Msg::SetLayout(DiffLayout::Split));
     let expected = Settings {
         layout: DiffLayout::Split,
+        projects: vec![repo()],
         ..Settings::default()
     };
     assert_eq!(state.settings, expected);
@@ -1436,6 +1440,7 @@ fn set_theme_updates_settings_and_saves_without_rebuilding_rows() {
     let effects = update(&mut state, Msg::SetTheme(ThemeChoice::Dark));
     let expected = Settings {
         theme: ThemeChoice::Dark,
+        projects: vec![repo()],
         ..Settings::default()
     };
     assert_eq!(state.settings, expected);

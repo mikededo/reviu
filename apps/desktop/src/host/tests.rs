@@ -1295,6 +1295,7 @@ fn mount_shell_with_ports(ports: Ports, size: Option<(f32, f32)>) -> (Rc<Desktop
                 host.window_size(runtime.signal(size));
             }
             let desktop = install(&host, ports, PathBuf::from("/work/repo"), || true);
+            crate::project::install_switch(&host, Rc::downgrade(&desktop), Rc::default());
             *set.borrow_mut() = Some(desktop);
             host
         },
@@ -1315,6 +1316,48 @@ fn mount_shell_with_ports(ports: Ports, size: Option<(f32, f32)>) -> (Rc<Desktop
 
 fn mount_real_shell(harness: &Harness) -> TestApp {
     mount_real_shell_with_desktop(harness).1
+}
+
+#[test]
+fn home_outside_a_repository_lists_known_projects_and_reports_one_that_is_gone() {
+    let gone = "/reviu-test-missing/lim";
+    let mut fixture = harness();
+    Arc::get_mut(&mut fixture.vcs).expect("unique vcs").repo =
+        Err("not a repository: /work/repo".to_string());
+    Arc::get_mut(&mut fixture.settings)
+        .expect("unique settings")
+        .load = Ok(Settings {
+        projects: vec![Repo {
+            root: PathBuf::from(gone),
+            name: "lim".to_string(),
+        }],
+        ..Settings::default()
+    });
+    let mut app = mount_real_shell(&fixture);
+    app.ui.scene.borrow_mut().resize(1100., 720.);
+
+    let home_row = format!("home-project-{gone}");
+    let sidebar_row = format!("project-{gone}");
+    assert!(
+        app.wait_until(|app| app.shown(&home_row) && app.shown(&sidebar_row)),
+        "known project missing: {:?}",
+        app.error()
+    );
+    assert!(app.text(&home_row).contains("lim"));
+
+    app.click(&home_row);
+    assert!(
+        app.wait_until(|app| app
+            .texts()
+            .iter()
+            .any(|text| text == "La carpeta del proyecto ya no es un repositorio")),
+        "the missing project did not explain itself: {:?}",
+        app.texts()
+    );
+    assert!(
+        app.shown(&home_row),
+        "a failed switch must keep Home as it was"
+    );
 }
 
 #[test]
