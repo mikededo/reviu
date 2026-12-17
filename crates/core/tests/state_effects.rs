@@ -13,6 +13,9 @@ use reviu_core::ports::{
     GuideStore, PortError, ReviewStore, SettingsStore, Snapshot, ThreadInfo, Threads, Vcs,
 };
 
+#[path = "state_effects/feedback.rs"]
+mod feedback;
+
 #[derive(Clone, Default)]
 struct CallLog(Arc<Mutex<Vec<String>>>);
 

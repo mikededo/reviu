@@ -26,6 +26,7 @@ pub enum Command {
     SetLayout(DiffLayout),
     SetTheme(ThemeChoice),
     ToggleReviewed,
+    SendFeedback,
     MarkSelectedSeen,
     ShowHidden(bool),
 }
@@ -189,6 +190,7 @@ fn candidates(state: &AppState) -> Vec<PaletteItem> {
             Tab::Guide => (Tab::Code, "Cambiar a Código"),
         };
         items.push(action(Command::SetTab(other), title));
+        items.push(action(Command::SendFeedback, "Enviar feedback"));
     }
     let (other_layout, layout_title) = match state.settings.layout {
         DiffLayout::Unified => (DiffLayout::Split, "Vista: Dividido"),

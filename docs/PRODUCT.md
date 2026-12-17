@@ -20,7 +20,8 @@ See [status](STATUS.md) for verification and known limits.
 - `⌘,` opens settings. The file visibility switches are independent and off by default. Following Geld's categories, distinguish dependency lockfiles from generated code and build output. Never mark hidden paths as reviewed.
 - Create, duplicate, edit and delete named themes. Every design token can change: colours, syntax, type, spacing, sizes, radii, shadows and motion. Each theme starts from Zeron Dark or GitHub Light, and System can use a different theme for each appearance. Themes are saved globally, not per project. Importing and exporting themes is outside this feature.
 - Show process CPU, resident memory and the most recent diff and syntax timings in the bottom bar. Mark unavailable frame, input and GPU counters explicitly. Once the window settles, process readings must not wake it. Show the latest values when the reader interacts again.
-- Highlight syntax in the diff and support local draft comments on files, lines and ranges. A file comment belongs to its path, even when the file is folded or binary. Drafts stay local until T3 delivery is implemented. The comments panel previews the whole pending review: drafts grouped by file with their excerpts, guide responses, and a general note stored with the review. Withdrawing an item removes it locally before any send. Keep the current project, its drafts and the note available if a write fails. A project switch or Home reload can finish once the affected review saves successfully. Trying to switch projects or reload Home again retries a failed feedback write without changing its text.
+- Highlight syntax in the diff and support local draft comments on files, lines and ranges. A file comment belongs to its path, even when the file is folded or binary. The comments panel previews and sends the whole pending review: drafts grouped by file with their excerpts, guide responses, and a general note stored with the review. Withdrawing an item removes it locally before any send. Keep the current project, its drafts and the note available if a write fails. A project switch or Home reload can finish once the affected review saves successfully. Trying to switch projects or reload Home again retries a failed feedback write without changing its text.
+- Choose an existing thread or start a new one from the comments panel. Send exactly what the preview shows. Leave new or edited feedback local if it changed while the send was pending, even when I visit Home before saving an open edit. Clear only what was delivered and show the receipt and thread link in the panel. Renaming a workspace does not let me send again while the same checkout is still sending.
 - Show a Guide tab with an honest unavailable state. Do not start a generation job.
 - Open the header range to compare two of the latest 100 ancestors or compare against the working copy. Start each visit with the whole task. Keep the chosen base on reload. If a saved review cannot be resolved, explain the problem and keep the last successful comparison visible.
 - Detect a local stack from Git branches and worktrees or jj bookmarks and workspaces. Show the current position when at least two levels share a clear line of ancestry. Stack discovery and browsing leave the full task or the last chosen diff in place. Selecting a level suggests its parent as the base. Include local edits for the active level and use fixed commits for other levels. Let the reader change either endpoint before confirming. Remote PR metadata is outside this feature.
@@ -30,7 +31,6 @@ See [status](STATUS.md) for verification and known limits.
 ## Next
 
 - The Guide tab, and requesting a guide from T3.
-- Collect draft comments into a review and send it to a T3 thread.
 - Thread state in the header: whether the agent is working, links to the issue and the pull request.
 
 ## Out
@@ -47,13 +47,12 @@ See [status](STATUS.md) for verification and known limits.
 - Git review includes committed changes since the fork point and the current local edits, including non-ignored new files. When no trunk is known, show local changes against HEAD.
 - Feedback goes to the agent's T3 thread, never to GitHub.
 - The guide is optional and requested per workspace ([ADR 0003](adr/0003-guide-is-json-written-on-demand.md)).
-- When a workspace has several threads, I choose the target when sending.
+- Never select a target based on recency. Prefer the last destination for the same checkout if it is still listed, then the only thread known to be in this checkout. A list that predates a new thread must not redirect the next send. Otherwise I choose. If there is no suitable thread, choose *Nuevo hilo* to start one.
+- If the delivery check finds a thread waiting for my answer, it blocks the send. T3 can still take the message as an answer if a question arrives between the check and the send. Reviu says so and keeps my feedback. If delivery cannot be confirmed, Reviu also keeps the feedback and asks me to check the thread before sending again.
 - State and guides live outside the reviewed repos.
 
 ## Open
 
 - Marking a file as seen collapses it, as on GitHub. Built that way; to confirm in use.
-- Whether sending is blocked when the target thread is waiting for my answer, or only warns. Proposal: block.
 - Whether `Ok` on a guide decision is sent as feedback. Proposal: yes.
-- What Reviu does when a workspace has no thread and I want to send feedback.
 - The guide's sections, after comparing with the guides my teammates use.

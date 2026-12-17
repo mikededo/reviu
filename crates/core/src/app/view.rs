@@ -362,7 +362,14 @@ pub fn review_preview(state: &AppState) -> ReviewPreview {
         .map(|diff| diff.range.head.short())
         .unwrap_or_else(|| entry.workspace.head.commit.short());
     ReviewPreview {
-        message: review_message(name, &revision, &files, &responses, &entry.review.note),
+        message: review_message(
+            name,
+            &revision,
+            super::state::feedback::new_thread_path(state),
+            &files,
+            &responses,
+            &entry.review.note,
+        ),
         note: entry.review.note.clone(),
         editable: entry.review_error.is_none() && state.repo.ready().is_some(),
         files,
@@ -440,6 +447,7 @@ fn guide_response_views(responses: &BTreeMap<String, GuideResponse>) -> Vec<Guid
 fn review_message(
     name: &str,
     revision: &str,
+    workspace_path: Option<&std::path::Path>,
     files: &[ReviewFileGroup],
     responses: &[GuideResponseView],
     note: &str,
@@ -484,6 +492,9 @@ fn review_message(
         return String::new();
     }
     let mut lines = vec![format!("Feedback de revisión · {name} (rev {revision})")];
+    if let Some(path) = workspace_path {
+        lines.push(format!("Ruta del workspace: {}", path.display()));
+    }
     lines.push(String::new());
     lines.extend(body);
     lines.join("\n")

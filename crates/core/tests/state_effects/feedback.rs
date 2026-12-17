@@ -1,0 +1,659 @@
+use std::collections::{BTreeMap, VecDeque};
+
+use reviu_core::app::state::feedback::{Choice, FeedbackEffect, FeedbackMsg, FeedbackPanel, panel};
+use reviu_core::app::state::{AppState, Route, update};
+use reviu_core::app::view::review_preview;
+use reviu_core::domain::guide::GuideResponse;
+use reviu_core::domain::review::{Comment, FeedbackThread, Target};
+use reviu_core::domain::workspace::RepoPath;
+
+use super::*;
+
+#[derive(Debug, PartialEq, Eq)]
+enum Call {
+    Candidates(PathBuf, PathBuf),
+    Send(String, String),
+    Start(PathBuf, String, String),
+}
+
+struct FeedbackPort {
+    candidates: Mutex<Result<Vec<ThreadInfo>, String>>,
+    results: Mutex<VecDeque<Result<(), PortError>>>,
+    calls: Mutex<Vec<Call>>,
+}
+
+impl Threads for FeedbackPort {
+    fn for_workspace(&self, _: &Path) -> Result<Vec<ThreadInfo>, PortError> {
+        unreachable!("feedback does not read sidebar thread state")
+    }
+
+    fn candidates(&self, repo: &Repo, path: &Path) -> Result<Vec<ThreadInfo>, PortError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(Call::Candidates(repo.root.clone(), path.to_path_buf()));
+        self.candidates.lock().unwrap().clone().map_err(port_err)
+    }
+
+    fn send(&self, id: &str, message: &str) -> Result<(), PortError> {
+        self.calls
+            .lock()
+            .unwrap()
+            .push(Call::Send(id.into(), message.into()));
+        self.results.lock().unwrap().pop_front().unwrap_or(Ok(()))
+    }
+
+    fn start(&self, repo: &Repo, title: &str, message: &str) -> Result<ThreadInfo, PortError> {
+        self.calls.lock().unwrap().push(Call::Start(
+            repo.root.clone(),
+            title.into(),
+            message.into(),
+        ));
+        self.results.lock().unwrap().pop_front().unwrap_or(Ok(()))?;
+        let mut started = thread("started");
+        started.title = title.into();
+        Ok(started)
+    }
+}
+
+fn fixture(
+    candidates: Vec<ThreadInfo>,
+    review: WorkspaceReview,
+) -> (AppState, Ports, Arc<FeedbackPort>) {
+    let mut ports = new_harness().ports();
+    let threads = Arc::new(FeedbackPort {
+        candidates: Mutex::new(Ok(candidates)),
+        results: Mutex::default(),
+        calls: Mutex::default(),
+    });
+    ports.threads = threads.clone();
+    let mut state = AppState::new();
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((
+            repo(),
+            vec![entry("a", review), entry("b", WorkspaceReview::default())],
+        ))),
+    );
+    let load = only(update(&mut state, Msg::OpenWorkspace("a".into())));
+    update(&mut state, run_effect(&ports, load));
+    (state, ports, threads)
+}
+
+fn entry(name: &str, review: WorkspaceReview) -> WorkspaceEntry {
+    WorkspaceEntry {
+        workspace: workspace(name),
+        review,
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    }
+}
+
+fn here(id: &str) -> ThreadInfo {
+    ThreadInfo {
+        here: true,
+        ..thread(id)
+    }
+}
+
+fn only(mut effects: Vec<Effect>) -> Effect {
+    assert_eq!(effects.len(), 1, "{effects:?}");
+    effects.remove(0)
+}
+
+fn send(state: &mut AppState) -> Vec<Effect> {
+    let ticket = panel(state).unwrap().ticket;
+    update(state, Msg::Feedback(FeedbackMsg::Send(ticket)))
+}
+
+fn open(state: &mut AppState, ports: &Ports) -> FeedbackPanel {
+    let load = only(update(state, Msg::Feedback(FeedbackMsg::Open)));
+    update(state, run_effect(ports, load));
+    panel(state).unwrap()
+}
+
+fn choose(state: &mut AppState, choice: Choice) {
+    let ticket = panel(state).unwrap().ticket;
+    update(state, Msg::Feedback(FeedbackMsg::Choose { ticket, choice }));
+}
+
+fn draft(id: &str, body: &str) -> Comment {
+    Comment {
+        id: id.into(),
+        target: Target::File(RepoPath::new("a.rs")),
+        body: body.into(),
+        made_at: CommitId::new("head"),
+    }
+}
+
+fn receipt(id: &str, path: &str) -> FeedbackThread {
+    let info = thread(id);
+    FeedbackThread {
+        id: info.id,
+        title: info.title,
+        url: info.url,
+        workspace_path: path.into(),
+    }
+}
+
+#[test]
+fn defaults_only_to_the_checkouts_last_candidate_or_its_unique_here_thread() {
+    for (saved, candidates, expected) in [
+        (None, vec![], None),
+        (None, vec![thread("recent")], None),
+        (None, vec![thread("recent"), here("own")], Some("own")),
+        (None, vec![here("own"), here("also-own")], None),
+        (
+            Some(receipt("saved", "/repo/a")),
+            vec![here("own"), thread("saved")],
+            Some("saved"),
+        ),
+        (
+            Some(receipt("missing", "/repo/a")),
+            vec![here("own")],
+            Some("own"),
+        ),
+        (
+            Some(receipt("old", "/repo/old-a")),
+            vec![thread("old")],
+            None,
+        ),
+        (
+            Some(receipt("old", "/repo/old-a")),
+            vec![thread("old"), here("own")],
+            Some("own"),
+        ),
+    ] {
+        let (mut state, ports, _) = fixture(
+            candidates,
+            WorkspaceReview {
+                feedback_thread: saved,
+                ..WorkspaceReview::default()
+            },
+        );
+        let panel = open(&mut state, &ports);
+        assert_eq!(panel.target.id.as_deref(), expected);
+        assert_eq!(panel.choices.last().unwrap().label, "Nuevo hilo");
+        assert!(!panel.can_send, "the review is empty");
+    }
+}
+
+#[test]
+fn listing_is_scoped_to_the_current_opening_and_manual_choices_survive_only_while_listed() {
+    let (mut state, ports, threads) = fixture(
+        vec![here("own"), thread("manual")],
+        WorkspaceReview::default(),
+    );
+    open(&mut state, &ports);
+    choose(&mut state, Choice::Existing("manual".into()));
+    let snapshot = only(update(&mut state, Msg::Feedback(FeedbackMsg::Open)));
+    let old = run_effect(&ports, snapshot);
+    assert_eq!(
+        open(&mut state, &ports).target.id.as_deref(),
+        Some("manual")
+    );
+    *threads.candidates.lock().unwrap() = Ok(vec![here("other")]);
+    update(&mut state, Msg::Feedback(FeedbackMsg::Close));
+    assert_eq!(open(&mut state, &ports).target.id.as_deref(), Some("other"));
+    update(&mut state, old);
+    assert_eq!(panel(&state).unwrap().target.id.as_deref(), Some("other"));
+    let late = run_effect(
+        &ports,
+        only(update(&mut state, Msg::Feedback(FeedbackMsg::Open))),
+    );
+    let effects = update(&mut state, Msg::OpenWorkspace("b".into()));
+    let (listing, _) = effects.into_iter().partition::<Vec<_>, _>(|effect| {
+        matches!(effect, Effect::Feedback(FeedbackEffect::Candidates { .. }))
+    });
+    assert_eq!(listing.len(), 1);
+    update(&mut state, late);
+    assert_eq!(panel(&state).unwrap().target.label, "Buscando hilos…");
+    update(&mut state, run_effect(&ports, only(listing)));
+    assert_eq!(
+        threads.calls.lock().unwrap().last(),
+        Some(&Call::Candidates("/repo".into(), "/repo/b".into()))
+    );
+}
+
+#[test]
+fn existing_send_matches_the_preview_and_clears_only_the_snapshot_across_a_reload() {
+    let initial = WorkspaceReview {
+        drafts: vec![
+            draft("unchanged", "Keep this"),
+            draft("changed", "Old text"),
+        ],
+        guide_responses: BTreeMap::from([
+            ("one".into(), GuideResponse::Ok),
+            ("two".into(), GuideResponse::Ok),
+        ]),
+        note: "Original note".into(),
+        ..WorkspaceReview::default()
+    };
+    let (mut state, ports, threads) = fixture(vec![here("own")], initial.clone());
+    open(&mut state, &ports);
+    let preview = review_preview(&state).message;
+    let remote = only(send(&mut state));
+    assert!(send(&mut state).is_empty());
+    assert!(panel(&state).unwrap().sending);
+    let result = run_effect(&ports, remote);
+    assert_eq!(
+        threads.calls.lock().unwrap().last(),
+        Some(&Call::Send("own".into(), preview))
+    );
+
+    let pending_request = state.open.as_ref().unwrap().request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request: pending_request,
+            result: Ok(diff_of(&["a.rs"], "new-head")),
+        },
+    );
+    update(&mut state, Msg::GoHome);
+    let listing = only(update(&mut state, Msg::Reload));
+    assert!(matches!(listing, Effect::LoadRepo { .. }));
+    update(
+        &mut state,
+        Msg::EditDraft {
+            workspace: "a".into(),
+            id: "changed".into(),
+            body: "New text".into(),
+        },
+    );
+    update(
+        &mut state,
+        Msg::SetReviewNote {
+            workspace: "a".into(),
+            note: "New note".into(),
+        },
+    );
+    update(
+        &mut state,
+        Msg::ClearGuideResponse {
+            workspace: "a".into(),
+            id: "two".into(),
+        },
+    );
+    state.workspaces[0]
+        .review
+        .drafts
+        .push(draft("new", "Added during the send"));
+    let mut stale = initial;
+    // The store was read after this new draft was saved, but before send completion.
+    stale.drafts.push(draft("new", "Added during the send"));
+    let sent = only(update(&mut state, result));
+    let Effect::SaveReview {
+        repo: destination,
+        workspace,
+        review,
+    } = sent
+    else {
+        panic!("expected a review save")
+    };
+    assert_eq!(destination, repo());
+    assert_eq!(workspace, "a");
+    assert_eq!(review.feedback_sent_at, Some(CommitId::new("head")));
+    assert_eq!(review.feedback_thread, Some(receipt("own", "/repo/a")));
+    assert_eq!(
+        review.drafts,
+        [
+            draft("changed", "New text"),
+            draft("new", "Added during the send")
+        ]
+    );
+    assert!(review.guide_responses.is_empty());
+    assert_eq!(review.note, "New note");
+
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((repo(), vec![entry("a", stale)]))),
+    );
+    assert_eq!(
+        state.workspaces[0].review, review,
+        "the old listing must not resurrect sent items"
+    );
+}
+
+#[test]
+fn a_stale_edit_cannot_recreate_sent_text_without_an_open_editor_or_a_change() {
+    let (mut state, ports, _) = fixture(
+        vec![here("own")],
+        WorkspaceReview {
+            drafts: vec![draft("sent", "Original")],
+            ..WorkspaceReview::default()
+        },
+    );
+    open(&mut state, &ports);
+    let effect = only(send(&mut state));
+    update(&mut state, run_effect(&ports, effect));
+    let edit = |body: &str| Msg::EditDraft {
+        workspace: "a".into(),
+        id: "sent".into(),
+        body: body.into(),
+    };
+    assert!(update(&mut state, edit("Changed but no editor")).is_empty());
+    update(&mut state, Msg::SetComposerSession { session: Some(1) });
+    assert!(update(&mut state, edit("Original")).is_empty());
+    assert!(state.workspaces[0].review.drafts.is_empty());
+}
+
+#[test]
+fn a_new_thread_uses_the_same_preview_with_the_checkout_path_and_receives_a_receipt() {
+    let (mut state, ports, threads) = fixture(
+        vec![],
+        WorkspaceReview {
+            note: "  Look at this  ".into(),
+            ..WorkspaceReview::default()
+        },
+    );
+    assert!(!open(&mut state, &ports).can_send);
+    choose(&mut state, Choice::New);
+    let preview = review_preview(&state).message;
+    assert!(preview.contains("\nRuta del workspace: /repo/a\n\n"));
+    let effect = only(send(&mut state));
+    update(&mut state, run_effect(&ports, effect));
+    assert_eq!(
+        threads.calls.lock().unwrap().last(),
+        Some(&Call::Start(
+            "/repo".into(),
+            "Feedback de a".into(),
+            preview
+        ))
+    );
+    let sent = panel(&state).unwrap().sent.unwrap();
+    assert_eq!(sent.text, "Enviado a «Feedback de a»");
+    assert_eq!(sent.url.as_deref(), Some("https://t3.example/started"));
+    assert!(state.workspaces[0].review.note.is_empty());
+    assert!(send(&mut state).is_empty());
+    update(
+        &mut state,
+        Msg::SetReviewNote {
+            workspace: "a".into(),
+            note: "One more thing".into(),
+        },
+    );
+    assert!(panel(&state).unwrap().sent.is_none());
+    assert_eq!(panel(&state).unwrap().target.id.as_deref(), Some("started"));
+}
+
+#[test]
+fn a_candidates_list_started_before_delivery_cannot_redirect_the_next_send() {
+    let (mut state, ports, threads) = fixture(
+        vec![here("own")],
+        WorkspaceReview {
+            note: "First message".into(),
+            ..WorkspaceReview::default()
+        },
+    );
+    open(&mut state, &ports);
+    choose(&mut state, Choice::New);
+    let delivery = only(send(&mut state));
+    let pending_lookup = only(update(&mut state, Msg::Feedback(FeedbackMsg::Open)));
+    let stale = run_effect(&ports, pending_lookup);
+
+    let effects = update(&mut state, run_effect(&ports, delivery));
+    update(&mut state, stale);
+    update(
+        &mut state,
+        Msg::SetReviewNote {
+            workspace: "a".into(),
+            note: "Second message".into(),
+        },
+    );
+    assert_ne!(panel(&state).unwrap().target.id.as_deref(), Some("own"));
+    assert!(send(&mut state).is_empty());
+
+    let mut effects = effects.into_iter();
+    assert!(matches!(effects.next(), Some(Effect::SaveReview { .. })));
+    let lookup = effects.next().expect("fresh lookup after start");
+    assert!(matches!(
+        lookup,
+        Effect::Feedback(FeedbackEffect::Candidates { .. })
+    ));
+    *threads.candidates.lock().unwrap() = Ok(vec![here("own"), thread("started")]);
+    update(&mut state, run_effect(&ports, lookup));
+    assert_eq!(panel(&state).unwrap().target.id.as_deref(), Some("started"));
+}
+
+#[test]
+fn starting_a_thread_in_one_workspace_leaves_the_list_of_another_alone() {
+    let (mut state, ports, _) = fixture(
+        vec![here("own")],
+        WorkspaceReview {
+            note: "For a".into(),
+            ..WorkspaceReview::default()
+        },
+    );
+    open(&mut state, &ports);
+    choose(&mut state, Choice::New);
+    let delivery = only(send(&mut state));
+    update(&mut state, Msg::OpenWorkspace("b".into()));
+    let ticket = panel(&state).unwrap().ticket;
+
+    let saved = only(update(&mut state, run_effect(&ports, delivery)));
+    assert!(matches!(saved, Effect::SaveReview { workspace, .. } if workspace == "a"));
+    assert_eq!(panel(&state).unwrap().ticket, ticket);
+}
+
+#[test]
+fn list_failure_can_be_retried_without_touching_or_blocking_new_thread_feedback() {
+    let review = WorkspaceReview {
+        note: "Local note".into(),
+        ..WorkspaceReview::default()
+    };
+    let (mut state, ports, threads) = fixture(vec![], review.clone());
+    *threads.candidates.lock().unwrap() = Err("No se pudo leer".into());
+    let failed = open(&mut state, &ports);
+    assert_eq!(failed.load_error.as_deref(), Some("No se pudo leer"));
+    choose(&mut state, Choice::New);
+    assert!(panel(&state).unwrap().can_send);
+    *threads.candidates.lock().unwrap() = Ok(vec![here("ready")]);
+    let retry = only(update(
+        &mut state,
+        Msg::Feedback(FeedbackMsg::RetryCandidates(failed.ticket)),
+    ));
+    update(&mut state, run_effect(&ports, retry));
+    let reloaded = panel(&state).unwrap();
+    assert_eq!(reloaded.choices.len(), 2);
+    assert_eq!(reloaded.target.label, "Nuevo hilo");
+    assert_eq!(state.workspaces[0].review, review);
+}
+
+#[test]
+fn delivery_failures_preserve_the_snapshot_and_explain_the_next_action() {
+    let initial = WorkspaceReview {
+        drafts: vec![draft("keep", "local")],
+        note: "Local note".into(),
+        ..WorkspaceReview::default()
+    };
+    for (error, warning, link, label) in [
+        (
+            PortError::ThreadAwaitingUser,
+            "El hilo espera",
+            true,
+            "Enviar",
+        ),
+        (
+            PortError::ThreadAnswered,
+            "Tu mensaje ha llegado como respuesta a una pregunta del hilo. Míralo antes de volver a enviarlo.",
+            true,
+            "Enviar",
+        ),
+        (
+            PortError::ThreadDeliveryUnknown,
+            "No sabemos",
+            true,
+            "Enviar",
+        ),
+        (port_err("offline".into()), "offline", false, "Reintentar"),
+    ] {
+        let (mut state, ports, threads) = fixture(vec![here("own")], initial.clone());
+        open(&mut state, &ports);
+        threads.results.lock().unwrap().push_back(Err(error));
+        let effect = only(send(&mut state));
+        assert!(update(&mut state, run_effect(&ports, effect)).is_empty());
+        assert_eq!(state.workspaces[0].review, initial);
+        let failed = panel(&state).unwrap();
+        let notice = failed.notice.unwrap();
+        assert!(notice.text.starts_with(warning));
+        assert_eq!(notice.url.is_some(), link);
+        assert_eq!(failed.send_label, label);
+        assert!(failed.can_send);
+        if warning == "El hilo espera" {
+            assert!(failed.target.waiting);
+        }
+        let retry = only(send(&mut state));
+        assert!(matches!(
+            only(update(&mut state, run_effect(&ports, retry))),
+            Effect::SaveReview { .. }
+        ));
+    }
+}
+
+#[test]
+fn listed_waiting_thread_warns_before_sending_and_non_web_links_are_not_exposed() {
+    let candidate = ThreadInfo {
+        awaiting_user: true,
+        url: "file:///private/thread".into(),
+        ..here("waiting")
+    };
+    let (mut state, ports, _) = fixture(
+        vec![candidate],
+        WorkspaceReview {
+            note: "Local note".into(),
+            ..WorkspaceReview::default()
+        },
+    );
+    let before = open(&mut state, &ports);
+    assert!(before.target.waiting);
+    assert!(before.notice.unwrap().url.is_none());
+    assert!(before.can_send);
+}
+
+#[test]
+fn pending_send_holds_a_closed_and_hidden_checkout_until_the_original_can_be_saved() {
+    let original = WorkspaceReview {
+        note: "Only the original".into(),
+        ..WorkspaceReview::default()
+    };
+    let (mut state, ports, _) = fixture(vec![here("own")], original);
+    open(&mut state, &ports);
+    let effect = only(send(&mut state));
+    update(&mut state, Msg::Feedback(FeedbackMsg::Close));
+    update(
+        &mut state,
+        Msg::SetHidden {
+            workspace: "a".into(),
+            hidden: true,
+        },
+    );
+    assert_eq!(state.route, Route::Home);
+    let mut replacement = entry("a", WorkspaceReview::default());
+    replacement.workspace.path = "/repo/replacement".into();
+    let mut listed = vec![
+        replacement.clone(),
+        entry("renamed", WorkspaceReview::default()),
+    ];
+    listed[1].workspace.path = "/repo/a".into();
+    state.retain_compositions(&mut listed, |_| false);
+    state.accept_background(Msg::RepoLoaded(Ok((repo(), listed))));
+    assert_eq!(state.workspaces[0].workspace.path, PathBuf::from("/repo/a"));
+    let Effect::SaveReview { review, .. } = only(update(&mut state, run_effect(&ports, effect)))
+    else {
+        panic!("expected a review save")
+    };
+    assert!(review.hidden);
+    assert_eq!(review.feedback_thread, Some(receipt("own", "/repo/a")));
+    assert!(review.note.is_empty());
+
+    let mut listed = vec![replacement];
+    state.retain_compositions(&mut listed, |_| false);
+    state.accept_background(Msg::RepoLoaded(Ok((repo(), listed))));
+    update(&mut state, Msg::OpenWorkspace("a".into()));
+    // The old candidate is still in the project, but no longer belongs to this checkout.
+    let snapshot = only(update(&mut state, Msg::Feedback(FeedbackMsg::Open)));
+    let Effect::Feedback(FeedbackEffect::Candidates { request, .. }) = snapshot else {
+        panic!("expected candidates load")
+    };
+    update(
+        &mut state,
+        Msg::Feedback(FeedbackMsg::CandidatesLoaded {
+            request,
+            result: Ok(vec![thread("own")]),
+        }),
+    );
+    assert!(panel(&state).unwrap().sent.is_none());
+    assert!(panel(&state).unwrap().target.id.is_none());
+}
+
+#[test]
+fn a_renamed_workspace_cannot_send_again_until_its_checkout_finishes_sending() {
+    let (mut state, ports, _) = fixture(
+        vec![here("own")],
+        WorkspaceReview {
+            note: "Original feedback".into(),
+            ..WorkspaceReview::default()
+        },
+    );
+    open(&mut state, &ports);
+    let delivery = only(send(&mut state));
+    update(&mut state, Msg::Feedback(FeedbackMsg::Close));
+    let mut renamed = entry(
+        "renamed",
+        WorkspaceReview {
+            note: "More feedback".into(),
+            ..WorkspaceReview::default()
+        },
+    );
+    renamed.workspace.path = "/repo/a".into();
+    let mut listed = vec![renamed];
+    state.retain_compositions(&mut listed, |_| false);
+    state.accept_background(Msg::RepoLoaded(Ok((repo(), listed))));
+    let load = only(update(&mut state, Msg::OpenWorkspace("renamed".into())));
+    update(&mut state, run_effect(&ports, load));
+
+    let pending = open(&mut state, &ports);
+    assert_eq!(pending.send_label, "Enviando…");
+    assert!(pending.sending);
+    assert!(!pending.can_send);
+    choose(&mut state, Choice::New);
+    assert_eq!(panel(&state).unwrap().target.id.as_deref(), Some("own"));
+    assert!(send(&mut state).is_empty());
+
+    let saved = only(update(&mut state, run_effect(&ports, delivery)));
+    assert!(matches!(saved, Effect::SaveReview { workspace, .. } if workspace == "a"));
+    assert!(panel(&state).unwrap().can_send);
+}
+
+#[test]
+fn mismatched_repository_or_checkout_cannot_receive_an_old_send_result() {
+    for change_root in [true, false] {
+        let (mut state, ports, _) = fixture(
+            vec![here("dest")],
+            WorkspaceReview {
+                note: "Original".into(),
+                ..WorkspaceReview::default()
+            },
+        );
+        open(&mut state, &ports);
+        let effect = only(send(&mut state));
+        let mut different_repo = repo();
+        let next_review = WorkspaceReview {
+            note: "Other".into(),
+            ..WorkspaceReview::default()
+        };
+        let mut replacement = entry("a", next_review.clone());
+        if change_root {
+            different_repo.root = "/other".into()
+        } else {
+            replacement.workspace.path = "/repo/other".into()
+        }
+        update(
+            &mut state,
+            Msg::RepoLoaded(Ok((different_repo, vec![replacement]))),
+        );
+        assert!(update(&mut state, run_effect(&ports, effect)).is_empty());
+        assert_eq!(state.workspaces[0].review, next_review);
+    }
+}

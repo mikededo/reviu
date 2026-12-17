@@ -4,7 +4,7 @@ use std::path::PathBuf;
 
 use reviu_core::domain::fnv1a_64;
 use reviu_core::domain::guide::GuideResponse;
-use reviu_core::domain::review::{Anchor, Comment, Side, Target, WorkspaceReview};
+use reviu_core::domain::review::{Anchor, Comment, FeedbackThread, Side, Target, WorkspaceReview};
 use reviu_core::domain::settings::{DiffLayout, Settings, ThemeChoice};
 use reviu_core::domain::theme::{Appearance, CustomTheme, ThemeId};
 use reviu_core::domain::workspace::{CommitId, Repo, RepoPath};
@@ -76,7 +76,13 @@ fn review_round_trip() {
 
     let mut review = WorkspaceReview {
         reviewed_at: Some(head("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
-        feedback_sent_at: None,
+        feedback_sent_at: Some(head("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")),
+        feedback_thread: Some(FeedbackThread {
+            id: "thread-1".into(),
+            title: "Task".into(),
+            url: "https://example.test/threads/1".into(),
+            workspace_path: "/tmp/checkouts/task".into(),
+        }),
         hidden: true,
         seen: BTreeMap::from([
             (RepoPath::new("src/a.rs"), 11),
@@ -112,6 +118,103 @@ fn review_round_trip() {
     save_review(&store, &repo, "ws", &review);
     let loaded = load_review(&store, &repo, "ws");
     assert_eq!(loaded, review);
+}
+
+#[test]
+fn a_replacement_inherits_the_disk_review_but_not_its_feedback_destination() {
+    use reviu_core::app::state::feedback::{FeedbackEffect, FeedbackMsg, panel};
+    use reviu_core::app::state::{AppState, Effect, Load, Msg, WorkspaceEntry, update};
+    use reviu_core::domain::workspace::{ChangeId, Revision, Workspace};
+    use reviu_core::ports::ThreadInfo;
+
+    let dir = tempdir().unwrap();
+    let repo = repo("demo", "/tmp/one/demo");
+    let receipt = FeedbackThread {
+        id: "old".into(),
+        title: "Original thread".into(),
+        url: "https://example.test/old".into(),
+        workspace_path: "/checkouts/original".into(),
+    };
+    let sent_head = head("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    let review = WorkspaceReview {
+        feedback_thread: Some(receipt.clone()),
+        feedback_sent_at: Some(sent_head.clone()),
+        note: "Recovered draft material".into(),
+        ..WorkspaceReview::default()
+    };
+    save_review(&FsStore::new(dir.path().into()), &repo, "ws", &review);
+    let loaded = load_review(&FsStore::new(dir.path().into()), &repo, "ws");
+    assert_eq!(loaded, review);
+    let mut state = AppState::new();
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((
+            repo,
+            vec![WorkspaceEntry {
+                workspace: Workspace {
+                    name: "ws".into(),
+                    path: "/checkouts/replacement".into(),
+                    is_default: false,
+                    head: Revision {
+                        commit: sent_head,
+                        change: ChangeId::new("replacement"),
+                        description: String::new(),
+                    },
+                },
+                review: loaded,
+                review_error: None,
+                threads: Vec::new(),
+                stats: Load::Idle,
+            }],
+        ))),
+    );
+    update(&mut state, Msg::OpenWorkspace("ws".into()));
+    let effects = update(&mut state, Msg::Feedback(FeedbackMsg::Open));
+    let [Effect::Feedback(FeedbackEffect::Candidates { request, .. })] = effects.as_slice() else {
+        panic!("expected candidates load")
+    };
+    update(
+        &mut state,
+        Msg::Feedback(FeedbackMsg::CandidatesLoaded {
+            request: *request,
+            result: Ok(vec![ThreadInfo {
+                id: receipt.id,
+                title: receipt.title,
+                url: receipt.url,
+                working: false,
+                awaiting_user: false,
+                here: false,
+                updated_at: String::new(),
+            }]),
+        }),
+    );
+    let shown = panel(&state).unwrap();
+    assert!(shown.target.id.is_none());
+    assert!(shown.sent.is_none());
+    assert_eq!(
+        state.workspaces[0].review, review,
+        "the inherited review remains intact"
+    );
+}
+
+#[test]
+fn old_review_without_a_feedback_thread_keeps_its_note_and_sent_revision() {
+    let dir = tempdir().unwrap();
+    let store = FsStore::new(dir.path().to_path_buf());
+    let repo = repo("demo", "/tmp/one/demo");
+    let commit = head("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    let guide_path = store.path_for(&repo, "ws", &commit).unwrap();
+    let workspace_dir = guide_path.parent().unwrap().parent().unwrap();
+    fs::create_dir_all(workspace_dir).unwrap();
+    fs::write(
+        workspace_dir.join("review.json"),
+        r#"{"note":"A saved note","feedback_sent_at":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}"#,
+    )
+    .unwrap();
+    let loaded = load_review(&store, &repo, "ws");
+    assert_eq!(loaded.note, "A saved note");
+    assert_eq!(loaded.feedback_sent_at, Some(commit));
+    assert_eq!(loaded.feedback_thread, None);
 }
 
 #[test]

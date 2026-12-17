@@ -443,7 +443,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 			return Comments.is_list_open()
 		end,
 		on_click = function()
-			Comments.toggle_list()
+			Comments.toggle_list(dispatch)
 		end,
 		Icon.view("chat-circle", 14),
 		ui.text {

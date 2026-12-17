@@ -26,6 +26,10 @@ pub enum PortError {
     InvalidData(String),
     #[error("the thread is waiting for user input")]
     ThreadAwaitingUser,
+    #[error("the message was used as an answer to a thread question")]
+    ThreadAnswered,
+    #[error("thread delivery could not be confirmed")]
+    ThreadDeliveryUnknown,
 }
 
 pub trait Vcs: Send + Sync {

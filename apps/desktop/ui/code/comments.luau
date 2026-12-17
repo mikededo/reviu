@@ -7,6 +7,7 @@ local Icon = require("../ds/icon")
 local Action = require("../ds/action")
 local IconAction = require("../ds/icon_action")
 local Empty = require("../ds/empty")
+local Feedback = require("./feedback")
 
 type Dispatch = (string, any?) -> ()
 
@@ -552,6 +553,7 @@ local function begin_edit(draft: any, snapshot: any, workspace_key: string)
 	target_state:set({
 		mode = "edit",
 		id = current.id,
+		original_body = draft_body(current),
 		workspace_key = workspace_key,
 		workspace = workspace,
 		base = if type(snapshot.base) == "string" then snapshot.base else "",
@@ -672,6 +674,10 @@ local function try_save(read: () -> any, dispatch: Dispatch)
 	end
 	if target.mode == "edit" then
 		local seen = seen_draft_ids(snap)
+		if not seen[target.id] and trimmed == target.original_body then
+			close_composer()
+			return
+		end
 		dispatch("edit_draft", {
 			workspace = target.workspace,
 			workspace_key = workspace_key,
@@ -767,11 +773,7 @@ local function pending_matches_composer(pending: any): boolean
 		and current["end"] == pending["end"]
 end
 
-local function close_list()
-	if not list_open:peek() then
-		return
-	end
-	list_open:set(false)
+local function restore_panel_focus()
 	local snapshot = panel_return_focus
 	panel_return_focus = nil
 	if snapshot ~= nil then
@@ -1011,6 +1013,22 @@ local function response_card(response: any, read: () -> any, dispatch: Dispatch)
 end
 
 local function panel_body(read: () -> any, dispatch: Dispatch): Node
+	local function feedback()
+		return Feedback.read(read())
+	end
+	ui.effect(function()
+		local panel = feedback()
+		local open = panel ~= nil and panel.open
+		if open == list_open:peek() then
+			return
+		end
+		list_open:set(open)
+		if open then
+			panel_return_focus = panel_return_focus or ui.focus_snapshot()
+		else
+			restore_panel_focus()
+		end
+	end)
 	local drafts = ui.computed(function(): { any }
 		local list = drafts_of(read())
 		local out: { any } = {}
@@ -1087,27 +1105,11 @@ local function panel_body(read: () -> any, dispatch: Dispatch): Node
 				label = "Cerrar comentarios",
 				size = "$control.height",
 				icon = Icon.view("x", 12),
-				on_click = close_list,
+				on_click = function()
+					dispatch("feedback_close")
+				end,
 			},
 		},
-		ui.show(function(): boolean
-			return #drafts:get() == 0
-		end, function(): Node
-			return ui.column {
-				w_full = true,
-				px = "$reviu.size.contentInset",
-				py = "$space.5",
-				gap = "$space.4",
-				items = "start",
-				Empty { icon = "chat-circle" },
-				ui.text {
-					id = "comments-empty",
-					"Sin borradores",
-					text_size = "$font.size.md",
-					color = "$text.secondary",
-				},
-			}
-		end),
 		ui.scroll {
 			id = "comments-list",
 			w_full = true,
@@ -1120,6 +1122,27 @@ local function panel_body(read: () -> any, dispatch: Dispatch): Node
 			ui.column {
 				w_full = true,
 				gap = "$space.4",
+				Feedback.targets(feedback, dispatch),
+				Feedback.sent(feedback),
+				ui.show(function(): boolean
+					local panel = feedback()
+					return #drafts:get() == 0 and (panel == nil or panel.sent == nil and not panel.pending)
+				end, function(): Node
+					return ui.column {
+						w_full = true,
+						px = "$space.4",
+						py = "$space.5",
+						gap = "$space.4",
+						items = "start",
+						Empty { icon = "chat-circle" },
+						ui.text {
+							id = "comments-empty",
+							"Sin borradores",
+							text_size = "$font.size.md",
+							color = "$text.secondary",
+						},
+					}
+				end),
 				ui.show(function(): boolean
 					return #drafts:get() > 0
 				end, function(): Node
@@ -1221,6 +1244,7 @@ local function panel_body(read: () -> any, dispatch: Dispatch): Node
 				end),
 			},
 		},
+		Feedback.footer(feedback, dispatch),
 	}
 end
 
@@ -1383,10 +1407,17 @@ end
 
 function M.composer(read: any, dispatch: Dispatch, in_code: () -> boolean): Node
 	session_dispatch = dispatch
+	local bound_key = ""
 	ui.effect(function()
 		local key = snapshot_key(read())
+		local remounted = key ~= bound_key
+		bound_key = key
 		if key == "" then
 			return
+		end
+		if remounted and scope_key:peek() == key and composer_session:peek() ~= 0 then
+			-- A visit to Home drops the core session, not the editor's local state.
+			send_composer_session()
 		end
 		activate_scope(key)
 		-- Guide can edit saved drafts while a new line comment waits in Code.
@@ -1896,17 +1927,10 @@ function M.is_list_open(): boolean
 	return list_open:get()
 end
 
-function M.toggle_list()
-	if list_open:peek() then
-		panel_return_focus = nil
-		list_open:set(false)
-		return
-	end
-	panel_return_focus = ui.focus_snapshot()
-	list_open:set(true)
+function M.toggle_list(dispatch: Dispatch)
+	panel_return_focus = if list_open:peek() then nil else ui.focus_snapshot()
+	dispatch("feedback_toggle")
 end
-
-M.close_list = close_list
 
 function M.count(snapshot: any): number
 	local list = drafts_of(snapshot)

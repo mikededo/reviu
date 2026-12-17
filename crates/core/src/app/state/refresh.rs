@@ -21,11 +21,16 @@ impl AppState {
         let mut missing = BTreeSet::new();
         for entry in &self.workspaces {
             let name = &entry.workspace.name;
+            let protected = protected(name)
+                || self
+                    .repo_root
+                    .as_deref()
+                    .is_some_and(|root| self.protects_feedback(root, name));
             if let Some(current) = listed.iter_mut().find(|e| e.workspace.name == *name) {
                 if current.workspace.path == entry.workspace.path {
                     continue;
                 }
-                if !protected(name) {
+                if !protected {
                     // Reviews are keyed by name. A listing may predate the
                     // last save, but checkout data must come from the new path.
                     if entry.review_error.is_none() {
@@ -42,7 +47,7 @@ impl AppState {
                     || listed
                         .iter()
                         .any(|e| e.workspace.path == entry.workspace.path));
-            if !keep_saved && !protected(name) {
+            if !keep_saved && !protected {
                 continue;
             }
             listed.push(entry.clone());
@@ -183,7 +188,8 @@ impl AppState {
         }
         match msg {
             Msg::RepoLoaded(Ok((repo, entries))) => {
-                let effects = refresh_workspaces(self, &repo, entries)?;
+                let mut effects = refresh_workspaces(self, &repo, entries)?;
+                super::feedback::route_changed(self, &mut effects);
                 // A new checkout may extend the stack even if this patch is unchanged.
                 self.stack_refresh = self
                     .open

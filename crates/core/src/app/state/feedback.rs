@@ -1,0 +1,825 @@
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use crate::app::view::review_preview;
+use crate::domain::guide::GuideResponse;
+use crate::domain::review::{Comment, FeedbackThread, WorkspaceReview};
+use crate::domain::workspace::{CommitId, Repo, Workspace};
+use crate::ports::{PortError, ThreadInfo, Threads};
+
+use super::{AppState, Effect, Msg, ReviewEdit, Route, WorkspaceEntry, record_review_edit};
+
+const WAITING: &str = "El hilo espera una respuesta tuya. Contéstale antes de enviar: tu mensaje contaría como la respuesta.";
+const ANSWERED: &str = "Tu mensaje ha llegado como respuesta a una pregunta del hilo. Míralo antes de volver a enviarlo.";
+const UNKNOWN: &str = "No sabemos si ha llegado. Míralo en el hilo antes de volver a enviarlo.";
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Choice {
+    Existing(String),
+    New,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeliveryTarget {
+    Existing(ThreadInfo),
+    New(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum DeliveryFailure {
+    AwaitingUser,
+    Answered,
+    Unknown,
+    Failed(String),
+}
+
+impl From<PortError> for DeliveryFailure {
+    fn from(error: PortError) -> Self {
+        match error {
+            PortError::ThreadAwaitingUser => Self::AwaitingUser,
+            PortError::ThreadAnswered => Self::Answered,
+            PortError::ThreadDeliveryUnknown => Self::Unknown,
+            other => Self::Failed(error_text(other)),
+        }
+    }
+}
+
+fn error_text(error: PortError) -> String {
+    match error {
+        PortError::InvalidData(text) => text,
+        other => other.to_string(),
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FeedbackMsg {
+    Toggle,
+    Open,
+    Close,
+    RetryCandidates(u64),
+    Choose {
+        ticket: u64,
+        choice: Choice,
+    },
+    Send(u64),
+    CandidatesLoaded {
+        request: u64,
+        result: Result<Vec<ThreadInfo>, String>,
+    },
+    Delivered {
+        request: u64,
+        result: Result<ThreadInfo, DeliveryFailure>,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FeedbackEffect {
+    Candidates {
+        request: u64,
+        repo: Repo,
+        workspace_path: PathBuf,
+    },
+    Send {
+        request: u64,
+        repo: Repo,
+        target: DeliveryTarget,
+        message: String,
+    },
+}
+
+pub(super) fn run(threads: &dyn Threads, effect: FeedbackEffect) -> Msg {
+    let result = match effect {
+        FeedbackEffect::Candidates {
+            request,
+            repo,
+            workspace_path,
+        } => FeedbackMsg::CandidatesLoaded {
+            request,
+            result: threads
+                .candidates(&repo, &workspace_path)
+                .map_err(error_text),
+        },
+        FeedbackEffect::Send {
+            request,
+            repo,
+            target,
+            message,
+        } => {
+            let result = match target {
+                DeliveryTarget::Existing(mut thread) => {
+                    threads.send(&thread.id, &message).map(|()| {
+                        thread.awaiting_user = false;
+                        thread
+                    })
+                }
+                DeliveryTarget::New(title) => threads.start(&repo, &title, &message),
+            };
+            FeedbackMsg::Delivered {
+                request,
+                result: result.map_err(DeliveryFailure::from),
+            }
+        }
+    };
+    Msg::Feedback(result)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Checkout {
+    root: PathBuf,
+    name: String,
+    path: PathBuf,
+}
+
+impl Checkout {
+    fn new(repo: &Repo, workspace: &Workspace) -> Self {
+        Self {
+            root: repo.root.clone(),
+            name: workspace.name.clone(),
+            path: workspace.path.clone(),
+        }
+    }
+
+    fn matches(&self, workspace: &Workspace) -> bool {
+        self.name == workspace.name && self.path == workspace.path
+    }
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub(super) struct Feedback {
+    next_id: u64,
+    version: u64,
+    open: Option<Checkout>,
+    sessions: BTreeMap<Checkout, Session>,
+    deliveries: BTreeMap<u64, Delivery>,
+}
+
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+struct Session {
+    ticket: u64,
+    loading: bool,
+    lookup_error: Option<String>,
+    candidates: Vec<ThreadInfo>,
+    manual: Option<Choice>,
+    failure: Option<Failure>,
+    waiting: Option<(String, u64)>,
+    sent: Option<FeedbackThread>,
+    sent_drafts: BTreeMap<String, Comment>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Failure {
+    reason: DeliveryFailure,
+    target: DeliveryTarget,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Delivery {
+    checkout: Checkout,
+    review: SubmittedReview,
+    head: CommitId,
+    target: DeliveryTarget,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SubmittedReview {
+    drafts: BTreeMap<String, Comment>,
+    responses: BTreeMap<String, GuideResponse>,
+    note: Option<String>,
+}
+
+impl SubmittedReview {
+    fn capture(review: &WorkspaceReview) -> Self {
+        Self {
+            drafts: review
+                .drafts
+                .iter()
+                .map(|draft| (draft.id.clone(), draft.clone()))
+                .collect(),
+            responses: review.guide_responses.clone(),
+            note: (!review.note.trim().is_empty()).then(|| review.note.clone()),
+        }
+    }
+
+    fn clear_delivered(&self, review: &mut WorkspaceReview) {
+        review
+            .drafts
+            .retain(|draft| self.drafts.get(&draft.id) != Some(draft));
+        review
+            .guide_responses
+            .retain(|id, response| self.responses.get(id) != Some(response));
+        if self.note.as_ref() == Some(&review.note) {
+            review.note.clear();
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct SentEdit {
+    head: CommitId,
+    thread: FeedbackThread,
+    review: SubmittedReview,
+}
+
+impl SentEdit {
+    pub(super) fn applies_to(&self, workspace: &Workspace) -> bool {
+        self.thread.workspace_path == workspace.path
+    }
+
+    pub(super) fn apply(&self, review: &mut WorkspaceReview) {
+        self.review.clear_delivered(review);
+        review.feedback_sent_at = Some(self.head.clone());
+        review.feedback_thread = Some(self.thread.clone());
+    }
+}
+
+impl Feedback {
+    fn fresh_id(&mut self) -> u64 {
+        self.next_id += 1;
+        self.next_id
+    }
+
+    fn changed(&mut self) {
+        self.version += 1;
+    }
+
+    pub(super) fn take_sent_draft(
+        &mut self,
+        repo: &Repo,
+        workspace: &Workspace,
+        id: &str,
+        body: &str,
+    ) -> Option<Comment> {
+        let session = self.sessions.get_mut(&Checkout::new(repo, workspace))?;
+        let draft = session.sent_drafts.get(id)?;
+        if draft.body == body {
+            return None;
+        }
+        session.sent_drafts.remove(id)
+    }
+
+    fn sending(&self, checkout: &Checkout) -> bool {
+        self.deliveries
+            .values()
+            .any(|send| send.checkout.root == checkout.root && send.checkout.path == checkout.path)
+    }
+}
+
+impl AppState {
+    pub fn feedback_version(&self) -> u64 {
+        self.feedback.version
+    }
+
+    pub fn protects_feedback(&self, root: &Path, workspace: &str) -> bool {
+        self.feedback
+            .deliveries
+            .values()
+            .any(|send| send.checkout.root == root && send.checkout.name == workspace)
+    }
+}
+
+fn active(state: &AppState) -> Option<(&Repo, &WorkspaceEntry)> {
+    let Route::Workspace { name, .. } = &state.route else {
+        return None;
+    };
+    let entry = state
+        .workspaces
+        .iter()
+        .find(|entry| &entry.workspace.name == name)?;
+    Some((state.repo.ready()?, entry))
+}
+
+fn active_checkout(state: &AppState) -> Option<Checkout> {
+    let (repo, entry) = active(state)?;
+    Some(Checkout::new(repo, &entry.workspace))
+}
+
+pub(super) fn route_changed(state: &mut AppState, effects: &mut Vec<Effect>) {
+    if let Some(open) = &state.feedback.open
+        && active_checkout(state).as_ref() != Some(open)
+    {
+        effects.extend(open_panel(state));
+    }
+}
+
+fn close_panel(state: &mut AppState) -> Vec<Effect> {
+    if state.feedback.open.take().is_some() {
+        state.feedback.changed();
+    }
+    Vec::new()
+}
+
+fn open_panel(state: &mut AppState) -> Vec<Effect> {
+    let Some((repo, entry)) = active(state) else {
+        return close_panel(state);
+    };
+    let checkout = Checkout::new(repo, &entry.workspace);
+    let repo = repo.clone();
+    let request = state.feedback.fresh_id();
+    let session = state.feedback.sessions.entry(checkout.clone()).or_default();
+    session.ticket = request;
+    session.loading = true;
+    session.lookup_error = None;
+    state.feedback.open = Some(checkout.clone());
+    state.feedback.changed();
+    vec![Effect::Feedback(FeedbackEffect::Candidates {
+        request,
+        repo,
+        workspace_path: checkout.path,
+    })]
+}
+
+fn candidates_loaded(state: &mut AppState, request: u64, result: Result<Vec<ThreadInfo>, String>) {
+    let Some(checkout) =
+        active_checkout(state).filter(|key| Some(key) == state.feedback.open.as_ref())
+    else {
+        return;
+    };
+    let Some(session) = state
+        .feedback
+        .sessions
+        .get_mut(&checkout)
+        .filter(|session| session.ticket == request && session.loading)
+    else {
+        return;
+    };
+    session.loading = false;
+    match result {
+        Ok(mut candidates) => {
+            if let Some((id, cutoff)) = &session.waiting {
+                if request <= *cutoff {
+                    if let Some(thread) = candidates.iter_mut().find(|thread| &thread.id == id) {
+                        thread.awaiting_user = true;
+                    }
+                } else {
+                    session.waiting = None;
+                }
+            }
+            if let Some(Choice::Existing(id)) = &session.manual
+                && !candidates.iter().any(|thread| &thread.id == id)
+            {
+                session.manual = None;
+            }
+            session.candidates = candidates;
+        }
+        Err(error) => session.lookup_error = Some(error),
+    }
+    state.feedback.changed();
+}
+
+fn available(session: &Session) -> &[ThreadInfo] {
+    if session.loading || session.lookup_error.is_some() {
+        &[]
+    } else {
+        &session.candidates
+    }
+}
+
+fn selected_thread<'a>(session: &'a Session, entry: &WorkspaceEntry) -> Option<&'a ThreadInfo> {
+    let candidates = available(session);
+    if let Some(choice) = &session.manual {
+        return match choice {
+            Choice::Existing(id) => candidates.iter().find(|thread| &thread.id == id),
+            Choice::New => None,
+        };
+    }
+    let previous = entry
+        .review
+        .feedback_thread
+        .as_ref()
+        .filter(|thread| thread.workspace_path == entry.workspace.path)
+        .and_then(|previous| candidates.iter().find(|thread| thread.id == previous.id));
+    previous.or_else(|| {
+        let mut here = candidates.iter().filter(|thread| thread.here);
+        let only = here.next()?;
+        here.next().is_none().then_some(only)
+    })
+}
+
+fn open_session(state: &AppState) -> Option<(&Session, &WorkspaceEntry, &Checkout)> {
+    let (repo, entry) = active(state)?;
+    let checkout = state
+        .feedback
+        .open
+        .as_ref()
+        .filter(|key| key.root == repo.root && key.matches(&entry.workspace))?;
+    Some((state.feedback.sessions.get(checkout)?, entry, checkout))
+}
+
+fn valid_ticket(state: &AppState, ticket: u64) -> bool {
+    open_session(state).is_some_and(|(session, _, _)| session.ticket == ticket)
+}
+
+pub(super) fn update(state: &mut AppState, msg: FeedbackMsg) -> Vec<Effect> {
+    match msg {
+        FeedbackMsg::Toggle if open_session(state).is_some() => close_panel(state),
+        FeedbackMsg::Toggle | FeedbackMsg::Open => open_panel(state),
+        FeedbackMsg::Close => close_panel(state),
+        FeedbackMsg::RetryCandidates(ticket) if valid_ticket(state, ticket) => open_panel(state),
+        FeedbackMsg::RetryCandidates(_) => Vec::new(),
+        FeedbackMsg::Choose { ticket, choice } => {
+            choose(state, ticket, choice);
+            Vec::new()
+        }
+        FeedbackMsg::Send(ticket) => send(state, ticket),
+        FeedbackMsg::CandidatesLoaded { request, result } => {
+            candidates_loaded(state, request, result);
+            Vec::new()
+        }
+        FeedbackMsg::Delivered { request, result } => {
+            delivered(state, request, result).unwrap_or_default()
+        }
+    }
+}
+
+fn choose(state: &mut AppState, ticket: u64, choice: Choice) {
+    let Some((session, _, checkout)) = open_session(state) else {
+        return;
+    };
+    if ticket != session.ticket || state.feedback.sending(checkout) {
+        return;
+    }
+    if let Choice::Existing(id) = &choice
+        && !available(session).iter().any(|thread| &thread.id == id)
+    {
+        return;
+    }
+    let checkout = checkout.clone();
+    if let Some(session) = state.feedback.sessions.get_mut(&checkout) {
+        session.manual = Some(choice);
+        if session
+            .failure
+            .as_ref()
+            .is_some_and(|failure| matches!(failure.reason, DeliveryFailure::Failed(_)))
+        {
+            session.failure = None;
+        }
+        state.feedback.changed();
+    }
+}
+
+fn displayed_head(state: &AppState, checkout: &Checkout) -> Option<CommitId> {
+    let open = state
+        .open
+        .as_ref()
+        .filter(|open| open.name == checkout.name)?;
+    Some(open.diff.ready()?.range.head.clone())
+}
+
+fn can_send(state: &AppState, entry: &WorkspaceEntry, checkout: &Checkout) -> bool {
+    entry.review_error.is_none()
+        && !state.feedback.sending(checkout)
+        && displayed_head(state, checkout).is_some()
+}
+
+fn send(state: &mut AppState, ticket: u64) -> Vec<Effect> {
+    let Some((session, entry, checkout)) = open_session(state) else {
+        return Vec::new();
+    };
+    if ticket != session.ticket || !can_send(state, entry, checkout) {
+        return Vec::new();
+    }
+    let Some(head) = displayed_head(state, checkout) else {
+        return Vec::new();
+    };
+    let Some(repo) = state.repo.ready().cloned() else {
+        return Vec::new();
+    };
+    let target = if session.manual == Some(Choice::New) {
+        DeliveryTarget::New(format!("Feedback de {}", checkout.name))
+    } else if let Some(thread) = selected_thread(session, entry) {
+        DeliveryTarget::Existing(thread.clone())
+    } else {
+        return Vec::new();
+    };
+    let message = review_preview(state).message;
+    if message.is_empty() {
+        return Vec::new();
+    }
+    let review = SubmittedReview::capture(&entry.review);
+    let checkout = checkout.clone();
+    let request = state.feedback.fresh_id();
+    state.feedback.deliveries.insert(
+        request,
+        Delivery {
+            checkout: checkout.clone(),
+            review,
+            head,
+            target: target.clone(),
+        },
+    );
+    if let Some(session) = state.feedback.sessions.get_mut(&checkout) {
+        session.failure = None;
+    }
+    state.feedback.changed();
+    vec![Effect::Feedback(FeedbackEffect::Send {
+        request,
+        repo,
+        target,
+        message,
+    })]
+}
+
+fn delivered(
+    state: &mut AppState,
+    request: u64,
+    result: Result<ThreadInfo, DeliveryFailure>,
+) -> Option<Vec<Effect>> {
+    let Delivery {
+        checkout,
+        review,
+        head,
+        target,
+    } = state.feedback.deliveries.remove(&request)?;
+    state.feedback.changed();
+    let repo = state
+        .repo
+        .ready()
+        .filter(|repo| repo.root == checkout.root)?
+        .clone();
+    let entry = state
+        .workspaces
+        .iter_mut()
+        .find(|entry| checkout.matches(&entry.workspace))?;
+    let session = state.feedback.sessions.get_mut(&checkout)?;
+    let thread = match result {
+        Ok(thread) => thread,
+        Err(reason) => {
+            if reason == DeliveryFailure::AwaitingUser
+                && let DeliveryTarget::Existing(thread) = &target
+            {
+                session.waiting = Some((thread.id.clone(), state.feedback.next_id));
+                if let Some(listed) = session
+                    .candidates
+                    .iter_mut()
+                    .find(|listed| listed.id == thread.id)
+                {
+                    listed.awaiting_user = true;
+                }
+            }
+            session.failure = Some(Failure { reason, target });
+            return None;
+        }
+    };
+    let started = matches!(target, DeliveryTarget::New(_));
+    session.waiting = None;
+    if let Some(listed) = session
+        .candidates
+        .iter_mut()
+        .find(|listed| listed.id == thread.id)
+    {
+        *listed = thread.clone();
+    } else if started {
+        session.candidates.insert(0, thread.clone());
+    }
+    if started {
+        session.manual = None;
+    }
+    let title = thread_title(&thread.title).to_owned();
+    let receipt = FeedbackThread {
+        id: thread.id,
+        title,
+        url: thread.url,
+        workspace_path: checkout.path.clone(),
+    };
+    session.sent = Some(receipt.clone());
+    // An editor can still hold unsaved text for one of the drafts we clear.
+    session.sent_drafts.extend(
+        entry
+            .review
+            .drafts
+            .iter()
+            .filter(|draft| review.drafts.get(&draft.id) == Some(*draft))
+            .map(|draft| (draft.id.clone(), draft.clone())),
+    );
+    let edit = SentEdit {
+        head,
+        thread: receipt,
+        review,
+    };
+    edit.apply(&mut entry.review);
+    let review = entry.review.clone();
+    record_review_edit(
+        state,
+        &checkout.name,
+        ReviewEdit::FeedbackSent(Box::new(edit)),
+    );
+    // A list already in flight can omit the thread we just started.
+    let stale_list = started
+        && open_session(state)
+            .is_some_and(|(session, _, open)| *open == checkout && session.loading);
+    let mut effects = vec![Effect::SaveReview {
+        repo,
+        workspace: checkout.name,
+        review,
+    }];
+    if stale_list {
+        effects.extend(open_panel(state));
+    }
+    Some(effects)
+}
+
+pub(crate) fn new_thread_path(state: &AppState) -> Option<&Path> {
+    let checkout = active_checkout(state)?;
+    let (checkout, session) = state.feedback.sessions.get_key_value(&checkout)?;
+    (session.manual == Some(Choice::New)).then_some(checkout.path.as_path())
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadChoiceView {
+    pub id: Option<String>,
+    pub label: String,
+    pub status: &'static str,
+    pub waiting: bool,
+    pub selected: bool,
+}
+
+fn thread_title(title: &str) -> &str {
+    if title.trim().is_empty() {
+        "Hilo sin título"
+    } else {
+        title
+    }
+}
+
+fn choice_view(thread: &ThreadInfo, selected: bool) -> ThreadChoiceView {
+    ThreadChoiceView {
+        id: Some(thread.id.clone()),
+        label: thread_title(&thread.title).to_owned(),
+        status: if thread.awaiting_user {
+            "te espera"
+        } else if thread.working {
+            "trabajando"
+        } else {
+            ""
+        },
+        waiting: thread.awaiting_user,
+        selected,
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedbackNotice {
+    pub text: String,
+    pub url: Option<String>,
+    pub warning: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedbackPanel {
+    pub open: bool,
+    pub ticket: u64,
+    pub target: ThreadChoiceView,
+    pub choices: Vec<ThreadChoiceView>,
+    pub load_error: Option<String>,
+    pub notice: Option<FeedbackNotice>,
+    pub sent: Option<FeedbackNotice>,
+    pub pending: bool,
+    /// Comments and guide responses, as the header counts drafts. The note is not one.
+    pub count: usize,
+    pub send_label: &'static str,
+    pub can_send: bool,
+    pub sending: bool,
+}
+
+fn web_link(url: &str) -> Option<String> {
+    (url.starts_with("https://") || url.starts_with("http://"))
+        .then_some(url)
+        .filter(|url| !url.chars().any(|c| c.is_control() || c.is_whitespace()))
+        .map(str::to_owned)
+}
+
+fn failure_notice(failure: &Failure, selected: Option<&ThreadInfo>) -> Option<FeedbackNotice> {
+    let url = match &failure.target {
+        DeliveryTarget::Existing(thread) => web_link(&thread.url),
+        DeliveryTarget::New(_) => None,
+    };
+    match &failure.reason {
+        DeliveryFailure::AwaitingUser => {
+            let selected = selected?;
+            let DeliveryTarget::Existing(thread) = &failure.target else {
+                return None;
+            };
+            (selected.id == thread.id && selected.awaiting_user).then(|| FeedbackNotice {
+                text: WAITING.into(),
+                url,
+                warning: true,
+            })
+        }
+        DeliveryFailure::Answered => Some(FeedbackNotice {
+            text: ANSWERED.into(),
+            url,
+            warning: true,
+        }),
+        DeliveryFailure::Unknown => Some(FeedbackNotice {
+            text: UNKNOWN.into(),
+            url,
+            warning: true,
+        }),
+        DeliveryFailure::Failed(text) => Some(FeedbackNotice {
+            text: text.clone(),
+            url: None,
+            warning: false,
+        }),
+    }
+}
+
+pub fn panel(state: &AppState) -> Option<FeedbackPanel> {
+    let (repo, entry) = active(state)?;
+    let checkout = Checkout::new(repo, &entry.workspace);
+    let session = state.feedback.sessions.get(&checkout)?;
+    let open = state.feedback.open.as_ref() == Some(&checkout);
+    let sending = state.feedback.sending(&checkout);
+    let selected = selected_thread(session, entry);
+    let new = session.manual == Some(Choice::New);
+    let new_choice = ThreadChoiceView {
+        id: None,
+        label: "Nuevo hilo".into(),
+        status: "",
+        waiting: false,
+        selected: new,
+    };
+    let mut choices: Vec<_> = available(session)
+        .iter()
+        .map(|thread| {
+            choice_view(
+                thread,
+                selected.is_some_and(|selected| selected.id == thread.id),
+            )
+        })
+        .collect();
+    choices.push(new_choice.clone());
+    let target = selected
+        .map(|thread| choice_view(thread, true))
+        .unwrap_or_else(|| {
+            if new {
+                new_choice
+            } else {
+                ThreadChoiceView {
+                    id: None,
+                    label: if session.loading {
+                        "Buscando hilos…"
+                    } else {
+                        "Elige un hilo"
+                    }
+                    .into(),
+                    status: "",
+                    waiting: false,
+                    selected: false,
+                }
+            }
+        });
+    let review = &entry.review;
+    let count = review.drafts.len() + review.guide_responses.len();
+    let pending = count > 0 || !review.note.trim().is_empty();
+    let sent = session
+        .sent
+        .as_ref()
+        .filter(|_| !pending)
+        .map(|thread| FeedbackNotice {
+            text: format!("Enviado a «{}»", thread.title),
+            url: web_link(&thread.url),
+            warning: false,
+        });
+    let notice = session
+        .failure
+        .as_ref()
+        .and_then(|failure| failure_notice(failure, selected))
+        .or_else(|| {
+            let thread = selected.filter(|thread| thread.awaiting_user)?;
+            Some(FeedbackNotice {
+                text: WAITING.into(),
+                url: web_link(&thread.url),
+                warning: true,
+            })
+        });
+    let send_label = if sending {
+        "Enviando…"
+    } else if !target.selected {
+        "Elige un hilo"
+    } else if session
+        .failure
+        .as_ref()
+        .is_some_and(|failure| matches!(failure.reason, DeliveryFailure::Failed(_)))
+    {
+        "Reintentar"
+    } else {
+        "Enviar"
+    };
+    Some(FeedbackPanel {
+        open,
+        ticket: session.ticket,
+        target,
+        choices,
+        load_error: session.lookup_error.clone(),
+        notice,
+        sent,
+        pending,
+        count,
+        send_label,
+        sending,
+        can_send: open
+            && pending
+            && (new || selected.is_some())
+            && can_send(state, entry, &checkout),
+    })
+}

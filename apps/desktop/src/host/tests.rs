@@ -1245,9 +1245,12 @@ fn mount_real_shell_with_desktop(harness: &Harness) -> (Rc<Desktop>, TestApp) {
 }
 
 fn mount_shell_at(harness: &Harness, size: Option<(f32, f32)>) -> (Rc<Desktop>, TestApp) {
+    mount_shell_with_ports(harness.ports(), size)
+}
+
+fn mount_shell_with_ports(ports: Ports, size: Option<(f32, f32)>) -> (Rc<Desktop>, TestApp) {
     let slot: Rc<RefCell<Option<Rc<Desktop>>>> = Rc::new(RefCell::new(None));
     let set = slot.clone();
-    let ports = harness.ports();
     let app = TestApp::wrapped(
         move |runtime| {
             let host = ScriptHost::bundled(runtime, &crate::UI, "app.luau");
@@ -3758,6 +3761,7 @@ fn returning_to_the_full_task_restores_the_reading_position_after_hiding_a_file(
 
 #[path = "tests/comments.rs"]
 mod comments;
+mod feedback;
 #[path = "tests/model.rs"]
 mod model;
 #[path = "tests/settings.rs"]

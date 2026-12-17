@@ -436,7 +436,8 @@ fn send_passes_message_bytes_on_stdin_unchanged() {
     exit
 fi
 {}
-cat > "$(dirname "$0")/stdin.bin""#,
+cat > "$(dirname "$0")/stdin.bin"
+echo '{{"threadId":"thread-123","delivery":"queued"}}'"#,
             log_args("t3")
         ),
     );
@@ -447,8 +448,55 @@ cat > "$(dirname "$0")/stdin.bin""#,
     assert_eq!(written, message.as_bytes());
     assert_eq!(
         read_lines(&temp.path().join("t3-args.txt")),
-        ["thread", "send", "thread-123", "-"]
+        ["thread", "send", "thread-123", "-", "--json"]
     );
+}
+
+#[test]
+fn send_reports_when_the_cli_answers_a_question_after_the_precheck() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let t3 = write_script(
+        temp.path(),
+        "t3",
+        r#"if [ "$2" = "show" ]; then
+    echo '{"thread":{"threadId":"thread-123","pendingRequestCount":0}}'
+    exit
+fi
+cat >/dev/null
+case " $* " in
+    *' --json '*) echo '{"threadId":"thread-123","requestId":"question-1","delivery":"answered"}';;
+    *) echo 'Answered.';;
+esac"#,
+    );
+    let result = T3Threads::with_binaries(t3, None).send("thread-123", "Pending");
+    assert!(
+        matches!(result, Err(PortError::ThreadAnswered)),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn send_without_a_delivery_acknowledgement_is_unknown() {
+    for stdout in ["not JSON", r#"{"threadId":"thread-123"}"#] {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let t3 = write_script(
+            temp.path(),
+            "t3",
+            &format!(
+                r#"if [ "$2" = "show" ]; then
+    echo '{{"thread":{{"threadId":"thread-123","pendingRequestCount":0}}}}'
+    exit
+fi
+cat >/dev/null
+printf '%s\n' '{stdout}'"#
+            ),
+        );
+        let result = T3Threads::with_binaries(t3, None).send("thread-123", "Pending");
+        assert!(
+            matches!(result, Err(PortError::ThreadDeliveryUnknown)),
+            "{stdout}: {result:?}"
+        );
+    }
 }
 
 #[test]
@@ -469,6 +517,144 @@ fi"#,
         Err(PortError::ThreadAwaitingUser)
     ));
     assert!(!temp.path().join("sent").exists());
+}
+
+#[test]
+fn send_and_start_timeouts_do_not_claim_that_delivery_failed() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let t3 = write_script(
+        temp.path(),
+        "t3",
+        r#"if [ "$2" = "show" ]; then
+    echo '{"thread":{"threadId":"thread-123","pendingRequestCount":0}}'
+    exit
+fi
+exec sleep 30"#,
+    );
+    let threads = T3Threads::with_binaries(t3, None)
+        .with_timeouts(Duration::from_secs(2), Duration::from_millis(100));
+    let repo = repo_at(temp.path().join("project"));
+    assert!(matches!(
+        threads.send("thread-123", "Pending"),
+        Err(PortError::ThreadDeliveryUnknown)
+    ));
+    assert!(matches!(
+        threads.start(&repo, "Feedback", "Pending"),
+        Err(PortError::ThreadDeliveryUnknown)
+    ));
+}
+
+fn failed_delivery_cli(dir: &Path, stderr: &str) -> T3Threads {
+    fs::write(dir.join("failure.txt"), stderr).expect("CLI error fixture");
+    let t3 = write_script(
+        dir,
+        "t3",
+        r#"if [ "$2" = "show" ]; then
+    echo '{"thread":{"threadId":"thread-123","pendingRequestCount":0}}'
+    exit
+fi
+cat >/dev/null
+cat "$(dirname "$0")/failure.txt" >&2
+exit 1"#,
+    );
+    T3Threads::with_binaries(t3, None)
+}
+
+#[test]
+fn failed_delivery_without_proof_of_rejection_is_unknown() {
+    for stderr in [
+        "Could not reach the T3 Code server at http://127.0.0.1:3080. fetch failed",
+        "Could not reach the T3 Code server at http://127.0.0.1:3080. connect ECONNREFUSED",
+        "Unable to send to the provider: connect ECONNREFUSED",
+        "Unexpected tool response after dispatch",
+    ] {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let threads = failed_delivery_cli(temp.path(), stderr);
+        let repo = repo_at(temp.path().join("project"));
+        let send = threads.send("thread-123", "Pending");
+        let start = threads.start(&repo, "Feedback", "Pending");
+        assert!(
+            matches!(send, Err(PortError::ThreadDeliveryUnknown)),
+            "send: {stderr}: {send:?}"
+        );
+        assert!(
+            matches!(start, Err(PortError::ThreadDeliveryUnknown)),
+            "start: {stderr}: {start:?}"
+        );
+    }
+}
+
+#[test]
+fn delivery_known_to_be_blocked_explains_why_in_spanish() {
+    for (stderr, expected) in [
+        (
+            "T3 Code has moved or been removed",
+            "No encuentro la terminal de T3",
+        ),
+        (
+            "No running T3 Code server uses /tmp/home. Start T3 Code, then retry.",
+            "T3 no está abierto",
+        ),
+    ] {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let threads = failed_delivery_cli(temp.path(), stderr);
+        let repo = repo_at(temp.path().join("project"));
+        let start = threads
+            .start(&repo, "Feedback", "Pending")
+            .expect_err("blocked start");
+        let send = threads
+            .send("thread-123", "Pending")
+            .expect_err("blocked send");
+        for error in [start, send] {
+            match error {
+                PortError::InvalidData(text) => assert_eq!(text, expected),
+                other => assert_eq!(other.to_string(), expected),
+            }
+        }
+    }
+}
+
+#[test]
+fn starting_without_a_project_is_a_definite_failure() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let threads = failed_delivery_cli(
+        temp.path(),
+        "No T3 Code project matches '/tmp/x'. Pass a project id or a path inside a project.",
+    );
+    let repo = repo_at(temp.path().join("project"));
+    let result = threads.start(&repo, "Feedback", "Pending");
+    assert!(
+        matches!(&result, Err(PortError::InvalidData(text)) if text == "Este repositorio no tiene un proyecto en T3"),
+        "{result:?}"
+    );
+}
+
+#[test]
+fn a_question_the_message_cannot_answer_blocks_the_send() {
+    for stderr in [
+        "Thread thread-123 is waiting on a question this message does not answer. Answer it in T3 Code.",
+        "Thread thread-123 is waiting on 2 questions. Answer them in T3 Code.",
+        "Nothing was sent: thread thread-123 is waiting on a question, and a message cannot reach it. Read the question with t3_pending_request.",
+    ] {
+        let temp = tempfile::tempdir().expect("temp dir");
+        let result = failed_delivery_cli(temp.path(), stderr).send("thread-123", "Pending");
+        assert!(
+            matches!(result, Err(PortError::ThreadAwaitingUser)),
+            "{stderr}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn a_started_thread_without_a_readable_id_has_unknown_delivery() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let t3 = write_script(temp.path(), "t3", "echo 'not JSON'");
+    let threads = T3Threads::with_binaries(t3, None);
+    let repo = repo_at(temp.path().join("project"));
+    assert!(matches!(
+        threads.start(&repo, "Feedback", "Pending"),
+        Err(PortError::ThreadDeliveryUnknown)
+    ));
 }
 
 #[test]

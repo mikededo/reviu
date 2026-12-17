@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 use reviu_core::app::context::ExpandedFile;
 use reviu_core::app::diff_rows::{DiffRows, Row, RowIndex};
 use reviu_core::app::palette::PaletteMsg;
+use reviu_core::app::state::feedback::FeedbackEffect;
 use reviu_core::app::state::{
     AppState, Comparison, DiffLayout, Effect, Load, Msg, Ports, Route, Tab, ThemeChoice, ThemeMsg,
     ThemeSource, run_effect, update,
@@ -34,6 +35,7 @@ pub(crate) const UNSAVED_FEEDBACK: &str = "unsaved feedback";
 const DISPATCH_ACTION: &str = "app.dispatch";
 
 mod drafts;
+mod feedback;
 mod refresh;
 
 #[cfg(test)]
@@ -119,6 +121,9 @@ pub(crate) fn install(
         project_generation: Cell::new(0),
         saver: RefCell::new(None),
         review_writes: Arc::new(Mutex::new(HashMap::new())),
+        deliveries: RefCell::new(HashMap::new()),
+        delivery_waiters: RefCell::new(Vec::new()),
+        close_refused: Cell::new(false),
         feedback_seq: Arc::new(AtomicU64::new(0)),
         shutting_down: Cell::new(false),
         started: Cell::new(false),
@@ -183,6 +188,9 @@ pub(crate) struct Desktop {
     project_generation: Cell<u64>,
     saver: RefCell<Option<SaveWorker>>,
     review_writes: Arc<Mutex<HashMap<String, Arc<Mutex<ReviewWrite>>>>>,
+    deliveries: RefCell<HashMap<u64, JoinHandle<Msg>>>,
+    delivery_waiters: RefCell<Vec<Reply>>,
+    close_refused: Cell<bool>,
     feedback_seq: Arc<AtomicU64>,
     shutting_down: Cell<bool>,
     started: Cell<bool>,
@@ -343,6 +351,30 @@ impl Desktop {
             threads: current.threads.clone(),
             settings: current.settings.clone(),
         });
+        self.read_project(generation, candidate, cwd, sender);
+        receiver
+    }
+
+    fn read_project(
+        &self,
+        generation: u64,
+        ports: Arc<Ports>,
+        cwd: PathBuf,
+        reply: LatestSender<Result<bool, String>>,
+    ) {
+        if generation != self.project_generation.get() || self.shutting_down.get() {
+            let _ = reply.send(Err("the project switch was superseded".to_string()));
+            return;
+        }
+        if !self.deliveries.borrow().is_empty() {
+            self.wait_for_save_barrier(move || Reply::ProjectReady {
+                generation,
+                ports,
+                cwd,
+                reply,
+            });
+            return;
+        }
         let write_seq = self.feedback_seq.load(Ordering::SeqCst);
         let barrier = self.save_barrier();
         let results = self.results.clone();
@@ -350,17 +382,16 @@ impl Desktop {
             if let Some(done) = barrier {
                 let _ = done.recv();
             }
-            let msg = run_effect(&candidate, Effect::LoadRepo { cwd: cwd.clone() });
+            let msg = run_effect(&ports, Effect::LoadRepo { cwd: cwd.clone() });
             results.push(Reply::Project {
                 generation,
-                ports: candidate,
+                ports,
                 msg,
-                reply: sender,
+                reply,
                 cwd,
                 write_seq,
             });
         });
-        receiver
     }
 
     pub(crate) async fn run(self: Rc<Self>) {
@@ -415,6 +446,13 @@ impl Desktop {
                 ports,
                 effect,
             } => self.advance_reload(generation, ports, effect),
+            Reply::ProjectReady {
+                generation,
+                ports,
+                cwd,
+                reply,
+            } => self.read_project(generation, ports, cwd, reply),
+            Reply::FeedbackReady(request) => self.complete_delivery(request),
             Reply::Project {
                 generation,
                 ports,
@@ -458,32 +496,10 @@ impl Desktop {
             return;
         }
         if self.feedback_seq.load(Ordering::SeqCst) != write_seq {
-            self.reread_project_switch(generation, ports, cwd, reply);
+            self.read_project(generation, ports, cwd, reply);
             return;
         }
         self.finish_project(ports, msg, reply);
-    }
-
-    fn reread_project_switch(
-        &self,
-        generation: u64,
-        ports: Arc<Ports>,
-        cwd: PathBuf,
-        reply: LatestSender<Result<bool, String>>,
-    ) {
-        let write_seq = self.feedback_seq.load(Ordering::SeqCst);
-        let results = self.results.clone();
-        std::thread::spawn(move || {
-            let msg = run_effect(&ports, Effect::LoadRepo { cwd: cwd.clone() });
-            results.push(Reply::Project {
-                generation,
-                ports,
-                msg,
-                reply,
-                cwd,
-                write_seq,
-            });
-        });
     }
 
     fn finish_project(
@@ -1015,6 +1031,9 @@ impl Desktop {
     }
 
     fn apply(&self, msg: Msg) {
+        if self.shutting_down.get() && matches!(msg, Msg::Feedback(_)) {
+            return;
+        }
         if let Msg::DiffLoaded { request, result } = &msg
             && let Some((started_request, started)) = self.diff_started.get()
             && started_request == *request
@@ -1134,6 +1153,10 @@ impl Desktop {
 
     fn spawn_effects(&self, effects: Vec<Effect>, feedback_edit: bool) {
         for effect in effects {
+            if let Effect::Feedback(FeedbackEffect::Send { request, .. }) = &effect {
+                self.deliver_feedback(*request, effect);
+                continue;
+            }
             if let Effect::LoadDiff { request, .. } | Effect::LoadComparison { request, .. } =
                 &effect
             {
@@ -1157,6 +1180,14 @@ impl Desktop {
                 let cwd = cwd.clone();
                 self.retry_failed_feedback();
                 let generation = self.repo_generation.fetch_add(1, Ordering::SeqCst) + 1;
+                if !self.deliveries.borrow().is_empty() {
+                    self.wait_for_save_barrier(move || Reply::ReloadReady {
+                        generation,
+                        ports,
+                        effect,
+                    });
+                    continue;
+                }
                 let writes = Arc::clone(&self.review_writes);
                 let generations = Arc::clone(&self.repo_generation);
                 let feedback_seq = Arc::clone(&self.feedback_seq);
@@ -1298,6 +1329,10 @@ impl Desktop {
     }
 
     fn wait_for_save_barrier(&self, reply: impl FnOnce() -> Reply + Send + 'static) {
+        if !self.deliveries.borrow().is_empty() {
+            self.delivery_waiters.borrow_mut().push(reply());
+            return;
+        }
         let barrier = self.save_barrier();
         let results = self.results.clone();
         std::thread::spawn(move || {
@@ -1314,7 +1349,8 @@ impl Desktop {
     }
 
     fn feedback_write_state(&self) -> (bool, bool) {
-        feedback_write_state_of(&self.review_writes)
+        let (pending, failed) = feedback_write_state_of(&self.review_writes);
+        (pending || !self.deliveries.borrow().is_empty(), failed)
     }
 
     fn has_unsaved_feedback(&self) -> bool {
@@ -1433,9 +1469,12 @@ impl Desktop {
     }
 
     fn begin_shutdown(&self) -> Option<SaveWorker> {
-        if self.shutting_down.replace(true) {
+        if self.shutting_down.get() {
             return None;
         }
+        self.drain_deliveries();
+        self.shutting_down.set(true);
+        self.delivery_waiters.borrow_mut().clear();
         self.stats_fanout.borrow_mut().pending.clear();
         self.saver.borrow_mut().take()
     }
@@ -1484,6 +1523,13 @@ enum Reply {
         ports: Arc<Ports>,
         effect: Effect,
     },
+    ProjectReady {
+        generation: u64,
+        ports: Arc<Ports>,
+        cwd: PathBuf,
+        reply: LatestSender<Result<bool, String>>,
+    },
+    FeedbackReady(u64),
     Syntax(SyntaxCompletion),
 }
 
@@ -1631,7 +1677,7 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "theme_delete" => Some(Msg::Theme(ThemeMsg::Delete(theme_id_arg(value?)?))),
         "theme_assign" => parse_theme_assign(value?),
         "theme_use_included" => Some(Msg::Theme(ThemeMsg::UseIncluded)),
-        _ => None,
+        _ => feedback::parse(kind, value),
     }
 }
 

@@ -2137,6 +2137,7 @@ fn editing_a_draft_scrolls_its_anchor_row_into_view_before_opening_inline() {
     app.click("comments-toggle");
     settle_motion(&mut app);
     assert!(app.wait_until(|app| app.shown("comment-list-edit-far")));
+    app.scroll("comments-list", 96.);
     app.click("comment-list-edit-far");
     wait_composer(&mut app, "Editar comentario · f90.rs · L1");
     assert!(
@@ -3271,6 +3272,7 @@ fn marking_an_earlier_file_seen_does_not_re_reveal_an_open_composer() {
     app.click("comments-toggle");
     settle_motion(&mut app);
     assert!(app.wait_until(|app| app.shown("comment-list-edit-far")));
+    app.scroll("comments-list", 96.);
     app.click("comment-list-edit-far");
     wait_composer(&mut app, "Editar comentario · f90.rs · L1");
     settle_motion(&mut app);

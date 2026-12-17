@@ -1,4 +1,5 @@
 use std::collections::BTreeMap;
+use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
@@ -48,11 +49,21 @@ pub enum ReviewStatus {
     Reviewed,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FeedbackThread {
+    pub id: String,
+    pub title: String,
+    pub url: String,
+    pub workspace_path: PathBuf,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 pub struct WorkspaceReview {
     pub reviewed_at: Option<CommitId>,
     pub feedback_sent_at: Option<CommitId>,
+    pub feedback_thread: Option<FeedbackThread>,
     pub hidden: bool,
     pub seen: BTreeMap<RepoPath, u64>,
     pub drafts: Vec<Comment>,

@@ -61,20 +61,17 @@ impl T3Threads {
         self
     }
 
-    fn run_t3(
-        &self,
-        args: &[OsString],
-        input: Option<&[u8]>,
-        timeout: Duration,
-    ) -> Result<CommandOutput, PortError> {
+    fn run_t3(&self, args: &[OsString], timeout: Duration) -> Result<CommandOutput, PortError> {
         let command = command_line(&self.t3, args);
-        match run_command(&self.t3, args, input, timeout) {
+        match run_command(&self.t3, args, None, timeout) {
             Ok(output) => Ok(output),
             Err(RunError::NotFound) => Err(t3_missing()),
-            Err(RunError::Io(error)) => Err(PortError::Io(std::io::Error::new(
-                error.kind(),
-                format!("no se pudo ejecutar `{command}`: {error}"),
-            ))),
+            Err(RunError::Setup(error) | RunError::Io(error)) => {
+                Err(PortError::Io(std::io::Error::new(
+                    error.kind(),
+                    format!("no se pudo ejecutar `{command}`: {error}"),
+                )))
+            }
             Err(RunError::TimedOut) => Err(PortError::Io(std::io::Error::new(
                 ErrorKind::TimedOut,
                 format!("`{command}` no respondió a tiempo"),
@@ -82,9 +79,24 @@ impl T3Threads {
         }
     }
 
+    fn run_delivery(&self, args: &[OsString], message: &str) -> Result<CommandOutput, PortError> {
+        match run_command(
+            &self.t3,
+            args,
+            Some(message.as_bytes()),
+            self.action_timeout,
+        ) {
+            Ok(output) if output.status.success() => Ok(output),
+            Ok(output) => Err(delivery_failure(&stderr_text(&output))),
+            Err(RunError::NotFound) => Err(t3_missing()),
+            Err(RunError::Setup(error)) => Err(error.into()),
+            Err(RunError::Io(_) | RunError::TimedOut) => Err(PortError::ThreadDeliveryUnknown),
+        }
+    }
+
     fn show(&self, thread_id: &str) -> Result<T3ThreadDetail, PortError> {
         let args = ["thread", "show", "--messages", "0", "--json", thread_id].map(OsString::from);
-        let output = self.run_t3(&args, None, self.list_timeout)?;
+        let output = self.run_t3(&args, self.list_timeout)?;
         if !output.status.success() {
             return Err(t3_failure(
                 command_line(&self.t3, &args),
@@ -92,11 +104,13 @@ impl T3Threads {
             ));
         }
         let shown: T3ThreadStatus = serde_json::from_slice(&output.stdout).map_err(|error| {
-            PortError::InvalidData(format!("invalid t3 thread show output: {error}"))
+            PortError::InvalidData(format!(
+                "No se pudo leer la respuesta de `t3 thread show`: {error}"
+            ))
         })?;
         if shown.thread.thread_id != thread_id {
             return Err(PortError::InvalidData(
-                "t3 thread show returned another thread".into(),
+                "`t3 thread show` devolvió otro hilo".into(),
             ));
         }
         Ok(shown.thread)
@@ -138,7 +152,7 @@ impl Threads for T3Threads {
             OsString::from("--json"),
         ];
         let command = command_line(&self.t3, &args);
-        let output = self.run_t3(&args, None, self.list_timeout)?;
+        let output = self.run_t3(&args, self.list_timeout)?;
         if !output.status.success() {
             let stderr = stderr_text(&output);
             if is_project_missing(&stderr) {
@@ -147,10 +161,14 @@ impl Threads for T3Threads {
             return Err(t3_failure(command, stderr));
         }
         let stdout = String::from_utf8(output.stdout).map_err(|error| {
-            PortError::InvalidData(format!("invalid UTF-8 in t3 thread list output: {error}"))
+            PortError::InvalidData(format!(
+                "`t3 thread list` devolvió texto que no es UTF-8: {error}"
+            ))
         })?;
         let rows: Vec<T3ThreadRow> = serde_json::from_str(&stdout).map_err(|error| {
-            PortError::InvalidData(format!("invalid t3 thread list output: {error}"))
+            PortError::InvalidData(format!(
+                "No se pudo leer la respuesta de `t3 thread list`: {error}"
+            ))
         })?;
         let here = self.here_ids(workspace_path);
         let mut threads: Vec<ThreadInfo> = rows
@@ -194,13 +212,18 @@ impl Threads for T3Threads {
             OsString::from("send"),
             OsString::from(thread_id),
             OsString::from("-"),
+            OsString::from("--json"),
         ];
-        let command = command_line(&self.t3, &args);
-        let output = self.run_t3(&args, Some(message.as_bytes()), self.action_timeout)?;
-        if !output.status.success() {
-            return Err(t3_failure(command, stderr_text(&output)));
+        let output = self.run_delivery(&args, message)?;
+        let ack: T3SendAck =
+            serde_json::from_slice(&output.stdout).map_err(|_| PortError::ThreadDeliveryUnknown)?;
+        match ack.delivery {
+            T3Delivery::Answered => Err(PortError::ThreadAnswered),
+            T3Delivery::Started
+            | T3Delivery::Queued
+            | T3Delivery::Steered
+            | T3Delivery::Restarted => Ok(()),
         }
-        Ok(())
     }
 
     fn start(&self, repo: &Repo, title: &str, message: &str) -> Result<ThreadInfo, PortError> {
@@ -213,14 +236,12 @@ impl Threads for T3Threads {
             OsString::from(title),
             OsString::from("--json"),
         ];
-        let command = command_line(&self.t3, &args);
-        let output = self.run_t3(&args, Some(message.as_bytes()), self.action_timeout)?;
-        if !output.status.success() {
-            return Err(t3_failure(command, stderr_text(&output)));
+        let output = self.run_delivery(&args, message)?;
+        let started: T3Started =
+            serde_json::from_slice(&output.stdout).map_err(|_| PortError::ThreadDeliveryUnknown)?;
+        if started.thread_id.trim().is_empty() {
+            return Err(PortError::ThreadDeliveryUnknown);
         }
-        let started: T3Started = serde_json::from_slice(&output.stdout).map_err(|error| {
-            PortError::InvalidData(format!("invalid t3 thread start output: {error}"))
-        })?;
         // The thread already has its message: failing to read it back is not a failure.
         let details = self.show(&started.thread_id).ok();
         let awaiting_user = details
@@ -278,6 +299,21 @@ struct T3ThreadDetail {
     link: String,
     #[serde(default)]
     updated_at: String,
+}
+
+#[derive(Deserialize)]
+struct T3SendAck {
+    delivery: T3Delivery,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "lowercase")]
+enum T3Delivery {
+    Answered,
+    Started,
+    Queued,
+    Steered,
+    Restarted,
 }
 
 #[derive(Deserialize)]
@@ -400,17 +436,47 @@ fn is_project_missing(stderr: &str) -> bool {
 
 fn t3_failure(command: String, stderr: String) -> PortError {
     let lower = stderr.to_ascii_lowercase();
-    if lower.contains("t3 code has moved or been removed") {
-        return t3_missing();
+    never_sent(&lower).unwrap_or_else(|| {
+        if lower.contains("could not reach the t3 code server")
+            || lower.contains("connection refused")
+            || lower.contains("econnrefused")
+        {
+            t3_closed()
+        } else {
+            PortError::CommandFailed { command, stderr }
+        }
+    })
+}
+
+/// The CLI prints the server's own errors too, so only messages that are known to come
+/// before any delivery prove that nothing was sent. Anything else, a refused connection
+/// included, may follow a delivery.
+fn delivery_failure(stderr: &str) -> PortError {
+    let lower = stderr.to_ascii_lowercase();
+    if lower.starts_with("no t3 code project matches") {
+        return PortError::InvalidData("Este repositorio no tiene un proyecto en T3".into());
     }
-    if lower.contains("no running t3 code server")
-        || lower.contains("could not reach the t3 code server")
-        || lower.contains("connection refused")
-        || lower.contains("econnrefused")
-    {
-        return t3_closed();
+    // A question arrived after the check: the CLI could not use the message as its answer,
+    // or the server refused the message before queuing it.
+    let refused_by_cli = lower.starts_with("thread ")
+        && lower.contains(" is waiting on ")
+        && (lower.ends_with("answer it in t3 code.") || lower.ends_with("answer them in t3 code."));
+    let refused_by_server = lower.starts_with("nothing was sent: thread ")
+        && lower.contains(" is waiting on a question");
+    if refused_by_cli || refused_by_server {
+        return PortError::ThreadAwaitingUser;
     }
-    PortError::CommandFailed { command, stderr }
+    never_sent(&lower).unwrap_or(PortError::ThreadDeliveryUnknown)
+}
+
+fn never_sent(lower: &str) -> Option<PortError> {
+    if lower.starts_with("t3 code has moved or been removed") {
+        Some(t3_missing())
+    } else if lower.starts_with("no running t3 code server") {
+        Some(t3_closed())
+    } else {
+        None
+    }
 }
 
 fn t3_missing() -> PortError {
@@ -423,6 +489,7 @@ fn t3_closed() -> PortError {
 
 enum RunError {
     NotFound,
+    Setup(std::io::Error),
     Io(std::io::Error),
     TimedOut,
 }
@@ -443,22 +510,22 @@ fn run_command(
 ) -> Result<CommandOutput, RunError> {
     let stdin = match input {
         Some(bytes) => {
-            let mut file = tempfile::tempfile().map_err(RunError::Io)?;
+            let mut file = tempfile::tempfile().map_err(RunError::Setup)?;
             file.write_all(bytes)
                 .and_then(|()| file.rewind())
-                .map_err(RunError::Io)?;
+                .map_err(RunError::Setup)?;
             Stdio::from(file)
         }
         None => Stdio::null(),
     };
-    let stdout = NamedTempFile::new().map_err(RunError::Io)?;
-    let stderr = NamedTempFile::new().map_err(RunError::Io)?;
+    let stdout = NamedTempFile::new().map_err(RunError::Setup)?;
+    let stderr = NamedTempFile::new().map_err(RunError::Setup)?;
     let mut command = Command::new(program);
     command
         .args(args)
         .stdin(stdin)
-        .stdout(stdout.reopen().map_err(RunError::Io)?)
-        .stderr(stderr.reopen().map_err(RunError::Io)?);
+        .stdout(stdout.reopen().map_err(RunError::Setup)?)
+        .stderr(stderr.reopen().map_err(RunError::Setup)?);
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
@@ -468,7 +535,7 @@ fn run_command(
         if error.kind() == ErrorKind::NotFound {
             RunError::NotFound
         } else {
-            RunError::Io(error)
+            RunError::Setup(error)
         }
     })?;
     let deadline = Instant::now() + timeout;

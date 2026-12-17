@@ -1,4 +1,6 @@
+pub mod feedback;
 mod refresh;
+use feedback::{Feedback, FeedbackEffect, FeedbackMsg, SentEdit};
 mod theme;
 pub use refresh::run_background_effect;
 pub use theme::{ThemeDraft, ThemeMsg, ThemeSource};
@@ -113,6 +115,7 @@ enum ReviewEdit {
     GuideResponseCleared {
         id: String,
     },
+    FeedbackSent(Box<SentEdit>),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -454,6 +457,7 @@ pub struct AppState {
     next_review_edit: u64,
     review_edits: Vec<PendingReviewEdit>,
     review_load_mark: Option<u64>,
+    feedback: Feedback,
 }
 
 impl AppState {
@@ -482,6 +486,7 @@ impl AppState {
             next_review_edit: 0,
             review_edits: Vec::new(),
             review_load_mark: None,
+            feedback: Feedback::default(),
         }
     }
 
@@ -705,6 +710,7 @@ pub enum Msg {
     ShowHidden(bool),
     Palette(PaletteMsg),
     Theme(ThemeMsg),
+    Feedback(FeedbackMsg),
     Saved(Result<(), String>),
     DismissNotice,
 }
@@ -719,12 +725,14 @@ impl Msg {
                 | Msg::DeleteDraft { .. }
                 | Msg::SetReviewNote { .. }
                 | Msg::ClearGuideResponse { .. }
+                | Msg::Feedback(FeedbackMsg::Delivered { result: Ok(_), .. })
         )
     }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
+    Feedback(FeedbackEffect),
     LoadSettings,
     SaveSettings(Settings),
     LoadRepo {
@@ -782,6 +790,7 @@ pub struct Ports {
 
 pub fn run_effect(ports: &Ports, effect: Effect) -> Msg {
     match effect {
+        Effect::Feedback(effect) => feedback::run(ports.threads.as_ref(), effect),
         Effect::LoadSettings => {
             Msg::SettingsLoaded(ports.settings.load().map_err(|error| error.to_string()))
         }
@@ -926,7 +935,14 @@ fn load_repo(ports: &Ports, cwd: &Path) -> Msg {
 }
 
 pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
+    let mut effects = reduce(state, msg);
+    feedback::route_changed(state, &mut effects);
+    effects
+}
+
+fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     match msg {
+        Msg::Feedback(msg) => feedback::update(state, msg),
         Msg::Started { cwd } => {
             state.cwd = Some(cwd.clone());
             state.ready_cache.clear();
@@ -1254,11 +1270,21 @@ fn start_repo_load(state: &mut AppState, cwd: PathBuf) -> Vec<Effect> {
     vec![Effect::LoadRepo { cwd }]
 }
 
+impl PendingReviewEdit {
+    fn applies_to(&self, workspace: &Workspace) -> bool {
+        self.workspace == workspace.name
+            && match &self.edit {
+                ReviewEdit::FeedbackSent(edit) => edit.applies_to(workspace),
+                _ => true,
+            }
+    }
+}
+
 fn apply_review_edits(workspaces: &mut [WorkspaceEntry], edits: &[PendingReviewEdit]) {
     for pending in edits {
         let Some(entry) = workspaces
             .iter_mut()
-            .find(|entry| entry.workspace.name == pending.workspace)
+            .find(|entry| pending.applies_to(&entry.workspace))
         else {
             continue;
         };
@@ -1305,6 +1331,7 @@ fn apply_review_edits(workspaces: &mut [WorkspaceEntry], edits: &[PendingReviewE
             ReviewEdit::GuideResponseCleared { id } => {
                 entry.review.guide_responses.remove(id);
             }
+            ReviewEdit::FeedbackSent(edit) => edit.apply(&mut entry.review),
         }
     }
 }
@@ -1318,9 +1345,7 @@ fn reconcile_review_edits(
     apply_review_edits(workspaces, edits);
     let mut effects = Vec::new();
     for entry in workspaces.iter() {
-        if !edits
-            .iter()
-            .any(|edit| edit.workspace == entry.workspace.name)
+        if !edits.iter().any(|edit| edit.applies_to(&entry.workspace))
             || entry.review_error.is_some()
         {
             continue;
@@ -3170,29 +3195,39 @@ fn edit_draft(state: &mut AppState, workspace: String, id: String, body: String)
     if body.is_empty() {
         return Vec::new();
     }
-    let review = {
-        let Some(entry) = state
-            .workspaces
-            .iter_mut()
-            .find(|entry| entry.workspace.name == workspace)
-        else {
-            return Vec::new();
-        };
-        if entry.review_error.is_some() {
+    let Some(entry) = state
+        .workspaces
+        .iter_mut()
+        .find(|entry| entry.workspace.name == workspace)
+    else {
+        return Vec::new();
+    };
+    if entry.review_error.is_some() {
+        return Vec::new();
+    }
+    let edit = if let Some(draft) = entry.review.drafts.iter_mut().find(|draft| draft.id == id) {
+        draft.body = body.clone();
+        ReviewEdit::DraftEdited { id, body }
+    } else {
+        let editor_open = state
+            .open
+            .as_ref()
+            .is_some_and(|open| open.name == workspace && open.composer_session.is_some());
+        if !editor_open {
             return Vec::new();
         }
-        let Some(draft) = entry
-            .review
-            .drafts
-            .iter_mut()
-            .find(|draft| draft.id.as_str() == id.as_str())
+        let Some(mut draft) = state
+            .feedback
+            .take_sent_draft(&repo, &entry.workspace, &id, &body)
         else {
             return Vec::new();
         };
-        draft.body = body.clone();
-        entry.review.clone()
+        draft.body = body;
+        entry.review.drafts.push(draft.clone());
+        ReviewEdit::DraftAdded(draft)
     };
-    record_review_edit(state, &workspace, ReviewEdit::DraftEdited { id, body });
+    let review = entry.review.clone();
+    record_review_edit(state, &workspace, edit);
     vec![Effect::SaveReview {
         repo,
         workspace,
@@ -3353,6 +3388,7 @@ fn palette_update(state: &mut AppState, msg: PaletteMsg) -> Vec<Effect> {
                 Command::MarkSelectedSeen => update(state, Msg::MarkSelectedSeen),
                 Command::ShowHidden(show) => update(state, Msg::ShowHidden(show)),
                 Command::ToggleReviewed => update(state, Msg::ToggleDisplayedReview),
+                Command::SendFeedback => update(state, Msg::Feedback(FeedbackMsg::Open)),
             }
         }
     }

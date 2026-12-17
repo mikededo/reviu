@@ -65,6 +65,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                 matches!(themes.system_appearance(), Appearance::Dark)
             });
             project::install(&host, cx.dialogs.clone(), desktop.clone());
+            let closing = desktop.clone();
+            cx.on_close_requested(move || closing.prepare_to_close());
             let shutdown = desktop.clone();
             cx.on_closed(move || shutdown.shutdown());
             cx.tasks.spawn(desktop.clone().run());

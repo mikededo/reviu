@@ -795,6 +795,7 @@ struct CodeInput {
     hide_lockfiles: bool,
     code_version: u64,
     rows_version: u64,
+    feedback_version: u64,
     route_workspace: Option<String>,
     repo_root: Option<PathBuf>,
     open: Option<CodeOpenInput>,
@@ -821,6 +822,7 @@ impl CodeInput {
             hide_lockfiles: state.settings.hide_lockfiles,
             code_version,
             rows_version,
+            feedback_version: state.feedback_version(),
             route_workspace: active_workspace(state).map(str::to_owned),
             repo_root: state.repo.ready().map(|repo| repo.root.clone()),
             open: state.open.as_ref().map(CodeOpenInput::capture),
@@ -835,6 +837,7 @@ impl CodeInput {
         self.hide_lockfiles = state.settings.hide_lockfiles;
         self.code_version = code_version;
         self.rows_version = rows_version;
+        self.feedback_version = state.feedback_version();
         self.route_workspace = active_workspace(state).map(str::to_owned);
         self.repo_root = state.repo.ready().map(|repo| repo.root.clone());
         self.open = state.open.as_ref().map(CodeOpenInput::capture);
@@ -856,6 +859,7 @@ impl CodeInput {
             || self.hide_lockfiles != state.settings.hide_lockfiles
             || self.code_version != code_version
             || self.rows_version != rows_version
+            || self.feedback_version != state.feedback_version()
             || self.route_workspace.as_deref() != active_workspace(state)
             || self.repo_root.as_deref() != state.repo.ready().map(|repo| repo.root.as_path())
         {
@@ -911,6 +915,7 @@ impl CodeOpenInput {
 
 struct OpenEntryInput {
     name: String,
+    path: PathBuf,
     head: CommitId,
     review: WorkspaceReview,
     review_error: Option<String>,
@@ -920,6 +925,7 @@ impl OpenEntryInput {
     fn capture(entry: &WorkspaceEntry) -> Self {
         Self {
             name: entry.workspace.name.clone(),
+            path: entry.workspace.path.clone(),
             head: entry.workspace.head.commit.clone(),
             review: entry.review.clone(),
             review_error: entry.review_error.clone(),
@@ -928,6 +934,7 @@ impl OpenEntryInput {
 
     fn matches(&self, entry: &WorkspaceEntry) -> bool {
         self.name == entry.workspace.name
+            && self.path == entry.workspace.path
             && self.head == entry.workspace.head.commit
             && self.same_code_review(&entry.review)
             && self.review_error == entry.review_error
@@ -938,10 +945,12 @@ impl OpenEntryInput {
             && self.review.drafts == review.drafts
             && self.review.guide_responses == review.guide_responses
             && self.review.note == review.note
+            && self.review.feedback_thread == review.feedback_thread
     }
 
     fn update(&mut self, entry: &WorkspaceEntry) {
         self.name.clone_from(&entry.workspace.name);
+        self.path.clone_from(&entry.workspace.path);
         if self.head != entry.workspace.head.commit {
             self.head.clone_from(&entry.workspace.head.commit);
         }

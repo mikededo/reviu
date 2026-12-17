@@ -1,0 +1,344 @@
+use std::collections::VecDeque;
+use std::sync::{Arc, Mutex, mpsc};
+use std::time::Duration;
+
+use reviu_core::app::state::Msg;
+use reviu_core::domain::review::{Comment, Target};
+use reviu_core::domain::workspace::{CommitId, Repo, RepoPath};
+use reviu_core::ports::{PortError, ThreadInfo, Threads};
+
+use super::{Desktop, Harness, TestApp, harness, mount_shell_with_ports};
+
+struct Gate {
+    started: mpsc::Sender<()>,
+    release: mpsc::Receiver<()>,
+}
+
+#[derive(Default)]
+struct ThreadsFake {
+    listed: Vec<ThreadInfo>,
+    messages: Mutex<Vec<(String, String)>>,
+    results: Mutex<VecDeque<Result<(), PortError>>>,
+    gate: Mutex<Option<Gate>>,
+}
+
+impl Threads for ThreadsFake {
+    fn for_workspace(&self, _: &std::path::Path) -> Result<Vec<ThreadInfo>, PortError> {
+        Ok(Vec::new())
+    }
+
+    fn candidates(&self, _: &Repo, _: &std::path::Path) -> Result<Vec<ThreadInfo>, PortError> {
+        Ok(self.listed.clone())
+    }
+
+    fn send(&self, id: &str, message: &str) -> Result<(), PortError> {
+        self.messages
+            .lock()
+            .unwrap()
+            .push((id.into(), message.into()));
+        if let Some(gate) = self.gate.lock().unwrap().take() {
+            gate.started.send(()).unwrap();
+            gate.release.recv_timeout(Duration::from_secs(3)).unwrap();
+        }
+        self.results.lock().unwrap().pop_front().unwrap_or(Ok(()))
+    }
+
+    fn start(&self, _: &Repo, _: &str, _: &str) -> Result<ThreadInfo, PortError> {
+        panic!("the fixture only sends to existing threads");
+    }
+}
+
+fn candidate(id: &str, here: bool, awaiting_user: bool) -> ThreadInfo {
+    ThreadInfo {
+        id: id.into(),
+        title: format!("Hilo {id}"),
+        working: false,
+        awaiting_user,
+        url: format!("https://example.test/{id}"),
+        updated_at: String::new(),
+        here,
+    }
+}
+
+fn fixture() -> Harness {
+    let mut harness = harness();
+    Arc::get_mut(&mut harness.reviews)
+        .unwrap()
+        .load
+        .as_mut()
+        .unwrap()
+        .note = "Revisa este cambio.".into();
+    harness
+}
+
+fn open(
+    harness: &Harness,
+    threads: Arc<ThreadsFake>,
+    size: (f32, f32),
+) -> (std::rc::Rc<Desktop>, TestApp) {
+    let mut ports = harness.ports();
+    ports.threads = threads;
+    let (desktop, mut app) = mount_shell_with_ports(ports, Some(size));
+    app.ui.scene.borrow_mut().resize(size.0, size.1);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.shown("code-ready")));
+    app.click("comments-toggle");
+    assert!(app.wait_until(|app| app.shown("feedback-picker")
+        && !app.texts().iter().any(|text| text == "Buscando hilos…")));
+    app.frames(20);
+    assert!(app.error().is_none(), "{:?}", app.error());
+    (desktop, app)
+}
+
+#[test]
+fn keyboard_picker_and_send_follow_the_selected_thread_and_show_a_receipt() {
+    let harness = fixture();
+    let threads = Arc::new(ThreadsFake {
+        listed: vec![
+            candidate("one", false, false),
+            candidate("two", false, false),
+        ],
+        ..ThreadsFake::default()
+    });
+    let (_, mut app) = open(&harness, threads.clone(), (1100., 720.));
+    assert!(app.texts().iter().any(|text| text == "Elige un hilo"));
+    app.click("feedback-picker");
+    assert!(
+        app.wait_until(|app| app.shown("feedback-choice-1")),
+        "error {:?}, texts {:?}",
+        app.error(),
+        app.texts()
+    );
+    app.keys("Escape");
+    assert!(app.wait_until(|app| !app.shown("feedback-choice-1")));
+    app.keys("ArrowDown");
+    assert!(app.wait_until(|app| app.shown("feedback-choice-1")));
+    app.keys("Home");
+    app.keys("Enter");
+    assert!(
+        app.wait_until(|app| !app.shown("feedback-choice-1")
+            && app.texts().iter().any(|text| text == "Hilo one")),
+        "error {:?}, texts {:?}",
+        app.error(),
+        app.texts()
+    );
+    let send = app.find("feedback-send").unwrap();
+    app.ui.input.focus(&app.ui.scene, Some(send));
+    app.keys("Space");
+    assert!(app.wait_until(|app| app.shown("feedback-sent") && app.shown("feedback-open-thread")));
+    assert_eq!(app.text("feedback-sent"), "Enviado a «Hilo one»");
+    assert!(!app.shown("feedback-picker"));
+    let sent = threads.messages.lock().unwrap();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(sent[0].0, "one");
+    assert!(sent[0].1.contains("Revisa este cambio."));
+}
+
+#[test]
+fn waiting_and_failed_sends_keep_the_draft_visible_and_the_controls_reachable() {
+    let harness = fixture();
+    let threads = Arc::new(ThreadsFake {
+        listed: vec![candidate("waiting", true, true)],
+        results: Mutex::new(VecDeque::from([
+            Err(PortError::ThreadAwaitingUser),
+            Err(PortError::InvalidData("Sin conexión".into())),
+        ])),
+        ..ThreadsFake::default()
+    });
+    let (_, mut app) = open(&harness, threads, (760., 500.));
+    assert!(app.shown("feedback-notice"));
+    assert!(app.shown("feedback-open-thread"));
+    assert!(
+        !app.shown("feedback-send-count"),
+        "a note alone has no count"
+    );
+    let footer = app.bounds("feedback-footer");
+    app.click("feedback-send");
+    assert!(app.wait_until(|app| app.text("feedback-send-label") == "Enviar"));
+    app.click("feedback-send");
+    assert!(app.wait_until(|app| app.text("feedback-send-label") == "Reintentar"));
+    assert!(app.texts().iter().any(|text| text.contains("Sin conexión")));
+    assert!(app.texts().iter().any(|text| text == "Revisa este cambio."));
+    assert_eq!(app.bounds("feedback-footer"), footer);
+}
+
+fn gated() -> (Arc<ThreadsFake>, mpsc::Receiver<()>, mpsc::Sender<()>) {
+    let (started, received) = mpsc::channel();
+    let (unblock, release) = mpsc::channel();
+    let threads = Arc::new(ThreadsFake {
+        listed: vec![candidate("own", true, false)],
+        gate: Mutex::new(Some(Gate { started, release })),
+        ..ThreadsFake::default()
+    });
+    (threads, received, unblock)
+}
+
+#[test]
+fn saving_an_open_edit_after_delivery_keeps_it_as_pending_feedback() {
+    save_open_edit_after_delivery(false);
+}
+
+#[test]
+fn saving_an_open_edit_after_delivery_while_on_home_keeps_it_as_pending_feedback() {
+    save_open_edit_after_delivery(true);
+}
+
+fn save_open_edit_after_delivery(visit_home: bool) {
+    let mut harness = fixture();
+    let original = Comment {
+        id: "editing".into(),
+        target: Target::File(RepoPath::new("a.rs")),
+        body: "Versión enviada".into(),
+        made_at: CommitId::new("bbbbbbbbbbbb2222"),
+    };
+    Arc::get_mut(&mut harness.reviews)
+        .unwrap()
+        .load
+        .as_mut()
+        .unwrap()
+        .drafts
+        .push(original.clone());
+    let (threads, started, unblock) = gated();
+    let (desktop, mut app) = open(&harness, threads.clone(), (1100., 720.));
+    app.click("feedback-send");
+    assert!(app.wait_until(|_| started.try_recv().is_ok()));
+    app.click("comment-list-edit-editing");
+    assert!(app.wait_until(|app| app.shown("comment-composer-input")));
+    app.fill("comment-composer-input", "Versión editada durante el envío");
+    if visit_home {
+        desktop.apply(Msg::GoHome);
+        assert!(app.wait_until(
+            |app| app.shown("workspace-card-a") && !app.shown("comment-composer-input")
+        ));
+        unblock.send(()).unwrap();
+        assert!(app.wait_until(|_| {
+            harness
+                .reviews
+                .saved
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|(_, review)| review.feedback_sent_at.is_some() && review.drafts.is_empty())
+        }));
+        app.click("workspace-a");
+        assert!(app.wait_until(|app| app.shown("comment-composer-input")));
+    } else {
+        unblock.send(()).unwrap();
+        assert!(app.wait_until(|app| app.shown("feedback-sent")));
+        assert!(app.shown("comment-composer-input"));
+    }
+    app.click("comment-composer-save");
+    let edited = Comment {
+        body: "Versión editada durante el envío".into(),
+        ..original
+    };
+    assert!(app.wait_until(|app| {
+        !app.shown("feedback-sent")
+            && !app.shown("comment-composer-input")
+            && desktop
+                .state
+                .borrow()
+                .workspaces
+                .iter()
+                .any(|entry| entry.workspace.name == "a" && entry.review.drafts == [edited.clone()])
+    }));
+    assert!(app.wait_until(|_| {
+        harness
+            .reviews
+            .saved
+            .lock()
+            .unwrap()
+            .last()
+            .is_some_and(|(_, review)| review.drafts == [edited.clone()])
+    }));
+    assert_eq!(threads.messages.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn switching_projects_waits_for_delivery_and_its_review_save() {
+    let harness = fixture();
+    let (threads, started, unblock) = gated();
+    let (desktop, mut app) = open(&harness, threads, (1100., 720.));
+    app.click("feedback-send");
+    assert!(
+        app.wait_until(|_| started.try_recv().is_ok()),
+        "error {:?}, texts {:?}",
+        app.error(),
+        app.texts()
+    );
+    let mut next = super::harness();
+    let new_repo = Repo {
+        root: "/work/other".into(),
+        name: "other".into(),
+    };
+    Arc::get_mut(&mut next.vcs).unwrap().repo = Ok(new_repo.clone());
+    let _switch = desktop.switch_project_with_vcs(new_repo.root.clone(), next.vcs.clone());
+    desktop.apply(Msg::GoHome);
+    app.frames(8);
+    assert!(
+        !next.log.contains("repo:"),
+        "the project was read during delivery"
+    );
+    assert!(harness.reviews.saved.lock().unwrap().is_empty());
+    unblock.send(()).unwrap();
+    assert!(app.wait_until(|_| desktop.state.borrow().repo.ready() == Some(&new_repo)));
+    assert_saved(&harness);
+}
+
+#[test]
+fn shutting_down_during_delivery_persists_the_result_before_returning() {
+    let harness = fixture();
+    let (threads, started, unblock) = gated();
+    let (desktop, mut app) = open(&harness, threads, (1100., 720.));
+    app.click("feedback-send");
+    assert!(
+        app.wait_until(|_| started.try_recv().is_ok()),
+        "error {:?}, texts {:?}",
+        app.error(),
+        app.texts()
+    );
+    // Do not pump the UI after the worker starts: shutdown owns the completion.
+    let helper = std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(40));
+        unblock.send(()).unwrap();
+    });
+    desktop.shutdown();
+    assert_saved(&harness);
+    helper.join().unwrap();
+}
+
+fn assert_saved(harness: &Harness) {
+    let saved = harness.reviews.saved.lock().unwrap();
+    assert_eq!(saved.len(), 1);
+    let (workspace, review) = &saved[0];
+    assert_eq!(workspace, "a");
+    assert_eq!(
+        review.feedback_sent_at,
+        Some(CommitId::new("bbbbbbbbbbbb2222"))
+    );
+    assert!(review.note.is_empty());
+}
+
+#[test]
+fn closing_warns_once_about_an_unsaved_receipt_and_then_lets_go() {
+    let mut harness = fixture();
+    Arc::get_mut(&mut harness.reviews).unwrap().save = Err("disk full".into());
+    let threads = Arc::new(ThreadsFake {
+        listed: vec![candidate("own", true, false)],
+        ..ThreadsFake::default()
+    });
+    let (desktop, mut app) = open(&harness, threads, (1100., 720.));
+    app.click("feedback-send");
+    assert!(app.wait_until(|app| app.shown("feedback-sent")));
+    assert!(!desktop.prepare_to_close());
+    assert!(
+        desktop
+            .state
+            .borrow()
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.text.contains("pendientes de guardar"))
+    );
+    assert!(desktop.prepare_to_close());
+}

@@ -207,6 +207,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::SetLayout(_) => "set_layout",
         Command::SetTheme(_) => "set_theme",
         Command::ToggleReviewed => "toggle_reviewed",
+        Command::SendFeedback => "send_feedback",
         Command::MarkSelectedSeen => "mark_selected_seen",
         Command::ShowHidden(_) => "show_hidden",
     }
@@ -355,6 +356,7 @@ fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
         ("base", Value::from(base)),
         ("drafts", Value::List(drafts.into())),
         ("review", review_value(&view::review_preview(state))),
+        ("feedback", feedback_value(state)),
         ("state", Value::from(load_state)),
         ("error", optional_text(error)),
         ("layout", Value::from(layout)),
@@ -376,6 +378,50 @@ fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
         ("hidden_files", count(hidden_files)),
         ("review_error", optional_text(review_error)),
     ])
+}
+
+fn feedback_value(state: &AppState) -> Value {
+    use reviu_core::app::state::feedback::{self, FeedbackNotice, ThreadChoiceView};
+
+    fn choice(choice: &ThreadChoiceView) -> Value {
+        Value::record([
+            ("id", optional_text(choice.id.as_deref())),
+            ("label", Value::from(choice.label.as_str())),
+            ("status", Value::from(choice.status)),
+            ("waiting", Value::Bool(choice.waiting)),
+            ("selected", Value::Bool(choice.selected)),
+        ])
+    }
+
+    fn notice(notice: Option<FeedbackNotice>) -> Value {
+        notice.map_or(Value::Nil, |notice| {
+            Value::record([
+                ("text", Value::from(notice.text.as_str())),
+                ("url", optional_text(notice.url.as_deref())),
+                ("warning", Value::Bool(notice.warning)),
+            ])
+        })
+    }
+
+    feedback::panel(state).map_or(Value::Nil, |panel| {
+        Value::record([
+            ("open", Value::Bool(panel.open)),
+            ("ticket", Value::Num(panel.ticket as f64)),
+            ("target", choice(&panel.target)),
+            (
+                "choices",
+                Value::List(panel.choices.iter().map(choice).collect::<Vec<_>>().into()),
+            ),
+            ("load_error", optional_text(panel.load_error.as_deref())),
+            ("notice", notice(panel.notice)),
+            ("sent", notice(panel.sent)),
+            ("pending", Value::Bool(panel.pending)),
+            ("count", count(panel.count)),
+            ("send_label", Value::from(panel.send_label)),
+            ("can_send", Value::Bool(panel.can_send)),
+            ("sending", Value::Bool(panel.sending)),
+        ])
+    })
 }
 
 fn review_value(preview: &view::ReviewPreview) -> Value {
