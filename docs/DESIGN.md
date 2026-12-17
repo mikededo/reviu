@@ -92,7 +92,7 @@ Use a 14 pt icon slot followed by 6 pt in file headers and context actions. Keep
 - **The keyboard does everything.** Vim-style movement (`j`/`k` rows, `n`/`p` changes), `1`/`2` for tabs, `⌘K`. Shortcuts are off while a text field has focus. Focus is always visible and never lost after an action.
 - **Position is kept.** Reloading, switching tabs or coming back to a workspace restores the scroll position and the selection.
 - **Selection reads as one object.** Selecting a range of lines highlights the gutter and the lines together, with no gaps between rows.
-- **Feedback is quiet.** Success shows in place (a check, a changed status). Toasts are for what happened elsewhere or failed. A toast sits at the bottom right, 12 pt from both the panel's right and bottom edges, so it reads as balanced.
+- **Feedback is quiet.** Success shows in place (a check, a changed status). Toasts are for what happened elsewhere or failed. A toast sits at the bottom right, 12 pt from both the panel's right and bottom edges, so it reads as balanced. It is at least 356 pt wide, as Sonner's, so short notices don't shrink to their text. The dismiss X sits 16 pt after the text and on its first line: a notice that wraps keeps the X at the top right.
 
 ## Open
 

@@ -2428,6 +2428,11 @@ fn reselecting_a_file_after_a_refresh_preserves_the_composer_body() {
         (right_gap - 12.).abs() < 0.01 && (bottom_gap - 12.).abs() < 0.01,
         "the notice sits 12 pt from the panel's right and bottom edges: {right_gap} {bottom_gap}"
     );
+    assert!(
+        toast.width >= 356.,
+        "a short notice keeps the toast's minimum width: {}",
+        toast.width
+    );
     assert!(drafts_of(&desktop).is_empty());
     app.click(action);
     assert_eq!(composer_value(&mut app).as_deref(), Some("Sigue pendiente"));

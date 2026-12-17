@@ -664,6 +664,10 @@ local function loading_view(): Node
 	}
 end
 
+-- Sonner's width: short notices keep one size instead of hugging their text.
+local TOAST_MIN_WIDTH = 356
+local DISMISS_SIZE = 20
+
 local function notice_text(read: () -> Model, project_error: any): string
 	if project_error ~= nil then
 		local own = project_error:get()
@@ -776,8 +780,9 @@ local Shell = ui.component(function(props: ShellProps): Node
 		ui.row {
 			id = "notice-toast",
 			pointer_events = "auto",
-			items = "center",
-			gap = "$space.4",
+			min_w = TOAST_MIN_WIDTH,
+			items = "start",
+			gap = "$space.6",
 			px = "$space.5",
 			py = "$space.4",
 			border = 1,
@@ -793,14 +798,17 @@ local Shell = ui.component(function(props: ShellProps): Node
 				end,
 				literal = true,
 				wrap = true,
+				grow = 1,
 				max_w = 420,
+				-- A line as tall as the dismiss button keeps it on the first line.
+				line_height = DISMISS_SIZE,
 				text_size = "$reviu.font.size.12",
 				color = "$text.primary",
 			},
 			IconAction {
 				id = "notice-dismiss",
 				label = "Cerrar aviso",
-				size = 20,
+				size = DISMISS_SIZE,
 				icon = Icon.view("x", 12),
 				on_click = function()
 					local own = if project_error ~= nil then project_error:peek() else ""
