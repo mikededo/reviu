@@ -2375,7 +2375,7 @@ fn expand_context(state: &mut AppState, row: usize) -> Option<Effect> {
     };
     let open = state.open.as_mut().filter(|open| &open.name == name)?;
     let diff = open.diff.ready()?;
-    let (file, gap) = match *open.rows.rows.get(row)? {
+    let (file, gap) = match open.rows.rows.get(row)? {
         Row::HunkHeader { file, hunk } => {
             context::gap_before(open.rows.file(diff, file)?, hunk)?;
             (file, hunk)

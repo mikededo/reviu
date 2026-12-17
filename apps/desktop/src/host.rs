@@ -318,7 +318,7 @@ impl Desktop {
     fn row_syntax(&self, state: &AppState, row: usize) -> Option<RowSyntax> {
         let open = state.open.as_ref()?;
         let diff = open.diff.ready()?;
-        let row = *open.rows.rows.get(row)?;
+        let row = open.rows.rows.get(row)?;
         let file = match row {
             Row::Line { file, .. } | Row::SplitLine { file, .. } => file,
             _ => return None,

@@ -1567,7 +1567,7 @@ fn reading_position_tracks_the_same_side_and_line_when_context_arrives() {
                 .iter()
                 .position(|row| {
                     matches!(row,
-                        reviu_core::app::diff_rows::Row::HunkHeader { hunk, .. } if *hunk == gap
+                        reviu_core::app::diff_rows::Row::HunkHeader { hunk, .. } if hunk == gap
                     )
                 })
                 .expect("gap");

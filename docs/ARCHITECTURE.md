@@ -144,9 +144,16 @@ pub enum Row {
 }
 pub enum FileNote { Binary, ModeOnly, RenamedOnly, Empty }
 pub struct DiffRows {
-    pub rows: Vec<Row>,
+    pub rows: RowIndex,
     pub file_starts: Vec<usize>,
     pub expanded: BTreeMap<usize, ExpandedFile>,
+}
+pub struct RowIndex { /* compact file/hunk metadata and contiguous row runs */ }
+impl RowIndex {
+    pub fn len(&self) -> usize;                                 // O(1) total count
+    pub fn is_empty(&self) -> bool;
+    pub fn get(&self, row: usize) -> Option<Row>;               // computed by value, near-log search
+    // Iteration yields Row by value: `iter` and `IntoIterator for &RowIndex`.
 }
 impl DiffRows {
     pub fn build(diff: &Diff, layout: DiffLayout, collapsed: &BTreeSet<RepoPath>) -> DiffRows;

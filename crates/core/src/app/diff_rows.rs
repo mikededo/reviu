@@ -46,9 +46,250 @@ pub enum FileNote {
     Empty,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct RowChunk {
+    // Runs are contiguous: the next start (or index length) is the end.
+    start: usize,
+    kind: RowKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RowKind {
+    FileHeader {
+        file: usize,
+    },
+    Note {
+        file: usize,
+        note: FileNote,
+    },
+    Tail {
+        file: usize,
+    },
+    HunkHeader {
+        file: usize,
+        hunk: usize,
+    },
+    Unified {
+        file: usize,
+        hunk: usize,
+    },
+    Paired {
+        file: usize,
+        hunk: usize,
+        left: usize,
+        right: usize,
+    },
+    Removed {
+        file: usize,
+        hunk: usize,
+        start: usize,
+    },
+    Added {
+        file: usize,
+        hunk: usize,
+        start: usize,
+    },
+}
+
+impl RowChunk {
+    fn row(&self, offset: usize) -> Row {
+        match self.kind {
+            RowKind::FileHeader { file } => Row::FileHeader { file },
+            RowKind::Note { file, note } => Row::Note { file, note },
+            RowKind::Tail { file } => Row::Tail { file },
+            RowKind::HunkHeader { file, hunk } => Row::HunkHeader { file, hunk },
+            RowKind::Unified { file, hunk } => Row::Line {
+                file,
+                hunk,
+                line: offset,
+            },
+            RowKind::Paired {
+                file,
+                hunk,
+                left,
+                right,
+            } => Row::SplitLine {
+                file,
+                hunk,
+                left: Some(left + offset),
+                right: Some(right + offset),
+            },
+            RowKind::Removed { file, hunk, start } => Row::SplitLine {
+                file,
+                hunk,
+                left: Some(start + offset),
+                right: None,
+            },
+            RowKind::Added { file, hunk, start } => Row::SplitLine {
+                file,
+                hunk,
+                left: None,
+                right: Some(start + offset),
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RowIndex {
+    len: usize,
+    chunks: Vec<RowChunk>,
+}
+
+impl RowIndex {
+    fn empty() -> RowIndex {
+        RowIndex {
+            len: 0,
+            chunks: Vec::new(),
+        }
+    }
+
+    fn push(&mut self, rows: usize, kind: RowKind) {
+        if rows == 0 {
+            return;
+        }
+        let start = self.len;
+        self.chunks.push(RowChunk { start, kind });
+        self.len += rows;
+    }
+
+    pub fn len(&self) -> usize {
+        self.len
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+
+    pub fn get(&self, row: usize) -> Option<Row> {
+        let position = self.chunk_at(row)?;
+        let chunk = self.chunks.get(position)?;
+        Some(chunk.row(row - chunk.start))
+    }
+
+    pub fn iter(&self) -> RowIndexIter<'_> {
+        self.iter_from(0)
+    }
+
+    fn iter_from(&self, start: usize) -> RowIndexIter<'_> {
+        let row = start.min(self.len);
+        let chunk = if row < self.len {
+            self.chunk_at(row).unwrap_or(self.chunks.len())
+        } else {
+            self.chunks.len()
+        };
+        RowIndexIter {
+            index: self,
+            row,
+            end: self.len,
+            chunk,
+        }
+    }
+
+    fn iter_rev(&self, end: usize) -> RowIndexRevIter<'_> {
+        let end = end.min(self.len);
+        let chunk = if end == 0 {
+            self.chunks.len()
+        } else {
+            self.chunk_at(end - 1).unwrap_or(self.chunks.len())
+        };
+        RowIndexRevIter {
+            index: self,
+            row: end,
+            chunk,
+        }
+    }
+
+    fn chunk_at(&self, row: usize) -> Option<usize> {
+        if row >= self.len {
+            return None;
+        }
+        self.chunks
+            .partition_point(|chunk| chunk.start <= row)
+            .checked_sub(1)
+    }
+}
+
+pub struct RowIndexIter<'a> {
+    index: &'a RowIndex,
+    row: usize,
+    end: usize,
+    chunk: usize,
+}
+
+impl Iterator for RowIndexIter<'_> {
+    type Item = Row;
+
+    fn next(&mut self) -> Option<Row> {
+        if self.row >= self.end {
+            return None;
+        }
+        if self
+            .index
+            .chunks
+            .get(self.chunk + 1)
+            .is_some_and(|next| next.start == self.row)
+        {
+            self.chunk += 1;
+        }
+        let chunk = self.index.chunks.get(self.chunk)?;
+        let offset = self.row - chunk.start;
+        self.row += 1;
+        Some(chunk.row(offset))
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = self.end.saturating_sub(self.row);
+        (remaining, Some(remaining))
+    }
+}
+
+impl ExactSizeIterator for RowIndexIter<'_> {}
+
+impl<'a> IntoIterator for &'a RowIndex {
+    type Item = Row;
+    type IntoIter = RowIndexIter<'a>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.iter()
+    }
+}
+
+struct RowIndexRevIter<'a> {
+    index: &'a RowIndex,
+    row: usize,
+    chunk: usize,
+}
+
+impl Iterator for RowIndexRevIter<'_> {
+    type Item = Row;
+
+    fn next(&mut self) -> Option<Row> {
+        if self.row == 0 {
+            return None;
+        }
+        self.row -= 1;
+        loop {
+            let chunk = self.index.chunks.get(self.chunk)?;
+            if self.row < chunk.start {
+                if self.chunk == 0 {
+                    return None;
+                }
+                self.chunk -= 1;
+                continue;
+            }
+            return Some(chunk.row(self.row - chunk.start));
+        }
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        (self.row, Some(self.row))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffRows {
-    pub rows: Vec<Row>,
+    pub rows: RowIndex,
     pub file_starts: Vec<usize>,
     file_indices: Vec<usize>,
     pub expanded: BTreeMap<usize, ExpandedFile>,
@@ -57,7 +298,7 @@ pub struct DiffRows {
 impl DiffRows {
     pub fn empty() -> DiffRows {
         DiffRows {
-            rows: Vec::new(),
+            rows: RowIndex::empty(),
             file_starts: Vec::new(),
             file_indices: Vec::new(),
             expanded: BTreeMap::new(),
@@ -91,7 +332,7 @@ impl DiffRows {
         visible: impl Fn(&FileDiff) -> bool,
         expanded: BTreeMap<usize, ExpandedFile>,
     ) -> DiffRows {
-        let mut rows = Vec::new();
+        let mut rows = RowIndex::empty();
         let mut file_starts = Vec::with_capacity(diff.files.len());
         let mut file_indices = Vec::with_capacity(diff.files.len());
         let order = file_display_order(diff, &visible);
@@ -101,33 +342,39 @@ impl DiffRows {
             };
             file_starts.push(rows.len());
             file_indices.push(file_index);
-            rows.push(Row::FileHeader { file: file_index });
+            rows.push(1, RowKind::FileHeader { file: file_index });
             if collapsed.contains(&file.path) {
                 continue;
             }
             if file.hunks.is_empty() {
-                rows.push(Row::Note {
-                    file: file_index,
-                    note: file_note(file),
-                });
+                rows.push(
+                    1,
+                    RowKind::Note {
+                        file: file_index,
+                        note: file_note(file),
+                    },
+                );
                 continue;
             }
             let projection = expanded.get(&file_index);
             let file = projection.map_or(file, |entry| entry.file.as_ref());
             for (hunk_index, hunk) in file.hunks.iter().enumerate() {
-                rows.push(Row::HunkHeader {
-                    file: file_index,
-                    hunk: hunk_index,
-                });
+                rows.push(
+                    1,
+                    RowKind::HunkHeader {
+                        file: file_index,
+                        hunk: hunk_index,
+                    },
+                );
                 match layout {
                     DiffLayout::Unified => {
-                        for line_index in 0..hunk.lines.len() {
-                            rows.push(Row::Line {
+                        rows.push(
+                            hunk.lines.len(),
+                            RowKind::Unified {
                                 file: file_index,
                                 hunk: hunk_index,
-                                line: line_index,
-                            });
-                        }
+                            },
+                        );
                     }
                     DiffLayout::Split => {
                         push_split_rows(&mut rows, file_index, hunk_index, &hunk.lines);
@@ -135,9 +382,10 @@ impl DiffRows {
                 }
             }
             if context::tail(file, projection.map(|entry| entry.total)) {
-                rows.push(Row::Tail { file: file_index });
+                rows.push(1, RowKind::Tail { file: file_index });
             }
         }
+        rows.chunks.shrink_to_fit();
         DiffRows {
             expanded,
             rows,
@@ -206,7 +454,7 @@ impl DiffRows {
         let start = self.row_of_file(file)?;
         let old = before.file(diff, file)?;
         let new = self.file(diff, file)?;
-        let (hunk, inside) = match *before.rows.get(row)? {
+        let (hunk, inside) = match before.rows.get(row)? {
             Row::Line { hunk, .. } | Row::SplitLine { hunk, .. } => (hunk, true),
             Row::HunkHeader { hunk, .. } => (hunk, false),
             // The first appended line takes the place of the tail control.
@@ -240,17 +488,45 @@ impl DiffRows {
 
     pub fn next_change(&self, diff: &Diff, from_row: usize) -> Option<usize> {
         let start = from_row.saturating_add(1);
-        (start..self.rows.len()).find(|&row| self.is_change_start(diff, row))
+        if start >= self.rows.len() {
+            return None;
+        }
+        let mut previous_change = start > 0
+            && self
+                .rows
+                .get(start - 1)
+                .is_some_and(|row| row_is_change(self, diff, row));
+        for (row, current) in (start..).zip(self.rows.iter_from(start)) {
+            let change = row_is_change(self, diff, current);
+            if change && !previous_change {
+                return Some(row);
+            }
+            previous_change = change;
+        }
+        None
     }
 
     pub fn prev_change(&self, diff: &Diff, from_row: usize) -> Option<usize> {
         let end = from_row.min(self.rows.len());
-        (0..end).rev().find(|&row| self.is_change_start(diff, row))
-    }
-
-    fn is_change_start(&self, diff: &Diff, row: usize) -> bool {
-        row_is_change(self, diff, &self.rows[row])
-            && (row == 0 || !row_is_change(self, diff, &self.rows[row - 1]))
+        if end == 0 {
+            return None;
+        }
+        let mut higher: Option<(usize, bool)> = None;
+        let mut row = end;
+        for current in self.rows.iter_rev(end) {
+            row -= 1;
+            let change = row_is_change(self, diff, current);
+            if let Some((index, true)) = higher
+                && !change
+            {
+                return Some(index);
+            }
+            higher = Some((row, change));
+        }
+        match higher {
+            Some((0, true)) => Some(0),
+            _ => None,
+        }
     }
 }
 
@@ -265,62 +541,82 @@ fn file_note(file: &FileDiff) -> FileNote {
     }
 }
 
-fn push_split_rows(rows: &mut Vec<Row>, file: usize, hunk: usize, lines: &[Line]) {
+fn push_split_rows(rows: &mut RowIndex, file: usize, hunk: usize, lines: &[Line]) {
     let mut index = 0;
     while index < lines.len() {
         match lines[index].kind {
             LineKind::Context => {
-                rows.push(Row::SplitLine {
-                    file,
-                    hunk,
-                    left: Some(index),
-                    right: Some(index),
-                });
-                index += 1;
+                let start = index;
+                while index < lines.len() && lines[index].kind == LineKind::Context {
+                    index += 1;
+                }
+                let len = index - start;
+                rows.push(
+                    len,
+                    RowKind::Paired {
+                        file,
+                        hunk,
+                        left: start,
+                        right: start,
+                    },
+                );
             }
             LineKind::Removed => {
                 let removed_start = index;
                 while index < lines.len() && lines[index].kind == LineKind::Removed {
                     index += 1;
                 }
-                let removed_end = index;
+                let removed_len = index - removed_start;
                 let added_start = index;
                 while index < lines.len() && lines[index].kind == LineKind::Added {
                     index += 1;
                 }
-                let added_end = index;
-                let removed_len = removed_end - removed_start;
-                let added_len = added_end - added_start;
-                for offset in 0..removed_len.max(added_len) {
-                    let left = (offset < removed_len).then_some(removed_start + offset);
-                    let right = (offset < added_len).then_some(added_start + offset);
-                    rows.push(Row::SplitLine {
+                let added_len = index - added_start;
+                let paired = removed_len.min(added_len);
+                rows.push(
+                    paired,
+                    RowKind::Paired {
                         file,
                         hunk,
-                        left,
-                        right,
-                    });
-                }
+                        left: removed_start,
+                        right: added_start,
+                    },
+                );
+                rows.push(
+                    removed_len - paired,
+                    RowKind::Removed {
+                        file,
+                        hunk,
+                        start: removed_start + paired,
+                    },
+                );
+                rows.push(
+                    added_len - paired,
+                    RowKind::Added {
+                        file,
+                        hunk,
+                        start: added_start + paired,
+                    },
+                );
             }
             LineKind::Added => {
-                rows.push(Row::SplitLine {
-                    file,
-                    hunk,
-                    left: None,
-                    right: Some(index),
-                });
-                index += 1;
+                let start = index;
+                while index < lines.len() && lines[index].kind == LineKind::Added {
+                    index += 1;
+                }
+                let len = index - start;
+                rows.push(len, RowKind::Added { file, hunk, start });
             }
         }
     }
 }
 
-fn row_is_change(rows: &DiffRows, diff: &Diff, row: &Row) -> bool {
+fn row_is_change(rows: &DiffRows, diff: &Diff, row: Row) -> bool {
     match row {
         Row::Line { file, hunk, line } => rows
-            .file(diff, *file)
-            .and_then(|file| file.hunks.get(*hunk))
-            .and_then(|hunk| hunk.lines.get(*line))
+            .file(diff, file)
+            .and_then(|file| file.hunks.get(hunk))
+            .and_then(|hunk| hunk.lines.get(line))
             .is_some_and(is_changed),
         Row::SplitLine {
             file,
@@ -329,8 +625,8 @@ fn row_is_change(rows: &DiffRows, diff: &Diff, row: &Row) -> bool {
             right,
         } => {
             let Some(lines) = rows
-                .file(diff, *file)
-                .and_then(|file| file.hunks.get(*hunk))
+                .file(diff, file)
+                .and_then(|file| file.hunks.get(hunk))
                 .map(|hunk| hunk.lines.as_slice())
             else {
                 return false;
@@ -348,4 +644,138 @@ fn row_is_change(rows: &DiffRows, diff: &Diff, row: &Row) -> bool {
 
 fn is_changed(line: &Line) -> bool {
     !matches!(line.kind, LineKind::Context)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::diff::Hunk;
+    use crate::domain::workspace::{CommitId, DiffRange};
+
+    fn line(kind: LineKind) -> Line {
+        Line {
+            kind,
+            old_no: None,
+            new_no: None,
+            text: String::new(),
+            no_newline: false,
+        }
+    }
+
+    fn synthetic_diff(lines: Vec<Line>) -> Diff {
+        Diff {
+            range: DiffRange {
+                base: CommitId::new("base"),
+                head: CommitId::new("head"),
+            },
+            files: vec![FileDiff {
+                path: RepoPath::new("large.txt"),
+                old_path: None,
+                status: FileStatus::Added,
+                binary: false,
+                hunks: vec![Hunk {
+                    old_start: 1,
+                    old_len: 0,
+                    new_start: 1,
+                    new_len: 0,
+                    heading: String::new(),
+                    lines,
+                }],
+                additions: 0,
+                deletions: 0,
+                fingerprint: 0,
+            }],
+        }
+    }
+
+    #[test]
+    fn large_unified_diff_stores_one_run_instead_of_every_line() {
+        let line_count = 20_000;
+        let diff = synthetic_diff(vec![line(LineKind::Context); line_count]);
+        let rows = DiffRows::build(&diff, DiffLayout::Unified, &BTreeSet::new());
+        let index = rows.rows;
+        assert_eq!(index.len(), line_count + 2);
+        assert_eq!(index.chunks.len(), 3);
+        assert_eq!(index.get(0), Some(Row::FileHeader { file: 0 }));
+        assert_eq!(index.get(1), Some(Row::HunkHeader { file: 0, hunk: 0 }));
+        assert_eq!(
+            index.get(line_count + 1),
+            Some(Row::Line {
+                file: 0,
+                hunk: 0,
+                line: line_count - 1,
+            })
+        );
+        let chunk_bytes = index.chunks.len() * std::mem::size_of::<RowChunk>();
+        let row_bytes = index.len() * std::mem::size_of::<Row>();
+        assert!(chunk_bytes < row_bytes);
+        assert_eq!(index.iter().count(), index.len());
+        assert_eq!((&index).into_iter().count(), index.len());
+    }
+
+    #[test]
+    fn large_split_context_stays_one_run_and_pairs_uneven_replacement() {
+        let context = 20_000;
+        let mut lines = vec![line(LineKind::Context); context];
+        lines.push(line(LineKind::Removed));
+        lines.push(line(LineKind::Added));
+        let diff = synthetic_diff(lines);
+        let rows = DiffRows::build(&diff, DiffLayout::Split, &BTreeSet::new());
+        let index = rows.rows;
+        assert_eq!(index.len(), context + 3);
+        assert_eq!(index.chunks.len(), 4);
+        assert_eq!(
+            index.get(context + 1),
+            Some(Row::SplitLine {
+                file: 0,
+                hunk: 0,
+                left: Some(context - 1),
+                right: Some(context - 1),
+            })
+        );
+        assert_eq!(
+            index.get(context + 2),
+            Some(Row::SplitLine {
+                file: 0,
+                hunk: 0,
+                left: Some(context),
+                right: Some(context + 1),
+            })
+        );
+    }
+
+    #[test]
+    fn fragmented_split_index_fits_the_flat_row_budget() {
+        let patch = format!(
+            "diff --git a/f b/f\n--- a/f\n+++ b/f\n@@ -1,2000 +1,2000 @@\n{}",
+            "-old\n+new\n same\n".repeat(1000)
+        );
+        let mut diff = synthetic_diff(Vec::new());
+        diff.files = crate::domain::diff::parse_git_patch(&patch).expect("valid patch");
+        let index = DiffRows::build(&diff, DiffLayout::Split, &BTreeSet::new()).rows;
+        assert_eq!(index.len(), 2002);
+        assert!(index.chunks.capacity() * size_of::<RowChunk>() <= index.len() * size_of::<Row>());
+    }
+
+    #[test]
+    fn alternating_split_pairing_is_one_run_per_changed_pair() {
+        let pairs = 5_000;
+        let lines: Vec<Line> = (0..pairs)
+            .flat_map(|_| [line(LineKind::Removed), line(LineKind::Added)])
+            .collect();
+        let diff = synthetic_diff(lines);
+        let rows = DiffRows::build(&diff, DiffLayout::Split, &BTreeSet::new());
+        let index = rows.rows;
+        assert_eq!(index.len(), pairs + 2);
+        assert_eq!(index.chunks.len(), pairs + 2);
+        assert_eq!(
+            index.get(index.len() - 1),
+            Some(Row::SplitLine {
+                file: 0,
+                hunk: 0,
+                left: Some(2 * pairs - 2),
+                right: Some(2 * pairs - 1),
+            })
+        );
+    }
 }

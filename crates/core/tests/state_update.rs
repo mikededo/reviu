@@ -239,7 +239,10 @@ fn stats_loaded_updates_only_the_named_workspace_counts_and_snapshot_head() {
 fn settings_loaded_replaces_settings_and_rebuilds_rows() {
     let mut state = state_with_workspaces(&["a"]);
     open_diff(&mut state, "a", diff_of(&["src/a.rs"], "a-head"));
-    assert!(matches!(open(&state).rows.rows[2], Row::Line { .. }));
+    assert!(matches!(
+        open(&state).rows.rows.get(2),
+        Some(Row::Line { .. })
+    ));
 
     let settings = Settings {
         theme: ThemeChoice::Dark,
@@ -250,7 +253,10 @@ fn settings_loaded_replaces_settings_and_rebuilds_rows() {
     assert!(effects.is_empty());
     assert_eq!(state.settings_load, Load::Ready(()));
     assert_eq!(state.settings, settings);
-    assert!(matches!(open(&state).rows.rows[2], Row::SplitLine { .. }));
+    assert!(matches!(
+        open(&state).rows.rows.get(2),
+        Some(Row::SplitLine { .. })
+    ));
 }
 
 #[test]
@@ -863,7 +869,7 @@ fn hiding_files_filters_diff_tree_palette_jumps_selection_and_review_but_keeps_r
         .rows
         .iter()
         .filter_map(|row| match row {
-            Row::FileHeader { file } => Some(*file),
+            Row::FileHeader { file } => Some(file),
             _ => None,
         })
         .collect();
@@ -986,7 +992,7 @@ fn hiding_files_filters_diff_tree_palette_jumps_selection_and_review_but_keeps_r
         .rows
         .iter()
         .filter_map(|row| match row {
-            Row::FileHeader { file } => Some(*file),
+            Row::FileHeader { file } => Some(file),
             _ => None,
         })
         .collect();
@@ -1028,7 +1034,7 @@ fn hidden_files_keep_visible_selection_by_path_across_cache_and_diff_updates() {
         .rows
         .iter()
         .filter_map(|row| match row {
-            Row::FileHeader { file } => Some(*file),
+            Row::FileHeader { file } => Some(file),
             _ => None,
         })
         .collect();
@@ -1053,7 +1059,7 @@ fn hidden_files_keep_visible_selection_by_path_across_cache_and_diff_updates() {
         .rows
         .iter()
         .filter_map(|row| match row {
-            Row::FileHeader { file } => Some(*file),
+            Row::FileHeader { file } => Some(file),
             _ => None,
         })
         .collect();
@@ -1083,7 +1089,10 @@ fn set_layout_updates_settings_rebuilds_rows_and_saves() {
         ..Settings::default()
     };
     assert_eq!(state.settings, expected);
-    assert!(matches!(open(&state).rows.rows[2], Row::SplitLine { .. }));
+    assert!(matches!(
+        open(&state).rows.rows.get(2),
+        Some(Row::SplitLine { .. })
+    ));
     assert_eq!(effects, vec![Effect::SaveSettings(expected)]);
 
     let mut home = AppState::new();

@@ -39,7 +39,7 @@ fn rows_keep_file_order_and_record_starts() {
     let rows = DiffRows::build(&diff, DiffLayout::Unified, &BTreeSet::new());
     assert_eq!(rows.file_starts, vec![0, 5]);
     assert_eq!(
-        rows.rows,
+        rows.rows.iter().collect::<Vec<_>>(),
         vec![
             Row::FileHeader { file: 0 },
             Row::HunkHeader { file: 0, hunk: 0 },
@@ -81,7 +81,7 @@ fn collapsed_file_contributes_only_its_header() {
     let rows = DiffRows::build(&diff, DiffLayout::Unified, &collapsed);
     assert_eq!(rows.file_starts, vec![0, 1]);
     assert_eq!(
-        rows.rows,
+        rows.rows.iter().collect::<Vec<_>>(),
         vec![
             Row::FileHeader { file: 0 },
             Row::FileHeader { file: 1 },
@@ -129,7 +129,7 @@ index e69de29..0000000
         .rows
         .iter()
         .filter_map(|row| match row {
-            Row::Note { file, note } => Some((*file, *note)),
+            Row::Note { file, note } => Some((file, note)),
             _ => None,
         })
         .collect();
@@ -152,7 +152,7 @@ fn split_rows(patch: &str) -> Vec<(Option<usize>, Option<usize>)> {
     rows.rows
         .iter()
         .filter_map(|row| match row {
-            Row::SplitLine { left, right, .. } => Some((*left, *right)),
+            Row::SplitLine { left, right, .. } => Some((left, right)),
             _ => None,
         })
         .collect()
@@ -249,6 +249,184 @@ diff --git a/a.txt b/a.txt
     let rows = DiffRows::build(&diff, DiffLayout::Split, &BTreeSet::new());
     assert_eq!(rows.next_change(&diff, 0), Some(3));
     assert_eq!(rows.prev_change(&diff, 4), Some(3));
+}
+
+const UNEVEN_BLOCKS: &str = "\
+diff --git a/a.txt b/a.txt
+--- a/a.txt
++++ b/a.txt
+@@ -1,5 +1,7 @@
+ ctx
+-rm1
+-rm2
++add1
+ ctx2
+ ctx3
++add2
++add3
++add4
+@@ -10,1 +12,3 @@
+-rm3
++add5
++add6
++add7
+";
+
+#[test]
+fn random_access_matches_iteration_in_both_layouts_with_uneven_blocks() {
+    let diff = diff(UNEVEN_BLOCKS);
+    let unified = vec![
+        Row::FileHeader { file: 0 },
+        Row::HunkHeader { file: 0, hunk: 0 },
+        Row::Line {
+            file: 0,
+            hunk: 0,
+            line: 0,
+        },
+        Row::Line {
+            file: 0,
+            hunk: 0,
+            line: 1,
+        },
+        Row::Line {
+            file: 0,
+            hunk: 0,
+            line: 2,
+        },
+        Row::Line {
+            file: 0,
+            hunk: 0,
+            line: 3,
+        },
+        Row::Line {
+            file: 0,
+            hunk: 0,
+            line: 4,
+        },
+        Row::Line {
+            file: 0,
+            hunk: 0,
+            line: 5,
+        },
+        Row::Line {
+            file: 0,
+            hunk: 0,
+            line: 6,
+        },
+        Row::Line {
+            file: 0,
+            hunk: 0,
+            line: 7,
+        },
+        Row::Line {
+            file: 0,
+            hunk: 0,
+            line: 8,
+        },
+        Row::HunkHeader { file: 0, hunk: 1 },
+        Row::Line {
+            file: 0,
+            hunk: 1,
+            line: 0,
+        },
+        Row::Line {
+            file: 0,
+            hunk: 1,
+            line: 1,
+        },
+        Row::Line {
+            file: 0,
+            hunk: 1,
+            line: 2,
+        },
+        Row::Line {
+            file: 0,
+            hunk: 1,
+            line: 3,
+        },
+    ];
+    let split = vec![
+        Row::FileHeader { file: 0 },
+        Row::HunkHeader { file: 0, hunk: 0 },
+        Row::SplitLine {
+            file: 0,
+            hunk: 0,
+            left: Some(0),
+            right: Some(0),
+        },
+        Row::SplitLine {
+            file: 0,
+            hunk: 0,
+            left: Some(1),
+            right: Some(3),
+        },
+        Row::SplitLine {
+            file: 0,
+            hunk: 0,
+            left: Some(2),
+            right: None,
+        },
+        Row::SplitLine {
+            file: 0,
+            hunk: 0,
+            left: Some(4),
+            right: Some(4),
+        },
+        Row::SplitLine {
+            file: 0,
+            hunk: 0,
+            left: Some(5),
+            right: Some(5),
+        },
+        Row::SplitLine {
+            file: 0,
+            hunk: 0,
+            left: None,
+            right: Some(6),
+        },
+        Row::SplitLine {
+            file: 0,
+            hunk: 0,
+            left: None,
+            right: Some(7),
+        },
+        Row::SplitLine {
+            file: 0,
+            hunk: 0,
+            left: None,
+            right: Some(8),
+        },
+        Row::HunkHeader { file: 0, hunk: 1 },
+        Row::SplitLine {
+            file: 0,
+            hunk: 1,
+            left: Some(0),
+            right: Some(1),
+        },
+        Row::SplitLine {
+            file: 0,
+            hunk: 1,
+            left: None,
+            right: Some(2),
+        },
+        Row::SplitLine {
+            file: 0,
+            hunk: 1,
+            left: None,
+            right: Some(3),
+        },
+    ];
+    for (layout, expected) in [(DiffLayout::Unified, unified), (DiffLayout::Split, split)] {
+        let rows = DiffRows::build(&diff, layout, &BTreeSet::new());
+        assert_eq!(rows.rows.len(), expected.len());
+        assert_eq!(rows.rows.iter().collect::<Vec<_>>(), expected);
+        assert_eq!((&rows.rows).into_iter().collect::<Vec<_>>(), expected);
+        for (index, expected_row) in expected.iter().enumerate() {
+            assert_eq!(rows.rows.get(index), Some(*expected_row));
+        }
+        assert_eq!(rows.rows.get(expected.len()), None);
+        assert_eq!(rows.rows.get(usize::MAX), None);
+    }
 }
 
 #[test]
@@ -397,7 +575,7 @@ diff --git a/m.rs b/m.rs
         .rows
         .iter()
         .filter_map(|row| match row {
-            Row::FileHeader { file } => Some(*file),
+            Row::FileHeader { file } => Some(file),
             _ => None,
         })
         .collect();
