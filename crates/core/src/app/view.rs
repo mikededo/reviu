@@ -5,10 +5,16 @@ use serde::Serialize;
 use crate::app::context;
 use crate::app::diff_rows::{FileNote, Row};
 use crate::app::file_tree::{TreeKind, TreeRow};
-use crate::app::state::{AppState, DiffStats, Load, Route, WorkspaceEntry, workspace_visible};
+use crate::app::state::{
+    AppState, DiffStats, Load, Route, ThemeDraft, WorkspaceEntry, workspace_visible,
+};
 use crate::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
 use crate::domain::guide::GuideResponse;
 use crate::domain::review::{Anchor, Comment, ReviewStatus, Side, Target};
+use crate::domain::theme::{
+    Appearance, CustomTheme, ThemeId, ThemeNameError, TokenGroup, TokenKind, catalog,
+    check_theme_name, resolve_custom, valid_tokens,
+};
 use crate::domain::workspace::CommitId;
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -889,4 +895,165 @@ fn side_line(line: &Line, old_side: bool) -> SideLine {
         no,
         text: line.text.as_str().to_string(),
     }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThemesView {
+    pub dark: Option<ThemeId>,
+    pub light: Option<ThemeId>,
+    pub can_edit: bool,
+    pub custom: Vec<CustomThemeView>,
+    pub draft: Option<DraftThemeView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CustomThemeView {
+    pub id: ThemeId,
+    pub name: String,
+    pub base: Appearance,
+    pub tokens: BTreeMap<String, String>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DraftThemeView {
+    pub name: String,
+    pub base: Appearance,
+    pub is_new: bool,
+    pub dirty: bool,
+    pub name_error: Option<String>,
+    pub can_save: bool,
+    pub filter: String,
+    pub tokens: BTreeMap<String, String>,
+    pub groups: Vec<ThemeGroupView>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThemeGroupView {
+    pub id: &'static str,
+    pub title: &'static str,
+    pub tokens: Vec<ThemeTokenView>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThemeTokenView {
+    pub name: &'static str,
+    pub label: &'static str,
+    pub kind: TokenKind,
+    pub overridden: bool,
+}
+
+pub fn themes(state: &AppState) -> ThemesView {
+    let resolved = |appearance: Appearance| {
+        let assigned = match appearance {
+            Appearance::Dark => state.settings.dark_theme.as_ref(),
+            Appearance::Light => state.settings.light_theme.as_ref(),
+        };
+        resolve_custom(&state.settings.themes, assigned, appearance).map(|theme| theme.id.clone())
+    };
+    let custom = state
+        .settings
+        .themes
+        .iter()
+        .map(|theme| CustomThemeView {
+            id: theme.id.clone(),
+            name: theme.name.clone(),
+            base: theme.base,
+            tokens: valid_tokens(theme),
+        })
+        .collect();
+    let draft = state.theme_draft.as_ref().map(|draft| {
+        let editing = draft.saved.as_ref().map(|saved| saved.id.as_str());
+        let name_error = theme_name_error(&draft.theme.name, &state.settings.themes, editing);
+        DraftThemeView {
+            name: draft.theme.name.clone(),
+            base: draft.theme.base,
+            is_new: draft.saved.is_none(),
+            dirty: draft.dirty(),
+            can_save: theme_can_save(draft, name_error.as_deref()),
+            name_error,
+            filter: draft.filter.clone(),
+            tokens: valid_tokens(&draft.theme),
+            groups: theme_groups(draft),
+        }
+    });
+    ThemesView {
+        can_edit: state.can_edit_themes(),
+        dark: resolved(Appearance::Dark),
+        light: resolved(Appearance::Light),
+        custom,
+        draft,
+    }
+}
+
+pub fn theme_groups(draft: &ThemeDraft) -> Vec<ThemeGroupView> {
+    let overrides = valid_tokens(&draft.theme);
+    let needle = fold(&draft.filter);
+    TokenGroup::ALL
+        .into_iter()
+        .filter_map(|group| {
+            let title = group.title();
+            let group_matches = needle.is_empty() || fold(title).contains(&needle);
+            let tokens: Vec<ThemeTokenView> = catalog()
+                .iter()
+                .filter(|spec| spec.group == group)
+                .filter(|spec| {
+                    group_matches
+                        || fold(spec.label).contains(&needle)
+                        || fold(spec.name).contains(&needle)
+                })
+                .map(|spec| ThemeTokenView {
+                    name: spec.name,
+                    label: spec.label,
+                    kind: spec.kind,
+                    overridden: overrides.contains_key(spec.name),
+                })
+                .collect();
+            (!tokens.is_empty()).then_some(ThemeGroupView {
+                id: group.id(),
+                title,
+                tokens,
+            })
+        })
+        .collect()
+}
+
+pub fn theme_name_error(
+    name: &str,
+    themes: &[CustomTheme],
+    editing: Option<&str>,
+) -> Option<String> {
+    let editing = editing.map(ThemeId::new);
+    check_theme_name(name, themes, editing.as_ref())
+        .err()
+        .map(name_error_text)
+        .map(str::to_string)
+}
+
+pub fn theme_can_save(draft: &ThemeDraft, name_error: Option<&str>) -> bool {
+    name_error.is_none() && draft.dirty()
+}
+
+fn name_error_text(error: ThemeNameError) -> &'static str {
+    match error {
+        ThemeNameError::Empty => "El nombre no puede estar vacío",
+        ThemeNameError::TooLong => "El nombre no puede superar los 60 caracteres",
+        ThemeNameError::Duplicate => "Ya existe un tema con ese nombre",
+    }
+}
+
+fn fold(text: &str) -> String {
+    text.chars()
+        .flat_map(char::to_lowercase)
+        .map(|character| match character {
+            'á' | 'à' | 'ä' | 'â' | 'ã' => 'a',
+            'é' | 'è' | 'ë' | 'ê' => 'e',
+            'í' | 'ì' | 'ï' | 'î' => 'i',
+            'ó' | 'ò' | 'ö' | 'ô' | 'õ' => 'o',
+            'ú' | 'ù' | 'ü' | 'û' => 'u',
+            'ñ' => 'n',
+            'ç' => 'c',
+            'ý' | 'ÿ' => 'y',
+            other => other,
+        })
+        .collect()
 }

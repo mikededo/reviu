@@ -1,45 +1,33 @@
 --!strict
--- Settings modal (⌘,): theme, diff layout, compact controls and file visibility.
--- UI-local: opening and closing lives in app.luau; every control forwards a
--- real core action through dispatch.
+-- Settings modal (⌘,): a 200 pt navigation column and one scrolling page.
+-- An open theme replaces Apariencia and lists its token groups in the column;
+-- leaving with unsaved changes asks first in the header.
 
 require("../ds/theme")
-local Segmented = require("../ds/segmented")
 local Dialog = require("../ds/dialog")
-local Button = require("../ds/button")
-local IconAction = require("../ds/icon_action")
-
-local Icon = require("../ds/icon")
-local Sidebar = require("./sidebar")
+local Chrome = require("./settings/chrome")
+local Model = require("./settings/model")
+local AppearancePage = require("./settings/appearance")
+local CodePage = require("./settings/code")
+local VisibilityPage = require("./settings/visibility")
+local EditorPage = require("./settings/editor")
+local Preview = require("./settings/preview")
 
 export type Dispatch = (kind: string, value: any?) -> ()
 
-export type Model = {
-	theme_choice: string?,
-	code: {
-		layout: string?,
-		compact_headers: boolean?,
-		hidden_files: number?,
-	}?,
-	hide_generated: boolean?,
-	hide_lockfiles: boolean?,
-	hide_empty: boolean?,
-}
+export type Model = any
 
-local PANEL_W = 520
-local PANEL_RADIUS = ui.raw(12, "settings panel radius matches the command palette")
-local ROW_H = 36
-local SWITCH_W = 32
-local SWITCH_H = 18
-local SWITCH_KNOB = 14
-local SWITCH_BORDER = 1
-local SWITCH_INSET = (SWITCH_H - SWITCH_KNOB) / 2
-local SWITCH_TRAVEL = SWITCH_W - SWITCH_KNOB - SWITCH_INSET * 2
+local section = ui.state("settings.section", "appearance")
+local pending_exit = ui.state("settings.pending_exit", nil :: string?)
+local new_baseline = ui.state("settings.new_baseline", nil :: string?)
 
-local MOTION_FAST = (ui.theme.get("motion.duration.fast") :: number?) or 120
-local MOTION_EASE = (ui.theme.get("motion.ease.standard") :: string?) or "out(3)"
+local PAGE_W = 620
+-- Below this the sample would leave too few token rows.
+local PREVIEW_MIN_PANEL = 520
+local FIRST_GROUP = "surfaces"
+local theme_group = ui.state("settings.theme_group", FIRST_GROUP)
 
-local TRANSPARENT = "transparent"
+local PANEL_RADIUS = ui.raw(12, "reference T3 settings panel radius")
 
 local function reader(model: any): () -> any
 	if type(model) == "function" then
@@ -66,430 +54,223 @@ local function reader(model: any): () -> any
 	end
 end
 
-local function snapshot_of(read: () -> any): any
-	local snapshot = read()
-	if type(snapshot) == "table" then
-		return snapshot
+local function window_size(): { width: number, height: number }
+	local size = ui.window.size:get()
+	if size.width > 1 and size.height > 1 then
+		return size
 	end
-	return {}
+	return { width = 1100, height = 720 }
 end
 
-local function theme_choice(read: () -> any): string
-	local snapshot = snapshot_of(read)
-	if type(snapshot.theme_choice) == "string" then
-		return snapshot.theme_choice
-	end
-	return "system"
+local function panel_width(): number
+	local size = window_size()
+	return math.max(0, math.min(960, size.width - 64))
 end
 
-local function code_field(read: () -> any, key: string, fallback: any): any
-	local snapshot = snapshot_of(read)
-	local code = snapshot.code
-	if type(code) == "table" and code[key] ~= nil then
-		return code[key]
-	end
-	return fallback
+local function panel_height(): number
+	local size = window_size()
+	return math.max(0, math.min(680, size.height - 64))
 end
 
-local function flag(read: () -> any, key: string): boolean
-	local snapshot = snapshot_of(read)
-	local value = snapshot[key]
-	return type(value) == "boolean" and value
-end
-
-local function hidden_files(read: () -> any): number
-	local value = code_field(read, "hidden_files", 0)
-	if type(value) == "number" and value > 0 then
-		return math.floor(value)
-	end
-	return 0
-end
-
-local function section_label(label: string): Node
-	return ui.text {
-		label,
-		literal = true,
-		px = "$space.4",
-		mb = "$space.2",
-		text_size = "$font.size.xs",
-		weight = "$font.weight.semibold",
-		letter_spacing = 0.6,
-		color = "$text.tertiary",
-	}
-end
-
-local function choice_row(label: string, control: Node): Node
-	return ui.row {
-		w_full = true,
-		min_h = ROW_H,
-		px = "$space.4",
-		py = "$space.2",
-		items = "center",
-		justify = "between",
-		gap = "$space.4",
-		ui.text {
-			label,
-			text_size = "$font.size.md",
-			color = "$text.primary",
-			shrink = 0,
-		},
-		control,
-	}
-end
-
-local function theme_control(read: () -> any, dispatch: Dispatch): Node
-	return Segmented {
-		id = "settings-theme",
-		label = "Tema",
-		value = function(): string
-			return theme_choice(read)
-		end,
-		options = {
-			{ label = "Sistema", value = "system" },
-			{ label = "Oscuro", value = "dark" },
-			{ label = "Claro", value = "light" },
-		},
-		on_change = function(value: string)
-			dispatch("set_theme", value)
-		end,
-	}
-end
-
-local function layout_control(read: () -> any, dispatch: Dispatch): Node
-	return Segmented {
-		id = "settings-layout",
-		label = "Vista",
-		value = function(): string
-			local value = code_field(read, "layout", "unified")
-			return if value == "split" then "split" else "unified"
-		end,
-		options = {
-			{ label = "Unificado", value = "unified" },
-			{ label = "Dividido", value = "split" },
-		},
-		on_change = function(value: string)
-			dispatch("set_layout", value)
-		end,
-	}
-end
-
-type SwitchProps = {
-	id: string,
-	label: string,
-	on: () -> boolean,
-	on_toggle: () -> (),
+type SettingsProps = {
+	read: () -> any,
+	update: (string, any?) -> (),
+	request: (string) -> (),
+	save: () -> (),
+	discard: () -> (),
+	keep_editing: () -> (),
+	close: () -> (),
+	opacity: () -> number,
+	scale: () -> number,
 }
 
-local function switch_row(props: SwitchProps): Node
-	local on_state = ui.computed(function(): boolean
-		return props.on()
-	end)
-	local function track_bg(): string
-		return if on_state:get() then "$accent" else "$surface.sunken"
-	end
-	local function knob_x(): number
-		return if on_state:get() then SWITCH_TRAVEL else 0
-	end
-	local track_ref = ui.ref()
-	local knob_ref = ui.ref()
-	local track_animation: any = nil
-	local knob_animation: any = nil
-	local shown = on_state:get()
-	local function stop_track()
-		if track_animation ~= nil then
-			anime.utils.cleanInlineStyles(track_animation)
-			track_animation:cancel()
-			track_animation = nil
-		end
-	end
-	local function stop_knob()
-		if knob_animation ~= nil then
-			anime.utils.cleanInlineStyles(knob_animation)
-			knob_animation:cancel()
-			knob_animation = nil
-		end
+local SettingsBody = ui.component(function(props: SettingsProps): Node
+	local function editing(): boolean
+		return section:get() == "appearance" and Model.draft(props.read) ~= nil
 	end
 	ui.effect(function()
-		local reduced = ui.prefers.reduced_motion:get()
-		local on = on_state:get()
-		if reduced then
-			stop_track()
-			stop_knob()
-			shown = on
-			return
-		end
-		if on == shown then
-			return
-		end
-		local before = shown
-		shown = on
-		local track = track_ref:get()
-		local knob = knob_ref:get()
-		if track == nil or knob == nil then
-			return
-		end
-		stop_track()
-		stop_knob()
-		local from_color = ui.theme.get(if before then "accent" else "surface.sunken") :: string
-		local to_color = ui.theme.get(if on then "accent" else "surface.sunken") :: string
-		local track_clip: any
-		track_clip = anime.animate(track, {
-			backgroundColor = {
-				from = from_color,
-				to = to_color,
-				duration = MOTION_FAST,
-				ease = MOTION_EASE,
-			},
-			onComplete = function()
-				if track_animation == track_clip then
-					anime.utils.cleanInlineStyles(track_clip)
-					track_animation = nil
-				end
-			end,
-		})
-		track_animation = track_clip
-		local knob_clip: any
-		knob_clip = anime.animate(knob, {
-			x = {
-				from = if before then SWITCH_TRAVEL else 0,
-				to = if on then SWITCH_TRAVEL else 0,
-				duration = MOTION_FAST,
-				ease = MOTION_EASE,
-			},
-			onComplete = function()
-				if knob_animation == knob_clip then
-					anime.utils.cleanInlineStyles(knob_clip)
-					knob_animation = nil
-				end
-			end,
-		})
-		knob_animation = knob_clip
-	end)
-	ui.on_cleanup(function()
-		if track_animation ~= nil then
-			track_animation:cancel()
-			track_animation = nil
-		end
-		if knob_animation ~= nil then
-			knob_animation:cancel()
-			knob_animation = nil
+		if not editing() then
+			theme_group:set(FIRST_GROUP)
 		end
 	end)
-	return Button {
-		id = props.id,
-		role = "switch",
-		label = props.label,
-		checked = on_state,
-		w_full = true,
-		min_h = ROW_H,
-		px = "$space.4",
-		py = 0,
-		gap = "$space.4",
-		items = "center",
-		justify = "between",
-		rounded = "$radius.md",
-		bg = TRANSPARENT,
-		color = "$text.primary",
-		cursor = "pointer",
-		hover = { bg = "$hover" },
-		active = { bg = "$pressed" },
-		focus = Sidebar.RING,
-		on_click = function()
-			props.on_toggle()
+	local page_key = ui.computed(function(): string
+		local draft = Model.draft(props.read)
+		if section:get() ~= "appearance" or draft == nil then
+			return section:get()
+		end
+		return `editor/{theme_group:get()}/{draft.filter}`
+	end)
+	local page_offset = ui.use_state(0)
+	ui.effect(function()
+		page_key:get()
+		page_offset:set(0)
+	end)
+	local header = Chrome.Header {
+		dispatch = props.update,
+		section = function(): string
+			return section:get()
 		end,
-		ui.text {
-			props.label,
-			literal = true,
-			grow = 1,
-			shrink = 1,
-			min_w = 0,
-			truncate = true,
-			text_size = "$font.size.md",
-			color = "$text.primary",
-		},
-		ui.row {
-			id = props.id .. "-track",
-			ref = track_ref,
-			w = SWITCH_W,
-			h = SWITCH_H,
-			shrink = 0,
-			relative = true,
-			rounded = "$radius.full",
-			border = SWITCH_BORDER,
-			border_color = function(): string
-				return if on_state:get() then "$accent" else "$border.strong"
-			end,
-			bg = track_bg,
-			ui.div {
-				id = props.id .. "-knob",
-				ref = knob_ref,
-				absolute = true,
-				top = SWITCH_INSET - SWITCH_BORDER,
-				left = SWITCH_INSET - SWITCH_BORDER,
-				w = SWITCH_KNOB,
-				h = SWITCH_KNOB,
-				rounded = "$radius.full",
-				bg = function(): string
-					return if on_state:get() then "$reviu.accent.on" else "$text.secondary"
-				end,
-				x = knob_x,
-			},
-		},
+		draft = function(): Model.Draft?
+			return Model.draft(props.read)
+		end,
+		pending = function(): string?
+			return pending_exit:get()
+		end,
+		can_save = function(): boolean
+			local draft = Model.draft(props.read)
+			return draft ~= nil and draft.can_save
+		end,
+		on_cancel = function()
+			props.request("appearance")
+		end,
+		on_save = function()
+			props.save()
+		end,
+		on_discard = function()
+			props.discard()
+		end,
+		on_continue = function()
+			props.keep_editing()
+		end,
+		on_close = function()
+			props.request("close")
+		end,
 	}
-end
 
-type BodyProps = {
-	scale: () -> number,
-	opacity: () -> number,
-	read: () -> any,
-	dispatch: Dispatch,
-	close: () -> (),
-}
+	local nav = ui.show(editing, function(): Node
+		return Chrome.Groups {
+			read = props.read,
+			dispatch = props.update,
+			group = function(): string
+				return theme_group:get()
+			end,
+			choose = function(id: string)
+				theme_group:set(id)
+				props.update("theme_filter", "")
+			end,
+			back = function()
+				props.request("appearance")
+			end,
+		}
+	end, function(): Node
+		return Chrome.Nav {
+			section = function(): string
+				return section:get()
+			end,
+			choose = function(value: string)
+				if value ~= section:get() then
+					props.request(value)
+				end
+			end,
+		}
+	end)
 
-local SettingsBody = ui.component(function(props: BodyProps): Node
-	local read = props.read
-	local dispatch = props.dispatch
-	local header = ui.row {
+	local pages = ui.show(editing, function(): Node
+		return EditorPage.Editor {
+			read = props.read,
+			dispatch = props.update,
+			group = function(): string
+				return theme_group:get()
+			end,
+		}
+	end, function(): Node
+		return ui.show(function(): boolean
+			return section:get() == "appearance"
+		end, function(): Node
+			return AppearancePage.Appearance { read = props.read, dispatch = props.update }
+		end, function(): Node
+			return ui.show(function(): boolean
+				return section:get() == "code"
+			end, function(): Node
+				return CodePage.Code { read = props.read, dispatch = props.update }
+			end, function(): Node
+				return VisibilityPage.Visibility { read = props.read, dispatch = props.update }
+			end)
+		end)
+	end)
+
+	local page = ui.column {
+		id = "settings-page",
 		w_full = true,
+		max_w = PAGE_W,
+		self = "center",
 		shrink = 0,
-		px = "$space.6",
-		pt = "$space.5",
-		pb = "$space.2",
-		items = "center",
-		gap = "$space.3",
-		color = "$text.tertiary",
-		Icon.view("gear", 16),
-		ui.text {
-			"Ajustes",
-			heading = 2,
-			text_size = "$font.size.xl",
-			weight = "$font.weight.semibold",
-			color = "$text.primary",
-		},
-		ui.div { grow = 1, min_w = "$space.4" },
-		IconAction {
-			id = "settings-close",
-			label = "Cerrar ajustes",
-			tooltip = "Cerrar",
-			icon = Icon.view("x", 14),
-			on_click = function()
-				props.close()
-			end,
-		},
+		gap = "$space.6",
+		items = "stretch",
+		pages,
 	}
-
-	local appearance = ui.column {
+	local content = ui.scroll {
+		id = "settings-content",
+		offset = page_offset,
 		w_full = true,
+		grow = 1,
+		shrink = 1,
+		basis = 0,
+		min_h = 0,
+		scrollbar = false,
+		px = "$space.8",
+		pt = "$space.6",
+		pb = "$space.8",
+		page,
+	}
+	local right = ui.column {
+		id = "settings-content-column",
+		grow = 1,
+		shrink = 1,
+		basis = 0,
+		min_w = 0,
+		min_h = 0,
+		bg = "$surface.base",
 		gap = 0,
 		items = "stretch",
-		section_label("APARIENCIA"),
-		choice_row("Tema", theme_control(read, dispatch)),
+		header,
+		ui.show(function(): boolean
+			return editing() and panel_height() >= PREVIEW_MIN_PANEL
+		end, function(): Node
+			return ui.row {
+				w_full = true,
+				shrink = 0,
+				px = "$space.8",
+				pt = "$space.6",
+				justify = "center",
+				ui.column { w_full = true, max_w = PAGE_W, items = "stretch", Preview.view() },
+			}
+		end),
+		content,
 	}
-
-	local code = ui.column {
-		w_full = true,
-		gap = 0,
-		items = "stretch",
-		section_label("CÓDIGO"),
-		choice_row("Vista", layout_control(read, dispatch)),
-		switch_row {
-			id = "settings-compact-headers",
-			label = "Controles compactos",
-			on = function(): boolean
-				return code_field(read, "compact_headers", false) == true
-			end,
-			on_toggle = function()
-				dispatch("set_compact_headers", code_field(read, "compact_headers", false) ~= true)
-			end,
-		},
-	}
-
-	local visibility = ui.column {
-		w_full = true,
-		gap = 0,
-		items = "stretch",
-		section_label("VISIBILIDAD"),
-		switch_row {
-			id = "settings-hide-generated",
-			label = "Archivos generados y compilación",
-			on = function(): boolean
-				return flag(read, "hide_generated")
-			end,
-			on_toggle = function()
-				dispatch("set_hide_generated", not flag(read, "hide_generated"))
-			end,
-		},
-		switch_row {
-			id = "settings-hide-lockfiles",
-			label = "Lockfiles de dependencias",
-			on = function(): boolean
-				return flag(read, "hide_lockfiles")
-			end,
-			on_toggle = function()
-				dispatch("set_hide_lockfiles", not flag(read, "hide_lockfiles"))
-			end,
-		},
-		switch_row {
-			id = "settings-hide-empty",
-			label = "Workspaces sin cambios",
-			on = function(): boolean
-				return flag(read, "hide_empty")
-			end,
-			on_toggle = function()
-				dispatch("set_hide_empty", not flag(read, "hide_empty"))
-			end,
-		},
-		ui.row {
-			id = "settings-hidden-files",
-			w_full = true,
-			h = 26,
-			px = "$space.4",
-			items = "center",
-			gap = "$space.3",
-			color = "$text.tertiary",
-			Icon.view("eye", 12),
-			ui.text {
-				function(): string
-					local hidden = hidden_files(read)
-					local unit = if hidden == 1 then "archivo oculto" else "archivos ocultos"
-					return `{hidden} {unit}`
-				end,
-				text_size = "$font.size.sm",
-				color = "$text.tertiary",
-				tabular = true,
-			},
-		},
-	}
-
-	local body = ui.column {
-		w_full = true,
-		gap = "$space.4",
-		items = "stretch",
-		px = "$space.4",
-		pb = "$space.4",
-		appearance,
-		code,
-		visibility,
-	}
-
-	return ui.column {
+	return ui.row {
 		id = "settings-panel",
-		bg = "$surface.overlay",
+		w = panel_width,
+		h = panel_height,
+		shrink = 0,
+		bg = "$surface.base",
 		rounded = PANEL_RADIUS,
 		border = 1,
 		border_color = "$border.strong",
 		shadow = "$shadow.lg",
 		overflow = "hidden",
-		w = PANEL_W,
 		gap = 0,
 		items = "stretch",
 		opacity = props.opacity,
 		scale = props.scale,
 		origin = { 0.5, 0.5 },
-		header,
-		body,
+		nav,
+		right,
 	}
 end)
+
+local function needs_prompt(draft: Model.Draft): boolean
+	if draft.is_new == true then
+		local tokens = draft.tokens
+		local empty = type(tokens) ~= "table" or next(tokens) == nil
+		local baseline = new_baseline:peek()
+		if empty and (baseline == nil or draft.name == baseline) then
+			return false
+		end
+		return true
+	end
+	return draft.dirty == true
+end
 
 local function view(
 	model: any,
@@ -498,6 +279,81 @@ local function view(
 	close: () -> ()
 ): Node
 	local read = reader(model)
+	local function update(kind: string, value: any?)
+		if open:peek() then
+			dispatch(kind, value)
+		end
+	end
+
+	ui.effect(function()
+		local draft = Model.draft(read)
+		if draft == nil then
+			if new_baseline:peek() ~= nil then
+				new_baseline:set(nil)
+			end
+			if pending_exit:peek() ~= nil then
+				pending_exit:set(nil)
+			end
+			return
+		end
+		if draft.is_new == true then
+			if new_baseline:peek() == nil then
+				new_baseline:set(if type(draft.name) == "string" then draft.name else "")
+			end
+		elseif new_baseline:peek() ~= nil then
+			new_baseline:set(nil)
+		end
+	end)
+
+	local function finish_leave(kind: string)
+		if kind == "close" then
+			close()
+		elseif kind == "palette" then
+			dispatch("palette_open")
+		else
+			section:set(kind)
+		end
+	end
+
+	local function request_leave(kind: string)
+		local draft = Model.draft(read)
+		if draft == nil then
+			if kind == "palette" then
+				if open:peek() then
+					dispatch("palette_open")
+				end
+			elseif kind == "close" then
+				close()
+			else
+				section:set(kind)
+			end
+			return
+		end
+		if needs_prompt(draft) then
+			pending_exit:set(kind)
+			return
+		end
+		pending_exit:set(nil)
+		update("theme_discard")
+		finish_leave(kind)
+	end
+
+	local function save_with_exit()
+		local kind = pending_exit:peek()
+		pending_exit:set(nil)
+		update("theme_save")
+		if kind ~= nil then
+			finish_leave(kind)
+		end
+	end
+
+	local function discard_with_exit()
+		local kind = pending_exit:peek() or "appearance"
+		pending_exit:set(nil)
+		update("theme_discard")
+		finish_leave(kind)
+	end
+
 	local function on_key(e: KeyEvent): boolean
 		if
 			e.cmd
@@ -506,12 +362,13 @@ local function view(
 			and string.lower(e.key) == "k"
 		then
 			if not e["repeat"] then
-				dispatch("palette_open")
+				request_leave("palette")
 			end
 			return true
 		end
 		return false
 	end
+
 	return Dialog {
 		id = "settings-modal",
 		label = "Ajustes",
@@ -522,15 +379,24 @@ local function view(
 			local snapshot = read()
 			return snapshot ~= nil and snapshot.palette ~= nil
 		end,
-		close = close,
+		close = function()
+			request_leave("close")
+		end,
 		on_key = on_key,
 		body = function(opacity, scale): Node
-			local function update(kind: string, value: any?)
-				if open:peek() then
-					dispatch(kind, value)
-				end
-			end
-			return SettingsBody { read = read, dispatch = update, close = close, opacity = opacity, scale = scale }
+			return SettingsBody {
+				read = read,
+				update = update,
+				request = request_leave,
+				save = save_with_exit,
+				discard = discard_with_exit,
+				keep_editing = function()
+					pending_exit:set(nil)
+				end,
+				close = close,
+				opacity = opacity,
+				scale = scale,
+			}
 		end,
 	}
 end

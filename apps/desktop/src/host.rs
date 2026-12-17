@@ -12,11 +12,12 @@ use reviu_core::app::context::ExpandedFile;
 use reviu_core::app::diff_rows::{DiffRows, Row, RowIndex};
 use reviu_core::app::palette::PaletteMsg;
 use reviu_core::app::state::{
-    AppState, Comparison, DiffLayout, Effect, Msg, Ports, Route, Tab, ThemeChoice, run_effect,
-    update,
+    AppState, Comparison, DiffLayout, Effect, Msg, Ports, Route, Tab, ThemeChoice, ThemeMsg,
+    ThemeSource, run_effect, update,
 };
 use reviu_core::app::view;
 use reviu_core::domain::diff::{Diff, LineKind};
+use reviu_core::domain::theme::{Appearance, ThemeId};
 use reviu_core::domain::workspace::{CommitId, RepoPath};
 use reviu_core::ports::{PortError, ThreadInfo, Threads, Vcs};
 use zgx::task::{LatestReceiver, LatestSender};
@@ -1339,8 +1340,58 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "delete_draft" => drafts::parse_delete_draft(state, value?),
         "set_review_note" => drafts::parse_set_review_note(state, value?),
         "clear_guide_response" => drafts::parse_clear_guide_response(state, value?),
+        "theme_create" => parse_theme_create(value?),
+        "theme_edit" => Some(Msg::Theme(ThemeMsg::Edit(theme_id_arg(value?)?))),
+        "theme_rename" => Some(Msg::Theme(ThemeMsg::Rename(as_text(value?)?.to_string()))),
+        "theme_set_token" => {
+            let value = value?;
+            Some(Msg::Theme(ThemeMsg::SetToken {
+                token: as_text(value.field("token")?)?.to_string(),
+                value: as_text(value.field("value")?)?.to_string(),
+            }))
+        }
+        "theme_reset_token" => Some(Msg::Theme(ThemeMsg::ResetToken(
+            as_text(value?)?.to_string(),
+        ))),
+        "theme_filter" => Some(Msg::Theme(ThemeMsg::Filter(as_text(value?)?.to_string()))),
+        "theme_save" => Some(Msg::Theme(ThemeMsg::Save)),
+        "theme_discard" => Some(Msg::Theme(ThemeMsg::Discard)),
+        "theme_delete" => Some(Msg::Theme(ThemeMsg::Delete(theme_id_arg(value?)?))),
+        "theme_assign" => parse_theme_assign(value?),
+        "theme_use_included" => Some(Msg::Theme(ThemeMsg::UseIncluded)),
         _ => None,
     }
+}
+
+fn parse_theme_create(value: &Value) -> Option<Msg> {
+    let source = match as_text(value.field("source")?)? {
+        "included" => ThemeSource::Included(parse_appearance(as_text(value.field("base")?)?)?),
+        "custom" => ThemeSource::Custom(theme_id_arg(value.field("id")?)?),
+        _ => return None,
+    };
+    Some(Msg::Theme(ThemeMsg::Create(source)))
+}
+
+fn parse_theme_assign(value: &Value) -> Option<Msg> {
+    let appearance = parse_appearance(as_text(value.field("base")?)?)?;
+    let theme = match value.field("id") {
+        None | Some(Value::Nil) => None,
+        Some(id) => Some(theme_id_arg(id)?),
+    };
+    Some(Msg::Theme(ThemeMsg::Assign { appearance, theme }))
+}
+
+fn parse_appearance(value: &str) -> Option<Appearance> {
+    match value {
+        "dark" => Some(Appearance::Dark),
+        "light" => Some(Appearance::Light),
+        _ => None,
+    }
+}
+
+fn theme_id_arg(value: &Value) -> Option<ThemeId> {
+    let text = as_text(value)?.trim();
+    (!text.is_empty()).then(|| ThemeId::new(text))
 }
 
 fn parse_palette_click(state: &AppState, arg: &Value) -> Option<i32> {

@@ -10,7 +10,7 @@ export type Props = {
 	icon: Node,
 	on_click: (() -> ())?,
 	size: number | string?,
-	tooltip: string?,
+	tooltip: (string | Node)?,
 	description: (string | (() -> string))?,
 	disabled: (() -> boolean)?,
 	on_focus: (() -> ())?,

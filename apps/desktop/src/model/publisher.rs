@@ -3,9 +3,10 @@ use reviu_core::app::file_tree::TreeRow;
 use reviu_core::app::palette::PaletteState;
 use reviu_core::app::stack::Stack;
 use reviu_core::app::state::OpenWorkspace;
-use reviu_core::app::state::{Comparison, ScrollRequest, WorkspaceEntry};
+use reviu_core::app::state::{Comparison, ScrollRequest, ThemeDraft, WorkspaceEntry};
 use reviu_core::domain::diff::Diff;
 use reviu_core::domain::review::WorkspaceReview;
+use reviu_core::domain::theme::{CustomTheme, ThemeId, resolve_custom, valid_tokens};
 use reviu_core::domain::workspace::{CommitId, Revision};
 use reviu_core::ports::ThreadInfo;
 use std::path::PathBuf;
@@ -20,6 +21,7 @@ pub(crate) enum Section {
     Comparison,
     Code,
     Palette,
+    Themes,
 }
 
 // A section's inputs are captured only on a miss. In particular, comparing a
@@ -66,6 +68,185 @@ struct CachedModel {
     comparison: Cached<ComparisonInput>,
     code: Cached<CodeInput>,
     palette: Cached<Option<PaletteState>>,
+    themes: Cached<ThemesInput>,
+    theme_cache: ThemeCache,
+}
+
+#[derive(Default)]
+struct ThemeCache {
+    custom: Option<Cached<Vec<CustomTheme>>>,
+    draft_tokens: Option<Cached<std::collections::BTreeMap<String, String>>>,
+    draft_groups: Option<Cached<DraftGroupsInput>>,
+    #[cfg(test)]
+    custom_builds: u64,
+    #[cfg(test)]
+    token_builds: u64,
+    #[cfg(test)]
+    group_builds: u64,
+}
+
+struct ThemesInput {
+    can_edit: bool,
+    themes: Vec<CustomTheme>,
+    dark_theme: Option<ThemeId>,
+    light_theme: Option<ThemeId>,
+    draft: Option<ThemeDraft>,
+}
+
+#[derive(PartialEq, Eq)]
+struct DraftGroupsInput {
+    filter: String,
+    overridden: std::collections::BTreeSet<String>,
+}
+
+impl ThemesInput {
+    fn capture(state: &AppState) -> Self {
+        Self {
+            can_edit: state.can_edit_themes(),
+            themes: state.settings.themes.clone(),
+            dark_theme: state.settings.dark_theme.clone(),
+            light_theme: state.settings.light_theme.clone(),
+            draft: state.theme_draft.clone(),
+        }
+    }
+
+    fn matches(&self, state: &AppState) -> bool {
+        self.can_edit == state.can_edit_themes()
+            && self.themes == state.settings.themes
+            && self.dark_theme == state.settings.dark_theme
+            && self.light_theme == state.settings.light_theme
+            && self.draft == state.theme_draft
+    }
+}
+
+fn custom_themes_value(themes: &[CustomTheme]) -> Value {
+    let items: Vec<Value> = themes
+        .iter()
+        .map(|theme| {
+            theme_custom_theme_value(
+                theme.id.as_str(),
+                theme.name.as_str(),
+                theme.base,
+                theme_token_map_value(&valid_tokens(theme)),
+            )
+        })
+        .collect();
+    Value::List(items.into())
+}
+
+impl ThemeCache {
+    fn build(&mut self, state: &AppState) -> Value {
+        let dark = resolve_custom(
+            &state.settings.themes,
+            state.settings.dark_theme.as_ref(),
+            Appearance::Dark,
+        )
+        .map(|theme| theme.id.clone());
+        let light = resolve_custom(
+            &state.settings.themes,
+            state.settings.light_theme.as_ref(),
+            Appearance::Light,
+        )
+        .map(|theme| theme.id.clone());
+        let custom = if self
+            .custom
+            .as_ref()
+            .is_some_and(|cached| cached.input == state.settings.themes)
+        {
+            self.custom.as_ref().expect("cached custom").value.clone()
+        } else {
+            let value = custom_themes_value(&state.settings.themes);
+            match &mut self.custom {
+                Some(cached) => cached.replace(state.settings.themes.clone(), value.clone()),
+                None => {
+                    self.custom = Some(Cached::new(state.settings.themes.clone(), value.clone()))
+                }
+            }
+            #[cfg(test)]
+            {
+                self.custom_builds += 1;
+            }
+            value
+        };
+        let draft = state
+            .theme_draft
+            .as_ref()
+            .map(|draft| self.draft_value(state, draft))
+            .unwrap_or(Value::Nil);
+        theme_themes_record(
+            state.can_edit_themes(),
+            dark.as_ref(),
+            light.as_ref(),
+            custom,
+            draft,
+        )
+    }
+
+    fn draft_value(&mut self, state: &AppState, draft: &ThemeDraft) -> Value {
+        let tokens_map = valid_tokens(&draft.theme);
+        let overridden = tokens_map.keys().cloned().collect();
+        let tokens_value = if self
+            .draft_tokens
+            .as_ref()
+            .is_some_and(|cached| cached.input == tokens_map)
+        {
+            self.draft_tokens
+                .as_ref()
+                .expect("cached draft tokens")
+                .value
+                .clone()
+        } else {
+            let value = theme_token_map_value(&tokens_map);
+            match &mut self.draft_tokens {
+                Some(cached) => cached.replace(tokens_map, value.clone()),
+                None => self.draft_tokens = Some(Cached::new(tokens_map, value.clone())),
+            }
+            #[cfg(test)]
+            {
+                self.token_builds += 1;
+            }
+            value
+        };
+        let groups_input = DraftGroupsInput {
+            filter: draft.filter.clone(),
+            overridden,
+        };
+        let groups_value = if self
+            .draft_groups
+            .as_ref()
+            .is_some_and(|cached| cached.input == groups_input)
+        {
+            self.draft_groups
+                .as_ref()
+                .expect("cached draft groups")
+                .value
+                .clone()
+        } else {
+            let value = theme_groups_value(&view::theme_groups(draft));
+            match &mut self.draft_groups {
+                Some(cached) => cached.replace(groups_input, value.clone()),
+                None => self.draft_groups = Some(Cached::new(groups_input, value.clone())),
+            }
+            #[cfg(test)]
+            {
+                self.group_builds += 1;
+            }
+            value
+        };
+        let editing = draft.saved.as_ref().map(|saved| saved.id.as_str());
+        let name_error = view::theme_name_error(&draft.theme.name, &state.settings.themes, editing);
+        theme_draft_record(
+            draft.theme.name.as_str(),
+            draft.theme.base,
+            draft.saved.is_none(),
+            draft.dirty(),
+            name_error.as_deref(),
+            view::theme_can_save(draft, name_error.as_deref()),
+            draft.filter.as_str(),
+            tokens_value,
+            groups_value,
+        )
+    }
 }
 
 fn sidebar_projection(state: &AppState) -> Value {
@@ -82,6 +263,8 @@ impl Publisher {
         rows_version: u64,
     ) -> Option<Value> {
         let Some(model) = self.cached.as_mut() else {
+            let mut theme_cache = ThemeCache::default();
+            let themes_value = theme_cache.build(state);
             let model = CachedModel {
                 scalars: ScalarInput::capture(state, system_dark),
                 #[cfg(test)]
@@ -95,6 +278,8 @@ impl Publisher {
                     code_value(state, code_version, rows_version),
                 ),
                 palette: Cached::new(state.palette.clone(), palette_value(state)),
+                themes: Cached::new(ThemesInput::capture(state), themes_value),
+                theme_cache,
             };
             let value = model.record();
             self.cached = Some(model);
@@ -149,6 +334,12 @@ impl Publisher {
                 .replace(state.palette.clone(), palette_value(state));
             changed = true;
         }
+        if !model.themes.input.matches(state) {
+            let input = ThemesInput::capture(state);
+            let value = model.theme_cache.build(state);
+            model.themes.replace(input, value);
+            changed = true;
+        }
         changed.then(|| model.record())
     }
 
@@ -165,6 +356,7 @@ impl Publisher {
             ("comparison", &mut model.comparison.value),
             ("code", &mut model.code.value),
             ("palette", &mut model.palette.value),
+            ("themes", &mut model.themes.value),
         ] {
             if let Some(value) = published.field(key) {
                 *slot = value.clone();
@@ -190,7 +382,20 @@ impl Publisher {
             Section::Comparison => model.comparison.builds,
             Section::Code => model.code.builds,
             Section::Palette => model.palette.builds,
+            Section::Themes => model.themes.builds,
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn theme_build_counts(&self) -> (u64, u64, u64) {
+        let Some(model) = self.cached.as_ref() else {
+            return (0, 0, 0);
+        };
+        (
+            model.theme_cache.custom_builds,
+            model.theme_cache.token_builds,
+            model.theme_cache.group_builds,
+        )
     }
 }
 
@@ -216,6 +421,7 @@ impl CachedModel {
             ("comparison", self.comparison.value.clone()),
             ("code", self.code.value.clone()),
             ("palette", self.palette.value.clone()),
+            ("themes", self.themes.value.clone()),
         ])
     }
 }

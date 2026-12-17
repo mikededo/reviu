@@ -63,13 +63,13 @@ impl ReviewStore for FakeReviews {
 }
 
 struct RecordingSettings {
-    initial: Settings,
+    initial: Result<Settings, String>,
     saved: Mutex<Vec<Settings>>,
 }
 
 impl SettingsStore for RecordingSettings {
     fn load(&self) -> Result<Settings, PortError> {
-        Ok(self.initial.clone())
+        self.initial.clone().map_err(port_err)
     }
 
     fn save(&self, settings: &Settings) -> Result<(), PortError> {
@@ -205,7 +205,7 @@ fn harness_with(initial: Settings) -> Harness {
         }),
         reviews: Arc::new(FakeReviews),
         settings: Arc::new(RecordingSettings {
-            initial,
+            initial: Ok(initial),
             saved: Mutex::new(Vec::new()),
         }),
     }
@@ -236,6 +236,7 @@ fn mount_real_shell_with(harness: &Harness, reduced_motion: bool) -> (Rc<Desktop
     let desktop = slot.borrow().clone().expect("desktop installed");
     app.executor.borrow_mut().spawn(desktop.clone().run());
     desktop.start();
+    app.host.window_state(&app.ui);
     app.frames(1);
     (desktop, app)
 }
@@ -300,6 +301,28 @@ fn wait_settings_open(app: &mut TestApp) {
 fn wait_settings_closed(app: &mut TestApp) {
     let closed = app.wait_until(|app| app.error().is_none() && !app.shown("settings-modal"));
     assert!(closed, "settings stayed open: {}", app.tree());
+}
+
+fn ensure_visibility(app: &mut TestApp) {
+    if app.find("settings-hidden-files").is_none() {
+        app.click("settings-nav-visibility");
+    }
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.find("settings-hidden-files").is_some()),
+        "visibility section did not render: {}",
+        app.tree()
+    );
+}
+
+fn ensure_code(app: &mut TestApp) {
+    if app.find("settings-layout").is_none() {
+        app.click("settings-nav-code");
+    }
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.find("settings-layout").is_some()),
+        "code section did not render: {}",
+        app.tree()
+    );
 }
 
 fn wait_saved(app: &mut TestApp, harness: &Harness, check: impl Fn(&Settings) -> bool) {
@@ -592,10 +615,10 @@ fn settings_controls_change_theme_layout_and_compact_headers_and_save() {
     app.click("settings-btn");
     wait_settings_open(&mut app);
 
-    for option in ["Oscuro", "Unificado"] {
-        let id = format!(r#"role:radio "{option}""#);
-        let style = super::quad_style(&mut app, &id).expect("selected option");
-        let bounds = app.bounds(&id);
+    {
+        let id = r#"role:radio "Oscuro""#;
+        let style = super::quad_style(&mut app, id).expect("selected option");
+        let bounds = app.bounds(id);
         assert!(style.radius >= bounds.height / 2., "{id} {bounds:?}");
     }
 
@@ -605,6 +628,14 @@ fn settings_controls_change_theme_layout_and_compact_headers_and_save() {
     app.click(r#"role:radio "Oscuro""#);
     wait_saved(&mut app, &harness, |s| s.theme == ThemeChoice::Dark);
     assert!(app.wait_until(|app| main_panel_fill(app) == dark));
+
+    ensure_code(&mut app);
+    {
+        let id = r#"role:radio "Unificado""#;
+        let style = super::quad_style(&mut app, id).expect("selected option");
+        let bounds = app.bounds(id);
+        assert!(style.radius >= bounds.height / 2., "{id} {bounds:?}");
+    }
 
     app.click(r#"role:radio "Dividido""#);
     wait_saved(&mut app, &harness, |s| s.layout == DiffLayout::Split);
@@ -648,6 +679,7 @@ fn settings_visibility_switches_filter_tree_and_save_and_hide_empty_workspaces()
 
     app.click("settings-btn");
     wait_settings_open(&mut app);
+    ensure_visibility(&mut app);
     wait_text(&mut app, "settings-hidden-files", "0 archivos ocultos");
 
     app.click("settings-hide-lockfiles");
@@ -668,6 +700,7 @@ fn settings_visibility_switches_filter_tree_and_save_and_hide_empty_workspaces()
 
     app.click("settings-btn");
     wait_settings_open(&mut app);
+    ensure_visibility(&mut app);
     wait_text(&mut app, "settings-hidden-files", "2 archivos ocultos");
     app.click("settings-hide-lockfiles");
     wait_saved(&mut app, &harness, |s| {
@@ -758,6 +791,7 @@ fn loaded_settings_apply_to_the_shell_and_next_toggle_persists() {
         hide_generated: true,
         hide_lockfiles: true,
         hide_empty: false,
+        ..Settings::default()
     };
     let harness = harness_with(initial);
     let (_, mut app) = ready_shell(&harness);
@@ -777,6 +811,7 @@ fn loaded_settings_apply_to_the_shell_and_next_toggle_persists() {
 
     app.click("settings-btn");
     wait_settings_open(&mut app);
+    ensure_visibility(&mut app);
     wait_text(&mut app, "settings-hidden-files", "2 archivos ocultos");
     app.click("settings-hide-generated");
     wait_saved(&mut app, &harness, |s| {
@@ -812,6 +847,7 @@ fn reduced_motion_starts_shell_and_settings_and_sidebar_do_not_tween() {
         !app.clock.wants_frame(),
         "reduced-motion settings entrance requested animation frames"
     );
+    ensure_visibility(&mut app);
     wait_text(&mut app, "settings-hidden-files", "0 archivos ocultos");
     app.click("settings-hide-lockfiles");
     wait_saved(&mut app, &harness, |s| s.hide_lockfiles);
@@ -988,6 +1024,7 @@ fn reduced_motion_toggled_after_mount_stops_existing_shell_and_settings_motion()
         !app.clock.wants_frame(),
         "toggling reduced motion on did not stop the existing settings entrance animation"
     );
+    ensure_visibility(&mut app);
     wait_text(&mut app, "settings-hidden-files", "0 archivos ocultos");
     app.click("settings-hide-lockfiles");
     wait_saved(&mut app, &harness, |s| s.hide_lockfiles);
@@ -1047,6 +1084,7 @@ fn reduced_motion_toggled_after_mount_stops_existing_shell_and_settings_motion()
         "settings entrance did not settle: {}",
         app.tree()
     );
+    ensure_visibility(&mut app);
     app.click("settings-hide-lockfiles");
     wait_saved(&mut app, &harness, |s| !s.hide_lockfiles);
     wait_text(&mut app, "settings-hidden-files", "0 archivos ocultos");
@@ -1080,6 +1118,7 @@ fn reduced_motion_compact_file_actions_reveal_without_animation_frames() {
         hide_generated: false,
         hide_lockfiles: false,
         hide_empty: false,
+        ..Settings::default()
     };
     let harness = harness_with(initial);
     let (_, mut app) = ready_shell_with(&harness, true);
@@ -1149,6 +1188,7 @@ fn switch_knob_stays_centered_and_travels_between_equal_insets() {
         let (_, mut app) = ready_shell(&harness);
         app.keys("cmd+,");
         wait_settings_open(&mut app);
+        ensure_visibility(&mut app);
         app.frames(12);
         let track = app.bounds("settings-hide-lockfiles-track");
         let knob = app
@@ -1236,4 +1276,1644 @@ fn sidebar_search_and_workspace_labels_start_on_one_line() {
     let search = app.bounds(r#"#sidebar-search >> "Buscar…""#);
     let workspace = app.bounds(r#"#workspace-a >> "a""#);
     assert_eq!(search.x, workspace.x);
+}
+
+#[test]
+fn theme_catalog_matches_tokens_declared_in_theme_luau() {
+    let harness = harness();
+    let (_desktop, app) = mount_real_shell(&harness);
+    let themes = Themes::of(&app.ui.runtime);
+    let registered = themes.theme("reviu-dark").expect("reviu-dark registered");
+    let mut declared: std::collections::BTreeSet<String> = themes
+        .token_names()
+        .into_iter()
+        .map(|name| name.to_string())
+        .filter(|name| name.starts_with("reviu.") && name != "reviu.size.unifiedGutter")
+        .collect();
+    for (id, source) in registered.tokens() {
+        let name = id.name().to_string();
+        if name.starts_with("reviu.")
+            || matches!(name.as_str(), "scrollbar.track" | "backdrop")
+            || source.contains("reviu.")
+        {
+            continue;
+        }
+        declared.insert(name);
+    }
+    let catalog: std::collections::BTreeSet<String> = reviu_core::domain::theme::catalog()
+        .iter()
+        .map(|spec| spec.name.to_string())
+        .collect();
+    let extra: Vec<&String> = declared.difference(&catalog).collect();
+    let missing: Vec<&String> = catalog.difference(&declared).collect();
+    assert!(
+        extra.is_empty() && missing.is_empty(),
+        "theme.luau and catalog disagree: extra in file {extra:?}, missing from file {missing:?}"
+    );
+}
+
+#[test]
+fn theme_editor_opens_with_name_filter_and_lazily_built_groups() {
+    let harness = harness();
+    let (_, mut app) = ready_shell(&harness);
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    assert!(app.find("settings-appearance").is_some());
+    assert_eq!(app.bounds("settings-panel").width, 960.);
+    app.click("settings-theme-new-dark");
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none()
+                && app.find("settings-editor").is_some()
+                && app.find("settings-theme-name").is_some()
+                && app.find("settings-theme-filter").is_some()
+        }),
+        "editor did not open: {:?}",
+        app.error()
+    );
+    assert_eq!(app.text("settings-theme-name"), "Zeron Dark copia");
+    assert!(app.texts().iter().any(|text| text == "Superficies"));
+    assert!(
+        app.find("settings-token-motion-ease-standard").is_none(),
+        "offscreen token rows were mounted eagerly"
+    );
+    app.fill("settings-theme-filter", "acento");
+    assert!(app.wait_until(|app| app.find("settings-section-accent").is_some()));
+    assert!(app.find("settings-section-text").is_none());
+    app.fill("settings-theme-filter", "no-existe-xyz");
+    assert!(app.wait_until(|app| app.texts().iter().any(|text| text == "Sin resultados")));
+    app.fill("settings-theme-filter", "");
+    assert!(app.wait_until(|app| app.find("settings-section-surfaces").is_some()));
+    assert_eq!(app.error(), None);
+}
+
+fn filter_tokens(app: &mut TestApp, text: &str) {
+    app.fill("settings-theme-filter", text);
+    app.frames(1);
+}
+
+#[test]
+fn theme_create_change_colour_and_size_save_live_and_discard_restores() {
+    let harness = harness();
+    let (_, mut app) = ready_shell(&harness);
+    let initial = main_panel_fill(&mut app);
+    let sidebar = app.bounds("sidebar").width;
+
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    app.click("settings-theme-new-dark");
+    assert!(app.wait_until(|app| app.find("settings-editor").is_some()));
+
+    filter_tokens(&mut app, "Superficie base");
+    assert!(
+        app.wait_until(|app| app.find("settings-token-reviu-surface-hex").is_some()),
+        "colour token row missing: {}",
+        app.tree()
+    );
+    app.fill("settings-token-reviu-surface-hex", "#123456");
+    assert!(
+        app.wait_until(|app| main_panel_fill(app) == Color(0x12, 0x34, 0x56, 255)),
+        "live colour did not apply: {:?}",
+        main_panel_fill(&mut app)
+    );
+
+    filter_tokens(&mut app, "sidebarCompact");
+    assert!(
+        app.wait_until(|app| app
+            .find("settings-token-reviu-size-sidebarCompact-value")
+            .is_some()),
+        "size token row missing: {}",
+        app.tree()
+    );
+    app.fill("settings-token-reviu-size-sidebarCompact-value", "240");
+    assert!(
+        app.wait_until(|app| app.bounds("sidebar").width == 240.),
+        "live size did not apply: {}",
+        app.bounds("sidebar").width
+    );
+
+    // Discard restores the exact values and saves nothing.
+    app.keys("Escape");
+    assert!(
+        app.wait_until(|app| app.find("settings-theme-discard").is_some()),
+        "dirty draft did not prompt: {}",
+        app.tree()
+    );
+    app.click("settings-theme-discard");
+    wait_settings_closed(&mut app);
+    assert_eq!(main_panel_fill(&mut app), initial);
+    assert_eq!(app.bounds("sidebar").width, sidebar);
+    assert!(
+        harness.saved().is_empty(),
+        "discard saved settings: {:?}",
+        harness.saved()
+    );
+
+    // Create again and save.
+    app.keys("cmd+,");
+    wait_settings_open(&mut app);
+    app.click("settings-theme-new-dark");
+    assert!(app.wait_until(|app| app.find("settings-editor").is_some()));
+    filter_tokens(&mut app, "Superficie base");
+    assert!(app.wait_until(|app| app.find("settings-token-reviu-surface-hex").is_some()));
+    app.fill("settings-token-reviu-surface-hex", "#123456");
+    assert!(app.wait_until(|app| main_panel_fill(app) == Color(0x12, 0x34, 0x56, 255)));
+    filter_tokens(&mut app, "sidebarCompact");
+    assert!(app.wait_until(|app| {
+        app.find("settings-token-reviu-size-sidebarCompact-value")
+            .is_some()
+    }));
+    app.fill("settings-token-reviu-size-sidebarCompact-value", "240");
+    assert!(app.wait_until(|app| app.bounds("sidebar").width == 240.));
+    app.click("settings-theme-save");
+    assert!(app.wait_until(|app| {
+        !harness.saved().is_empty()
+            && app.find("settings-editor").is_none()
+            && app.find("settings-appearance").is_some()
+    }));
+    let saved = harness.saved().last().cloned().expect("saved");
+    assert_eq!(saved.themes.len(), 1);
+    assert_eq!(saved.themes[0].tokens["reviu.surface"], "#123456");
+    assert_eq!(saved.themes[0].tokens["reviu.size.sidebarCompact"], "240");
+    assert_eq!(
+        saved.dark_theme.as_ref().map(|id| id.as_str()),
+        Some(saved.themes[0].id.as_str())
+    );
+    assert_eq!(main_panel_fill(&mut app), Color(0x12, 0x34, 0x56, 255));
+    assert_eq!(app.bounds("sidebar").width, 240.);
+    assert_eq!(app.error(), None);
+}
+
+fn create_dirty_draft(app: &mut TestApp) {
+    app.click("settings-theme-new-dark");
+    assert!(app.wait_until(|app| app.find("settings-editor").is_some()));
+    filter_tokens(app, "Superficie base");
+    assert!(app.wait_until(|app| app.find("settings-token-reviu-surface-hex").is_some()));
+    app.fill("settings-token-reviu-surface-hex", "#223344");
+    assert!(app.wait_until(|app| main_panel_fill(app) == Color(0x22, 0x33, 0x44, 255)));
+}
+
+fn trigger_leave(app: &mut TestApp, path: &str) {
+    match path {
+        "escape" => app.keys("Escape"),
+        "close" => app.click("settings-close"),
+        "backdrop" => {
+            use zgx::input::{InputEvent, PointerButton};
+            let button = PointerButton::Primary;
+            app.ui.dispatch(InputEvent::PointerDown {
+                x: 50.,
+                y: 50.,
+                button,
+            });
+            app.ui.dispatch(InputEvent::PointerUp {
+                x: 50.,
+                y: 50.,
+                button,
+            });
+            app.settle();
+        }
+        "cmd+k" => app.keys("cmd+k"),
+        "back" => app.click("settings-theme-back"),
+        _ => panic!("unknown path"),
+    }
+}
+
+fn node_disabled(app: &mut TestApp, id: &str) -> bool {
+    let node = app.find(id).unwrap_or_else(|| panic!("no node `{id}`"));
+    let semantics = app.ui.semantics.borrow();
+    semantics.get(node).is_some_and(|node| node.disabled)
+}
+
+fn wait_prompt(app: &mut TestApp) {
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none()
+                && app.find("settings-theme-discard").is_some()
+                && app.find("settings-theme-continue").is_some()
+                && app.find("settings-theme-save").is_some()
+                && app.find("settings-editor").is_some()
+        }),
+        "unsaved prompt did not appear: {}",
+        app.tree()
+    );
+}
+
+#[test]
+fn every_dirty_leave_path_asks_then_finishes_after_discard_or_keep_editing() {
+    let initial_dark = Color(0x16, 0x16, 0x17, 255);
+    for path in ["escape", "close", "backdrop", "cmd+k", "back"] {
+        let harness = harness();
+        let (desktop, mut app) = ready_shell(&harness);
+        app.click("settings-btn");
+        wait_settings_open(&mut app);
+        create_dirty_draft(&mut app);
+        trigger_leave(&mut app, path);
+        wait_prompt(&mut app);
+        assert!(desktop.state.borrow().theme_draft.is_some());
+        app.click("settings-theme-continue");
+        assert!(
+            app.wait_until(|app| {
+                app.find("settings-theme-discard").is_none()
+                    && app.find("settings-editor").is_some()
+                    && app.find("settings-theme-cancel").is_some()
+            }),
+            "keep editing did not restore the editor on {path}: {}",
+            app.tree()
+        );
+        assert_eq!(
+            desktop
+                .state
+                .borrow()
+                .theme_draft
+                .as_ref()
+                .map(|d| d.dirty()),
+            Some(true)
+        );
+        trigger_leave(&mut app, path);
+        wait_prompt(&mut app);
+        app.click("settings-theme-discard");
+        if path == "cmd+k" {
+            assert!(
+                app.wait_until(|app| {
+                    app.shown("command-palette") && !app.shown("settings-modal")
+                }),
+                "cmd+k did not open palette after discard: {}",
+                app.tree()
+            );
+        } else if path == "back" {
+            assert!(
+                app.wait_until(|app| {
+                    app.shown("settings-modal") && app.find("settings-appearance").is_some()
+                }),
+                "going back did not reach the themes after discard: {}",
+                app.tree()
+            );
+        } else {
+            wait_settings_closed(&mut app);
+        }
+        assert!(harness.saved().is_empty(), "{path} saved on discard");
+        assert!(app.wait_until(|app| main_panel_fill(app) == initial_dark));
+        assert!(app.wait_until(|_| desktop.state.borrow().theme_draft.is_none()));
+        assert_eq!(app.error(), None);
+    }
+}
+
+#[test]
+fn prompt_save_finishes_the_pending_exit_and_persists_the_theme() {
+    for path in ["close", "escape", "back"] {
+        let harness = harness();
+        let (desktop, mut app) = ready_shell(&harness);
+        app.click("settings-btn");
+        wait_settings_open(&mut app);
+        create_dirty_draft(&mut app);
+        trigger_leave(&mut app, path);
+        wait_prompt(&mut app);
+        app.click("settings-theme-save");
+        if path == "back" {
+            assert!(app.wait_until(|app| app.find("settings-appearance").is_some()));
+            assert!(app.shown("settings-modal"));
+        } else {
+            wait_settings_closed(&mut app);
+        }
+        assert!(app.wait_until(|_| !harness.saved().is_empty()));
+        assert_eq!(harness.saved().last().unwrap().themes.len(), 1);
+        assert!(desktop.state.borrow().theme_draft.is_none());
+        assert_eq!(main_panel_fill(&mut app), Color(0x22, 0x33, 0x44, 255));
+        assert_eq!(app.error(), None);
+    }
+}
+
+#[test]
+fn untouched_new_drafts_and_clean_existing_drafts_leave_without_asking() {
+    for path in ["escape", "close", "backdrop", "cmd+k", "back"] {
+        let harness = harness();
+        let (desktop, mut app) = ready_shell(&harness);
+        app.click("settings-btn");
+        wait_settings_open(&mut app);
+        app.click("settings-theme-new-dark");
+        assert!(app.wait_until(|app| app.find("settings-editor").is_some()));
+        trigger_leave(&mut app, path);
+        if path == "cmd+k" {
+            assert!(
+                app.wait_until(|app| app.shown("command-palette") && !app.shown("settings-modal"))
+            );
+        } else if path == "back" {
+            assert!(app.wait_until(|app| {
+                app.shown("settings-modal") && app.find("settings-appearance").is_some()
+            }));
+        } else {
+            wait_settings_closed(&mut app);
+        }
+        assert!(app.wait_until(|_| desktop.state.borrow().theme_draft.is_none()));
+        assert!(
+            harness.saved().is_empty(),
+            "{path} saved an untouched draft"
+        );
+        assert_eq!(app.error(), None);
+    }
+
+    // An existing custom theme opened unchanged does not ask either.
+    let harness = harness();
+    let (desktop, mut app) = ready_shell(&harness);
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    app.click("settings-theme-new-dark");
+    assert!(app.wait_until(|app| app.find("settings-editor").is_some()));
+    app.click("settings-theme-save");
+    assert!(app.wait_until(|_| !harness.saved().is_empty()));
+    assert_eq!(app.bounds("settings-panel").width, 960.);
+    let saved_id = harness.saved().last().unwrap().themes[0]
+        .id
+        .as_str()
+        .to_string();
+    assert!(app.wait_until(|app| {
+        app.find(&format!("settings-theme-edit-{saved_id}"))
+            .is_some()
+    }));
+    app.click(&format!("settings-theme-edit-{saved_id}"));
+    assert!(app.wait_until(|app| app.find("settings-editor").is_some()));
+    assert!(
+        node_disabled(&mut app, "settings-theme-save"),
+        "nothing to save yet"
+    );
+    app.keys("Escape");
+    wait_settings_closed(&mut app);
+    assert!(app.wait_until(|_| desktop.state.borrow().theme_draft.is_none()));
+    assert_eq!(harness.saved().len(), 1, "clean edit saved again on leave");
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn themes_list_duplicates_edits_and_confirms_delete_in_place() {
+    let harness = harness();
+    let (desktop, mut app) = ready_shell(&harness);
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+
+    assert!(app.find("settings-theme-duplicate-included-dark").is_some());
+    assert!(
+        app.find("settings-theme-duplicate-included-light")
+            .is_some()
+    );
+    assert!(app.find("settings-theme-edit-included-dark").is_none());
+    assert!(app.find("settings-theme-delete-included-light").is_none());
+
+    // Save a first custom theme with the default generated name.
+    app.click("settings-theme-new-dark");
+    assert!(app.wait_until(|app| app.find("settings-editor").is_some()));
+    app.click("settings-theme-save");
+    assert!(app.wait_until(|app| {
+        app.find("settings-theme-row-theme-1").is_some() && !harness.saved().is_empty()
+    }));
+    let saved = harness.saved().last().cloned().expect("saved");
+    assert_eq!(saved.themes[0].name, "Zeron Dark copia");
+    assert_eq!(
+        saved.dark_theme.as_ref().map(|id| id.as_str()),
+        Some("theme-1")
+    );
+    assert!(app.find("settings-theme-edit-theme-1").is_some());
+    assert!(app.find("settings-theme-delete-theme-1").is_some());
+
+    // Duplicate an included theme into a second custom theme and rename it.
+    app.click("settings-theme-duplicate-included-dark");
+    assert!(app.wait_until(|app| app.find("settings-editor").is_some()));
+    assert_eq!(app.text("settings-theme-name"), "Zeron Dark copia 2");
+    app.fill("settings-theme-name", "Duplicado");
+    app.click("settings-theme-save");
+    assert!(app.wait_until(|app| {
+        app.find("settings-theme-row-theme-2").is_some() && harness.saved().len() >= 2
+    }));
+    {
+        let state = desktop.state.borrow();
+        assert_eq!(state.settings.themes.len(), 2);
+        assert_eq!(state.settings.themes[1].name, "Duplicado");
+        assert_eq!(
+            state.settings.dark_theme.as_ref().map(|id| id.as_str()),
+            Some("theme-2")
+        );
+        assert!(state.settings.light_theme.is_none());
+    }
+
+    // Duplicating a custom theme copies its tokens and opens a new draft.
+    app.click("settings-theme-duplicate-theme-1");
+    assert!(app.wait_until(|app| app.find("settings-editor").is_some()));
+    assert_eq!(app.text("settings-theme-name"), "Zeron Dark copia copia");
+    app.keys("Escape");
+    // Untouched copy has no overrides over its base, so it asks nothing.
+    wait_settings_closed(&mut app);
+    assert!(desktop.state.borrow().theme_draft.is_none());
+
+    // Edit an existing theme: saving keeps assignments and updates its tokens.
+    app.keys("cmd+,");
+    wait_settings_open(&mut app);
+    app.click("settings-theme-edit-theme-1");
+    assert!(app.wait_until(|app| app.find("settings-editor").is_some()));
+    assert_eq!(app.text("settings-theme-name"), "Zeron Dark copia");
+    filter_tokens(&mut app, "Superficie base");
+    assert!(app.wait_until(|app| app.find("settings-token-reviu-surface-hex").is_some()));
+    app.fill("settings-token-reviu-surface-hex", "#010203");
+    app.click("settings-theme-save");
+    assert!(app.wait_until(|app| {
+        app.find("settings-theme-row-theme-1").is_some() && harness.saved().len() >= 3
+    }));
+    {
+        let state = desktop.state.borrow();
+        assert_eq!(state.settings.themes[0].tokens["reviu.surface"], "#010203");
+        assert_eq!(
+            state.settings.dark_theme.as_ref().map(|id| id.as_str()),
+            Some("theme-2")
+        );
+        assert_eq!(main_panel_fill(&mut app), Color(0x16, 0x16, 0x17, 255));
+    }
+
+    // Delete confirms in place, and cancelling restores the normal actions.
+    app.click("settings-theme-delete-theme-2");
+    assert!(app.wait_until(|app| app.find("settings-theme-confirm-theme-2").is_some()));
+    assert!(app.find("settings-theme-cancel-delete-theme-2").is_some());
+    assert!(app.find("settings-theme-row-theme-2").is_some());
+    app.click("settings-theme-cancel-delete-theme-2");
+    assert!(app.wait_until(|app| {
+        app.find("settings-theme-confirm-theme-2").is_none()
+            && app.find("settings-theme-delete-theme-2").is_some()
+    }));
+    app.click("settings-theme-delete-theme-2");
+    assert!(app.wait_until(|app| app.find("settings-theme-confirm-theme-2").is_some()));
+    app.click("settings-theme-confirm-theme-2");
+    assert!(app.wait_until(|app| {
+        app.find("settings-theme-row-theme-2").is_none() && harness.saved().len() >= 4
+    }));
+    {
+        let state = desktop.state.borrow();
+        assert_eq!(state.settings.themes.len(), 1);
+        assert_eq!(state.settings.themes[0].id.as_str(), "theme-1");
+        assert!(state.settings.dark_theme.is_none());
+        assert!(state.settings.light_theme.is_none());
+    }
+    assert!(app.wait_until(|app| main_panel_fill(app) == Color(0x16, 0x16, 0x17, 255)));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn system_mode_uses_assigned_dark_and_light_themes_and_follows_appearance() {
+    use zgx::theme::Appearance;
+    let harness = harness();
+    let (desktop, mut app) = ready_shell(&harness);
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+
+    // Dark custom theme with surface #112233.
+    app.click("settings-theme-new-dark");
+    assert!(app.wait_until(|app| app.find("settings-editor").is_some()));
+    filter_tokens(&mut app, "Superficie base");
+    assert!(app.wait_until(|app| app.find("settings-token-reviu-surface-hex").is_some()));
+    app.fill("settings-token-reviu-surface-hex", "#112233");
+    app.click("settings-theme-save");
+    assert!(app.wait_until(|app| {
+        app.find("settings-appearance").is_some() && !harness.saved().is_empty()
+    }));
+    assert_eq!(main_panel_fill(&mut app), Color(0x11, 0x22, 0x33, 255));
+
+    // Light custom theme from the included light theme, surface #445566.
+    app.click("settings-theme-duplicate-included-light");
+    assert!(app.wait_until(|app| app.find("settings-editor").is_some()));
+    filter_tokens(&mut app, "Superficie base");
+    assert!(app.wait_until(|app| app.find("settings-token-reviu-surface-hex").is_some()));
+    app.fill("settings-token-reviu-surface-hex", "#445566");
+    app.click("settings-theme-save");
+    assert!(app.wait_until(|app| {
+        app.find("settings-theme-row-theme-2").is_some() && harness.saved().len() >= 2
+    }));
+    {
+        let state = desktop.state.borrow();
+        assert_eq!(
+            state.settings.dark_theme.as_ref().map(|id| id.as_str()),
+            Some("theme-1")
+        );
+        assert_eq!(
+            state.settings.light_theme.as_ref().map(|id| id.as_str()),
+            Some("theme-2")
+        );
+        assert_eq!(state.settings.theme, ThemeChoice::System);
+    }
+    assert_eq!(main_panel_fill(&mut app), Color(0x11, 0x22, 0x33, 255));
+
+    app.ui.theme().set_system_appearance(Appearance::Light);
+    app.frames(2);
+    assert_eq!(main_panel_fill(&mut app), Color(0x44, 0x55, 0x66, 255));
+    app.ui.theme().set_system_appearance(Appearance::Dark);
+    app.frames(2);
+    assert_eq!(main_panel_fill(&mut app), Color(0x11, 0x22, 0x33, 255));
+
+    // Explicit dark stays dark when the system turns light; System follows again.
+    app.click(r#"role:radio "Oscuro""#);
+    wait_saved(&mut app, &harness, |s| s.theme == ThemeChoice::Dark);
+    app.ui.theme().set_system_appearance(Appearance::Light);
+    app.frames(2);
+    assert_eq!(main_panel_fill(&mut app), Color(0x11, 0x22, 0x33, 255));
+    app.click(r#"role:radio "Sistema""#);
+    wait_saved(&mut app, &harness, |s| s.theme == ThemeChoice::System);
+    assert!(app.wait_until(|app| main_panel_fill(app) == Color(0x44, 0x55, 0x66, 255)));
+    app.ui.theme().set_system_appearance(Appearance::Dark);
+    app.frames(2);
+    assert_eq!(main_panel_fill(&mut app), Color(0x11, 0x22, 0x33, 255));
+    assert_eq!(app.error(), None);
+}
+
+fn draft_surface(desktop: &Desktop) -> Option<String> {
+    desktop
+        .state
+        .borrow()
+        .theme_draft
+        .as_ref()
+        .and_then(|d| d.theme.tokens.get("reviu.surface").cloned())
+}
+
+fn pointer(app: &mut TestApp, event: zgx::input::InputEvent) {
+    app.ui.dispatch(event);
+    app.settle();
+}
+
+#[test]
+fn colour_picker_drags_keys_closes_on_escape_and_coalesces_per_frame() {
+    use zgx::input::{InputEvent, PointerButton};
+    use zgx::semantics::Role;
+    let harness = harness();
+    let (desktop, mut app) = ready_shell(&harness);
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    app.click("settings-theme-new-dark");
+    assert!(app.wait_until(|app| app.find("settings-editor").is_some()));
+    filter_tokens(&mut app, "Superficie base");
+    assert!(app.wait_until(|app| app.find("settings-token-reviu-surface-hex").is_some()));
+
+    // Focus and caret survive a valid hex edit, including a second edit after
+    // the model echoed the canonical value back.
+    let hex = app
+        .find("settings-token-reviu-surface-hex")
+        .expect("hex field");
+    app.click("settings-token-reviu-surface-hex");
+    app.keys("cmd+a");
+    app.keys("Backspace");
+    app.ui.dispatch(InputEvent::Text("#123456".into()));
+    app.settle();
+    assert!(app.wait_until(|_| draft_surface(&desktop).as_deref() == Some("#123456")));
+    assert_eq!(app.ui.input.focused(), Some(hex));
+    assert_eq!(app.text("settings-token-reviu-surface-hex"), "#123456");
+    app.keys("Backspace");
+    app.ui.dispatch(InputEvent::Text("7".into()));
+    app.settle();
+    assert!(app.wait_until(|_| draft_surface(&desktop).as_deref() == Some("#123457")));
+    assert_eq!(app.ui.input.focused(), Some(hex));
+    assert_eq!(app.text("settings-token-reviu-surface-hex"), "#123457");
+
+    // Invalid hex stays in the field, does not dispatch, and blurring restores
+    // the last valid value.
+    let valid = draft_surface(&desktop).unwrap();
+    app.fill("settings-token-reviu-surface-hex", "zzzz");
+    assert_eq!(app.text("settings-token-reviu-surface-hex"), "zzzz");
+    assert_eq!(draft_surface(&desktop).as_deref(), Some(valid.as_str()));
+    assert_eq!(app.ui.input.focused(), Some(hex));
+    app.click("settings-theme-filter");
+    assert!(app.wait_until(|app| app.text("settings-token-reviu-surface-hex") == valid));
+    assert_eq!(draft_surface(&desktop).as_deref(), Some(valid.as_str()));
+
+    // Open the picker popover.
+    app.click("settings-token-reviu-surface-swatch");
+    assert!(
+        app.wait_until(|app| app.shown("settings-token-reviu-surface-picker")),
+        "picker did not open: {}",
+        app.tree()
+    );
+    let picker = app.bounds("settings-token-reviu-surface-picker");
+    assert!(
+        picker.x >= 0.
+            && picker.y >= 0.
+            && picker.x + picker.width <= 1100.
+            && picker.y + picker.height <= 720.
+    );
+    for (id, expected_role, expected_text) in [
+        (
+            "settings-token-reviu-surface-sv",
+            Role::Slider,
+            "Saturación",
+        ),
+        ("settings-token-reviu-surface-hue", Role::Slider, "Tono"),
+        ("settings-token-reviu-surface-alpha", Role::Slider, "Alfa"),
+    ] {
+        let node = app
+            .find(id)
+            .unwrap_or_else(|| panic!("no picker control `{id}`"));
+        let semantics = app.ui.semantics.borrow();
+        let semantic = semantics.get(node).expect("picker semantics");
+        assert_eq!(semantic.role, expected_role, "{id}");
+        assert!(
+            semantic
+                .value
+                .as_deref()
+                .is_some_and(|text| text.contains(expected_text)),
+            "{id} value text {:?}",
+            semantic.value
+        );
+    }
+
+    // Escape with the popover open only closes the popover, even with a dirty
+    // draft and settings open.
+    app.keys("Escape");
+    assert!(app.wait_until(|app| {
+        !app.shown("settings-token-reviu-surface-picker")
+            && app.shown("settings-modal")
+            && app.find("settings-editor").is_some()
+            && app.find("settings-theme-discard").is_none()
+    }));
+
+    // Open again and drive hue with the pointer; set the SV area to black,
+    // change hue while at zero, then drag to the bright corner and check the
+    // hue was kept across the zero saturation/value state.
+    app.click("settings-token-reviu-surface-swatch");
+    assert!(app.wait_until(|app| app.shown("settings-token-reviu-surface-picker")));
+    let hue_bounds = app.bounds("settings-token-reviu-surface-hue");
+    let hue_x = hue_bounds.x + hue_bounds.width / 3.;
+    let hue_y = hue_bounds.y + hue_bounds.height / 2.;
+    let button = PointerButton::Primary;
+    pointer(&mut app, InputEvent::PointerMove { x: hue_x, y: hue_y });
+    pointer(
+        &mut app,
+        InputEvent::PointerDown {
+            x: hue_x,
+            y: hue_y,
+            button,
+        },
+    );
+    pointer(
+        &mut app,
+        InputEvent::PointerUp {
+            x: hue_x,
+            y: hue_y,
+            button,
+        },
+    );
+    app.frames(1);
+    let sv_bounds = app.bounds("settings-token-reviu-surface-sv");
+    let to_sv = |_app: &mut TestApp, fx: f32, fy: f32| {
+        let x = sv_bounds.x + sv_bounds.width * fx;
+        let y = sv_bounds.y + sv_bounds.height * fy;
+        (x, y)
+    };
+    let (bx, by) = to_sv(&mut app, 0.001, 0.999);
+    pointer(
+        &mut app,
+        InputEvent::PointerDown {
+            x: bx,
+            y: by,
+            button,
+        },
+    );
+    pointer(&mut app, InputEvent::PointerMove { x: bx, y: by });
+    pointer(
+        &mut app,
+        InputEvent::PointerUp {
+            x: bx,
+            y: by,
+            button,
+        },
+    );
+    app.frames(1);
+    assert_eq!(draft_surface(&desktop).as_deref(), Some("#000000"));
+
+    // Hue at 240 while saturation/value are still zero.
+    let hue_bounds = app.bounds("settings-token-reviu-surface-hue");
+    let hue_x = hue_bounds.x + hue_bounds.width * 2. / 3.;
+    let hue_y = hue_bounds.y + hue_bounds.height / 2.;
+    pointer(&mut app, InputEvent::PointerMove { x: hue_x, y: hue_y });
+    pointer(
+        &mut app,
+        InputEvent::PointerDown {
+            x: hue_x,
+            y: hue_y,
+            button,
+        },
+    );
+    pointer(
+        &mut app,
+        InputEvent::PointerUp {
+            x: hue_x,
+            y: hue_y,
+            button,
+        },
+    );
+    app.frames(1);
+    assert_eq!(draft_surface(&desktop).as_deref(), Some("#000000"));
+
+    // Drag from inside the SV area to far outside it (pointer capture).
+    let (tx, ty) = to_sv(&mut app, 0.999, 0.001);
+    pointer(
+        &mut app,
+        InputEvent::PointerDown {
+            x: tx - 40.,
+            y: ty + 40.,
+            button,
+        },
+    );
+    pointer(&mut app, InputEvent::PointerMove { x: tx, y: ty });
+    pointer(&mut app, InputEvent::PointerMove { x: 1050., y: 700. });
+    pointer(
+        &mut app,
+        InputEvent::PointerMove {
+            x: tx - 2.,
+            y: ty + 2.,
+        },
+    );
+    pointer(
+        &mut app,
+        InputEvent::PointerUp {
+            x: tx - 2.,
+            y: ty + 2.,
+            button,
+        },
+    );
+    app.frames(1);
+    let bright = draft_surface(&desktop).expect("bright colour");
+    let r = u8::from_str_radix(&bright[1..3], 16).unwrap();
+    let g = u8::from_str_radix(&bright[3..5], 16).unwrap();
+    let b = u8::from_str_radix(&bright[5..7], 16).unwrap();
+    assert!(
+        b > 230 && r < 24 && g < 24,
+        "hue was not kept through black: {bright}"
+    );
+
+    // Drag pointer moves coalesce to one theme_set_token per frame, and the
+    // last value is sent on release even without another frame.
+    let before = desktop.model_publisher.borrow().theme_build_counts().1;
+    let (cx, cy) = to_sv(&mut app, 0.8, 0.2);
+    pointer(
+        &mut app,
+        InputEvent::PointerDown {
+            x: cx,
+            y: cy,
+            button,
+        },
+    );
+    for step in 0..6 {
+        pointer(
+            &mut app,
+            InputEvent::PointerMove {
+                x: cx - 12. + step as f32 * 3.,
+                y: cy + 4.,
+            },
+        );
+    }
+    assert_eq!(
+        desktop.model_publisher.borrow().theme_build_counts().1,
+        before,
+        "drag dispatched before the frame"
+    );
+    app.frames(1);
+    assert_eq!(
+        desktop.model_publisher.borrow().theme_build_counts().1,
+        before + 1,
+        "drag did not coalesce to one dispatch per frame"
+    );
+    let before_release = desktop.model_publisher.borrow().theme_build_counts().1;
+    pointer(
+        &mut app,
+        InputEvent::PointerMove {
+            x: cx - 80.,
+            y: cy + 18.,
+        },
+    );
+    pointer(
+        &mut app,
+        InputEvent::PointerMove {
+            x: cx - 70.,
+            y: cy + 20.,
+        },
+    );
+    let expected_before_release_text = app.text("settings-token-reviu-surface-picker-hex");
+    pointer(
+        &mut app,
+        InputEvent::PointerUp {
+            x: cx - 70.,
+            y: cy + 20.,
+            button,
+        },
+    );
+    assert_eq!(
+        desktop.model_publisher.borrow().theme_build_counts().1,
+        before_release + 1,
+        "release did not flush the last drag value once"
+    );
+    let released = draft_surface(&desktop).expect("released colour");
+    assert_eq!(released, expected_before_release_text);
+
+    // Arrow keys move each slider control, keeping focus and updating value text.
+    let hue = app.find("settings-token-reviu-surface-hue").expect("hue");
+    app.ui.input.focus(&app.ui.scene, Some(hue));
+    assert_eq!(app.ui.input.focused(), Some(hue));
+    let before_hue = draft_surface(&desktop).unwrap();
+    app.keys("ArrowLeft");
+    assert!(app.wait_until(|_| draft_surface(&desktop).as_deref() != Some(before_hue.as_str())));
+    assert_eq!(app.ui.input.focused(), Some(hue));
+    let alpha = app
+        .find("settings-token-reviu-surface-alpha")
+        .expect("alpha");
+    app.ui.input.focus(&app.ui.scene, Some(alpha));
+    let before_alpha = draft_surface(&desktop).unwrap();
+    app.keys("ArrowLeft");
+    assert!(app.wait_until(|_| draft_surface(&desktop).as_deref() != Some(before_alpha.as_str())));
+    assert_eq!(app.ui.input.focused(), Some(alpha));
+    let sv = app.find("settings-token-reviu-surface-sv").expect("sv");
+    app.ui.input.focus(&app.ui.scene, Some(sv));
+    let before_sv = draft_surface(&desktop).unwrap();
+    app.keys("ArrowLeft");
+    assert!(app.wait_until(|_| draft_surface(&desktop).as_deref() != Some(before_sv.as_str())));
+    assert_eq!(app.ui.input.focused(), Some(sv));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn editor_token_controls_validate_keep_focus_caret_and_reset_space() {
+    use zgx::input::InputEvent;
+    let harness = harness();
+    let (desktop, mut app) = ready_shell(&harness);
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    app.click("settings-theme-new-dark");
+    assert!(app.wait_until(|app| app.find("settings-editor").is_some()));
+
+    // Name keeps focus and caret while the model echoes each edit back.
+    let name = app.find("settings-theme-name").expect("name field");
+    app.click("settings-theme-name");
+    app.keys("cmd+a");
+    app.keys("Backspace");
+    app.ui.dispatch(InputEvent::Text("Tema".into()));
+    app.settle();
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .theme_draft
+            .as_ref()
+            .map(|d| d.theme.name.clone())
+            == Some("Tema".to_string())
+    }));
+    assert_eq!(app.ui.input.focused(), Some(name));
+    assert_eq!(app.text("settings-theme-name"), "Tema");
+    app.ui.dispatch(InputEvent::Text("!".into()));
+    app.settle();
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .theme_draft
+            .as_ref()
+            .map(|d| d.theme.name.clone())
+            == Some("Tema!".to_string())
+    }));
+    assert_eq!(app.ui.input.focused(), Some(name));
+    assert_eq!(app.text("settings-theme-name"), "Tema!");
+
+    // Editing one token keeps the nodes and focus of surrounding rows.
+    filter_tokens(&mut app, "Superficie base");
+    // Filtering changes the visible rows, so capture the row again and ensure
+    // the edit itself preserves node identity and reset space.
+    let surface_row = app
+        .find("settings-token-reviu-surface")
+        .expect("surface row");
+    let surface_hex = app
+        .find("settings-token-reviu-surface-hex")
+        .expect("surface hex");
+    let reset_before = app.bounds("settings-token-reviu-surface-reset");
+    app.fill("settings-token-reviu-surface-hex", "#abcdef");
+    assert!(app.wait_until(
+        |app| app.bounds("settings-token-reviu-surface-reset").width == reset_before.width
+    ));
+    assert!(app.wait_until(|_| draft_surface(&desktop).as_deref() == Some("#abcdef")));
+    assert_eq!(app.find("settings-token-reviu-surface"), Some(surface_row));
+    assert_eq!(
+        app.find("settings-token-reviu-surface-hex"),
+        Some(surface_hex)
+    );
+    assert_eq!(app.ui.input.focused(), Some(surface_hex));
+    assert_eq!(
+        app.bounds("settings-token-reviu-surface-reset"),
+        reset_before
+    );
+
+    // Reset is present but invisible/disabled until overridden, keeps its
+    // slot, and clears the override.
+    app.click("settings-token-reviu-surface-reset");
+    assert!(app.wait_until(|_| draft_surface(&desktop).is_none()));
+    assert_eq!(
+        app.bounds("settings-token-reviu-surface-reset"),
+        reset_before
+    );
+    assert_eq!(app.text("settings-token-reviu-surface-hex"), "#161617");
+
+    // Slider-backed number: invalid text stays, is not dispatched, and blur
+    // restores; valid text keeps focus and caret.
+    filter_tokens(&mut app, "Altura de fila");
+    assert!(app.wait_until(|app| app.find("settings-token-reviu-size-row-value").is_some()));
+    let number = app
+        .find("settings-token-reviu-size-row-value")
+        .expect("row number");
+    assert_eq!(app.text("settings-token-reviu-size-row-value"), "26");
+    app.fill("settings-token-reviu-size-row-value", "nope");
+    assert_eq!(app.text("settings-token-reviu-size-row-value"), "nope");
+    assert_eq!(app.ui.input.focused(), Some(number));
+    assert!(
+        !desktop
+            .state
+            .borrow()
+            .theme_draft
+            .as_ref()
+            .unwrap()
+            .theme
+            .tokens
+            .contains_key("reviu.size.row")
+    );
+    app.click("settings-theme-filter");
+    assert!(app.wait_until(|app| app.text("settings-token-reviu-size-row-value") == "26"));
+    app.fill("settings-token-reviu-size-row-value", "30");
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .theme_draft
+            .as_ref()
+            .unwrap()
+            .theme
+            .tokens
+            .get("reviu.size.row")
+            .map(String::as_str)
+            == Some("30")
+    }));
+    assert_eq!(app.ui.input.focused(), Some(number));
+    assert_eq!(app.text("settings-token-reviu-size-row-value"), "30");
+
+    // A wide range validates too, and the arrow keys move the field.
+    filter_tokens(&mut app, "sidebarCompact");
+    assert!(app.wait_until(|app| {
+        app.find("settings-token-reviu-size-sidebarCompact-value")
+            .is_some()
+    }));
+    let compact = |desktop: &Desktop| {
+        desktop
+            .state
+            .borrow()
+            .theme_draft
+            .as_ref()
+            .and_then(|draft| draft.theme.tokens.get("reviu.size.sidebarCompact").cloned())
+    };
+    app.fill("settings-token-reviu-size-sidebarCompact-value", "999");
+    assert_eq!(
+        app.text("settings-token-reviu-size-sidebarCompact-value"),
+        "999"
+    );
+    assert_eq!(compact(&desktop), None);
+    app.click("settings-theme-filter");
+    assert!(
+        app.wait_until(|app| app.text("settings-token-reviu-size-sidebarCompact-value") == "232")
+    );
+    app.click("settings-token-reviu-size-sidebarCompact-value");
+    app.keys("ArrowUp");
+    assert!(app.wait_until(|_| compact(&desktop).as_deref() == Some("233")));
+
+    // The slider follows the pointer past its ends and clamps there.
+    let track = app.bounds("settings-token-reviu-size-sidebarCompact-slider");
+    let button = zgx::input::PointerButton::Primary;
+    let (middle, y) = (track.x + track.width / 2., track.y + track.height / 2.);
+    pointer(
+        &mut app,
+        InputEvent::PointerDown {
+            x: middle,
+            y,
+            button,
+        },
+    );
+    pointer(
+        &mut app,
+        InputEvent::PointerMove {
+            x: track.x + track.width + 200.,
+            y,
+        },
+    );
+    pointer(
+        &mut app,
+        InputEvent::PointerUp {
+            x: track.x + track.width + 200.,
+            y,
+            button,
+        },
+    );
+    let most = compact(&desktop).expect("dragged value");
+    assert_eq!(
+        app.text("settings-token-reviu-size-sidebarCompact-value"),
+        most
+    );
+    app.click("settings-token-reviu-size-sidebarCompact-value");
+    app.keys("ArrowUp");
+    assert_eq!(
+        compact(&desktop).as_deref(),
+        Some(most.as_str()),
+        "moved past the maximum"
+    );
+
+    // The window going away ends the drag, though no release is heard.
+    pointer(
+        &mut app,
+        InputEvent::PointerDown {
+            x: middle,
+            y,
+            button,
+        },
+    );
+    let held = compact(&desktop);
+    assert_ne!(held.as_deref(), Some(most.as_str()));
+    app.ui.set_window_active(false);
+    pointer(&mut app, InputEvent::PointerCancel);
+    app.ui.set_window_active(true);
+    app.frames(1);
+    pointer(&mut app, InputEvent::PointerMove { x: track.x + 4., y });
+    assert_eq!(compact(&desktop), held, "a cancelled drag kept editing");
+
+    // Font field trims and rejects blank.
+    filter_tokens(&mut app, "Fuente de interfaz");
+    assert!(app.wait_until(|app| app.find("settings-token-font-sans-input").is_some()));
+    app.fill("settings-token-font-sans-input", "   ");
+    assert_eq!(app.text("settings-token-font-sans-input"), "   ");
+    assert!(
+        !desktop
+            .state
+            .borrow()
+            .theme_draft
+            .as_ref()
+            .unwrap()
+            .theme
+            .tokens
+            .contains_key("font.sans")
+    );
+    app.click("settings-theme-filter");
+    assert!(app.wait_until(|app| app.text("settings-token-font-sans-input") == "Inter Variable"));
+    app.fill("settings-token-font-sans-input", "  Inter Tight  ");
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .theme_draft
+            .as_ref()
+            .unwrap()
+            .theme
+            .tokens
+            .get("font.sans")
+            .map(String::as_str)
+            == Some("Inter Tight")
+    }));
+
+    // Shadow: four number fields and a colour.
+    filter_tokens(&mut app, "Sombra de diálogo");
+    assert!(app.wait_until(|app| app.find("settings-token-reviu-shadow-dialog-x").is_some()));
+    for id in [
+        "settings-token-reviu-shadow-dialog-x",
+        "settings-token-reviu-shadow-dialog-y",
+        "settings-token-reviu-shadow-dialog-blur",
+        "settings-token-reviu-shadow-dialog-spread",
+        "settings-token-reviu-shadow-dialog-color-hex",
+    ] {
+        assert!(app.find(id).is_some(), "missing shadow field {id}");
+    }
+    app.fill("settings-token-reviu-shadow-dialog-x", "1");
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .theme_draft
+            .as_ref()
+            .unwrap()
+            .theme
+            .tokens
+            .get("reviu.shadow.dialog")
+            .is_some_and(|v| v.starts_with("1 24 64 0 #"))
+    }));
+    app.fill("settings-token-reviu-shadow-dialog-blur", "-1");
+    let shadow_before = desktop
+        .state
+        .borrow()
+        .theme_draft
+        .as_ref()
+        .unwrap()
+        .theme
+        .tokens
+        .get("reviu.shadow.dialog")
+        .cloned();
+    assert_eq!(app.text("settings-token-reviu-shadow-dialog-blur"), "-1");
+    assert_eq!(
+        desktop
+            .state
+            .borrow()
+            .theme_draft
+            .as_ref()
+            .unwrap()
+            .theme
+            .tokens
+            .get("reviu.shadow.dialog"),
+        shadow_before.as_ref()
+    );
+    app.click("settings-theme-filter");
+    assert!(app.wait_until(|app| app.text("settings-token-reviu-shadow-dialog-blur") == "64"));
+    app.fill("settings-token-reviu-shadow-dialog-color-hex", "#00000040");
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .theme_draft
+            .as_ref()
+            .unwrap()
+            .theme
+            .tokens
+            .get("reviu.shadow.dialog")
+            .is_some_and(|v| v.ends_with("#00000040"))
+    }));
+
+    // Choice select shows Spanish easing labels and dispatches the canonical value.
+    filter_tokens(&mut app, "Curva estándar");
+    assert!(app.wait_until(|app| {
+        app.find("settings-token-motion-ease-standard-select")
+            .is_some()
+    }));
+    assert!(app.texts().iter().any(|text| text == "Salida 3"));
+    let combo = app
+        .find(r#"role:combobox "Curva estándar""#)
+        .expect("choice select");
+    app.ui.input.focus(&app.ui.scene, Some(combo));
+    app.click("settings-token-motion-ease-standard-select");
+    assert!(app.wait_until(|app| app.find(r#"role:menuitemradio "Lineal""#).is_some()));
+    assert!(app.find(r#"role:menuitemradio "Salida 3""#).is_some());
+    app.click(r#"role:menuitemradio "Lineal""#);
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .theme_draft
+            .as_ref()
+            .unwrap()
+            .theme
+            .tokens
+            .get("motion.ease.standard")
+            .map(String::as_str)
+            == Some("linear")
+    }));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn menu_use_included_works_while_settings_is_open_and_when_a_theme_is_unreadable() {
+    let harness = harness();
+    let (desktop, mut app) = ready_shell(&harness);
+    let commands = app.host.commands().get();
+    let command = commands
+        .iter()
+        .find(|command| command.id == "theme_use_included")
+        .expect("menu command missing");
+    assert_eq!(command.title, "Usar temas incluidos");
+    assert_eq!(command.menu, "Reviu");
+    assert!(command.key.is_none());
+
+    // A saved assigned theme and an open dirty draft; command runs while settings is open.
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    app.click("settings-theme-new-dark");
+    assert!(app.wait_until(|app| app.find("settings-editor").is_some()));
+    filter_tokens(&mut app, "Superficie base");
+    assert!(app.wait_until(|app| app.find("settings-token-reviu-surface-hex").is_some()));
+    app.fill("settings-token-reviu-surface-hex", "#112233");
+    app.click("settings-theme-save");
+    assert!(app.wait_until(|app| {
+        app.find("settings-theme-row-theme-1").is_some() && harness.saved().len() == 1
+    }));
+    app.click("settings-theme-new-dark");
+    assert!(app.wait_until(|app| app.find("settings-editor").is_some()));
+    filter_tokens(&mut app, "Superficie base");
+    assert!(app.wait_until(|app| app.find("settings-token-reviu-surface-hex").is_some()));
+    app.fill("settings-token-reviu-surface-hex", "#223344");
+    assert!(app.wait_until(|app| main_panel_fill(app) == Color(0x22, 0x33, 0x44, 255)));
+    assert!(app.host.run_command("theme_use_included"));
+    app.settle();
+    app.frames(2);
+    assert!(
+        app.wait_until(|app| {
+            desktop.state.borrow().theme_draft.is_none()
+                && desktop.state.borrow().settings.dark_theme.is_none()
+                && desktop.state.borrow().settings.light_theme.is_none()
+                && app.find("settings-appearance").is_some()
+                && app.shown("settings-modal")
+        }),
+        "use included did not clear draft and assignments in settings: {}",
+        app.tree()
+    );
+    {
+        let state = desktop.state.borrow();
+        assert_eq!(
+            state.settings.themes.len(),
+            1,
+            "use included deleted saved themes"
+        );
+        assert_eq!(state.settings.themes[0].id.as_str(), "theme-1");
+    }
+    assert!(app.wait_until(|app| main_panel_fill(app) == Color(0x16, 0x16, 0x17, 255)));
+    assert!(
+        harness
+            .saved()
+            .last()
+            .is_some_and(|s| s.dark_theme.is_none() && s.light_theme.is_none())
+    );
+    assert_eq!(app.error(), None);
+
+    // A saved value zgx cannot read is dropped without losing the rest of the
+    // theme, and the command still clears the assignments.
+    let mut broken_tokens = std::collections::BTreeMap::new();
+    broken_tokens.insert("font.sans".to_string(), "{}".to_string());
+    broken_tokens.insert("reviu.surface".to_string(), "#102030".to_string());
+    let initial = Settings {
+        themes: vec![reviu_core::domain::theme::CustomTheme {
+            id: reviu_core::domain::theme::ThemeId::new("theme-1"),
+            name: "Tema roto".to_string(),
+            base: reviu_core::domain::theme::Appearance::Dark,
+            tokens: broken_tokens,
+        }],
+        dark_theme: Some(reviu_core::domain::theme::ThemeId::new("theme-1")),
+        light_theme: Some(reviu_core::domain::theme::ThemeId::new("theme-1")),
+        ..Settings::default()
+    };
+    let harness = harness_with(initial);
+    let (desktop, mut app) = ready_shell(&harness);
+    assert_eq!(app.error(), None);
+    assert_eq!(main_panel_fill(&mut app), Color(0x10, 0x20, 0x30, 255));
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    assert!(app.host.run_command("theme_use_included"));
+    app.settle();
+    app.frames(2);
+    assert!(app.wait_until(|_| {
+        let state = desktop.state.borrow();
+        state.settings.dark_theme.is_none() && state.settings.light_theme.is_none()
+    }));
+    assert_eq!(app.error(), None);
+    assert_eq!(app.bounds("settings-panel").width, 960.);
+}
+
+#[test]
+fn sidebar_theme_tooltip_names_the_worn_theme_and_draft_button_is_inert() {
+    use reviu_core::app::state::{Msg, ThemeMsg, ThemeSource};
+    use reviu_core::domain::theme::Appearance;
+    {
+        let harness = harness();
+        let (_, mut app) = ready_shell(&harness);
+        app.hover("theme-btn");
+        assert!(
+            app.wait_until(|app| app.texts().iter().any(|text| text == "Tema: Zeron Dark")),
+            "default theme tooltip missing: {:?}",
+            app.texts()
+        );
+    }
+    {
+        let mut tokens = std::collections::BTreeMap::new();
+        tokens.insert("reviu.surface".to_string(), "#123456".to_string());
+        let initial = Settings {
+            themes: vec![reviu_core::domain::theme::CustomTheme {
+                id: reviu_core::domain::theme::ThemeId::new("theme-1"),
+                name: "Tema propio".to_string(),
+                base: reviu_core::domain::theme::Appearance::Dark,
+                tokens,
+            }],
+            dark_theme: Some(reviu_core::domain::theme::ThemeId::new("theme-1")),
+            ..Settings::default()
+        };
+        let harness = harness_with(initial);
+        let (_, mut app) = ready_shell(&harness);
+        assert_eq!(main_panel_fill(&mut app), Color(0x12, 0x34, 0x56, 255));
+        app.hover("theme-btn");
+        assert!(
+            app.wait_until(|app| app.texts().iter().any(|text| text == "Tema: Tema propio")),
+            "custom theme tooltip missing: {:?}",
+            app.texts()
+        );
+    }
+
+    let harness = harness();
+    let (desktop, mut app) = ready_shell(&harness);
+    desktop.apply(Msg::Theme(ThemeMsg::Create(ThemeSource::Included(
+        Appearance::Dark,
+    ))));
+    app.frames(2);
+    assert!(app.wait_until(|_| desktop.state.borrow().theme_draft.is_some()));
+    app.hover("theme-btn");
+    assert!(
+        app.wait_until(|app| app
+            .texts()
+            .iter()
+            .any(|text| text == "Tema: Zeron Dark copia")),
+        "draft tooltip missing: {:?}",
+        app.texts()
+    );
+    app.click("theme-btn");
+    app.frames(2);
+    assert!(
+        harness.saved().is_empty(),
+        "theme button changed settings while a draft is open"
+    );
+    assert_eq!(desktop.state.borrow().settings.theme, ThemeChoice::System);
+    assert!(desktop.state.borrow().theme_draft.is_some());
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn arrows_move_between_themes_and_never_reach_their_actions() {
+    let custom = |id: &str, name: &str| reviu_core::domain::theme::CustomTheme {
+        id: reviu_core::domain::theme::ThemeId::new(id),
+        name: name.to_string(),
+        base: reviu_core::domain::theme::Appearance::Dark,
+        tokens: std::collections::BTreeMap::new(),
+    };
+    let harness = harness_with(Settings {
+        themes: vec![custom("theme-1", "Uno"), custom("theme-2", "Dos")],
+        ..Settings::default()
+    });
+    let (desktop, mut app) = ready_shell(&harness);
+    let assigned = |desktop: &Desktop| {
+        let state = desktop.state.borrow();
+        state
+            .settings
+            .dark_theme
+            .as_ref()
+            .map(|id| id.as_str().to_string())
+    };
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    let first = app
+        .find("settings-theme-use-included-dark")
+        .expect("first row");
+    app.ui.input.focus(&app.ui.scene, Some(first));
+    app.keys("ArrowDown");
+    assert_eq!(assigned(&desktop).as_deref(), Some("theme-1"));
+    assert!(desktop.state.borrow().theme_draft.is_none());
+
+    app.click("settings-theme-delete-theme-2");
+    assert!(app.wait_until(|app| app.find("settings-theme-confirm-theme-2").is_some()));
+    let row = app.find("settings-theme-use-theme-1");
+    app.ui.input.focus(&app.ui.scene, row);
+    app.keys("End");
+    assert_eq!(assigned(&desktop).as_deref(), Some("theme-2"));
+    assert_eq!(desktop.state.borrow().settings.themes.len(), 2);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn themes_cannot_change_until_settings_load() {
+    let mut harness = harness();
+    Arc::get_mut(&mut harness.settings)
+        .expect("unique settings")
+        .initial = Err("unreadable".to_string());
+    let (desktop, mut app) = ready_shell(&harness);
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    for id in [
+        "settings-theme-new-dark",
+        "settings-theme-duplicate-included-light",
+    ] {
+        assert!(node_disabled(&mut app, id), "{id} is enabled");
+        app.click(id);
+    }
+    assert!(desktop.state.borrow().theme_draft.is_none());
+    assert!(harness.saved().is_empty());
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn choosing_a_theme_row_assigns_it_to_its_appearance() {
+    let mut dark_tokens = std::collections::BTreeMap::new();
+    dark_tokens.insert("reviu.surface".to_string(), "#112233".to_string());
+    let initial = Settings {
+        themes: vec![
+            reviu_core::domain::theme::CustomTheme {
+                id: reviu_core::domain::theme::ThemeId::new("theme-1"),
+                name: "Oscuro propio".to_string(),
+                base: reviu_core::domain::theme::Appearance::Dark,
+                tokens: dark_tokens,
+            },
+            reviu_core::domain::theme::CustomTheme {
+                id: reviu_core::domain::theme::ThemeId::new("theme-2"),
+                name: "Claro propio".to_string(),
+                base: reviu_core::domain::theme::Appearance::Light,
+                tokens: std::collections::BTreeMap::from([(
+                    "reviu.surface".to_string(),
+                    "#445566".to_string(),
+                )]),
+            },
+        ],
+        ..Settings::default()
+    };
+    let harness = harness_with(initial);
+    let (desktop, mut app) = ready_shell(&harness);
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    let checked = |app: &mut TestApp, id: &str| {
+        let node = app
+            .find(&format!("settings-theme-use-{id}"))
+            .expect("theme row");
+        app.ui
+            .semantics
+            .borrow()
+            .get(node)
+            .and_then(|node| node.checked)
+    };
+    assert_eq!(checked(&mut app, "included-dark"), Some(true));
+    assert_eq!(checked(&mut app, "theme-1"), Some(false));
+
+    app.click("settings-theme-use-theme-1");
+    assert!(app.wait_until(|app| main_panel_fill(app) == Color(0x11, 0x22, 0x33, 255)));
+    assert!(harness.saved().last().is_some_and(|s| {
+        s.dark_theme.as_ref().map(|id| id.as_str()) == Some("theme-1") && s.light_theme.is_none()
+    }));
+    assert_eq!(checked(&mut app, "theme-1"), Some(true));
+    assert_eq!(checked(&mut app, "included-dark"), Some(false));
+
+    app.click("settings-theme-use-theme-2");
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .settings
+            .light_theme
+            .as_ref()
+            .map(|id| id.as_str())
+            == Some("theme-2")
+    }));
+
+    app.click("settings-theme-use-included-dark");
+    assert!(app.wait_until(|_| desktop.state.borrow().settings.dark_theme.is_none()));
+    assert!(app.wait_until(|app| main_panel_fill(app) == Color(0x16, 0x16, 0x17, 255)));
+    app.click("settings-theme-use-included-light");
+    assert!(app.wait_until(|_| desktop.state.borrow().settings.light_theme.is_none()));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn editor_name_error_reserves_space_disables_save_and_cancelar_leaves_to_appearance() {
+    let harness = harness();
+    let (_, mut app) = ready_shell(&harness);
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    app.click("settings-theme-new-dark");
+    assert!(app.wait_until(|app| app.find("settings-editor").is_some()));
+    let filter_before = app.bounds("settings-theme-filter");
+    let save_node = app.find("settings-theme-save").expect("save");
+    assert!(
+        !node_disabled(&mut app, "settings-theme-save"),
+        "save disabled for a valid name"
+    );
+    let _ = save_node;
+
+    app.fill("settings-theme-name", "");
+    assert!(app.wait_until(
+        |app| app.text("settings-theme-name-error") == "El nombre no puede estar vacío"
+    ));
+    assert_eq!(app.bounds("settings-theme-filter"), filter_before);
+    assert!(node_disabled(&mut app, "settings-theme-save"));
+    app.fill("settings-theme-name", "Zeron Dark");
+    assert!(app.wait_until(
+        |app| app.text("settings-theme-name-error") == "Ya existe un tema con ese nombre"
+    ));
+    assert_eq!(app.bounds("settings-theme-filter"), filter_before);
+    assert!(node_disabled(&mut app, "settings-theme-save"));
+    app.fill("settings-theme-name", "Nombre válido");
+    assert!(app.wait_until(|app| app.text("settings-theme-name-error").is_empty()));
+    assert_eq!(app.bounds("settings-theme-filter"), filter_before);
+    assert!(!node_disabled(&mut app, "settings-theme-save"));
+
+    // Cancelar asks with changes, then discard returns to the Apariencia page
+    // without closing settings.
+    app.click("settings-theme-cancel");
+    wait_prompt(&mut app);
+    app.click("settings-theme-discard");
+    assert!(app.wait_until(|app| {
+        app.shown("settings-modal")
+            && app.find("settings-appearance").is_some()
+            && app.find("settings-editor").is_none()
+    }));
+    assert_eq!(app.error(), None);
+
+    // Cancelar on an untouched new draft leaves straight away.
+    app.click("settings-theme-new-dark");
+    assert!(app.wait_until(|app| app.find("settings-editor").is_some()));
+    app.click("settings-theme-cancel");
+    assert!(app.wait_until(|app| {
+        app.find("settings-appearance").is_some() && app.find("settings-editor").is_none()
+    }));
+    assert_eq!(app.find("settings-theme-discard"), None);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn editor_groups_keep_mounted_rows_count_changes_and_filter_focus() {
+    let harness = harness();
+    let (desktop, mut app) = ready_shell(&harness);
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    app.click("settings-theme-new-dark");
+    assert!(app.wait_until(|app| app.find("settings-editor").is_some()));
+
+    let filter_node = app.find("settings-theme-filter").expect("filter");
+    let window_row = app.find("settings-token-reviu-window").expect("window row");
+    let surface_row = app
+        .find("settings-token-reviu-surface")
+        .expect("surface row");
+    let surface_hex = app
+        .find("settings-token-reviu-surface-hex")
+        .expect("surface hex");
+    let window_bounds = app.bounds("settings-token-reviu-window");
+    app.fill("settings-token-reviu-surface-hex", "#abcdef");
+    assert!(app.wait_until(|_| draft_surface(&desktop).as_deref() == Some("#abcdef")));
+    assert_eq!(app.find("settings-token-reviu-window"), Some(window_row));
+    assert_eq!(app.find("settings-token-reviu-surface"), Some(surface_row));
+    assert_eq!(
+        app.find("settings-token-reviu-surface-hex"),
+        Some(surface_hex)
+    );
+    assert_eq!(app.ui.input.focused(), Some(surface_hex));
+    assert_eq!(app.bounds("settings-token-reviu-window"), window_bounds);
+
+    // Typing in the filter keeps the same field, focus and caret while the
+    // groups filter down.
+    app.click("settings-theme-filter");
+    assert_eq!(app.ui.input.focused(), Some(filter_node));
+    for ch in ["S", "u", "p"] {
+        app.ui.dispatch(zgx::input::InputEvent::Text(ch.into()));
+        app.settle();
+    }
+    assert!(app.wait_until(|app| app.text("settings-theme-filter") == "Sup"));
+    assert_eq!(app.find("settings-theme-filter"), Some(filter_node));
+    assert_eq!(app.ui.input.focused(), Some(filter_node));
+    app.keys("Backspace");
+    assert!(app.wait_until(|app| app.text("settings-theme-filter") == "Su"));
+    assert_eq!(app.ui.input.focused(), Some(filter_node));
+
+    // Choosing a group clears the search and shows that group alone; the
+    // column counts what each group changes.
+    assert!(
+        app.texts()
+            .windows(2)
+            .any(|texts| texts == ["Superficies", "1"])
+    );
+    app.click("settings-group-nav-surfaces");
+    assert!(app.wait_until(|app| app.find("settings-group-nav-motion").is_some()));
+    let top = app.bounds("settings-page").y;
+    app.scroll("settings-content", 200.);
+    app.frames(2);
+    assert!(app.bounds("settings-page").y < top);
+    app.click("settings-group-nav-motion");
+    assert!(app.wait_until(|app| {
+        app.find("settings-token-motion-ease-standard-select")
+            .is_some()
+    }));
+    assert!(
+        desktop
+            .state
+            .borrow()
+            .theme_draft
+            .as_ref()
+            .is_some_and(|draft| draft.filter.is_empty())
+    );
+    assert!(app.find("settings-token-reviu-surface").is_none());
+    app.frames(2);
+    assert_eq!(
+        app.bounds("settings-page").y,
+        top,
+        "a group opens at its top"
+    );
+    let row = app.find("settings-token-motion-ease-standard").unwrap();
+    let bounds = app.bounds("settings-token-motion-ease-standard");
+    let combo = app
+        .find(r#"role:combobox "Curva estándar""#)
+        .expect("choice select");
+    app.ui.input.focus(&app.ui.scene, Some(combo));
+    app.click("settings-token-motion-ease-standard-select");
+    assert!(app.wait_until(|app| app.find(r#"role:menuitemradio "Lineal""#).is_some()));
+    app.click(r#"role:menuitemradio "Lineal""#);
+    app.settle();
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .theme_draft
+            .as_ref()
+            .unwrap()
+            .theme
+            .tokens
+            .get("motion.ease.standard")
+            .map(String::as_str)
+            == Some("linear")
+    }));
+    assert_eq!(app.find("settings-token-motion-ease-standard"), Some(row));
+    assert_eq!(app.bounds("settings-token-motion-ease-standard"), bounds);
+    assert_eq!(app.error(), None);
 }

@@ -163,121 +163,193 @@ local function theme_tokens(overrides: { [string]: any }?): { [string]: any }
 	return tokens
 end
 
+local DARK_REVIU: { [string]: any } = {
+	["window"] = "#0e0e10",
+	["sidebar"] = "#19191b",
+	["surface"] = "#161617",
+	["raised"] = "#1c1c1e",
+	["inset"] = "#0b0b0c",
+	["menu"] = "#1c1c1f",
+	["tooltip.bg"] = "#09090b",
+	["tooltip.text"] = "#f4f4f5",
+	["hunk"] = "#9277b014",
+	["hover"] = "#ffffff0d",
+	["active"] = "#ffffff17",
+	["selected"] = "#ebebeb24",
+	["line"] = "#ffffff12",
+	["line.strong"] = "#ffffff2e",
+	["text.primary"] = "#ededef",
+	["text.secondary"] = "#ededef99",
+	["text.tertiary"] = "#ededef6b",
+	["text.disabled"] = "#ededef47",
+	["scroll"] = "#ededef42",
+	["accent"] = "#9277b0",
+	["accent.hover"] = "#9e85bb",
+	["accent.strong"] = "#83699f",
+	["accent.ink"] = "#c6bbfe",
+	["accent.soft"] = "#9277b033",
+	["accent.line"] = "#9277b066",
+	["accent.on"] = "#ffffff",
+	["primary.bg"] = "#ececee",
+	["primary.hover"] = "#ffffff",
+	["primary.text"] = "#0b0b0c",
+	["selection"] = "#9277b059",
+	["ring"] = "#9277b099",
+	["match"] = "#9277b057",
+	["add"] = "#5dc496",
+	["add.bg"] = "#5dc4961a",
+	["add.gut"] = "#5dc49624",
+	["add.line"] = "#5dc4964d",
+	["del"] = "#f9837b",
+	["del.bg"] = "#f9837b1a",
+	["del.gut"] = "#f9837b26",
+	["del.line"] = "#f9837b52",
+	["warn"] = "#f5c283",
+	["warn.bg"] = "#e9a64b24",
+	["warn.line"] = "#e9a64b4d",
+	["guide"] = "#e9a64b",
+	["guide.text"] = "#f5c283",
+	["guide.bg"] = "#e9a64b12",
+	["guide.line"] = "#e9a64b4d",
+	["mine"] = "#60a5fa",
+	["mine.text"] = "#a3c8fe",
+	["mine.bg"] = "#74acfe24",
+	["mine.line"] = "#74acfe4d",
+	["mine.on"] = "#0b0b0c",
+	["syntax.text"] = "#ededefe6",
+	["syntax.keyword"] = "#c6bbfe",
+	["syntax.string"] = "#9edaa5",
+	["syntax.type"] = "#f5c283",
+	["syntax.function"] = "#a3c8fe",
+	["syntax.number"] = "#ffb58f",
+	["syntax.comment"] = "#ededef75",
+	["syntax.tag"] = "#ffada6",
+	["syntax.attribute"] = "#e6d288",
+	["syntax.property"] = "#ffced3",
+	["hue.blue"] = "#74acfe",
+	["hue.cyan"] = "#51bfce",
+	["hue.yellow"] = "#d7bd54",
+	["hue.violet"] = "#ad98fe",
+	["hue.red"] = "#f9837b",
+	["hue.green"] = "#73c580",
+	["hue.orange"] = "#f4925e",
+	["hue.gray"] = "#aaaab0",
+	["shadow.dialog"] = "0 24 64 0 #00000080",
+	["shadow.menu"] = "0 20 56 0 #00000052",
+	["scrim"] = "#00000059",
+	["font.size.10"] = 10,
+	["font.size.11"] = 11,
+	["font.size.12"] = 12,
+	["font.size.13"] = 13,
+	["font.size.14"] = 14,
+	["font.size.15"] = 15,
+	["font.size.20"] = 20,
+	["font.line.ui"] = 18.2,
+	["font.line.doc"] = 21.87,
+	["font.line.code"] = 19,
+	["space.1"] = 2,
+	["space.2"] = 4,
+	["space.3"] = 6,
+	["space.4"] = 8,
+	["space.compact"] = 10,
+	["space.5"] = 12,
+	["space.6"] = 16,
+	["space.7"] = 20,
+	["space.8"] = 24,
+	["space.9"] = 32,
+	["space.10"] = 48,
+	["size.sidebar"] = 288,
+	["size.sidebarCompact"] = 232,
+	["size.filesCompact"] = 264,
+	["size.files"] = 320,
+	["size.panel"] = 448,
+	["size.gutter"] = GUTTER,
+	["size.sign"] = SIGN,
+	["size.unifiedGutter"] = GUTTER * 2 + SIGN,
+	["size.contentInset"] = 14,
+	["size.row"] = 26,
+	["size.sidebarRow"] = 30,
+	["size.control"] = 28,
+	["size.bar"] = 36,
+}
+
+local function check_mode(mode: string, caller: string): Mode
+	if mode == "dark" or mode == "light" then
+		return mode :: Mode
+	end
+	error(`{caller}: expected "dark" or "light", got "{mode}"`)
+end
+
+local function resolve_defaults(raw: { [string]: any }): { [string]: any }
+	local out: { [string]: any } = {}
+	local resolving: { [string]: boolean } = {}
+	local function resolve(name: string): any
+		if out[name] ~= nil then
+			return out[name]
+		end
+		local value = raw[name]
+		if value == nil then
+			return nil
+		end
+		if resolving[name] then
+			return value
+		end
+		resolving[name] = true
+		if type(value) == "string" then
+			local ref = string.match(value, "^{([^}]+)}$")
+			if ref ~= nil then
+				local target = resolve(ref)
+				if target == nil then
+					error(`theme.default: token "{name}" refers to unknown token "{ref}"`)
+				end
+				value = target
+			end
+		end
+		resolving[name] = nil
+		out[name] = value
+		return value
+	end
+	for name in raw do
+		resolve(name)
+	end
+	return out
+end
+
+local function defaults_for_mode(mode: Mode): { [string]: any }
+	local raw = theme_tokens(if mode == "light" then LIGHT_TOKENS else nil)
+	for key, value in DARK_REVIU do
+		local name = "reviu." .. key
+		if raw[name] == nil then
+			raw[name] = value
+		end
+	end
+	return resolve_defaults(raw)
+end
+
+local DEFAULT_TOKENS: { [string]: { [string]: any } } = {
+	dark = defaults_for_mode("dark"),
+	light = defaults_for_mode("light"),
+}
+
+local function included_name(mode: Mode): string
+	return if mode == "dark" then DARK else LIGHT
+end
+
+local function number_text(token: string, text: string): number
+	local number = tonumber(text)
+	if number == nil then
+		error(`theme.register_custom: token "{token}" expects a number, got "{tostring(text)}"`)
+	end
+	return number
+end
+
 ui.theme.tokens {
 	font = {
 		weight = {
 			light = 300,
 		},
 	},
-	reviu = {
-		["window"] = "#0e0e10",
-		["sidebar"] = "#19191b",
-		["surface"] = "#161617",
-		["raised"] = "#1c1c1e",
-		["inset"] = "#0b0b0c",
-		["menu"] = "#1c1c1f",
-		["tooltip.bg"] = "#09090b",
-		["tooltip.text"] = "#f4f4f5",
-		["hunk"] = "#9277b014",
-		["hover"] = "#ffffff0d",
-		["active"] = "#ffffff17",
-		["selected"] = "#ebebeb24",
-		["line"] = "#ffffff12",
-		["line.strong"] = "#ffffff2e",
-		["text.primary"] = "#ededef",
-		["text.secondary"] = "#ededef99",
-		["text.tertiary"] = "#ededef6b",
-		["text.disabled"] = "#ededef47",
-		["scroll"] = "#ededef42",
-		["accent"] = "#9277b0",
-		["accent.hover"] = "#9e85bb",
-		["accent.strong"] = "#83699f",
-		["accent.ink"] = "#c6bbfe",
-		["accent.soft"] = "#9277b033",
-		["accent.line"] = "#9277b066",
-		["accent.on"] = "#ffffff",
-		["primary.bg"] = "#ececee",
-		["primary.hover"] = "#ffffff",
-		["primary.text"] = "#0b0b0c",
-		["selection"] = "#9277b059",
-		["ring"] = "#9277b099",
-		["match"] = "#9277b057",
-		["add"] = "#5dc496",
-		["add.bg"] = "#5dc4961a",
-		["add.gut"] = "#5dc49624",
-		["add.line"] = "#5dc4964d",
-		["del"] = "#f9837b",
-		["del.bg"] = "#f9837b1a",
-		["del.gut"] = "#f9837b26",
-		["del.line"] = "#f9837b52",
-		["warn"] = "#f5c283",
-		["warn.bg"] = "#e9a64b24",
-		["warn.line"] = "#e9a64b4d",
-		["guide"] = "#e9a64b",
-		["guide.text"] = "#f5c283",
-		["guide.bg"] = "#e9a64b12",
-		["guide.line"] = "#e9a64b4d",
-		["mine"] = "#60a5fa",
-		["mine.text"] = "#a3c8fe",
-		["mine.bg"] = "#74acfe24",
-		["mine.line"] = "#74acfe4d",
-		["mine.on"] = "#0b0b0c",
-		["syntax.text"] = "#ededefe6",
-		["syntax.keyword"] = "#c6bbfe",
-		["syntax.string"] = "#9edaa5",
-		["syntax.type"] = "#f5c283",
-		["syntax.function"] = "#a3c8fe",
-		["syntax.number"] = "#ffb58f",
-		["syntax.comment"] = "#ededef75",
-		["syntax.tag"] = "#ffada6",
-		["syntax.attribute"] = "#e6d288",
-		["syntax.property"] = "#ffced3",
-		["hue.blue"] = "#74acfe",
-		["hue.cyan"] = "#51bfce",
-		["hue.yellow"] = "#d7bd54",
-		["hue.violet"] = "#ad98fe",
-		["hue.red"] = "#f9837b",
-		["hue.green"] = "#73c580",
-		["hue.orange"] = "#f4925e",
-		["hue.gray"] = "#aaaab0",
-		["shadow.dialog"] = "0 24 64 0 #00000080",
-		["shadow.menu"] = "0 20 56 0 #00000052",
-		["scrim"] = "#00000059",
-		["font.size.10"] = 10,
-		["font.size.11"] = 11,
-		["font.size.12"] = 12,
-		["font.size.13"] = 13,
-		["font.size.14"] = 14,
-		["font.size.15"] = 15,
-		["font.size.20"] = 20,
-		["font.line.ui"] = 18.2,
-		["font.line.doc"] = 21.87,
-		["font.line.code"] = 19,
-		["space.1"] = 2,
-		["space.2"] = 4,
-		["space.3"] = 6,
-		["space.4"] = 8,
-		["space.compact"] = 10,
-		["space.5"] = 12,
-		["space.6"] = 16,
-		["space.7"] = 20,
-		["space.8"] = 24,
-		["space.9"] = 32,
-		["space.10"] = 48,
-		["size.sidebar"] = 288,
-		["size.sidebarCompact"] = 232,
-		["size.filesCompact"] = 264,
-		["size.files"] = 320,
-		["size.panel"] = 448,
-		["size.gutter"] = GUTTER,
-		["size.sign"] = SIGN,
-		["size.unifiedGutter"] = GUTTER * 2 + SIGN,
-		["size.contentInset"] = 14,
-		["size.row"] = 26,
-		["size.sidebarRow"] = 30,
-		["size.control"] = 28,
-		["size.bar"] = 36,
-	},
+	reviu = DARK_REVIU,
 }
 
 ui.theme.register {
@@ -296,11 +368,60 @@ ui.theme.register {
 
 return {
 	for_mode = function(mode: Mode): string
-		if mode == "dark" then
-			return DARK
-		elseif mode == "light" then
-			return LIGHT
+		return included_name(check_mode(mode, "theme.for_mode"))
+	end,
+	default = function(mode: Mode, name: string): any
+		local tokens = DEFAULT_TOKENS[check_mode(mode, "theme.default")]
+		local value = tokens[name]
+		if value == nil then
+			error(`theme.default: unknown token "{name}"`)
 		end
-		error(`theme.for_mode: expected "dark" or "light", got "{mode}"`)
+		return value
+	end,
+	register_custom = function(key: string, mode: Mode, overrides: { [string]: string }?): string
+		local checked = check_mode(mode, "theme.register_custom")
+		local base = DEFAULT_TOKENS[checked]
+		local tokens: { [string]: any } = {}
+		local gutter: number = base["reviu.size.gutter"] :: number
+		local sign: number = base["reviu.size.sign"] :: number
+		if overrides ~= nil then
+			for name, text in overrides do
+				local defaultValue = base[name]
+				if defaultValue == nil then
+					error(`theme.register_custom: unknown token "{name}"`)
+				end
+				if
+					name == "reviu.size.gutter"
+					or name == "reviu.size.sign"
+					or name == "reviu.size.unifiedGutter"
+				then
+					local number = number_text(name, text)
+					if name == "reviu.size.gutter" then
+						gutter = number
+					elseif name == "reviu.size.sign" then
+						sign = number
+					end
+					tokens[name] = number
+				elseif type(defaultValue) == "number" then
+					tokens[name] = number_text(name, text)
+				else
+					if type(text) ~= "string" then
+						error(`theme.register_custom: token "{name}" expects text`)
+					end
+					tokens[name] = text
+				end
+			end
+		end
+		tokens["reviu.size.gutter"] = gutter
+		tokens["reviu.size.sign"] = sign
+		tokens["reviu.size.unifiedGutter"] = gutter * 2 + sign
+		local name = "reviu-custom-" .. key
+		ui.theme.register {
+			name = name,
+			type = checked,
+			extends = included_name(checked),
+			tokens = tokens,
+		}
+		return name
 	end,
 }

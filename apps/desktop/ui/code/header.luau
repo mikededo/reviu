@@ -24,7 +24,14 @@ export type Env = {
 	on_visible: ((boolean, any?) -> ())?,
 }
 
-local FAST_MS: number = (ui.theme.get("motion.duration.fast") :: number?) or 120
+local function fast_ms(): number
+	return (ui.theme.get("motion.duration.fast") :: number?) or 120
+end
+
+local function standard_ease(): string
+	return (ui.theme.get("motion.ease.standard") :: string?) or "out(3)"
+end
+
 local STATUS_MIN_W = 380
 local COMPACT_W = ui.raw(92, "room for collapse, comment, seen and the compact menu")
 
@@ -289,19 +296,21 @@ local Header = ui.component(function(props: { payload: FileHeader, current: (() 
 				return
 			end
 			stop_actions()
+			local duration = fast_ms()
+			local ease = standard_ease()
 			local clip: any
 			clip = anime.animate(el, {
 				opacity = {
 					from = if before then 1 else 0,
 					to = if on then 1 else 0,
-					duration = FAST_MS,
-					ease = "out(3)",
+					duration = duration,
+					ease = ease,
 				},
 				x = {
 					from = if before then 0 else 4,
 					to = if on then 0 else 4,
-					duration = FAST_MS,
-					ease = "out(3)",
+					duration = duration,
+					ease = ease,
 				},
 				onComplete = function()
 					if actions_animation == clip then

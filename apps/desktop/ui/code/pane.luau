@@ -122,7 +122,7 @@ local function loading_tree(leading: (() -> Node)?): Node
 			rows,
 			ui.row {
 				w_full = true,
-				h = Metrics.row,
+				h = "$reviu.size.row",
 				px = "$space.3",
 				items = "center",
 				gap = "$space.3",
@@ -295,7 +295,7 @@ local function error_view(read: () -> Snapshot, dispatch: Dispatch): Node
 		items = "start",
 		gap = "$space.4",
 		px = "$reviu.size.contentInset",
-		pt = Metrics.page,
+		pt = "$reviu.space.10",
 		bg = "$surface.base",
 		Empty { icon = "warning" },
 		ui.text {
@@ -332,7 +332,7 @@ local function empty_view(dispatch: Dispatch): Node
 		items = "start",
 		gap = "$space.5",
 		px = "$reviu.size.contentInset",
-		pt = Metrics.page,
+		pt = "$reviu.space.10",
 		bg = "$surface.base",
 		Empty { icon = "check-circle" },
 		ui.text {
@@ -344,7 +344,7 @@ local function empty_view(dispatch: Dispatch): Node
 		},
 		ui.text {
 			"No hay diferencias con la base.",
-			text_size = Metrics.body,
+			text_size = "$reviu.font.size.12",
 			color = "$text.tertiary",
 		},
 		Action {
@@ -368,7 +368,7 @@ local function hidden_view(read: () -> Snapshot, dispatch: Dispatch): Node
 		items = "start",
 		gap = "$space.5",
 		px = "$reviu.size.contentInset",
-		pt = Metrics.page,
+		pt = "$reviu.space.10",
 		bg = "$surface.base",
 		Empty { icon = "eye" },
 		ui.text {
@@ -384,7 +384,7 @@ local function hidden_view(read: () -> Snapshot, dispatch: Dispatch): Node
 				local unit = if hidden == 1 then "archivo oculto" else "archivos ocultos"
 				return `{hidden} {unit} por los ajustes.`
 			end,
-			text_size = Metrics.body,
+			text_size = "$reviu.font.size.12",
 			color = "$text.tertiary",
 		},
 		Action {

@@ -9,6 +9,8 @@ use reviu_core::app::state::{AppState, DiffLayout, DiffStats, Load, Route, Tab, 
 use reviu_core::app::view::{self, HomeCard, RowView, SideLine, SidebarItem, TreeRowView};
 use reviu_core::domain::diff::{FileStatus, LineKind};
 use reviu_core::domain::review::ReviewStatus;
+use reviu_core::domain::theme::{Appearance, TokenKind};
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use zgx_script::Value;
@@ -52,6 +54,7 @@ pub(crate) fn full_value(
         ("comparison", comparison_value(state)),
         ("code", code_value(state, code_version, rows_version)),
         ("palette", palette_value(state)),
+        ("themes", themes_value(state)),
     ])
 }
 
@@ -630,6 +633,172 @@ fn header_value(state: &AppState) -> Value {
         ("deletions", number(header.deletions)),
         ("drafts", number(header.drafts)),
     ])
+}
+
+#[cfg(test)]
+pub(crate) fn themes_value(state: &AppState) -> Value {
+    let view = view::themes(state);
+    let custom = theme_custom_views_value(&view.custom);
+    let draft = view
+        .draft
+        .as_ref()
+        .map(|draft| {
+            let tokens = theme_token_map_value(&draft.tokens);
+            let groups = theme_groups_value(&draft.groups);
+            theme_draft_record(
+                draft.name.as_str(),
+                draft.base,
+                draft.is_new,
+                draft.dirty,
+                draft.name_error.as_deref(),
+                draft.can_save,
+                draft.filter.as_str(),
+                tokens,
+                groups,
+            )
+        })
+        .unwrap_or(Value::Nil);
+    theme_themes_record(
+        view.can_edit,
+        view.dark.as_ref(),
+        view.light.as_ref(),
+        custom,
+        draft,
+    )
+}
+
+pub(crate) fn theme_custom_theme_value(
+    id: &str,
+    name: &str,
+    base: Appearance,
+    tokens: Value,
+) -> Value {
+    Value::record([
+        ("id", Value::from(id)),
+        ("name", Value::from(name)),
+        ("base", Value::from(base_model_name(base))),
+        ("tokens", tokens),
+    ])
+}
+
+#[cfg(test)]
+pub(crate) fn theme_custom_views_value(custom: &[view::CustomThemeView]) -> Value {
+    let items: Vec<Value> = custom
+        .iter()
+        .map(|theme| {
+            theme_custom_theme_value(
+                theme.id.as_str(),
+                theme.name.as_str(),
+                theme.base,
+                theme_token_map_value(&theme.tokens),
+            )
+        })
+        .collect();
+    Value::List(items.into())
+}
+
+pub(crate) fn theme_token_map_value(tokens: &BTreeMap<String, String>) -> Value {
+    Value::record(
+        tokens
+            .iter()
+            .map(|(name, text)| (name.as_str(), Value::from(text.as_str()))),
+    )
+}
+
+pub(crate) fn theme_groups_value(groups: &[view::ThemeGroupView]) -> Value {
+    let items: Vec<Value> = groups
+        .iter()
+        .map(|group| {
+            let tokens: Vec<Value> = group.tokens.iter().map(theme_token_value).collect();
+            Value::record([
+                ("id", Value::from(group.id)),
+                ("title", Value::from(group.title)),
+                ("tokens", Value::List(tokens.into())),
+            ])
+        })
+        .collect();
+    Value::List(items.into())
+}
+
+fn theme_token_value(row: &view::ThemeTokenView) -> Value {
+    let (kind, min, max, step, choices) = match row.kind {
+        TokenKind::Color => ("color", None, None, None, None),
+        TokenKind::Number { min, max, step } => ("number", Some(min), Some(max), Some(step), None),
+        TokenKind::Font => ("font", None, None, None, None),
+        TokenKind::Shadow => ("shadow", None, None, None, None),
+        TokenKind::Choice(choices) => ("choice", None, None, None, Some(choices)),
+    };
+    let optional_number =
+        |value: Option<f32>| value.map_or(Value::Nil, |value| Value::Num(f64::from(value)));
+    Value::record([
+        ("name", Value::from(row.name)),
+        ("label", Value::from(row.label)),
+        ("kind", Value::from(kind)),
+        ("min", optional_number(min)),
+        ("max", optional_number(max)),
+        ("step", optional_number(step)),
+        (
+            "choices",
+            choices.map_or(Value::Nil, |choices| {
+                Value::List(choices.iter().map(|choice| Value::from(*choice)).collect())
+            }),
+        ),
+        ("overridden", Value::Bool(row.overridden)),
+    ])
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn theme_draft_record(
+    name: &str,
+    base: Appearance,
+    is_new: bool,
+    dirty: bool,
+    name_error: Option<&str>,
+    can_save: bool,
+    filter: &str,
+    tokens: Value,
+    groups: Value,
+) -> Value {
+    Value::record([
+        ("name", Value::from(name)),
+        ("base", Value::from(base_model_name(base))),
+        ("is_new", Value::Bool(is_new)),
+        ("dirty", Value::Bool(dirty)),
+        ("name_error", optional_text(name_error)),
+        ("can_save", Value::Bool(can_save)),
+        ("filter", Value::from(filter)),
+        ("tokens", tokens),
+        ("groups", groups),
+    ])
+}
+
+pub(crate) fn theme_themes_record(
+    can_edit: bool,
+    dark: Option<&reviu_core::domain::theme::ThemeId>,
+    light: Option<&reviu_core::domain::theme::ThemeId>,
+    custom: Value,
+    draft: Value,
+) -> Value {
+    Value::record([
+        ("can_edit", Value::Bool(can_edit)),
+        (
+            "dark",
+            dark.map_or(Value::Nil, |id| Value::from(id.as_str())),
+        ),
+        (
+            "light",
+            light.map_or(Value::Nil, |id| Value::from(id.as_str())),
+        ),
+        ("custom", custom),
+        ("draft", draft),
+    ])
+}
+
+fn base_model_name(base: Appearance) -> &'static str {
+    match base {
+        Appearance::Dark => "dark",
+        Appearance::Light => "light",
+    }
 }
 
 fn theme_choice_name(choice: ThemeChoice) -> &'static str {

@@ -6,6 +6,8 @@ local IconAction = require("../ds/icon_action")
 local StatusCircle = require("../ds/status_circle")
 
 local Width = require("../ds/width")
+local Tooltip = require("../ds/tooltip")
+local Model = require("./settings/model")
 
 export type Item = {
 	name: string,
@@ -166,7 +168,7 @@ local function workspace_row(item: Item, dispatch: (kind: string, value: any?) -
 		ui.text {
 			item.name,
 			literal = true,
-			text_size = Metrics.body,
+			text_size = "$reviu.font.size.12",
 			color = if key == "done" then "$text.secondary" else "$text.primary",
 			truncate = true,
 			min_w = 0,
@@ -176,7 +178,7 @@ end
 
 local function titlebar_inset(): number
 	local area = ui.window.titlebar_area:get()
-	return if area then area.x + Metrics.block else Metrics.inset
+	return if area then area.x + Metrics.block() else Metrics.inset()
 end
 
 local function collapsed_titlebar(collapse: State<number>, on_reopen: () -> ()): Node
@@ -237,10 +239,20 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 		return workspace_row(item, dispatch)
 	end
 
+	local function worn_name(): string
+		return Model.worn_name(Model.snapshot(read))
+	end
+	local function draft_open(): boolean
+		local snapshot = Model.snapshot(read)
+		local themes = snapshot.themes
+		return type(themes) == "table" and type(themes.draft) == "table"
+	end
 	local theme_button = IconAction {
 		id = "theme-btn",
 		label = "Tema",
-		tooltip = "Tema",
+		tooltip = Tooltip.view(function(): string
+			return `Tema: {worn_name()}`
+		end),
 		icon = ui.row {
 			items = "center",
 			ui.show(function(): boolean
@@ -248,11 +260,14 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 			end, Icon.view("sun", 14), Icon.view("moon", 14)),
 		},
 		on_click = function()
+			if draft_open() then
+				return
+			end
 			local mode = ui.theme.kind()
 			dispatch("set_theme", if mode == "light" then "dark" else "light")
 		end,
 		description = function(): string
-			return if ui.theme.kind() == "light" then "Tema: GitHub Light" else "Tema: Zeron Dark"
+			return `Tema: {worn_name()}`
 		end,
 	}
 
@@ -286,13 +301,15 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 		id = "sidebar-search",
 		ref = search_ref,
 		w = function(): number
-			return Width.sidebar() - Metrics.group * 2
+			return Width.sidebar() - Metrics.group() * 2
 		end,
 		mx = "$space.4",
 		mb = "$space.4",
 		h = "$control.height",
 		py = 0,
-		pl = Metrics.group - SEARCH_BORDER,
+		pl = function(): number
+			return Metrics.group() - SEARCH_BORDER
+		end,
 		pr = "$space.3",
 		gap = "$space.4",
 		items = "center",
@@ -315,7 +332,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 			"Buscar…",
 			grow = 1,
 			min_w = 0,
-			text_size = Metrics.body,
+			text_size = "$reviu.font.size.12",
 			color = "$text.tertiary",
 			truncate = true,
 		},
@@ -365,7 +382,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 		end,
 		ui.text {
 			"Inicio",
-			text_size = Metrics.body,
+			text_size = "$reviu.font.size.12",
 			color = "$text.secondary",
 		},
 		ui.text {

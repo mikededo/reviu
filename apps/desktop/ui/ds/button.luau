@@ -14,6 +14,8 @@ local Control = ui.component(function(props: { control: Props }): Node
 	if type(p.tooltip) == "string" then
 		p.description = p.description or p.tooltip
 		p.tooltip = Tooltip.view(p.tooltip)
+	end
+	if p.tooltip ~= nil then
 		p.tooltip_delay = p.tooltip_delay or Tooltip.delay
 	end
 	if not p.hover then
@@ -27,16 +29,26 @@ local Control = ui.component(function(props: { control: Props }): Node
 			local animated = table.clone(p)
 			animated.hover = table.clone(p.hover)
 			animated.hover.bg = nil
-			animated.bg = ui.tween(over, {
-				from = p.bg,
-				to = p.hover.bg,
-				duration = ui.theme.get("motion.duration.fast") :: number,
-				ease = ui.theme.get("motion.ease.standard") :: string,
-			})
 			animated.on_hover = function(inside: boolean)
 				over:set(inside)
 			end
-			return ui.button(animated)
+			return ui.presence(function(): string
+				local duration = (ui.theme.get("motion.duration.fast") :: number?) or 120
+				local ease = (ui.theme.get("motion.ease.standard") :: string?) or "out(3)"
+				return `{duration}|{ease}`
+			end, function(key: string): Node
+				local separator = string.find(key, "|", 1, true) or #key
+				local duration = tonumber(string.sub(key, 1, separator - 1)) or 120
+				local ease = string.sub(key, separator + 1)
+				local copy = table.clone(animated)
+				copy.bg = ui.tween(over, {
+					from = p.bg,
+					to = p.hover.bg,
+					duration = duration,
+					ease = ease,
+				})
+				return ui.button(copy)
+			end)
 		end)
 	end
 	local ref = p.ref or ui.ref()

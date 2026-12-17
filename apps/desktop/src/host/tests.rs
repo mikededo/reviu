@@ -3427,6 +3427,10 @@ mod model;
 mod settings;
 #[path = "tests/syntax.rs"]
 mod syntax;
+#[path = "tests/theme_tokens.rs"]
+mod theme_tokens;
+#[path = "tests/themes.rs"]
+mod themes;
 
 #[test]
 fn launching_outside_a_repository_keeps_home_and_the_project_picker() {

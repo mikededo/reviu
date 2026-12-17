@@ -6,6 +6,7 @@ use reviu_core::domain::fnv1a_64;
 use reviu_core::domain::guide::GuideResponse;
 use reviu_core::domain::review::{Anchor, Comment, Side, Target, WorkspaceReview};
 use reviu_core::domain::settings::{DiffLayout, Settings, ThemeChoice};
+use reviu_core::domain::theme::{Appearance, CustomTheme, ThemeId};
 use reviu_core::domain::workspace::{CommitId, Repo, RepoPath};
 use reviu_core::ports::{GuideStore, PortError, ReviewStore, SettingsStore};
 use reviu_store::FsStore;
@@ -157,6 +158,7 @@ fn settings_round_trip_and_default() {
         hide_generated: true,
         hide_lockfiles: true,
         hide_empty: true,
+        ..Settings::default()
     };
     save_settings(&store, &settings);
     assert_eq!(load_settings(&store), settings);
@@ -645,4 +647,59 @@ fn latest_ranks_generated_at_as_instant_with_offsets_and_fractions() {
     let guide = store.latest(&repo, "ws").unwrap().unwrap();
     assert_eq!(guide.source.head, head(fractional_head));
     assert_eq!(guide.source.generated_at, "2026-12-15T18:30:00.25Z");
+}
+
+#[test]
+fn settings_round_trip_with_custom_themes_and_assignments() {
+    let dir = tempdir().unwrap();
+    let store = FsStore::new(dir.path().to_path_buf());
+    let settings = Settings {
+        theme: ThemeChoice::Dark,
+        layout: DiffLayout::Split,
+        compact_headers: true,
+        hide_generated: true,
+        hide_lockfiles: false,
+        hide_empty: true,
+        themes: vec![CustomTheme {
+            id: ThemeId::new("theme-1"),
+            name: "Mine".to_string(),
+            base: Appearance::Dark,
+            tokens: BTreeMap::from([
+                ("reviu.accent".to_string(), "#aabbcc".to_string()),
+                ("reviu.font.line.doc".to_string(), "21.87".to_string()),
+            ]),
+        }],
+        dark_theme: Some(ThemeId::new("theme-1")),
+        light_theme: None,
+    };
+    save_settings(&store, &settings);
+    assert_eq!(load_settings(&store), settings);
+}
+
+#[test]
+fn old_settings_file_without_theme_fields_loads_with_defaults() {
+    let dir = tempdir().unwrap();
+    let store = FsStore::new(dir.path().to_path_buf());
+    let original = r#"{"theme":"dark","layout":"split","compact_headers":true,"hide_generated":false,"hide_lockfiles":true,"hide_empty":false}"#;
+    fs::write(dir.path().join("settings.json"), original).unwrap();
+    let loaded = load_settings(&store);
+    assert_eq!(
+        loaded,
+        Settings {
+            theme: ThemeChoice::Dark,
+            layout: DiffLayout::Split,
+            compact_headers: true,
+            hide_generated: false,
+            hide_lockfiles: true,
+            hide_empty: false,
+            ..Settings::default()
+        }
+    );
+    assert!(loaded.themes.is_empty());
+    assert!(loaded.dark_theme.is_none());
+    assert!(loaded.light_theme.is_none());
+    assert_eq!(
+        fs::read_to_string(dir.path().join("settings.json")).unwrap(),
+        original
+    );
 }

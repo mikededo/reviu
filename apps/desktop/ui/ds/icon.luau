@@ -5,6 +5,7 @@
 export type Name =
 	-- Phosphor names
 	"arrow-clockwise"
+	| "arrow-counter-clockwise"
 	| "arrow-down"
 	| "arrow-right"
 	| "arrow-square-out"
@@ -12,6 +13,7 @@ export type Name =
 	| "arrows-out-line-vertical"
 	| "book-open-text"
 	| "caret-down"
+	| "caret-left"
 	| "caret-right"
 	| "chat-circle"
 	| "chat-teardrop-text"
@@ -19,6 +21,7 @@ export type Name =
 	| "check-circle"
 	| "code"
 	| "columns"
+	| "copy"
 	| "dots-three"
 	| "eye"
 	| "file"
@@ -46,7 +49,9 @@ export type Name =
 	| "hash"
 	| "magnifying-glass"
 	| "moon"
+	| "palette"
 	| "paper-plane-tilt"
+	| "pencil-simple"
 	| "rows"
 	| "sidebar-simple"
 	| "signpost"

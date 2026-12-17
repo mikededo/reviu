@@ -74,6 +74,16 @@ pub struct WorkspaceReview {
     pub guide_responses: BTreeMap<String, GuideResponse>, // guide item id -> response
     pub note: String,             // general note for the pending review; empty when unset
 }
+
+// domain/theme.rs
+pub enum Appearance { Dark, Light }
+pub struct ThemeId(String);          // "theme-<n>", n = highest existing n + 1, or the first free one past the last number
+pub struct CustomTheme { pub id: ThemeId, pub name: String, pub base: Appearance, pub tokens: BTreeMap<String, String> } // overrides only
+pub enum TokenKind { Color, Number { min: f32, max: f32, step: f32 }, Font, Shadow, Choice(&'static [&'static str]) }
+pub enum TokenGroup { Surfaces, Text, Lines, Accent, Changes, Guide, Comments, Syntax, Icons, Typography, Spacing, Sizes, Radii, Effects, Motion }
+pub struct TokenSpec { pub name: &'static str, pub label: &'static str, pub group: TokenGroup, pub kind: TokenKind }
+pub fn catalog() -> &'static [TokenSpec];
+pub fn parse_token(spec: &TokenSpec, text: &str) -> Option<String>; // canonical text, None when invalid
 ```
 
 Rules that live in the domain:
@@ -124,6 +134,29 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect>;
 pub fn run_effect(ports: &Ports, effect: Effect) -> Msg;      // blocking
 pub struct Ports { pub vcs: Arc<dyn Vcs>, pub reviews: Arc<dyn ReviewStore>, pub guides: Arc<dyn GuideStore>, pub threads: Arc<dyn Threads>, pub settings: Arc<dyn SettingsStore> }
 ```
+
+### Themes
+
+`Settings` adds `themes: Vec<CustomTheme>`, `dark_theme: Option<ThemeId>` and `light_theme: Option<ThemeId>`. `None`, a missing id or a theme with the other base resolves to the included theme. `ThemeChoice` still selects System, Dark or Light. See [ADR 0006](adr/0006-custom-themes-store-overrides.md).
+
+```rust
+pub struct ThemeDraft { pub theme: CustomTheme, pub saved: Option<CustomTheme>, pub filter: String } // saved is None for a new theme
+// AppState: pub theme_draft: Option<ThemeDraft>
+pub enum ThemeSource { Included(Appearance), Custom(ThemeId) }
+pub enum ThemeMsg {
+    Create(ThemeSource), Edit(ThemeId), Rename(String), SetToken { token: String, value: String }, ResetToken(String),
+    Filter(String), Save, Discard, Delete(ThemeId), Assign { appearance: Appearance, theme: Option<ThemeId> }, UseIncluded,
+}
+```
+
+- `Create` copies the source's overrides into a draft with a free name. The draft lives in `AppState`, survives a project switch and is written only by `Save`.
+- The app wears the draft while it exists, whatever the appearance in use. `Discard` returns to the assigned theme.
+- `SetToken` ignores an unknown token or an invalid value. A value equal to the default is still an override until `ResetToken`.
+- `Save` needs a trimmed, non-empty name of up to 60 characters, unique without regard to case among custom and included themes. Saving a new theme also assigns it to its base appearance. Saving an existing one leaves assignments alone.
+- `Delete` clears the assignments that used the theme. `UseIncluded` discards the draft and clears both assignments; it keeps the saved themes.
+- `Create` and `Edit` do nothing while a draft has unsaved changes. While settings have not loaded, only `Discard` acts.
+- Publish `themes` in the model (`can_edit`, `dark`, `light`, `custom`, `draft`). `can_edit` is false until settings load and disables every theme action. Assigned themes and the draft register in zgx under three fixed names, so deleted themes leave nothing behind. The draft carries the catalog already grouped and filtered, cached apart from its values so a colour drag rebuilds only the values. Only valid overrides are published.
+- `ui/ds/theme.luau` keeps the default values and computes derived tokens such as `size.unifiedGutter`. Layout code reads every token reactively; nothing captures one when a module loads.
 
 ### Expanding unchanged context
 

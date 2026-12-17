@@ -13,6 +13,7 @@ type SplitLine = rv.SplitLine
 type SideLine = rv.SideLine
 type Note = rv.Note
 type Layout = "split" | "unified"
+type Inset = string | number | (() -> number)
 
 export type Env = {
 	generation: () -> number,
@@ -28,9 +29,15 @@ export type Env = {
 }
 
 local syntax_version = ui.shared("app.syntax.version", 0)
+local line_code = ui.computed(function(): number
+	return (ui.theme.get("reviu.font.line.code") :: number?) or 19
+end)
+
+local function syntax_margin(): number
+	return 4 * line_code:get()
+end
 
 local LINE_H = "$reviu.font.line.code"
-local SYNTAX_MARGIN = 4 * (ui.theme.get("reviu.font.line.code") :: number)
 -- JetBrains Mono sits one point high in the 19 pt line box. Keep fills on stationary cells.
 local INK_Y = 1
 local CODE_SIZE = "$reviu.font.size.12"
@@ -73,7 +80,7 @@ local function token_color(token: string?): string
 	return TEXT_COLOR
 end
 
-local function code_props(pl: number?): { [any]: any }
+local function code_props(pl: Inset?): { [any]: any }
 	return {
 		literal = true,
 		grow = 1,
@@ -95,7 +102,7 @@ end
 local function render_code(
 	text: string,
 	spans: { rv.SyntaxSpan }?,
-	pl: number?
+	pl: Inset?
 ): Node
 	local display = rv.expand_tabs(text)
 	if not spans or #spans == 0 or #display == 0 then
@@ -142,7 +149,7 @@ end
 local function code_text(
 	text: string,
 	spans: { rv.SyntaxSpan }?,
-	pl: number?,
+	pl: Inset?,
 	row: rv.RowView?,
 	side: string?,
 	row_index: () -> number
@@ -175,14 +182,14 @@ local function code_text(
 		if resolved == nil and near:get() and syntax_version:get() ~= built_version then
 			resolved = spans_of(ui.call_sync("diff.row", current_row_number()))
 		end
-		return if resolved ~= nil and #resolved > 0 then "colored" else "plain"
+		return if resolved ~= nil and #resolved > 0 then "colored" else `plain:{line_code:get()}`
 	end, function(mode: string): Node
 		if mode == "colored" then
 			return render_code(text, resolved, pl)
 		end
 		local props = code_props(pl)
 		props[1] = rv.expand_tabs(text)
-		props.visible_margin = SYNTAX_MARGIN
+		props.visible_margin = syntax_margin()
 		props.on_visible = function(visible: boolean)
 			near:set(visible)
 		end
@@ -413,7 +420,7 @@ local function line(row: Line, env: Env): Node
 		on_visible = env.on_visible,
 		ref = env.line_ref,
 		margin,
-		code_text(row.text, row.spans, Metrics.icon_gap, row, nil, env.row_index),
+		code_text(row.text, row.spans, "$reviu.space.3", row, nil, env.row_index),
 		selection_overlay(`range-unified-{row.row}`, function(): boolean
 			return (old ~= nil and old()) or (new ~= nil and new())
 		end),
@@ -444,7 +451,7 @@ local function side_code(side: SideLine?, row: SplitLine, side_name: string, env
 		}
 	end
 	local bg = kind_colors(side.kind)
-	local code = code_text(side.text, side.spans, Metrics.compact, row, side_name, env.row_index)
+	local code = code_text(side.text, side.spans, "$reviu.space.compact", row, side_name, env.row_index)
 	local selected = if side_name == "left" then env.old_selected else env.new_selected
 	return ui.row {
 		bg = bg,

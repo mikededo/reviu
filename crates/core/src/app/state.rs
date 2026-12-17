@@ -1,5 +1,7 @@
 mod refresh;
+mod theme;
 pub use refresh::run_background_effect;
+pub use theme::{ThemeDraft, ThemeMsg, ThemeSource};
 
 use std::collections::{BTreeMap, BTreeSet, HashSet, VecDeque};
 use std::mem::size_of;
@@ -387,6 +389,7 @@ pub struct AppState {
     pub open: Option<OpenWorkspace>,
     pub settings: Settings,
     pub settings_load: Load<()>,
+    pub theme_draft: Option<ThemeDraft>,
     pub palette: Option<PaletteState>,
     pub notice: Option<Notice>,
     notice_parts: Vec<NoticePart>,
@@ -414,6 +417,7 @@ impl AppState {
             open: None,
             settings: Settings::default(),
             settings_load: Load::Idle,
+            theme_draft: None,
             palette: None,
             notice: None,
             notice_parts: Vec::new(),
@@ -609,6 +613,7 @@ pub enum Msg {
     },
     ShowHidden(bool),
     Palette(PaletteMsg),
+    Theme(ThemeMsg),
     Saved(Result<(), String>),
     DismissNotice,
 }
@@ -1085,6 +1090,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             Vec::new()
         }
         Msg::Palette(msg) => palette_update(state, msg),
+        Msg::Theme(msg) => theme::theme_update(state, msg),
         Msg::Saved(Ok(())) => Vec::new(),
         Msg::Saved(Err(_)) => {
             state.set_notice(NoticeKind::SaveFailure, "No se pudo guardar");

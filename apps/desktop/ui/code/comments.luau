@@ -24,7 +24,9 @@ export type Target = {
 local COMPOSER_W = ui.raw(720, "maximum width of the comment editor")
 local COMPOSER_INPUT_H = ui.raw(72, "compact multi-line composer field")
 local COMPOSER_RISE: number = 8
-local PANEL_W: number = (ui.theme.get("reviu.size.panel") :: number?) or 448
+local function panel_width(): number
+	return (ui.theme.get("reviu.size.panel") :: number?) or 448
+end
 local progress = require("../ds/progress")
 local panel_progress = ui.state("comments.panel_progress", 0)
 local composer_progress = ui.state("comments.composer_progress", 0)
@@ -512,7 +514,7 @@ local function close_list()
 	end
 end
 
-local function inline_card(draft: any, indent: number, read: () -> any, dispatch: Dispatch): Node
+local function inline_card(draft: any, indent: number | (() -> number), read: () -> any, dispatch: Dispatch): Node
 	local id = draft.id
 	local body = draft_body(draft)
 	return ui.column {
@@ -964,11 +966,11 @@ function M.panel(read: any, dispatch: Dispatch): Node
 		top = 0,
 		right = 0,
 		bottom = 0,
-		w = PANEL_W,
+		w = panel_width,
 		max_w = "100%",
 		z = 8,
 		x = function(): number
-			return (1 - panel_progress:get()) * PANEL_W
+			return (1 - panel_progress:get()) * panel_width()
 		end,
 		panel_body(read, dispatch),
 	}
@@ -1150,7 +1152,7 @@ function M.composer(read: any, dispatch: Dispatch, in_code: () -> boolean): Node
 		local cancel = ui.after(0, function()
 			local room = measure()
 			local padding = ui.theme.get("space.5") :: number
-			local below = if room then room.below - Metrics.compact - height - padding else 0
+			local below = if room then room.below - Metrics.compact() - height - padding else 0
 			position:set({ bottom = math.max(0, below), left = if room and below > 0 then room.left else 0 })
 		end)
 		ui.on_cleanup(cancel)
@@ -1193,13 +1195,13 @@ function M.place_composer(row: number, old: number?, new: number?, layout: strin
 				return nil
 			end
 			local end_y = line_y + line_h - list_y
-			if end_y <= Metrics.bar or end_y >= list_h then
+			if end_y <= Metrics.bar() or end_y >= list_h then
 				return nil
 			end
 			-- Keep the active gutter free so the reader can extend the range.
-			local indent = if layout == "unified" then Metrics.unified_start
-				elseif current.side == "new" then list_w / 2 + Metrics.split_start
-				else Metrics.split_start
+			local indent = if layout == "unified" then Metrics.unified_start()
+				elseif current.side == "new" then list_w / 2 + Metrics.split_start()
+				else Metrics.split_start()
 			-- Leave room for both actions rather than clipping them in a narrow split.
 			if list_w - indent < 220 then
 				return nil

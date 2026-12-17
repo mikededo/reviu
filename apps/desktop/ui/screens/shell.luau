@@ -13,10 +13,6 @@ local Guide = require("./guide")
 local Pane = require("../code/pane")
 local Comments = require("../code/comments")
 
-local function app_color(name: string): string
-	return ui.raw(ui.theme.get(name) :: string, `theme token {name} has no standard alias`)
-end
-
 -- 26 holds the icon-only layout switch and centres the 22 px revision box; fixed
 -- so loading or error labels never change the header height.
 local HEADER_LINE = 40
@@ -166,9 +162,9 @@ local function tab_button(
 	return Button {
 		id = id,
 		relative = true,
-		h = Metrics.bar,
+		h = "$reviu.size.bar",
 		pl = "$space.4",
-		pr = Metrics.compact,
+		pr = "$reviu.space.compact",
 		py = 0,
 		gap = "$space.3",
 		shrink = 0,
@@ -229,7 +225,7 @@ local function workspace_tabs(read: () -> Model, dispatch: (kind: string, value:
 		role = "tablist",
 		label = "Vistas",
 		w_full = true,
-		h = Metrics.bar,
+		h = "$reviu.size.bar",
 		shrink = 0,
 		items = "stretch",
 		gap = "$space.2",
@@ -382,7 +378,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 			return h == nil or not h.can_review
 		end,
 		h = "$control.height",
-		px = Metrics.compact,
+		px = "$reviu.space.compact",
 		py = 0,
 		gap = "$space.3",
 		shrink = 0,
@@ -404,7 +400,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 			function(): string
 				return if display() == "done" then "Revisado" else "Marcar como revisado"
 			end,
-			text_size = Metrics.body,
+			text_size = "$reviu.font.size.12",
 			weight = "$font.weight.medium",
 			color = "$text.secondary",
 		},
@@ -420,7 +416,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 			return draft_label(draft_count(read))
 		end,
 		h = "$control.height",
-		px = Metrics.compact,
+		px = "$reviu.space.compact",
 		py = 0,
 		gap = "$space.3",
 		shrink = 0,
@@ -457,7 +453,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 			end,
 			shrink = 0,
 			min_w = ui.raw(7, "reserves the draft count width so the header action row stays aligned"),
-			text_size = Metrics.body,
+			text_size = "$reviu.font.size.12",
 			weight = "$font.weight.medium",
 			color = comments_ink,
 		},
@@ -518,7 +514,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 			return files_label(read)
 		end,
 		shrink = 0,
-		text_size = Metrics.body,
+		text_size = "$reviu.font.size.12",
 		color = "$text.secondary",
 	}
 
@@ -690,8 +686,8 @@ local function error_view(read: () -> Model, dispatch: (kind: string, value: any
 		min_h = 0,
 		items = "start",
 		gap = "$space.4",
-		px = Metrics.section,
-		pt = Metrics.page,
+		px = "$reviu.space.9",
+		pt = "$reviu.space.10",
 		ui.text {
 			"No se pudo abrir el repositorio",
 			heading = 2,
@@ -763,7 +759,7 @@ local Shell = ui.component(function(props: ShellProps): Node
 				literal = true,
 				wrap = true,
 				max_w = 420,
-				text_size = Metrics.body,
+				text_size = "$reviu.font.size.12",
 				color = "$text.primary",
 			},
 			IconAction {
@@ -787,9 +783,7 @@ local Shell = ui.component(function(props: ShellProps): Node
 		id = "reviu",
 		w_full = true,
 		h_full = true,
-		bg = function(): string
-			return app_color("reviu.sidebar")
-		end,
+		bg = "$reviu.sidebar",
 		color = "$text.primary",
 		font = "$font.sans",
 		text_size = "$font.size.md",

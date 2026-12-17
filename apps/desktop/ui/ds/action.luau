@@ -49,7 +49,7 @@ return function(props: Props): Node
 		id = props.id,
 		label = props.label,
 		h = "$control.height",
-		px = Metrics.compact,
+		px = "$reviu.space.compact",
 		py = 0,
 		gap = if inline then 0 else "$space.3",
 		shrink = 0,
@@ -69,7 +69,7 @@ return function(props: Props): Node
 		ui.text {
 			props.text,
 			literal = true,
-			text_size = if inline then "$font.size.sm" else Metrics.body,
+			text_size = if inline then "$font.size.sm" else "$reviu.font.size.12",
 			weight = "$font.weight.medium",
 			color = if inline then color else nil,
 		},

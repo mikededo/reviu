@@ -2,7 +2,7 @@
 local shell = require("./screens/shell")
 local palette = require("./screens/palette")
 local comparison = require("./screens/comparison")
-local settings = require("./screens/settings")
+local settings = require("./screens/settings.luau")
 local performance = require("./screens/performance")
 local Theme = require("./ds/theme")
 
@@ -14,30 +14,6 @@ end)
 local function host_dispatch(kind: string, value: any?)
 	ui.invoke("app.dispatch", { kind = kind, value = value })
 end
-
-local theme_choice = ui.computed(function(): string
-	local snapshot = model:get()
-	if snapshot ~= nil and type(snapshot.theme_choice) == "string" then
-		return snapshot.theme_choice
-	end
-	return "system"
-end)
-
-local applied_theme: string? = nil
-ui.effect(function()
-	local choice = theme_choice:get()
-	if choice == applied_theme then
-		return
-	end
-	applied_theme = choice
-	if choice == "system" then
-		ui.theme.follow_system { dark = Theme.for_mode("dark"), light = Theme.for_mode("light") }
-	elseif choice == "light" then
-		ui.theme.set(Theme.for_mode("light"))
-	else
-		ui.theme.set(Theme.for_mode("dark"))
-	end
-end)
 
 local function is_comma(e: KeyEvent): boolean
 	return e.key == "," or e.code == "Comma"
@@ -165,7 +141,6 @@ local function on_key(e: KeyEvent): boolean
 		return false
 	end
 	if e.key == "Escape" and settings_open:peek() then
-		close_settings()
 		return true
 	end
 	if
@@ -213,6 +188,158 @@ ui.command {
 		open_project()
 	end,
 }
+
+ui.command {
+	id = "theme_use_included",
+	title = "Usar temas incluidos",
+	menu = "Reviu",
+	run = function()
+		host_dispatch("theme_use_included")
+	end,
+}
+
+local registered_stamps: { [string]: string } = {}
+local registered_names: { [string]: string } = {}
+local failed_stamps: { [string]: string } = {}
+local applied_theme_key: string? = nil
+
+local function tokens_stamp(tokens: any): string
+	if type(tokens) ~= "table" then
+		return ""
+	end
+	local names = {}
+	for name in pairs(tokens) do
+		table.insert(names, tostring(name))
+	end
+	table.sort(names)
+	local parts = {}
+	for _, name in names do
+		local value = tokens[name]
+		if type(value) == "string" then
+			table.insert(parts, `{name}={value}`)
+		end
+	end
+	return table.concat(parts, "\0")
+end
+
+local function register_custom(key: string, mode: string, tokens: any): (string?, boolean)
+	local base_mode = if mode == "light" then "light" else "dark"
+	local stamp = base_mode .. "|" .. tokens_stamp(tokens)
+	if registered_stamps[key] == stamp then
+		return registered_names[key], false
+	end
+	if failed_stamps[key] == stamp then
+		return nil, false
+	end
+	local ok, name = pcall(
+		Theme.register_custom,
+		key,
+		base_mode,
+		if type(tokens) == "table" then tokens else {}
+	)
+	if ok and type(name) == "string" then
+		local changed = registered_stamps[key] ~= nil
+		registered_stamps[key] = stamp
+		registered_names[key] = name
+		failed_stamps[key] = nil
+		return name, changed
+	end
+	failed_stamps[key] = stamp
+	return nil, false
+end
+
+ui.effect(function()
+	local snapshot = model:get()
+	if type(snapshot) ~= "table" then
+		return
+	end
+	local themes = if type(snapshot.themes) == "table" then snapshot.themes else {}
+	local custom = if type(themes.custom) == "table" then themes.custom else {}
+	local function find_custom(id: any): any
+		if type(id) ~= "string" then
+			return nil
+		end
+		for _, theme in custom do
+			if type(theme) == "table" and theme.id == id then
+				return theme
+			end
+		end
+		return nil
+	end
+	local re_registered = false
+	local function register_tracked(key: string, mode: string, tokens: any): string?
+		local name, changed = register_custom(key, mode, tokens)
+		if changed then
+			re_registered = true
+		end
+		return name
+	end
+	local function assigned_name(appearance: string): string
+		local id = if appearance == "dark" then themes.dark else themes.light
+		local theme = find_custom(id)
+		if theme ~= nil and (theme.base == "dark" or theme.base == "light") then
+			local name = register_tracked(appearance, theme.base, theme.tokens)
+			if name ~= nil then
+				return name
+			end
+		end
+		return Theme.for_mode(appearance)
+	end
+	local ok, choice_mode, target_mode, target_name, dark_name, light_name = pcall(function()
+		local dark = assigned_name("dark")
+		local light = assigned_name("light")
+		local draft = if type(themes.draft) == "table" then themes.draft else nil
+		if draft ~= nil then
+			local base = if draft.base == "light" then "light" else "dark"
+			local draft_name = register_tracked("draft", base, draft.tokens)
+			return "draft", "set", draft_name or Theme.for_mode(base), dark, light
+		end
+		local choice = if snapshot.theme_choice == "light" or snapshot.theme_choice == "dark"
+			then snapshot.theme_choice
+			else "system"
+		if choice == "system" then
+			return "system", "follow", nil, dark, light
+		elseif choice == "light" then
+			return "light", "set", light, dark, light
+		end
+		return "dark", "set", dark, dark, light
+	end)
+	if not ok then
+		local mode = if snapshot.theme_choice == "light" then "light" elseif snapshot.theme_choice == "dark" then "dark" else nil
+		if mode ~= nil then
+			pcall(ui.theme.set, Theme.for_mode(mode))
+		else
+			pcall(ui.theme.follow_system, { dark = Theme.for_mode("dark"), light = Theme.for_mode("light") })
+		end
+		return
+	end
+	local target_key = if target_mode == "follow"
+		then `follow:{dark_name}|{light_name}`
+		else `set:{target_mode == "draft" and ("draft:" .. tostring(choice_mode)) or tostring(choice_mode)}:{target_name}`
+	if applied_theme_key == target_key and not re_registered then
+		return
+	end
+	applied_theme_key = target_key
+	local applied = pcall(function()
+		if target_mode == "follow" then
+			ui.theme.follow_system { dark = dark_name, light = light_name }
+		else
+			ui.theme.set(target_name)
+		end
+	end)
+	if not applied then
+		applied_theme_key = nil
+		pcall(function()
+			if snapshot.theme_choice == "light" then
+				ui.theme.set(Theme.for_mode("light"))
+			elseif snapshot.theme_choice == "dark" then
+				ui.theme.set(Theme.for_mode("dark"))
+			else
+				ui.theme.follow_system { dark = Theme.for_mode("dark"), light = Theme.for_mode("light") }
+			end
+		end)
+	end
+end)
 
 return ui.overlay {
 	id = "reviu-root",

@@ -3,7 +3,6 @@
 -- into the panel, above the title and the action. Generation is not built, so
 -- the action stays disabled and its tooltip says so.
 
-local Metrics = require("../ds/metrics")
 local Button = require("../ds/button")
 local Tooltip = require("../ds/tooltip")
 
@@ -166,13 +165,13 @@ local function view(): Node
 			gap = 0,
 			px = "$reviu.size.contentInset",
 			pt = "$space.6",
-			pb = Metrics.page,
+			pb = "$reviu.space.10",
 			art(),
 			ui.text {
 				id = "guide-title",
 				"Esta tarea no tiene guía",
 				heading = 2,
-				mt = Metrics.section,
+				mt = "$reviu.space.9",
 				mb = "$space.7",
 				text_size = "$font.size.xl",
 				line_height = "$font.line.xl",

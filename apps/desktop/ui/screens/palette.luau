@@ -58,10 +58,6 @@ local GROUP_LABEL: { [string]: string } = {
 	actions = "ACCIONES",
 }
 
-local function app_color(name: string): string
-	return ui.raw(ui.theme.get(name) :: string, `theme token {name} has no standard alias`)
-end
-
 local function reader(model: any): Reader
 	if type(model) == "function" then
 		return model :: Reader
@@ -516,7 +512,7 @@ local Body = ui.component(function(props: BodyProps): Node
 		shrink = 0,
 		items = "center",
 		rounded = "$radius.sm",
-		bg = app_color("reviu.accent.soft"),
+		bg = "$reviu.accent.soft",
 		ui.text {
 			function(): string
 				return mode_label(query_of(read().palette))
@@ -524,7 +520,7 @@ local Body = ui.component(function(props: BodyProps): Node
 			literal = true,
 			text_size = "$font.size.sm",
 			weight = "$font.weight.medium",
-			color = app_color("reviu.accent.ink"),
+			color = "$reviu.accent.ink",
 		},
 	})
 

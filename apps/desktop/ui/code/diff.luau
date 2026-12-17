@@ -32,9 +32,13 @@ export type Model = {
 	scroll_to: ScrollTo?,
 }
 
-local HEADER_H = Metrics.bar
-local LINE_ESTIMATE = 19
-local LIST_PADDING: ScrollPadding = { top = HEADER_H }
+local function header_height(): number
+	return Metrics.bar()
+end
+
+local function line_height(): number
+	return (ui.theme.get("reviu.font.line.code") :: number?) or 19
+end
 
 -- View state survives tab switches, workspace switches and model rebuilds.
 local inset_by_key: { [string]: number } = {}
@@ -139,7 +143,7 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 	local restore_inset = if restore_row then inset_by_key[workspace_key] or 0 else 0
 	-- Estimate only the rows before the anchor. A wrapped row's inset can
 	-- exceed the estimate and would otherwise land in the following file.
-	local scroll_offset = ui.use_state(if restore_row then (restore_row - 1) * LINE_ESTIMATE else 0)
+	local scroll_offset = ui.use_state(if restore_row then (restore_row - 1) * line_height() else 0)
 	local top_row = ui.use_state(0)
 	local list_ref = ui.ref()
 	local tearing_down = false
@@ -414,7 +418,7 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 		end
 		local height = el.height
 		if height == nil or height <= 0 then
-			height = HEADER_H
+			height = header_height()
 		end
 		return math.min(0, (top_y - list_y) - height)
 	end
@@ -422,6 +426,7 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 	ui.effect(function()
 		local top = top_row:get()
 		local _ = header_tick:get()
+		local _bar = header_height()
 		local info = sticky_info:get()
 		local active = sticky_for_top(math.floor(top), info)
 		local following = if active then sticky_next_after(info.rows, active) else nil
@@ -560,7 +565,7 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 				local list = list_ref:peek()
 				if list and list.y and element.y then
 					local delta = element.y - list.y
-						+ math.min(restore_inset, math.max(0, (element.height or LINE_ESTIMATE) - 1))
+						+ math.min(restore_inset, math.max(0, (element.height or line_height()) - 1))
 					if math.abs(delta) >= 0.5 then
 						scroll_offset:set(math.max(0, scroll_offset:peek() + delta))
 					end
@@ -818,7 +823,7 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 					local el = entry.element
 					if list_el and list_el.y and el.y then
 						local delta = el.y - list_el.y
-							+ math.min(restore_inset, math.max(0, (el.height or LINE_ESTIMATE) - 1))
+							+ math.min(restore_inset, math.max(0, (el.height or line_height()) - 1))
 						restore_row = nil
 						if math.abs(delta) >= 0.5 then
 							scroll_offset:set(math.max(0, scroll_offset:peek() + delta))
@@ -874,7 +879,7 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 						return
 					end
 					if active_key:peek() == workspace_key then
-						local next_offset = math.max(0, scroll_offset:peek() - HEADER_H)
+						local next_offset = math.max(0, scroll_offset:peek() - header_height())
 						scroll_offset:set(next_offset)
 						jump:set({
 							key = workspace_key,
@@ -918,7 +923,7 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 		-- flick can skip wrapped lines before spare-time work reaches them.
 		ahead = 0,
 		overscan = 36,
-		height = LINE_ESTIMATE,
+		height = line_height(),
 		offset = scroll_offset,
 		on_wheel = function(): boolean?
 			restore_row = nil
@@ -926,7 +931,9 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 		end,
 		scrollbar = false,
 		overscroll = "contain",
-		scroll_padding = LIST_PADDING,
+		scroll_padding = function(): { top: number }
+			return { top = header_height() }
+		end,
 		row = build_row,
 		row_text = row_text,
 	}
@@ -937,7 +944,7 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 		top = 0,
 		left = 0,
 		right = 0,
-		h = HEADER_H,
+		h = header_height,
 		z = 5,
 		selectable = false,
 		overflow = "hidden",

@@ -1,5 +1,7 @@
 use serde::{Deserialize, Serialize};
 
+use crate::domain::theme::{CustomTheme, ThemeId};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum DiffLayout {
@@ -26,6 +28,12 @@ pub struct Settings {
     pub hide_generated: bool,
     pub hide_lockfiles: bool,
     pub hide_empty: bool,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub themes: Vec<CustomTheme>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub dark_theme: Option<ThemeId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light_theme: Option<ThemeId>,
 }
 
 const LOCKFILE_PATTERNS: &[&str] = &[

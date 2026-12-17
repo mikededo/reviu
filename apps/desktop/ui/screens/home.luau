@@ -6,10 +6,6 @@ local Icon = require("../ds/icon")
 local StatusCircle = require("../ds/status_circle")
 local Sidebar = require("./sidebar")
 
-local function app_color(name: string): string
-	return ui.raw(ui.theme.get(name) :: string, `theme token {name} has no standard alias`)
-end
-
 export type Stats = {
 	state: string,
 	files: number?,
@@ -365,7 +361,7 @@ local function card_node(card: Card, dispatch: (kind: string, value: any?) -> ()
 	local status_text = if card.drafts > 0 then `{card.drafts} {draft_unit}` else Sidebar.STATUS_LABEL[key]
 	local status_color: () -> string = function(): string
 		if card.drafts > 0 then
-			return app_color("reviu.mine.text")
+			return "$reviu.mine.text"
 		end
 		return "$text.tertiary"
 	end
@@ -486,7 +482,7 @@ local function card_node(card: Card, dispatch: (kind: string, value: any?) -> ()
 				mt = "$space.3",
 				items = "center",
 				gap = "$space.4",
-				pt = Metrics.compact,
+				pt = "$reviu.space.compact",
 				border_sides = { 1, 0, 0, 0 },
 				border_color = "$border",
 				ui.text {
@@ -530,7 +526,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 		items = "center",
 		gap = "$space.4",
 		h = 26,
-		px = Metrics.compact,
+		px = "$reviu.space.compact",
 		mb = "$space.6",
 		border = 1,
 		border_color = "$border",
@@ -586,10 +582,12 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 		line_height = 32.2,
 		color = "$text.primary",
 		align = "center",
-		mb = Metrics.compact,
+		mb = "$reviu.space.compact",
 	}
 
-	local count_font = ui.theme.get("font.mono") :: string
+	local function mono_font(): string
+		return ui.theme.get("font.mono") :: string
+	end
 	local summary = ui.rich {
 		align = "center",
 		wrap = true,
@@ -606,7 +604,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 				end
 				return `+{h.additions}`
 			end,
-			font = count_font,
+			font = mono_font,
 			weight = "$font.weight.light",
 			text_size = 11,
 			color = "$success",
@@ -620,7 +618,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 				end
 				return `−{h.deletions}`
 			end,
-			font = count_font,
+			font = mono_font,
 			weight = "$font.weight.light",
 			text_size = 11,
 			color = "$danger",
@@ -689,7 +687,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 	local primary = Button {
 		id = "home-continue",
 		h = "$control.height",
-		px = Metrics.compact,
+		px = "$reviu.space.compact",
 		py = 0,
 		gap = "$space.3",
 		shrink = 0,
@@ -714,7 +712,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 				local h = read().home
 				return if h.total - h.reviewed > 0 then "Continuar revisión" else "Abrir último workspace"
 			end,
-			text_size = Metrics.body,
+			text_size = "$reviu.font.size.12",
 			weight = "$font.weight.medium",
 		},
 		Icon.view("arrow", 13),
@@ -769,7 +767,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 		w_full = true,
 		items = "center",
 		gap = 0,
-		mb = Metrics.section,
+		mb = "$reviu.space.9",
 		ui.show(not needs_project, hero_pill),
 		title,
 		sub,
@@ -781,7 +779,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 		items = "center",
 		justify = "between",
 		px = "$space.1",
-		mb = Metrics.compact,
+		mb = "$reviu.space.compact",
 		ui.text {
 			"WORKSPACES",
 			text_size = "$font.size.sm",
@@ -902,9 +900,9 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 				min_h = "100%",
 				items = "center",
 				gap = 0,
-				px = Metrics.section,
-				pt = Metrics.page,
-				pb = Metrics.page,
+				px = "$reviu.space.9",
+				pt = "$reviu.space.10",
+				pb = "$reviu.space.10",
 				content,
 			},
 		},

@@ -12,7 +12,6 @@ local FileIcon = require("./file_icon")
 
 local CHEVRON: number = 10
 local ICON: number = 14
-local LEVEL: number = CHEVRON + Metrics.icon_gap
 
 export type Dispatch = (kind: string, value: unknown) -> ()
 
@@ -115,12 +114,16 @@ local function status_color(status: string?): string
 	return "$text.tertiary"
 end
 
+local function level(): number
+	return CHEVRON + Metrics.icon_gap()
+end
+
 local function indent(depth: number): number
-	return ui.raw(Metrics.block + depth * LEVEL, "nested chevron lines up with the parent folder icon")
+	return ui.raw(Metrics.block() + depth * level(), "nested chevron lines up with the parent folder icon")
 end
 
 local function icon_indent(depth: number): number
-	return ui.raw(Metrics.block + (depth + 1) * LEVEL, "file checkbox lines up with the folder icon at this depth")
+	return ui.raw(Metrics.block() + (depth + 1) * level(), "file checkbox lines up with the folder icon at this depth")
 end
 
 local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, current: () -> number?, leading: (() -> Node)? }): Node
@@ -135,6 +138,15 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 
 	local rows = ui.computed(function(): { TreeRowView }
 		return rows_of(get_model())
+	end)
+
+	local heights = ui.computed(function(): { number }
+		local out: { number } = {}
+		local height = Metrics.row()
+		for _ in rows:get() do
+			table.insert(out, height)
+		end
+		return out
 	end)
 
 	local seen_count = ui.computed(function(): number
@@ -413,7 +425,7 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 			return ui.row {
 				ref = focus_ref,
 				w_full = true,
-				h = Metrics.row,
+				h = "$reviu.size.row",
 				items = "center",
 				pl = function(): any
 					return indent(row_state:get().depth)
@@ -463,7 +475,7 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 		return ui.row {
 			ref = focus_ref,
 			w_full = true,
-			h = Metrics.row,
+			h = "$reviu.size.row",
 			items = "center",
 			pl = function(): any
 				return icon_indent(row_state:get().depth)
@@ -758,7 +770,7 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 				ref = list_ref,
 				w_full = true,
 				h_full = true,
-				height = Metrics.row,
+				heights = heights,
 				overscan = 4,
 				scrollbar = false,
 				data = rows,

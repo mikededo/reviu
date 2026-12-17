@@ -7,20 +7,41 @@ local function measure(name: string): number
 	return ui.theme.get(name) :: number
 end
 
-local icon_gap = measure("reviu.space.3")
-local compact = measure("reviu.space.compact")
-
 return {
-	body = measure("reviu.font.size.12"),
-	bar = measure("reviu.size.bar"),
-	row = measure("reviu.size.row"),
-	inset = measure("reviu.size.contentInset"),
-	icon_gap = icon_gap,
-	group = measure("reviu.space.4"),
-	compact = compact,
-	unified_start = measure("reviu.size.unifiedGutter") + icon_gap,
-	split_start = measure("reviu.size.gutter") + compact,
-	block = measure("reviu.space.5"),
-	section = measure("reviu.space.9"),
-	page = measure("reviu.space.10"),
+	body = function(): number
+		return measure("reviu.font.size.12")
+	end,
+	bar = function(): number
+		return measure("reviu.size.bar")
+	end,
+	row = function(): number
+		return measure("reviu.size.row")
+	end,
+	inset = function(): number
+		return measure("reviu.size.contentInset")
+	end,
+	icon_gap = function(): number
+		return measure("reviu.space.3")
+	end,
+	group = function(): number
+		return measure("reviu.space.4")
+	end,
+	compact = function(): number
+		return measure("reviu.space.compact")
+	end,
+	unified_start = function(): number
+		return measure("reviu.size.unifiedGutter") + measure("reviu.space.3")
+	end,
+	split_start = function(): number
+		return measure("reviu.size.gutter") + measure("reviu.space.compact")
+	end,
+	block = function(): number
+		return measure("reviu.space.5")
+	end,
+	section = function(): number
+		return measure("reviu.space.9")
+	end,
+	page = function(): number
+		return measure("reviu.space.10")
+	end,
 }

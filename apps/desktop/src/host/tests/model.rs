@@ -4,8 +4,9 @@ use std::rc::Rc;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
-use reviu_core::app::state::{Load, Msg, WorkspaceEntry};
+use reviu_core::app::state::{Load, Msg, ThemeMsg, ThemeSource, WorkspaceEntry};
 use reviu_core::domain::review::{Side, WorkspaceReview};
+use reviu_core::domain::theme::{Appearance, ThemeId};
 use reviu_core::domain::workspace::Repo;
 use reviu_core::ports::Snapshot;
 use zgx_script::ScriptHost;
@@ -140,7 +141,7 @@ fn assert_matches_full(desktop: &Desktop, system_dark: bool) {
     );
 }
 
-fn build_counts(desktop: &Desktop) -> [u64; 7] {
+fn build_counts(desktop: &Desktop) -> [u64; 8] {
     let publisher = desktop.model_publisher.borrow();
     [
         publisher.build_count(Section::Scalars),
@@ -150,6 +151,7 @@ fn build_counts(desktop: &Desktop) -> [u64; 7] {
         publisher.build_count(Section::Comparison),
         publisher.build_count(Section::Code),
         publisher.build_count(Section::Palette),
+        publisher.build_count(Section::Themes),
     ]
 }
 
@@ -525,4 +527,127 @@ fn noop_notifications_do_not_write_the_shared_model() {
     assert_eq!(desktop.model.version(), dismissed);
     assert_matches_full(&desktop, true);
     assert_eq!(app.error(), None);
+}
+
+#[test]
+fn themes_section_rebuilds_only_for_its_inputs_and_caches_groups_and_tokens() {
+    let harness = code_diff_harness();
+    let (desktop, mut app) = mount(&harness);
+    wait_repo_ready(&desktop, &mut app);
+    assert_matches_full(&desktop, true);
+
+    let initial = build_counts(&desktop);
+    let before_cache = desktop.model_publisher.borrow().theme_build_counts();
+    desktop.apply(Msg::Theme(ThemeMsg::Create(ThemeSource::Included(
+        Appearance::Dark,
+    ))));
+    assert_matches_full(&desktop, true);
+    let after_create = build_counts(&desktop);
+    assert_eq!(after_create[7], initial[7] + 1, "themes section built once");
+    assert_eq!(
+        &after_create[..7],
+        &initial[..7],
+        "other sections unchanged"
+    );
+    let created_cache = desktop.model_publisher.borrow().theme_build_counts();
+    assert_eq!(created_cache.0, before_cache.0, "custom cache reused");
+    assert_eq!(created_cache.1, before_cache.1 + 1, "draft tokens built");
+    assert_eq!(created_cache.2, before_cache.2 + 1, "draft groups built");
+
+    desktop.apply(Msg::Theme(ThemeMsg::SetToken {
+        token: "reviu.accent".to_string(),
+        value: "#FF0000".to_string(),
+    }));
+    assert_matches_full(&desktop, true);
+    let first_override = build_counts(&desktop);
+    assert_eq!(first_override[7], after_create[7] + 1);
+    assert_eq!(&first_override[..7], &after_create[..7]);
+    let first_cache = desktop.model_publisher.borrow().theme_build_counts();
+    assert_eq!(first_cache.0, created_cache.0, "custom cache reused");
+    assert_eq!(first_cache.1, created_cache.1 + 1, "tokens rebuilt");
+    assert_eq!(first_cache.2, created_cache.2 + 1, "overridden set changed");
+
+    desktop.apply(Msg::Theme(ThemeMsg::SetToken {
+        token: "reviu.accent".to_string(),
+        value: "#00ff00".to_string(),
+    }));
+    assert_matches_full(&desktop, true);
+    let second_override = build_counts(&desktop);
+    assert_eq!(second_override[7], first_override[7] + 1);
+    assert_eq!(&second_override[..7], &first_override[..7]);
+    let second_cache = desktop.model_publisher.borrow().theme_build_counts();
+    assert_eq!(second_cache.0, first_cache.0);
+    assert_eq!(second_cache.1, first_cache.1 + 1, "tokens rebuilt");
+    assert_eq!(
+        second_cache.2, first_cache.2,
+        "groups reused for a colour drag"
+    );
+
+    desktop.apply(Msg::Theme(ThemeMsg::SetToken {
+        token: "reviu.window".to_string(),
+        value: "#000000".to_string(),
+    }));
+    assert_matches_full(&desktop, true);
+    let third_cache = desktop.model_publisher.borrow().theme_build_counts();
+    assert_eq!(third_cache.1, second_cache.1 + 1);
+    assert_eq!(
+        third_cache.2,
+        second_cache.2 + 1,
+        "new override rebuilds groups"
+    );
+
+    desktop.apply(Msg::Theme(ThemeMsg::ResetToken("reviu.accent".to_string())));
+    assert_matches_full(&desktop, true);
+    let reset_cache = desktop.model_publisher.borrow().theme_build_counts();
+    assert_eq!(reset_cache.1, third_cache.1 + 1);
+    assert_eq!(reset_cache.2, third_cache.2 + 1);
+
+    desktop.apply(Msg::Theme(ThemeMsg::Filter("codigo".to_string())));
+    assert_matches_full(&desktop, true);
+    let filtered_cache = desktop.model_publisher.borrow().theme_build_counts();
+    assert_eq!(filtered_cache.1, reset_cache.1, "tokens reused on filter");
+    assert_eq!(filtered_cache.2, reset_cache.2 + 1, "groups follow filter");
+
+    desktop.apply(Msg::Theme(ThemeMsg::Rename("Otro".to_string())));
+    assert_matches_full(&desktop, true);
+    let renamed_cache = desktop.model_publisher.borrow().theme_build_counts();
+    assert_eq!(renamed_cache.1, filtered_cache.1);
+    assert_eq!(renamed_cache.2, filtered_cache.2);
+
+    let before_discard = build_counts(&desktop);
+    desktop.apply(Msg::Theme(ThemeMsg::Discard));
+    assert_matches_full(&desktop, true);
+    let discarded = build_counts(&desktop);
+    assert_eq!(discarded[7], before_discard[7] + 1);
+    assert_eq!(&discarded[..7], &before_discard[..7]);
+    let published_after_discard = published(&desktop);
+    let nil = zgx_script::Value::Nil;
+    assert_eq!(
+        published_after_discard
+            .field("themes")
+            .and_then(|themes| themes.field("draft")),
+        Some(&nil)
+    );
+    let after_discard_cache = desktop.model_publisher.borrow().theme_build_counts();
+    assert_eq!(after_discard_cache.1, renamed_cache.1);
+    assert_eq!(after_discard_cache.2, renamed_cache.2);
+
+    desktop.apply(Msg::Theme(ThemeMsg::Create(ThemeSource::Included(
+        Appearance::Dark,
+    ))));
+    desktop.apply(Msg::Theme(ThemeMsg::Rename("Guardable".to_string())));
+    assert_matches_full(&desktop, true);
+    let before_save_cache = desktop.model_publisher.borrow().theme_build_counts();
+    desktop.apply(Msg::Theme(ThemeMsg::Save));
+    assert_matches_full(&desktop, true);
+    let saved_cache = desktop.model_publisher.borrow().theme_build_counts();
+    assert_eq!(
+        saved_cache.0,
+        before_save_cache.0 + 1,
+        "custom list rebuilt"
+    );
+    let state = desktop.state.borrow();
+    assert_eq!(state.settings.themes.len(), 1);
+    assert_eq!(state.settings.dark_theme, Some(ThemeId::new("theme-1")));
+    assert!(state.theme_draft.is_none());
 }
