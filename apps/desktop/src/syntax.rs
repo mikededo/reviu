@@ -202,7 +202,11 @@ pub(crate) fn highlight_file(file: &FileDiff) -> HighlightedFile {
         let lines = side_lines(file, old);
         for run in highlight_runs(&lines, language) {
             any = true;
+            let clipped = starts_in_jsx_props(run, language);
             let mut source = String::new();
+            if clipped {
+                source.push_str("<x\n");
+            }
             for line in run {
                 source.push_str(line.text);
                 source.push('\n');
@@ -211,7 +215,7 @@ pub(crate) fn highlight_file(file: &FileDiff) -> HighlightedFile {
                 return HighlightedFile::Plain;
             };
             for (index, line) in run.iter().enumerate() {
-                let Some(spans) = document.lines.get(index) else {
+                let Some(spans) = document.lines.get(index + usize::from(clipped)) else {
                     continue;
                 };
                 let converted = convert_spans(line.text, spans);
@@ -328,6 +332,58 @@ fn clipped_jsx_prefix(lines: &[SideLine<'_>]) -> usize {
         }
     }
     end
+}
+
+// Use a stand-alone self-closing terminator to distinguish clipped props
+// from ordinary assignments before `>`. Let the highlighter parse values.
+fn starts_in_jsx_props(lines: &[SideLine<'_>], language: Option<LanguageId>) -> bool {
+    if !matches!(language, Some(LanguageId::Tsx | LanguageId::Jsx))
+        || !lines
+            .first()
+            .and_then(|line| line.number)
+            .is_some_and(|n| n > 1)
+    {
+        return false;
+    }
+    let mut leading_prop = false;
+    for text in lines
+        .iter()
+        .map(|line| line.text.trim())
+        .filter(|text| !text.is_empty())
+    {
+        if let Some(rest) = text.strip_prefix("/>") {
+            let rest = rest.trim_start_matches([' ', '\t', ')', '}', ']', ',', ';']);
+            return leading_prop && (rest.is_empty() || rest.starts_with("//"));
+        }
+        if !is_jsx_prop(text) {
+            return false;
+        }
+        leading_prop = true;
+    }
+    false
+}
+
+fn is_jsx_prop(text: &str) -> bool {
+    if text.starts_with("{...") {
+        return text.ends_with('}');
+    }
+    let Some((name, value)) = text.split_once('=') else {
+        return false;
+    };
+    let mut name = name.trim_end().bytes();
+    if !name
+        .next()
+        .is_some_and(|first| first.is_ascii_alphabetic() || matches!(first, b'_' | b'$'))
+        || !name.all(|ch| ch.is_ascii_alphanumeric() || matches!(ch, b'_' | b'$' | b'-' | b':'))
+    {
+        return false;
+    }
+    let value = value.trim_start();
+    value.len() >= 2
+        && matches!(
+            (value.as_bytes().first(), value.as_bytes().last()),
+            (Some(b'\''), Some(b'\'')) | (Some(b'"'), Some(b'"')) | (Some(b'{'), Some(b'}'))
+        )
 }
 
 fn highlight_source(
@@ -621,6 +677,84 @@ diff --git a/src/comment.rs b/src/comment.rs
                         "{extension}: {tokens:?}"
                     );
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_jsx_opening_tag_preserves_props_on_both_sides() {
+        for extension in ["tsx", "jsx"] {
+            let file = file(&format!(
+                "diff --git a/app.{extension} b/app.{extension}
+--- a/app.{extension}
++++ b/app.{extension}
+@@ -89,6 +89,7 @@
+     search={{search}}
+     searchedFor={{searchedFor}}
+     state={{state}}
++    variant=\"contact\"
+   />
+   {{form?.kind === 'new'
+     ? (
+"
+            ));
+            let highlight = highlighted(&file);
+            let hunk = &file.hunks[0];
+            for (line, name) in [(0, "search"), (1, "searchedFor"), (2, "state")] {
+                for spans in [highlight.old_spans(0, line), highlight.new_spans(0, line)] {
+                    let tokens = fragments(&hunk.lines[line].text, spans);
+                    assert!(
+                        has_fragment(&tokens, name, SyntaxToken::Attribute),
+                        "{extension}: {tokens:?}"
+                    );
+                }
+            }
+            let variant = fragments(&hunk.lines[3].text, highlight.new_spans(0, 3));
+            assert!(
+                has_fragment(&variant, "variant", SyntaxToken::Attribute),
+                "{extension}: {variant:?}"
+            );
+            assert!(
+                has_fragment(&variant, "\"contact\"", SyntaxToken::String),
+                "{extension}: {variant:?}"
+            );
+            for spans in [highlight.old_spans(0, 5), highlight.new_spans(0, 5)] {
+                let expression = fragments(&hunk.lines[5].text, spans);
+                assert!(
+                    has_fragment(&expression, "'new'", SyntaxToken::String),
+                    "{extension}: {expression:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn clipped_tsx_assignments_before_comparisons_are_not_props() {
+        for extension in ["tsx", "jsx"] {
+            let file = file(&format!(
+                "diff --git a/app.{extension} b/app.{extension}
+--- a/app.{extension}
++++ b/app.{extension}
+@@ -40,3 +40,3 @@
+     search={{search}}
+     state={{state}}
+-    > limit
++    >= limit
+"
+            ));
+            let highlight = highlighted(&file);
+            let hunk = &file.hunks[0];
+            let old_search = fragments(&hunk.lines[0].text, highlight.old_spans(0, 0));
+            let new_search = fragments(&hunk.lines[0].text, highlight.new_spans(0, 0));
+            let old_state = fragments(&hunk.lines[1].text, highlight.old_spans(0, 1));
+            let new_state = fragments(&hunk.lines[1].text, highlight.new_spans(0, 1));
+            for tokens in [&old_search, &new_search, &old_state, &new_state] {
+                assert!(
+                    !tokens
+                        .iter()
+                        .any(|(_, token)| *token == SyntaxToken::Attribute),
+                    "{extension}: {tokens:?}"
+                );
             }
         }
     }
