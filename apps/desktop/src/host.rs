@@ -2,7 +2,6 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::task::{Poll, Waker};
@@ -27,7 +26,7 @@ use crate::model;
 use crate::performance::Performance;
 use crate::syntax::{self, FileKey, HighlightedFile, RowSyntax, SyntaxCache};
 
-pub(crate) const UNSAVED_DRAFTS: &str = "unsaved drafts";
+pub(crate) const UNSAVED_FEEDBACK: &str = "unsaved feedback";
 const DISPATCH_ACTION: &str = "app.dispatch";
 
 mod drafts;
@@ -70,7 +69,7 @@ pub(crate) fn install(
         repo_generation: Cell::new(0),
         project_generation: Cell::new(0),
         saver: RefCell::new(None),
-        draft_writes: RefCell::new(HashMap::new()),
+        review_writes: RefCell::new(HashMap::new()),
         shutting_down: Cell::new(false),
         started: Cell::new(false),
         code_version: Cell::new(0),
@@ -114,7 +113,7 @@ pub(crate) struct Desktop {
     repo_generation: Cell<u64>,
     project_generation: Cell<u64>,
     saver: RefCell<Option<SaveWorker>>,
-    draft_writes: RefCell<HashMap<String, Arc<AtomicBool>>>,
+    review_writes: RefCell<HashMap<String, Arc<Mutex<ReviewWrite>>>>,
     shutting_down: Cell<bool>,
     started: Cell<bool>,
     code_version: Cell<u64>,
@@ -135,8 +134,15 @@ struct CodePresentation {
     selected: BTreeSet<usize>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReviewWrite {
+    Pending,
+    Saved,
+    Failed,
+}
+
 enum WorkerJob {
-    Effect(Box<Effect>, Option<Arc<AtomicBool>>),
+    Effect(Box<Effect>, Option<Arc<Mutex<ReviewWrite>>>),
     Barrier(mpsc::Sender<()>),
 }
 
@@ -174,6 +180,7 @@ impl Desktop {
         vcs: Arc<dyn Vcs>,
     ) -> LatestReceiver<Result<bool, String>> {
         let (sender, receiver) = zgx::task::latest::<Result<bool, String>>();
+        self.retry_failed_feedback();
         let generation = self.project_generation.get().saturating_add(1);
         self.project_generation.set(generation);
         let current = self.ports.borrow().clone();
@@ -256,8 +263,8 @@ impl Desktop {
                     // Keep the adapter that produced the retained workspace list.
                     self.apply(Msg::GoHome);
                 } else {
-                    if self.has_unsaved_drafts() {
-                        let _ = reply.send(Err(UNSAVED_DRAFTS.into()));
+                    if self.has_unsaved_feedback() {
+                        let _ = reply.send(Err(UNSAVED_FEEDBACK.into()));
                         return;
                     }
                     self.ports.replace(ports);
@@ -496,12 +503,14 @@ impl Desktop {
             }
         }
         let expanding = matches!(msg, Msg::ContextLoaded { result: Ok(_), .. });
-        let draft_edit = matches!(
+        let feedback_edit = matches!(
             msg,
             Msg::AddDraft { .. }
                 | Msg::AddFileDraft { .. }
                 | Msg::EditDraft { .. }
                 | Msg::DeleteDraft { .. }
+                | Msg::SetReviewNote { .. }
+                | Msg::ClearGuideResponse { .. }
         );
         if matches!(&msg, Msg::RepoLoaded(_)) {
             self.stats_fanout.borrow_mut().pending.clear();
@@ -557,7 +566,7 @@ impl Desktop {
             effects
         };
         self.publish();
-        self.spawn_effects(effects, draft_edit);
+        self.spawn_effects(effects, feedback_edit);
     }
 
     fn remap_reading_row(&self, state: &AppState) {
@@ -630,7 +639,7 @@ impl Desktop {
         }
     }
 
-    fn spawn_effects(&self, effects: Vec<Effect>, draft_edit: bool) {
+    fn spawn_effects(&self, effects: Vec<Effect>, feedback_edit: bool) {
         for effect in effects {
             if let Effect::LoadDiff { request, .. } | Effect::LoadComparison { request, .. } =
                 &effect
@@ -638,7 +647,7 @@ impl Desktop {
                 self.diff_started.set(Some((*request, Instant::now())));
             }
             if is_save(&effect) {
-                if !self.enqueue_save(effect, draft_edit) {
+                if !self.enqueue_save(effect, feedback_edit) {
                     self.results.push(Reply::Msg(Msg::Saved(Err(
                         "the save worker is not running".to_string(),
                     ))));
@@ -712,21 +721,45 @@ impl Desktop {
     }
 
     fn cancel_unsafe_reload(&self) -> bool {
-        if !self.has_unsaved_drafts() {
+        if !self.has_unsaved_feedback() {
             return false;
         }
-        self.state.borrow_mut().cancel_reload_for_pending_drafts();
+        self.state.borrow_mut().cancel_reload_for_pending_feedback();
         self.publish();
         true
     }
 
-    fn has_unsaved_drafts(&self) -> bool {
-        let mut writes = self.draft_writes.borrow_mut();
-        writes.retain(|_, saved| !saved.load(Ordering::Acquire));
+    fn has_unsaved_feedback(&self) -> bool {
+        let mut writes = self.review_writes.borrow_mut();
+        writes.retain(|_, status| *lock(status) != ReviewWrite::Saved);
         !writes.is_empty()
     }
 
-    fn enqueue_save(&self, effect: Effect, draft_edit: bool) -> bool {
+    fn retry_failed_feedback(&self) {
+        let retries: Vec<_> = {
+            let state = self.state.borrow();
+            let Some(repo) = state.repo.ready() else {
+                return;
+            };
+            let writes = self.review_writes.borrow();
+            state
+                .workspaces
+                .iter()
+                .filter_map(|entry| {
+                    let workspace = &entry.workspace.name;
+                    let status = writes.get(workspace)?;
+                    (*lock(status) == ReviewWrite::Failed).then(|| Effect::SaveReview {
+                        repo: repo.clone(),
+                        workspace: workspace.clone(),
+                        review: entry.review.clone(),
+                    })
+                })
+                .collect()
+        };
+        self.spawn_effects(retries, true);
+    }
+
+    fn enqueue_save(&self, effect: Effect, feedback_edit: bool) -> bool {
         if self.shutting_down.get() {
             return false;
         }
@@ -734,24 +767,28 @@ impl Desktop {
         let worker = slot.get_or_insert_with(|| self.start_saver());
         // Each write replaces a full review. An older success must never acknowledge
         // a newer edit, including one made while another project was loading.
-        let mut writes = self.draft_writes.borrow_mut();
+        let mut writes = self.review_writes.borrow_mut();
         let saved = match &effect {
             Effect::SaveReview { workspace, .. }
-                if draft_edit
+                if feedback_edit
                     || writes
                         .get(workspace)
-                        .is_some_and(|done| !done.load(Ordering::Acquire)) =>
+                        .is_some_and(|status| *lock(status) != ReviewWrite::Saved) =>
             {
-                let saved = Arc::new(AtomicBool::new(false));
-                writes.insert(workspace.clone(), Arc::clone(&saved));
-                Some(saved)
+                let status = Arc::new(Mutex::new(ReviewWrite::Pending));
+                writes.insert(workspace.clone(), Arc::clone(&status));
+                Some(status)
             }
             _ => None,
         };
-        worker
+        let sent = worker
             .sender
-            .send(WorkerJob::Effect(Box::new(effect), saved))
-            .is_ok()
+            .send(WorkerJob::Effect(Box::new(effect), saved.clone()))
+            .is_ok();
+        if !sent && let Some(status) = saved {
+            *lock(&status) = ReviewWrite::Failed;
+        }
+        sent
     }
 
     fn save_barrier(&self) -> Option<mpsc::Receiver<()>> {
@@ -772,13 +809,17 @@ impl Desktop {
         let thread = std::thread::spawn(move || {
             for job in receiver {
                 match job {
-                    WorkerJob::Effect(effect, saved) => {
+                    WorkerJob::Effect(effect, status) => {
                         let msg = run_effect(&ports, *effect);
-                        if matches!(msg, Msg::Saved(Ok(()))) {
-                            if let Some(saved) = saved {
-                                saved.store(true, Ordering::Release);
-                            }
-                        } else {
+                        let saved = matches!(msg, Msg::Saved(Ok(())));
+                        if let Some(status) = status {
+                            *lock(&status) = if saved {
+                                ReviewWrite::Saved
+                            } else {
+                                ReviewWrite::Failed
+                            };
+                        }
+                        if !saved {
                             results.push(Reply::Msg(msg));
                         }
                     }
@@ -1050,6 +1091,12 @@ fn one_based_index(value: &Value) -> Option<usize> {
     as_index(value)?.checked_sub(1)
 }
 
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
 struct QueueState<T> {
     items: VecDeque<T>,
     waker: Option<Waker>,
@@ -1070,9 +1117,7 @@ impl<T> Queue<T> {
     }
 
     fn lock(&self) -> MutexGuard<'_, QueueState<T>> {
-        self.state
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
+        lock(&self.state)
     }
 
     fn push(&self, item: T) {

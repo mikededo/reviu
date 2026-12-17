@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use crate::app::context::{self, ExpandedFile};
 use crate::app::diff_rows::{DiffRows, Row};
-use crate::app::file_tree::{TreeRow, file_tree_filtered};
+use crate::app::file_tree::{TreeKind, TreeRow, file_tree_filtered};
 use crate::app::palette::{self, Command, PaletteMsg, PaletteState};
 use crate::app::stack::Stack;
 use crate::domain::diff::{Diff, FileDiff, Hunk, Line, LineKind};
@@ -467,12 +467,12 @@ impl AppState {
         self.stats_requests.get(workspace) == Some(&request)
     }
 
-    pub fn cancel_reload_for_pending_drafts(&mut self) {
+    pub fn cancel_reload_for_pending_feedback(&mut self) {
         self.review_edits.clear();
         self.review_load_mark = None;
         self.set_notice(
             NoticeKind::SaveFailure,
-            "Hay borradores pendientes de guardar",
+            "Hay cambios de la revisión pendientes de guardar",
         );
     }
 
@@ -1207,6 +1207,10 @@ fn reconcile_review_edits(
     effects
 }
 
+fn same_checkout(a: &Workspace, b: &Workspace) -> bool {
+    a.name == b.name && a.path == b.path
+}
+
 fn repo_loaded(
     state: &mut AppState,
     repo: Repo,
@@ -1227,16 +1231,24 @@ fn repo_loaded(
         .or_else(|| state.repo_root.clone());
     let same_repo = previous_root.as_ref() == Some(&repo.root);
     let review_failed = workspaces.iter().any(|entry| entry.review_error.is_some());
+    let retained = |name: &str| {
+        same_repo
+            && state.workspaces.iter().any(|previous| {
+                previous.workspace.name == name
+                    && workspaces
+                        .iter()
+                        .any(|loaded| same_checkout(&previous.workspace, &loaded.workspace))
+            })
+    };
+    let retain_open = state.open.as_ref().is_some_and(|open| retained(&open.name));
+    let active_invalid = matches!(&state.route, Route::Workspace { name, .. } if !retained(name));
     // A historical view keeps its task selection only in this cache.
     state.ready_cache.retain(|cached| {
-        same_repo
+        retain_open
             && state
                 .open
                 .as_ref()
                 .is_some_and(|open| open.comparison != Comparison::Task && open.name == cached.name)
-            && workspaces
-                .iter()
-                .any(|entry| entry.workspace.name == cached.name)
     });
     state.stats_requests.clear();
     let mark = state.review_load_mark.take();
@@ -1256,8 +1268,11 @@ fn repo_loaded(
     state.recovery.clear();
     state.stack_refresh = None;
 
+    if active_invalid {
+        state.route = Route::Home;
+    }
     let mut refresh = None;
-    if same_repo {
+    if retain_open {
         let open_name = state.open.as_ref().map(|open| open.name.clone());
         if let Some(name) = open_name {
             let loaded_workspace = state
@@ -1301,18 +1316,6 @@ fn repo_loaded(
         }
     } else {
         state.open = None;
-        if matches!(state.route, Route::Workspace { .. }) {
-            state.route = Route::Home;
-        }
-    }
-    if same_repo
-        && let Route::Workspace { name, .. } = &state.route
-        && !state
-            .workspaces
-            .iter()
-            .any(|entry| entry.workspace.name == *name)
-    {
-        state.route = Route::Home;
     }
     sync_open_displayed_head(state);
     if review_failed {
@@ -1365,7 +1368,7 @@ pub fn refresh_workspaces(
         };
         !listed
             .iter()
-            .any(|entry| entry.workspace.name == name && entry.workspace.path == old.workspace.path)
+            .any(|entry| same_checkout(&entry.workspace, &old.workspace))
     };
     let active_invalid =
         matches!(&state.route, Route::Workspace { name, .. } if workspace_unavailable(name));
@@ -1384,10 +1387,9 @@ pub fn refresh_workspaces(
     let retained_names: BTreeSet<String> = previous
         .iter()
         .filter(|old| {
-            listed.iter().any(|entry| {
-                entry.workspace.name == old.workspace.name
-                    && entry.workspace.path == old.workspace.path
-            })
+            listed
+                .iter()
+                .any(|entry| same_checkout(&entry.workspace, &old.workspace))
         })
         .map(|old| old.workspace.name.clone())
         .collect();
@@ -1396,10 +1398,10 @@ pub fn refresh_workspaces(
     let mut unchanged_stats = BTreeSet::new();
     let mut refresh_flags = Vec::with_capacity(listed.len());
     for listed_entry in listed {
-        let Some(old) = previous.iter().find(|old| {
-            old.workspace.name == listed_entry.workspace.name
-                && old.workspace.path == listed_entry.workspace.path
-        }) else {
+        let Some(old) = previous
+            .iter()
+            .find(|old| same_checkout(&old.workspace, &listed_entry.workspace))
+        else {
             refresh_flags.push(true);
             merged.push(listed_entry);
             continue;
@@ -1550,7 +1552,7 @@ fn reload(state: &mut AppState) -> Vec<Effect> {
         return Vec::new();
     }
     if !matches!(state.repo, Load::Ready(_)) {
-        if let Some(cwd) = state.cwd.clone().or_else(|| state.repo_root.clone()) {
+        if let Some(cwd) = state.repo_root.clone().or_else(|| state.cwd.clone()) {
             return start_repo_load(state, cwd);
         }
         return Vec::new();
@@ -2358,14 +2360,24 @@ fn click_file(state: &mut AppState, file: usize, shift: bool, toggle: bool) {
         return;
     }
     if shift {
-        if let Some(anchor) = open
-            .select_anchor
-            .filter(|&anchor| anchor < file_count && visible_index(open, settings, anchor))
+        let visible: Vec<_> = open
+            .tree
+            .iter()
+            .filter_map(|row| match row.kind {
+                TreeKind::File { file, .. } => Some(file),
+                TreeKind::Dir { .. } => None,
+            })
+            .collect();
+        let Some(end) = visible.iter().position(|&index| index == file) else {
+            return;
+        };
+        if let Some(start) = visible
+            .iter()
+            .position(|&index| Some(index) == open.select_anchor)
         {
-            let start = anchor.min(file);
-            let end = anchor.max(file);
-            open.selected = (start..=end)
-                .filter(|&index| visible_index(open, settings, index))
+            open.selected = visible[start.min(end)..=start.max(end)]
+                .iter()
+                .copied()
                 .collect();
             return;
         }
@@ -2486,6 +2498,9 @@ fn toggle_collapsed(state: &mut AppState, file_index: usize) {
 }
 
 fn record_review_edit(state: &mut AppState, workspace: &str, edit: ReviewEdit) {
+    if state.review_load_mark.is_none() {
+        return;
+    }
     state.next_review_edit += 1;
     state.review_edits.push(PendingReviewEdit {
         seq: state.next_review_edit,

@@ -648,7 +648,11 @@ fn failed_draft_save_keeps_the_project_open_until_a_successful_retry() {
     };
     let before = repo_reads();
     app.click("reload");
-    wait_text(&mut app, "notice", "Hay borradores pendientes de guardar");
+    wait_text(
+        &mut app,
+        "notice",
+        "Hay cambios de la revisión pendientes de guardar",
+    );
     // A recovery save could finish while an old copy is being read.
     assert_eq!(
         repo_reads(),
@@ -674,6 +678,57 @@ fn failed_draft_save_keeps_the_project_open_until_a_successful_retry() {
             .name,
         "new"
     );
+}
+
+#[test]
+fn failed_note_save_keeps_the_note_across_reload_and_project_switch() {
+    use super::UNSAVED_FEEDBACK;
+    use reviu_core::app::state::Msg;
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let reviews = Arc::new(FakeReviews::new(
+        WorkspaceReview::default(),
+        events.clone(),
+        None,
+    ));
+    let project = |name: &'static str| {
+        Arc::new(RecordingVcs::new(
+            name,
+            Repo {
+                root: PathBuf::from("/work").join(name),
+                name: name.into(),
+            },
+            vec![workspace("a", "a-head")],
+            events.clone(),
+        ))
+    };
+    let (desktop, mut app) = mount(
+        project("old"),
+        reviews.clone(),
+        Arc::default(),
+        Path::new("/work/old"),
+    );
+    wait_text(&mut app, "repo_state", "ready");
+
+    reviews.fail_save.store(true, Ordering::SeqCst);
+    desktop.apply(Msg::SetReviewNote {
+        workspace: "a".into(),
+        note: "Keep me".into(),
+    });
+    wait_text(&mut app, "notice", "No se pudo guardar");
+    app.click("reload");
+    wait_text(
+        &mut app,
+        "notice",
+        "Hay cambios de la revisión pendientes de guardar",
+    );
+    let switch = start_switch_with(&app, &desktop, "/work/new".into(), project("new"));
+    assert_eq!(wait_switch(&mut app, &switch), Err(UNSAVED_FEEDBACK.into()));
+    assert_eq!(desktop.state.borrow().workspaces[0].review.note, "Keep me");
+
+    reviews.fail_save.store(false, Ordering::SeqCst);
+    let switch = start_switch_with(&app, &desktop, "/work/new".into(), project("new"));
+    assert_eq!(wait_switch(&mut app, &switch), Ok(true));
 }
 
 #[test]

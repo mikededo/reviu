@@ -1490,6 +1490,45 @@ fn click_file_shift_selects_range_in_both_directions_and_keeps_anchor() {
 }
 
 #[test]
+fn shift_click_uses_tree_order_and_excludes_filtered_or_folded_files() {
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(
+        &mut state,
+        "a",
+        diff_of(&["z.rs", "b/b.rs", "a/a.txt", "a/a.rs"], "a-head"),
+    );
+    let click = |state: &mut AppState, file, shift| {
+        update(
+            state,
+            Msg::ClickFile {
+                file,
+                shift,
+                toggle: false,
+            },
+        );
+    };
+    click(&mut state, 1, false);
+    click(&mut state, 0, true);
+    assert_eq!(open(&state).selected, BTreeSet::from([0, 1]));
+
+    click(&mut state, 3, false);
+    click(&mut state, 0, true);
+    assert_eq!(open(&state).selected, BTreeSet::from([0, 1, 2, 3]));
+    update(&mut state, Msg::SetFilter(".rs".into()));
+    click(&mut state, 0, true);
+    assert_eq!(open(&state).selected, BTreeSet::from([0, 1, 3]));
+
+    update(&mut state, Msg::SetFilter(String::new()));
+    update(&mut state, Msg::ToggleDir(RepoPath::new("b")));
+    click(&mut state, 0, true);
+    assert_eq!(open(&state).selected, BTreeSet::from([0, 2, 3]));
+    update(&mut state, Msg::ToggleDir(RepoPath::new("a")));
+    click(&mut state, 0, true);
+    assert_eq!(open(&state).selected, BTreeSet::from([0]));
+    assert_eq!(open(&state).select_anchor, Some(0));
+}
+
+#[test]
 fn click_file_shift_without_anchor_selects_one_file_without_scrolling() {
     let mut state = state_with_workspaces(&["a"]);
     open_diff(
@@ -2673,6 +2712,35 @@ fn reload_at_home_after_failed_repo_load_uses_original_cwd() {
     assert_eq!(effects, vec![Effect::LoadRepo { cwd }]);
 }
 
+#[test]
+fn retry_after_failed_home_reload_uses_the_selected_project_not_the_launch_directory() {
+    let mut state = AppState::new();
+    update(
+        &mut state,
+        Msg::Started {
+            cwd: "/launch".into(),
+        },
+    );
+    let selected = Repo {
+        root: "/selected".into(),
+        name: "selected".into(),
+    };
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((selected.clone(), vec![entry("a")]))),
+    );
+    update(&mut state, Msg::Reload);
+    update(
+        &mut state,
+        Msg::RepoLoaded(Err("workspace listing failed".into())),
+    );
+
+    assert_eq!(
+        update(&mut state, Msg::Reload),
+        vec![Effect::LoadRepo { cwd: selected.root }],
+    );
+}
+
 fn diff_effects(effects: &[Effect]) -> Vec<(u64, String, Snapshot)> {
     effects
         .iter()
@@ -3518,6 +3586,43 @@ fn stats_loaded_during_reload_keeps_newer_head_and_view_when_switching_to_b() {
     assert_eq!(
         diff_effects(&effects),
         vec![(workspace.request, "a".to_string(), Snapshot::Refresh)]
+    );
+}
+
+#[test]
+fn home_reload_drops_checkout_state_when_a_workspace_name_is_reused() {
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", diff_of(&["old.rs"], "old-head"));
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 0,
+            shift: false,
+            toggle: false,
+        },
+    );
+    let old_request = open(&state).request;
+    update(&mut state, Msg::GoHome);
+    update(&mut state, Msg::Reload);
+
+    let mut replacement = entry("a");
+    replacement.workspace.path = PathBuf::from("/another/a");
+    replacement.review.note = "Retained by workspace name".into();
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![replacement]))));
+    update(&mut state, Msg::OpenWorkspace("a".into()));
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request: old_request,
+            result: Ok(diff_of(&["late.rs"], "old-head")),
+        },
+    );
+
+    assert_eq!(open(&state).diff, Load::Loading);
+    assert!(open(&state).selected.is_empty());
+    assert_eq!(
+        state.workspaces[0].review.note,
+        "Retained by workspace name"
     );
 }
 

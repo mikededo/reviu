@@ -130,8 +130,8 @@ impl Desktop {
                     state.retain_compositions(entries, |name| {
                         let key = model::workspace_identity(&repo.root, name);
                         composing.field(&key).and_then(super::as_bool) == Some(true)
-                            || self.draft_writes.borrow().get(name).is_some_and(|saved| {
-                                !saved.load(std::sync::atomic::Ordering::Acquire)
+                            || self.review_writes.borrow().get(name).is_some_and(|status| {
+                                *super::lock(status) != super::ReviewWrite::Saved
                             })
                     });
                 }
