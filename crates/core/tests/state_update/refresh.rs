@@ -138,6 +138,109 @@ fn refresh_maps_cached_positions_before_replacing_an_inactive_diff() {
 }
 
 #[test]
+fn background_previous_only_reuses_active_task_and_matching_cached_task_diff() {
+    let mut state = state_with_workspaces(&["a", "b"]);
+    open_diff(&mut state, "a", diff_of(&["a.rs"], "a-task"));
+    let a_arc = open(&state).diff.ready().expect("a ready").clone();
+    let a_request = open(&state).request;
+    let active_load = Effect::LoadDiff {
+        request: a_request,
+        repo: repo(),
+        workspace: ws("a", "a-task"),
+        snapshot: Snapshot::Refresh,
+    };
+    assert!(Arc::ptr_eq(
+        &state
+            .background_previous(&active_load)
+            .expect("active task"),
+        &a_arc
+    ));
+    assert!(
+        state
+            .background_previous(&Effect::LoadDiff {
+                request: a_request + 1,
+                repo: repo(),
+                workspace: ws("a", "a-task"),
+                snapshot: Snapshot::Refresh,
+            })
+            .is_none()
+    );
+    assert!(
+        state
+            .background_previous(&Effect::LoadStats {
+                repo: repo(),
+                workspace: ws("a", "a-task"),
+                request: 99,
+            })
+            .is_none(),
+        "active task stats never reuse the displayed diff"
+    );
+    assert!(
+        state
+            .background_previous(&Effect::LoadStats {
+                repo: repo(),
+                workspace: ws("b", "b-head"),
+                request: 99,
+            })
+            .is_none(),
+        "no cached diff for b"
+    );
+
+    open_diff(&mut state, "b", diff_of(&["b.rs"], "b-task"));
+    let b_arc = open(&state).diff.ready().expect("b ready").clone();
+    update(&mut state, Msg::GoHome);
+    let cached_stats = Effect::LoadStats {
+        repo: repo(),
+        workspace: ws("b", "b-task"),
+        request: 100,
+    };
+    assert!(Arc::ptr_eq(
+        &state
+            .background_previous(&cached_stats)
+            .expect("cached task stats"),
+        &b_arc
+    ));
+
+    let historical = diff_of(&["historical.rs"], "historical-head");
+    let b_request = open(&state).request;
+    let open_b = state.open.as_mut().expect("open b");
+    open_b.comparison = Comparison::SinceReview {
+        base: CommitId::new("base"),
+    };
+    open_b.diff = Load::Ready(Arc::new(historical));
+    state.route = Route::Workspace {
+        name: "b".into(),
+        tab: Tab::Code,
+    };
+    assert!(
+        state
+            .background_previous(&Effect::LoadDiff {
+                request: b_request,
+                repo: repo(),
+                workspace: ws("b", "b-task"),
+                snapshot: Snapshot::Refresh,
+            })
+            .is_none(),
+        "a historical view is never previous for a task load"
+    );
+    let previous = state
+        .background_previous(&cached_stats)
+        .expect("cached task diff stays task scoped");
+    assert!(Arc::ptr_eq(&previous, &b_arc));
+
+    state
+        .workspaces
+        .iter_mut()
+        .find(|entry| entry.workspace.name == "b")
+        .expect("b entry")
+        .stats = Load::Idle;
+    assert!(
+        state.background_previous(&cached_stats).is_none(),
+        "only a matching cached stats snapshot may be reused"
+    );
+}
+
+#[test]
 fn refresh_keeps_the_accepted_stack_visible_during_discovery() {
     use reviu_core::app::stack::{Stack, StackLevel};
     let mut state = state_with_workspaces(&["a"]);

@@ -533,6 +533,73 @@ fn diff_combines_committed_staged_unstaged_and_untracked_without_writes() {
 }
 
 #[test]
+fn diff_if_changed_skips_proven_equal_and_detects_fresh_worktree_edits() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, "base.txt", "base\n");
+    let base_sha = commit_all(&root, "base");
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let ws = find_workspace(&workspaces, &root);
+
+    let initial = cli.diff(&repo, ws, Snapshot::Skip).expect("clean diff");
+    assert!(initial.files.is_empty());
+    assert_eq!(initial.range.base.as_str(), base_sha);
+    assert_eq!(initial.range.head.as_str(), base_sha);
+    assert!(
+        cli.diff_if_changed(&repo, ws, Snapshot::Refresh, &initial)
+            .expect("unchanged clean diff")
+            .is_none()
+    );
+
+    write_file(&root, "base.txt", "dirty one\n");
+    let first = cli
+        .diff_if_changed(&repo, ws, Snapshot::Refresh, &initial)
+        .expect("dirty diff")
+        .expect("changed worktree");
+    assert_eq!(paths(&first), vec!["base.txt"]);
+    assert!(is_worktree_key(first.range.head.as_str(), &base_sha));
+    assert!(
+        cli.diff_if_changed(&repo, ws, Snapshot::Skip, &first)
+            .expect("unchanged dirty diff")
+            .is_none()
+    );
+
+    write_file(&root, "base.txt", "dirty two\n");
+    let second = cli
+        .diff_if_changed(&repo, ws, Snapshot::Skip, &first)
+        .expect("fresh dirty diff")
+        .expect("changed uncommitted content");
+    assert_ne!(second, first);
+    let added: Vec<&str> = second.files[0]
+        .hunks
+        .iter()
+        .flat_map(|hunk| &hunk.lines)
+        .filter(|line| line.kind == LineKind::Added)
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(added, vec!["dirty two"]);
+
+    let mut stale = second.clone();
+    stale.files[0]
+        .hunks
+        .iter_mut()
+        .flat_map(|hunk| &mut hunk.lines)
+        .find(|line| line.kind == LineKind::Added)
+        .expect("added line")
+        .text = "stale".into();
+    let actual = cli
+        .diff_if_changed(&repo, ws, Snapshot::Refresh, &stale)
+        .expect("stale previous")
+        .expect("matching endpoints are not proof");
+    assert_eq!(actual, second);
+}
+
+#[test]
 fn configured_filters_and_fsmonitor_are_disabled_and_do_not_write() {
     if !git_available() {
         return;

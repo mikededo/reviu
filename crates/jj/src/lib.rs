@@ -330,6 +330,9 @@ impl JjCli {
             OsString::from("--ignore-working-copy"),
             OsString::from("-R"),
             path.as_os_str().to_os_string(),
+            // The refresh shortcut relies on a stable rendering for fixed endpoints.
+            OsString::from("--config=diff.git.show-path-prefix=true"),
+            OsString::from(r#"--config=ui.conflict-marker-style="diff""#),
             OsString::from("diff"),
             OsString::from("--git"),
             OsString::from("--context=3"),
@@ -455,6 +458,21 @@ impl Vcs for JjCli {
     fn diff(&self, _repo: &Repo, ws: &Workspace, snapshot: Snapshot) -> Result<Diff, PortError> {
         let range = self.diff_range(&ws.path, snapshot)?;
         self.diff_between(&ws.path, range.base, range.head)
+    }
+
+    fn diff_if_changed(
+        &self,
+        _repo: &Repo,
+        ws: &Workspace,
+        snapshot: Snapshot,
+        previous: &Diff,
+    ) -> Result<Option<Diff>, PortError> {
+        let range = self.diff_range(&ws.path, snapshot)?;
+        if range.base == previous.range.base && range.head == previous.range.head {
+            return Ok(None);
+        }
+        self.diff_between(&ws.path, range.base, range.head)
+            .map(Some)
     }
 
     fn list_revisions(&self, ws: &Workspace) -> Result<Vec<Revision>, PortError> {

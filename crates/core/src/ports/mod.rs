@@ -30,6 +30,16 @@ pub trait Vcs: Send + Sync {
     fn repo(&self, cwd: &Path) -> Result<Repo, PortError>;
     fn workspaces(&self, repo: &Repo) -> Result<Vec<Workspace>, PortError>;
     fn diff(&self, repo: &Repo, ws: &Workspace, snapshot: Snapshot) -> Result<Diff, PortError>;
+    fn diff_if_changed(
+        &self,
+        repo: &Repo,
+        ws: &Workspace,
+        snapshot: Snapshot,
+        previous: &Diff,
+    ) -> Result<Option<Diff>, PortError> {
+        let diff = self.diff(repo, ws, snapshot)?;
+        Ok((diff != *previous).then_some(diff))
+    }
     fn file_at(
         &self,
         _ws: &Workspace,

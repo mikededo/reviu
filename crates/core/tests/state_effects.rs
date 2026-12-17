@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
-use reviu_core::app::state::{Effect, Load, Msg, Ports, WorkspaceEntry, run_effect};
+use reviu_core::app::state::{
+    Effect, Load, Msg, Ports, WorkspaceEntry, run_background_effect, run_effect,
+};
 use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::guide::Guide;
 use reviu_core::domain::review::WorkspaceReview;
@@ -50,6 +52,45 @@ impl Vcs for FakeVcs {
         self.log
             .push(format!("diff:{}:{}:{snapshot:?}", repo.name, ws.name));
         self.diff.clone().map_err(port_err)
+    }
+}
+
+struct IncrementalVcs {
+    diff: Diff,
+    outcome: Arc<Mutex<Result<Option<Diff>, String>>>,
+    log: CallLog,
+}
+
+impl Vcs for IncrementalVcs {
+    fn repo(&self, _cwd: &Path) -> Result<Repo, PortError> {
+        Ok(repo())
+    }
+
+    fn workspaces(&self, _repo: &Repo) -> Result<Vec<Workspace>, PortError> {
+        Ok(Vec::new())
+    }
+
+    fn diff(&self, _repo: &Repo, ws: &Workspace, snapshot: Snapshot) -> Result<Diff, PortError> {
+        self.log.push(format!("diff:{}:{snapshot:?}", ws.name));
+        Ok(self.diff.clone())
+    }
+
+    fn diff_if_changed(
+        &self,
+        _repo: &Repo,
+        ws: &Workspace,
+        snapshot: Snapshot,
+        previous: &Diff,
+    ) -> Result<Option<Diff>, PortError> {
+        self.log.push(format!(
+            "diff_if_changed:{}:{snapshot:?}:{}:{}",
+            ws.name, previous.range.base, previous.range.head
+        ));
+        self.outcome
+            .lock()
+            .expect("outcome lock")
+            .clone()
+            .map_err(port_err)
     }
 }
 
@@ -598,4 +639,143 @@ fn load_diff_passes_request_and_snapshot_to_vcs() {
         }
     );
     assert_eq!(failing.calls(), vec!["diff:reviu:a:Skip"]);
+}
+
+#[test]
+fn background_worker_uses_incremental_diff_and_full_fallback() {
+    let log = CallLog::default();
+    let previous = diff_of(&["a.rs"], "old");
+    let changed = diff_of(&["a.rs", "b.rs"], "new");
+    let outcome = Arc::new(Mutex::new(Ok(Some(changed.clone()))));
+    let vcs = IncrementalVcs {
+        diff: changed.clone(),
+        outcome: outcome.clone(),
+        log: log.clone(),
+    };
+    let harness = new_harness();
+    let ports = Ports {
+        vcs: Arc::new(vcs),
+        ..harness.ports()
+    };
+    let diff_effect = Effect::LoadDiff {
+        request: 7,
+        repo: repo(),
+        workspace: workspace("a"),
+        snapshot: Snapshot::Refresh,
+    };
+    let stats_effect = Effect::LoadStats {
+        repo: repo(),
+        workspace: workspace("a"),
+        request: 8,
+    };
+    let range = format!("{}:{}", previous.range.base, previous.range.head);
+
+    assert_eq!(
+        ports.run_background_effect_with_previous(diff_effect.clone(), Some(&previous)),
+        Some(Msg::DiffLoaded {
+            request: 7,
+            result: Ok(changed.clone()),
+        })
+    );
+    assert_eq!(
+        ports.run_background_effect_with_previous(stats_effect.clone(), Some(&previous)),
+        Some(Msg::StatsLoaded {
+            workspace: "a".to_string(),
+            request: 8,
+            result: Ok(changed.clone()),
+        })
+    );
+    *outcome.lock().expect("outcome lock") = Ok(None);
+    assert_eq!(
+        ports.run_background_effect_with_previous(diff_effect.clone(), Some(&previous)),
+        None
+    );
+    assert_eq!(
+        ports.run_background_effect_with_previous(stats_effect.clone(), Some(&previous)),
+        None
+    );
+    *outcome.lock().expect("outcome lock") = Err("boom".to_string());
+    assert_eq!(
+        ports.run_background_effect_with_previous(diff_effect.clone(), Some(&previous)),
+        Some(Msg::DiffLoaded {
+            request: 7,
+            result: Err("boom".to_string()),
+        })
+    );
+    assert_eq!(
+        ports.run_background_effect_with_previous(stats_effect, Some(&previous)),
+        Some(Msg::StatsLoaded {
+            workspace: "a".to_string(),
+            request: 8,
+            result: Err("boom".to_string()),
+        })
+    );
+    let entries = log.entries();
+    assert_eq!(entries.len(), 6);
+    assert!(
+        entries
+            .iter()
+            .all(|entry| entry.starts_with("diff_if_changed:"))
+    );
+    assert_eq!(entries[0], format!("diff_if_changed:a:Refresh:{range}"));
+    assert_eq!(entries[1], format!("diff_if_changed:a:Skip:{range}"));
+
+    let fallback = run_background_effect(&ports, diff_effect);
+    assert_eq!(
+        fallback,
+        Some(Msg::DiffLoaded {
+            request: 7,
+            result: Ok(changed),
+        })
+    );
+    assert_eq!(
+        log.entries().last().map(String::as_str),
+        Some("diff:a:Refresh")
+    );
+}
+
+#[test]
+fn background_worker_default_diff_if_changed_skips_equal_results() {
+    let mut harness = new_harness();
+    let diff = diff_of(&["a.rs"], "head");
+    Arc::get_mut(&mut harness.vcs)
+        .expect("unique vcs fake")
+        .diff = Ok(diff.clone());
+    let ports = harness.ports();
+    let effect = Effect::LoadDiff {
+        request: 4,
+        repo: repo(),
+        workspace: workspace("a"),
+        snapshot: Snapshot::Refresh,
+    };
+    assert_eq!(
+        ports.run_background_effect_with_previous(effect.clone(), Some(&diff)),
+        None
+    );
+    assert_eq!(
+        ports.run_background_effect_with_previous(
+            Effect::LoadStats {
+                repo: repo(),
+                workspace: workspace("a"),
+                request: 5,
+            },
+            Some(&diff),
+        ),
+        None
+    );
+    assert_eq!(
+        ports.run_background_effect_with_previous(effect, Some(&diff_of(&["b.rs"], "head")),),
+        Some(Msg::DiffLoaded {
+            request: 4,
+            result: Ok(diff),
+        })
+    );
+    assert_eq!(
+        harness.calls(),
+        vec![
+            "diff:reviu:a:Refresh",
+            "diff:reviu:a:Skip",
+            "diff:reviu:a:Refresh",
+        ]
+    );
 }

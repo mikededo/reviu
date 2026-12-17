@@ -1,4 +1,8 @@
 use std::collections::BTreeSet;
+use std::sync::Arc;
+
+use crate::domain::diff::Diff;
+use crate::ports::Snapshot;
 
 use super::{
     AppState, Comparison, DiffStats, Effect, Msg, NoticeKind, Route, accept_comparison_diff,
@@ -125,6 +129,52 @@ impl AppState {
         })
     }
 
+    pub fn background_previous(&self, effect: &Effect) -> Option<Arc<Diff>> {
+        match effect {
+            Effect::LoadDiff {
+                request, workspace, ..
+            } => {
+                let open = self.open.as_ref()?;
+                if open.name != workspace.name
+                    || open.request != *request
+                    || open.comparison != Comparison::Task
+                    || !matches!(&self.route, Route::Workspace { name, .. } if name == &workspace.name)
+                {
+                    return None;
+                }
+                open.diff.ready().cloned()
+            }
+            Effect::LoadStats { workspace, .. } => {
+                let name = &workspace.name;
+                if matches!(&self.route, Route::Workspace { name: route, .. } if route == name)
+                    && self.open.as_ref().is_some_and(|open| {
+                        &open.name == name && open.comparison == Comparison::Task
+                    })
+                {
+                    return None;
+                }
+                let entry = self
+                    .workspaces
+                    .iter()
+                    .find(|entry| entry.workspace.name == *name)?;
+                if entry.workspace.path != workspace.path {
+                    return None;
+                }
+                let cached = self
+                    .ready_cache
+                    .iter()
+                    .find(|cached| cached.name == *name)?;
+                if entry.workspace.head.commit != cached.diff.range.head
+                    || entry.stats.ready() != Some(&DiffStats::of(&cached.diff))
+                {
+                    return None;
+                }
+                Some(Arc::clone(&cached.diff))
+            }
+            _ => None,
+        }
+    }
+
     /// Passive failures leave the last successful view in place. Reserve request
     /// IDs only when committing changes, so polling never preempts a user action.
     pub fn accept_background(&mut self, msg: Msg) -> Option<Vec<Effect>> {
@@ -232,5 +282,49 @@ pub fn run_background_effect(ports: &Ports, effect: Effect) -> Option<Msg> {
             Some(Msg::StackLoaded { request, stack })
         }
         other => Some(run_effect(ports, other)),
+    }
+}
+
+impl Ports {
+    pub fn run_background_effect_with_previous(
+        &self,
+        effect: Effect,
+        previous: Option<&Diff>,
+    ) -> Option<Msg> {
+        let Some(previous) = previous else {
+            return run_background_effect(self, effect);
+        };
+        match effect {
+            Effect::LoadDiff {
+                request,
+                repo,
+                workspace,
+                snapshot,
+            } => {
+                let result = self
+                    .vcs
+                    .diff_if_changed(&repo, &workspace, snapshot, previous)
+                    .transpose()?
+                    .map_err(|error| error.to_string());
+                Some(Msg::DiffLoaded { request, result })
+            }
+            Effect::LoadStats {
+                repo,
+                workspace,
+                request,
+            } => {
+                let result = self
+                    .vcs
+                    .diff_if_changed(&repo, &workspace, Snapshot::Skip, previous)
+                    .transpose()?
+                    .map_err(|error| error.to_string());
+                Some(Msg::StatsLoaded {
+                    workspace: workspace.name,
+                    request,
+                    result,
+                })
+            }
+            other => run_background_effect(self, other),
+        }
     }
 }

@@ -88,6 +88,7 @@ pub trait Vcs: Send + Sync {
     fn repo(&self, cwd: &Path) -> Result<Repo, PortError>;
     fn workspaces(&self, repo: &Repo) -> Result<Vec<Workspace>, PortError>;       // never snapshots
     fn diff(&self, repo: &Repo, ws: &Workspace, snapshot: Snapshot) -> Result<Diff, PortError>;
+    fn diff_if_changed(&self, repo: &Repo, ws: &Workspace, snapshot: Snapshot, previous: &Diff) -> Result<Option<Diff>, PortError>; // None only when proven equal
     fn file_at(&self, ws: &Workspace, revision: &CommitId, path: &RepoPath) -> Result<String, PortError>;
 }
 pub trait ReviewStore: Send + Sync {
@@ -109,6 +110,8 @@ pub trait SettingsStore: Send + Sync {
 ```
 
 Ports are synchronous and blocking. The desktop app calls them off the UI thread and writes the result into zgx state. Sending a review and requesting a guide are added to `Threads` when that step is built.
+
+`diff_if_changed` serves background refresh only: the active full task and matching cached inactive stats. It honors `snapshot` and dirty working copies, and returns `None` only when it has proved the diff equals `previous`. Its default implementation performs a full `diff` and compares. Foreground loads and comparisons still use `diff` and `compare`. The jj adapter fixes Git path prefixes, three context lines and diff-style conflict markers so local rendering settings cannot invalidate the endpoint shortcut.
 
 ## App layer
 

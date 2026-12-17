@@ -1,7 +1,7 @@
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use reviu_core::app::state::{AppState, Effect, Msg, run_background_effect};
+use reviu_core::app::state::{AppState, Effect, Msg};
 use reviu_core::domain::diff::Diff;
 use zgx_script::{PathKey, Value};
 
@@ -90,11 +90,12 @@ impl Desktop {
             })
             .flatten();
         let compare = previous.clone();
+        let incremental = self.state.borrow().background_previous(&effect);
         let ports = self.ports.borrow().clone();
         let (send, mut receive) = zgx::task::latest();
         std::thread::spawn(move || {
             let started = Instant::now();
-            let msg = run_background_effect(&ports, effect);
+            let msg = ports.run_background_effect_with_previous(effect, incremental.as_deref());
             // Drop a large unchanged patch on this worker.
             let unchanged = matches!(&msg, Some(Msg::DiffLoaded { result: Ok(diff), .. })
                 if compare.as_deref() == Some(diff));

@@ -354,6 +354,30 @@ impl GitCli {
         })
     }
 
+    fn canonical_patch_matches_previous(
+        base: &CommitId,
+        head: &CommitId,
+        patch: &str,
+        previous: &Diff,
+    ) -> bool {
+        if base != &previous.range.base || head != &previous.range.head {
+            return false;
+        }
+        // Dirty worktree IDs contain a fingerprint, not proof of equality.
+        // Compare in place, falling back to parsing if a file has no source.
+        let mut remaining = patch;
+        for file in &previous.files {
+            let Some(rest) = file
+                .source_patch()
+                .and_then(|source| remaining.strip_prefix(source))
+            else {
+                return false;
+            };
+            remaining = rest;
+        }
+        remaining.is_empty()
+    }
+
     fn filter_config(&self, cwd: &Path) -> Result<Vec<(String, String)>, PortError> {
         let args = ["config", "--name-only", "-z", "--list"];
         let stdout = self.run(cwd, &args)?;
@@ -919,6 +943,23 @@ impl Vcs for GitCli {
         Self::diff_from_patch(CommitId::new(context.base.clone()), head, &context.patch)
     }
 
+    fn diff_if_changed(
+        &self,
+        _repo: &Repo,
+        ws: &Workspace,
+        _snapshot: Snapshot,
+        previous: &Diff,
+    ) -> Result<Option<Diff>, PortError> {
+        let context = self.worktree_context(&ws.path)?;
+        let head = self.worktree_head(&ws.path, &context)?;
+        let base = CommitId::new(context.base.clone());
+        if Self::canonical_patch_matches_previous(&base, &head, &context.patch, previous) {
+            return Ok(None);
+        }
+        let diff = Self::diff_from_patch(base, head, &context.patch)?;
+        Ok((diff != *previous).then_some(diff))
+    }
+
     fn stack_graph(&self, ws: &Workspace) -> Result<Option<StackGraph>, PortError> {
         let work = tempfile::tempdir()?;
         let ResolvedHistory {
@@ -1471,5 +1512,29 @@ fn worktree_has_entry(path: &Path, relative: &str) -> Result<bool, PortError> {
         }
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
         Err(error) => Err(PortError::Io(error)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unchanged_fast_path_requires_the_complete_patch_and_both_endpoints() {
+        let first = "diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-old\n+one\n";
+        let second = "diff --git a/b b/b\n--- a/b\n+++ b/b\n@@ -1 +1 @@\n-old\n+two\n";
+        let patch = format!("{first}{second}");
+        let base = CommitId::new("base");
+        let head = CommitId::new("head");
+        let diff = GitCli::diff_from_patch(base.clone(), head.clone(), &patch).expect("patch");
+        let matches = |a: &CommitId, b: &CommitId, p: &str| {
+            GitCli::canonical_patch_matches_previous(a, b, p, &diff)
+        };
+        assert!(matches(&base, &head, &patch));
+        assert!(!matches(&head, &head, &patch));
+        assert!(!matches(&base, &base, &patch));
+        assert!(!matches(&base, &head, first));
+        assert!(!matches(&base, &head, &patch.replace("two", "new")));
+        assert!(!matches(&base, &head, &format!("{patch}{second}")));
     }
 }
