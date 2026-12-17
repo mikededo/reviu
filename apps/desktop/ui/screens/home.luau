@@ -527,6 +527,8 @@ local function project_row(project: ListedProject, dispatch: (kind: string, valu
 		justify = "start",
 		border_sides = if project.first then { 0, 0, 0, 0 } else { 1, 0, 0, 0 },
 		border_color = "$border",
+		-- Square: the card's rounded clip shapes the first and last rows.
+		rounded = 0,
 		bg = TRANSPARENT,
 		color = "$text.tertiary",
 		cursor = "pointer",
@@ -559,7 +561,7 @@ local function project_row(project: ListedProject, dispatch: (kind: string, valu
 			shrink = 0,
 		},
 		ui.text {
-			project.root,
+			project.path,
 			literal = true,
 			grow = 1,
 			min_w = 0,
@@ -584,6 +586,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 			table.insert(listed, {
 				name = project.name,
 				root = project.root,
+				path = project.path,
 				active = project.active,
 				first = index == 1,
 			})

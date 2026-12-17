@@ -1,4 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 
 use serde::Serialize;
 
@@ -49,16 +50,19 @@ pub fn sidebar(state: &AppState) -> Vec<SidebarItem> {
 pub struct ProjectItem {
     pub name: String,
     pub root: String,
+    /// The root as it is shown, with the home folder written `~`.
+    pub path: String,
     pub active: bool,
 }
 
 /// The known projects in the order they were first opened. The open one is
 /// listed even when the settings could not record it.
-pub fn projects(state: &AppState) -> Vec<ProjectItem> {
+pub fn projects(state: &AppState, home: Option<&Path>) -> Vec<ProjectItem> {
     let open = state.repo.ready();
     let item = |repo: &Repo| ProjectItem {
         name: repo.name.clone(),
         root: repo.root.display().to_string(),
+        path: tilde_path(&repo.root, home),
         active: open.is_some_and(|open| open.root == repo.root),
     };
     let mut items: Vec<ProjectItem> = state.settings.projects.iter().map(item).collect();
@@ -68,6 +72,23 @@ pub fn projects(state: &AppState) -> Vec<ProjectItem> {
         items.push(item(open));
     }
     items
+}
+
+/// `path` with the home folder written `~`, as a shell prompt shows it. A
+/// folder that only starts with the same letters, `/Users/me2` for
+/// `/Users/me`, keeps its whole path.
+pub fn tilde_path(path: &Path, home: Option<&Path>) -> String {
+    let Some(rest) = home
+        .filter(|home| home.parent().is_some())
+        .and_then(|home| path.strip_prefix(home).ok())
+    else {
+        return path.display().to_string();
+    };
+    if rest.as_os_str().is_empty() {
+        "~".to_string()
+    } else {
+        format!("~/{}", rest.display())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

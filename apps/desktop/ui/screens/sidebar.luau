@@ -20,6 +20,8 @@ export type Item = {
 export type Project = {
 	name: string,
 	root: string,
+	-- The root as shown, with the home folder written `~`.
+	path: string,
 	active: boolean,
 }
 
@@ -214,7 +216,7 @@ local function project_row(project: Project, dispatch: (kind: string, value: any
 		hover = HOVER_STYLE,
 		active = PRESSED_STYLE,
 		focus = RING,
-		tooltip = project.root,
+		tooltip = project.path,
 		on_click = function()
 			if project.active then
 				dispatch("go_home")

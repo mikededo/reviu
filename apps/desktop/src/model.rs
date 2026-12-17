@@ -17,7 +17,7 @@ use reviu_core::domain::review::ReviewStatus;
 use reviu_core::domain::settings::{FileRule, FileRules};
 use reviu_core::domain::theme::{Appearance, TokenKind};
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use zgx_script::Value;
 
@@ -78,7 +78,7 @@ pub(crate) fn full_value_with_images(
             repo_guide_rules_value(reviu_core::app::state::repo_guide_rules_view(state)),
         ),
         ("sidebar", Value::List(sidebar.into())),
-        ("projects", projects_value(&view::projects(state))),
+        ("projects", projects_value(&projects(state))),
         ("home", home_value(state)),
         ("header", header_value(state)),
         ("comparison", comparison_value(state)),
@@ -714,6 +714,12 @@ fn sidebar_value(item: &SidebarItem) -> Value {
     ])
 }
 
+/// The known projects, their paths shown under the home folder as `~`.
+fn projects(state: &AppState) -> Vec<ProjectItem> {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    view::projects(state, home.as_deref())
+}
+
 fn projects_value(items: &[ProjectItem]) -> Value {
     let items: Vec<Value> = items
         .iter()
@@ -721,6 +727,7 @@ fn projects_value(items: &[ProjectItem]) -> Value {
             Value::record([
                 ("name", Value::from(item.name.as_str())),
                 ("root", Value::from(item.root.as_str())),
+                ("path", Value::from(item.path.as_str())),
                 ("active", Value::Bool(item.active)),
             ])
         })

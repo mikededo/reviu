@@ -278,7 +278,7 @@ impl Publisher {
                 scalar_builds: 1,
                 sidebar: Cached::new(SidebarInput::capture(state), sidebar_projection(state)),
                 projects: {
-                    let items = view::projects(state);
+                    let items = super::projects(state);
                     let value = projects_value(&items);
                     Cached::new(items, value)
                 },
@@ -318,7 +318,7 @@ impl Publisher {
             changed = true;
         }
         // A handful of rows: projecting them is cheaper than tracking their inputs.
-        let projects = view::projects(state);
+        let projects = super::projects(state);
         if model.projects.input != projects {
             let value = projects_value(&projects);
             model.projects.replace(projects, value);

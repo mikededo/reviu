@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use reviu_core::app::state::{
     AppState, DiffLayout, DiffStats, Effect, FileKind, FileRule, Load, Msg, Route, Settings, Tab,
@@ -7,8 +7,8 @@ use reviu_core::app::state::{
 use reviu_core::app::view::{
     COMPOSER_MAX_WIDTH, COMPOSER_MIN_WIDTH, ComposerAnchor, ComposerLayout, RowView, SideLine,
     TreeProgress, composer_layout, composer_reveal_delta, composer_row, header, hidden_files, home,
-    longest_line, needs_project, projects, row_count, row_view, seen_count, sidebar, tree,
-    tree_progress,
+    longest_line, needs_project, projects, row_count, row_view, seen_count, sidebar, tilde_path,
+    tree, tree_progress,
 };
 use reviu_core::domain::diff::{Diff, LineKind, parse_git_patch};
 use reviu_core::domain::review::{Comment, ReviewStatus, Side, Target, WorkspaceReview};
@@ -1421,7 +1421,7 @@ fn projects_mark_the_open_one_and_keep_it_when_the_settings_failed() {
         })),
     );
     update(&mut state, Msg::RepoLoaded(Ok((repo(), Vec::new()))));
-    let listed: Vec<(String, bool)> = projects(&state)
+    let listed: Vec<(String, bool)> = projects(&state, None)
         .into_iter()
         .map(|item| (item.name, item.active))
         .collect();
@@ -1433,9 +1433,28 @@ fn projects_mark_the_open_one_and_keep_it_when_the_settings_failed() {
     let mut unsaved = AppState::new();
     update(&mut unsaved, Msg::SettingsLoaded(Err("broken".to_string())));
     update(&mut unsaved, Msg::RepoLoaded(Ok((repo(), Vec::new()))));
-    let listed: Vec<(String, bool)> = projects(&unsaved)
+    let listed: Vec<(String, bool)> = projects(&unsaved, None)
         .into_iter()
         .map(|item| (item.name, item.active))
         .collect();
     assert_eq!(listed, vec![("reviu".to_string(), true)]);
+}
+
+#[test]
+fn project_paths_write_the_home_folder_as_a_tilde() {
+    let home = Some(Path::new("/Users/me"));
+    let shown = |path: &str| tilde_path(Path::new(path), home);
+    assert_eq!(shown("/Users/me/src/lim"), "~/src/lim");
+    assert_eq!(shown("/Users/me"), "~");
+    assert_eq!(shown("/Users/me2/lim"), "/Users/me2/lim");
+    assert_eq!(shown("/srv/lim"), "/srv/lim");
+    assert_eq!(
+        tilde_path(Path::new("/Users/me/lim"), None),
+        "/Users/me/lim"
+    );
+    // A HOME of `/` would turn every path into one under `~`.
+    assert_eq!(
+        tilde_path(Path::new("/srv/lim"), Some(Path::new("/"))),
+        "/srv/lim"
+    );
 }
