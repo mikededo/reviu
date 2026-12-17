@@ -7,6 +7,7 @@ use std::time::Duration;
 use reviu_core::app::state::Ports;
 use reviu_core::ports::{GuideStore, ReviewStore, SettingsStore, Threads};
 use reviu_store::FsStore;
+use reviu_t3::T3Threads;
 use zgx::theme::Appearance;
 use zgx_desktop::{Application, Titlebar, WindowOptions};
 use zgx_script::ScriptHost;
@@ -18,7 +19,7 @@ mod project;
 mod repository;
 mod syntax;
 
-use host::{NoThreads, install};
+use host::install;
 
 #[cfg(any(test, not(debug_assertions)))]
 static UI: zgx_script::Bundle = zgx_script::include_bundle!("reviu");
@@ -35,7 +36,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         vcs: repository::vcs(&cwd),
         reviews: store.clone() as Arc<dyn ReviewStore>,
         guides: store.clone() as Arc<dyn GuideStore>,
-        threads: Arc::new(NoThreads) as Arc<dyn Threads>,
+        threads: Arc::new(T3Threads::new()) as Arc<dyn Threads>,
         settings: store as Arc<dyn SettingsStore>,
     };
 

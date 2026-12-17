@@ -11,7 +11,7 @@ crates/core      reviu-core      domain + ports + use cases. No IO, no UI, no as
 crates/jj        reviu-jj        driven adapter: the `jj` CLI behind the `Vcs` port.
 crates/git       reviu-git       driven adapter: read-only `GitCli` behind the same `Vcs` port.
 crates/store     reviu-store     driven adapter: JSON files behind `ReviewStore` and `GuideStore`.
-crates/t3        reviu-t3        driven adapter: T3 and `lim` behind `Threads` (later).
+crates/t3        reviu-t3        driven adapter: the `t3` and `lim` CLIs behind `Threads`.
 apps/desktop     reviu-desktop   driving adapter: the zgx window. Binary `reviu`. Composition root.
 ```
 
@@ -111,9 +111,12 @@ pub trait GuideStore: Send + Sync {
     fn latest(&self, repo: &Repo, workspace: &str) -> Result<Option<Guide>, PortError>;
     fn path_for(&self, repo: &Repo, workspace: &str, head: &CommitId) -> Result<PathBuf, PortError>; // reject anything but a full hex commit id
 }
-pub struct ThreadInfo { pub id: String, pub title: String, pub working: bool, pub awaiting_user: bool, pub url: String }
+pub struct ThreadInfo { pub id: String, pub title: String, pub working: bool, pub awaiting_user: bool, pub url: String, pub updated_at: String, pub here: bool }
 pub trait Threads: Send + Sync {
-    fn for_workspace(&self, workspace_path: &Path) -> Result<Vec<ThreadInfo>, PortError>;
+    fn for_workspace(&self, workspace_path: &Path) -> Result<Vec<ThreadInfo>, PortError>; // empty for now: no process per refresh
+    fn candidates(&self, repo: &Repo, workspace_path: &Path) -> Result<Vec<ThreadInfo>, PortError>; // this workspace's first
+    fn send(&self, thread_id: &str, message: &str) -> Result<(), PortError>; // never interrupts; checks for pending user input
+    fn start(&self, repo: &Repo, title: &str, message: &str) -> Result<ThreadInfo, PortError>;
 }
 pub trait SettingsStore: Send + Sync {
     fn load(&self) -> Result<Settings, PortError>;      // missing = default
@@ -121,7 +124,7 @@ pub trait SettingsStore: Send + Sync {
 }
 ```
 
-Ports are synchronous and blocking. The desktop app calls them off the UI thread and writes the result into zgx state. Sending a review and requesting a guide are added to `Threads` when that step is built.
+Ports are synchronous and blocking. The desktop app calls them off the UI thread and writes the result into zgx state. `Threads::send` checks for pending user input immediately before sending and returns `ThreadAwaitingUser` without sending, because the message would become the answer. The T3 CLI cannot make the check and the send atomic. Nothing in the app calls `candidates`, `send` or `start` yet.
 
 `diff_if_changed` serves background refresh only: the active full task and matching cached inactive stats. It honors `snapshot` and dirty working copies, and returns `None` only when it has proved the diff equals `previous`. Its default implementation performs a full `diff` and compares. Foreground loads and comparisons still use `diff` and `compare`. The jj adapter fixes Git path prefixes, three context lines and diff-style conflict markers so local rendering settings cannot invalidate the endpoint shortcut.
 

@@ -24,6 +24,8 @@ pub enum PortError {
     Io(#[from] std::io::Error),
     #[error("invalid data: {0}")]
     InvalidData(String),
+    #[error("the thread is waiting for user input")]
+    ThreadAwaitingUser,
 }
 
 pub trait Vcs: Send + Sync {
@@ -89,10 +91,23 @@ pub struct ThreadInfo {
     pub working: bool,
     pub awaiting_user: bool,
     pub url: String,
+    /// RFC 3339 in UTC, with consistent precision for ordering by text. Empty if unknown.
+    pub updated_at: String,
+    /// The thread runs in this very workspace, not just in the same repository.
+    pub here: bool,
 }
 
 pub trait Threads: Send + Sync {
     fn for_workspace(&self, workspace_path: &Path) -> Result<Vec<ThreadInfo>, PortError>;
+    /// Threads of the repository a reader can write to, never another agent's helpers:
+    /// this workspace's first, then the rest, each most recent first.
+    fn candidates(&self, repo: &Repo, workspace_path: &Path) -> Result<Vec<ThreadInfo>, PortError>;
+    /// Send without interrupting work. Check for pending user input
+    /// immediately before sending; if detected, return `ThreadAwaitingUser` without sending.
+    fn send(&self, thread_id: &str, message: &str) -> Result<(), PortError>;
+    /// Start a thread in the repository's project. Once it has the message this succeeds,
+    /// even if its url cannot be read.
+    fn start(&self, repo: &Repo, title: &str, message: &str) -> Result<ThreadInfo, PortError>;
 }
 
 pub trait SettingsStore: Send + Sync {

@@ -2824,6 +2824,7 @@ dependencies = [
  "reviu-git",
  "reviu-jj",
  "reviu-store",
+ "reviu-t3",
  "zeron-syntax",
  "zgx",
  "zgx-desktop",
@@ -2854,6 +2855,16 @@ dependencies = [
  "serde_json",
  "tempfile",
  "time",
+]
+
+[[package]]
+name = "reviu-t3"
+version = "0.1.0"
+dependencies = [
+ "reviu-core",
+ "serde",
+ "serde_json",
+ "tempfile",
 ]
 
 [[package]]

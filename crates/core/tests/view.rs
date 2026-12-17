@@ -132,6 +132,8 @@ fn thread(id: &str, working: bool) -> ThreadInfo {
         working,
         awaiting_user: false,
         url: format!("https://t3.example/{id}"),
+        updated_at: String::new(),
+        here: false,
     }
 }
 

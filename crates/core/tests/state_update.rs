@@ -4818,6 +4818,8 @@ fn refresh_workspaces_preserves_in_memory_review_errors_threads_and_stats() {
         working: true,
         awaiting_user: false,
         url: "https://example.test/thread-1".to_string(),
+        updated_at: String::new(),
+        here: false,
     }];
     let old_stats = Load::Ready(DiffStats {
         files: 1,

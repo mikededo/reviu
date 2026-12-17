@@ -20,7 +20,9 @@ use reviu_core::app::view;
 use reviu_core::domain::diff::{Diff, LineKind};
 use reviu_core::domain::theme::{Appearance, ThemeId};
 use reviu_core::domain::workspace::{CommitId, RepoPath};
-use reviu_core::ports::{PortError, ThreadInfo, Threads, Vcs};
+use reviu_core::ports::Vcs;
+#[cfg(test)]
+use reviu_core::ports::{PortError, ThreadInfo, Threads};
 use zgx::task::{LatestReceiver, LatestSender};
 use zgx_script::{PathKey, ScriptHost, Shared, Value};
 
@@ -34,11 +36,37 @@ const DISPATCH_ACTION: &str = "app.dispatch";
 mod drafts;
 mod refresh;
 
+#[cfg(test)]
 pub(crate) struct NoThreads;
 
+#[cfg(test)]
 impl Threads for NoThreads {
-    fn for_workspace(&self, _workspace_path: &Path) -> Result<Vec<ThreadInfo>, PortError> {
+    fn for_workspace(
+        &self,
+        _workspace_path: &std::path::Path,
+    ) -> Result<Vec<ThreadInfo>, PortError> {
         Ok(Vec::new())
+    }
+
+    fn candidates(
+        &self,
+        _repo: &reviu_core::domain::workspace::Repo,
+        _workspace_path: &std::path::Path,
+    ) -> Result<Vec<ThreadInfo>, PortError> {
+        Ok(Vec::new())
+    }
+
+    fn send(&self, _thread_id: &str, _message: &str) -> Result<(), PortError> {
+        Err(PortError::InvalidData("threads are unavailable".into()))
+    }
+
+    fn start(
+        &self,
+        _repo: &reviu_core::domain::workspace::Repo,
+        _title: &str,
+        _message: &str,
+    ) -> Result<ThreadInfo, PortError> {
+        Err(PortError::InvalidData("threads are unavailable".into()))
     }
 }
 

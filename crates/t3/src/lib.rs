@@ -1,0 +1,526 @@
+//! Driven adapter: T3 threads and `lim` behind the `Threads` port.
+
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::fs;
+use std::io::{ErrorKind, Read, Seek, Write};
+use std::path::{Path, PathBuf};
+use std::process::{Child, Command, ExitStatus, Stdio};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use reviu_core::domain::workspace::Repo;
+use reviu_core::ports::{PortError, ThreadInfo, Threads};
+use serde::Deserialize;
+use serde_json::Value;
+use tempfile::NamedTempFile;
+
+const LIST_TIMEOUT: Duration = Duration::from_secs(10);
+const ACTION_TIMEOUT: Duration = Duration::from_secs(30);
+const POLL_INTERVAL: Duration = Duration::from_millis(10);
+const T3_MISSING: &str = "No encuentro la terminal de T3";
+const T3_CLOSED: &str = "T3 no está abierto";
+const EXTRA_BIN_DIRS: [&str; 2] = ["/opt/homebrew/bin", "/usr/local/bin"];
+
+#[derive(Debug, Clone)]
+pub struct T3Threads {
+    t3: PathBuf,
+    lim: Option<PathBuf>,
+    list_timeout: Duration,
+    action_timeout: Duration,
+}
+
+impl Default for T3Threads {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl T3Threads {
+    pub fn new() -> Self {
+        Self {
+            t3: find_program("t3").unwrap_or_else(|| PathBuf::from("t3")),
+            lim: find_program("lim"),
+            list_timeout: LIST_TIMEOUT,
+            action_timeout: ACTION_TIMEOUT,
+        }
+    }
+
+    pub fn with_binaries(t3: impl Into<PathBuf>, lim: Option<PathBuf>) -> Self {
+        Self {
+            t3: t3.into(),
+            lim,
+            list_timeout: LIST_TIMEOUT,
+            action_timeout: ACTION_TIMEOUT,
+        }
+    }
+
+    pub fn with_timeouts(mut self, list_timeout: Duration, action_timeout: Duration) -> Self {
+        self.list_timeout = list_timeout;
+        self.action_timeout = action_timeout;
+        self
+    }
+
+    fn run_t3(
+        &self,
+        args: &[OsString],
+        input: Option<&[u8]>,
+        timeout: Duration,
+    ) -> Result<CommandOutput, PortError> {
+        let command = command_line(&self.t3, args);
+        match run_command(&self.t3, args, input, timeout) {
+            Ok(output) => Ok(output),
+            Err(RunError::NotFound) => Err(t3_missing()),
+            Err(RunError::Io(error)) => Err(PortError::Io(std::io::Error::new(
+                error.kind(),
+                format!("no se pudo ejecutar `{command}`: {error}"),
+            ))),
+            Err(RunError::TimedOut) => Err(PortError::Io(std::io::Error::new(
+                ErrorKind::TimedOut,
+                format!("`{command}` no respondió a tiempo"),
+            ))),
+        }
+    }
+
+    fn show(&self, thread_id: &str) -> Result<T3ThreadDetail, PortError> {
+        let args = ["thread", "show", "--messages", "0", "--json", thread_id].map(OsString::from);
+        let output = self.run_t3(&args, None, self.list_timeout)?;
+        if !output.status.success() {
+            return Err(t3_failure(
+                command_line(&self.t3, &args),
+                stderr_text(&output),
+            ));
+        }
+        let shown: T3ThreadStatus = serde_json::from_slice(&output.stdout).map_err(|error| {
+            PortError::InvalidData(format!("invalid t3 thread show output: {error}"))
+        })?;
+        if shown.thread.thread_id != thread_id {
+            return Err(PortError::InvalidData(
+                "t3 thread show returned another thread".into(),
+            ));
+        }
+        Ok(shown.thread)
+    }
+
+    fn here_ids(&self, workspace_path: &Path) -> HashSet<String> {
+        let Some(lim) = &self.lim else {
+            return HashSet::new();
+        };
+        let args = vec![
+            OsString::from("dev"),
+            OsString::from("ls"),
+            OsString::from("--json"),
+        ];
+        let Ok(output) = run_command(lim, &args, None, self.list_timeout) else {
+            return HashSet::new();
+        };
+        if !output.status.success() {
+            return HashSet::new();
+        }
+        let Ok(text) = String::from_utf8(output.stdout) else {
+            return HashSet::new();
+        };
+        here_from_lim(&text, workspace_path)
+    }
+}
+
+impl Threads for T3Threads {
+    fn for_workspace(&self, _workspace_path: &Path) -> Result<Vec<ThreadInfo>, PortError> {
+        Ok(Vec::new())
+    }
+
+    fn candidates(&self, repo: &Repo, workspace_path: &Path) -> Result<Vec<ThreadInfo>, PortError> {
+        let args = vec![
+            OsString::from("thread"),
+            OsString::from("list"),
+            OsString::from("--project"),
+            repo.root.as_os_str().to_os_string(),
+            OsString::from("--json"),
+        ];
+        let command = command_line(&self.t3, &args);
+        let output = self.run_t3(&args, None, self.list_timeout)?;
+        if !output.status.success() {
+            let stderr = stderr_text(&output);
+            if is_project_missing(&stderr) {
+                return Ok(Vec::new());
+            }
+            return Err(t3_failure(command, stderr));
+        }
+        let stdout = String::from_utf8(output.stdout).map_err(|error| {
+            PortError::InvalidData(format!("invalid UTF-8 in t3 thread list output: {error}"))
+        })?;
+        let rows: Vec<T3ThreadRow> = serde_json::from_str(&stdout).map_err(|error| {
+            PortError::InvalidData(format!("invalid t3 thread list output: {error}"))
+        })?;
+        let here = self.here_ids(workspace_path);
+        let mut threads: Vec<ThreadInfo> = rows
+            .into_iter()
+            .filter(|row| {
+                !row.settled
+                    && row.settled_at.is_none()
+                    && row.relationship_to_parent.as_deref() != Some("subagent")
+            })
+            .map(|row| ThreadInfo {
+                here: here.contains(&row.thread_id),
+                id: row.thread_id,
+                title: row.title,
+                working: is_working(
+                    &row.status,
+                    row.waiting_for_input,
+                    row.blocked_on_thread_wait
+                        || waits_on_background_work(&row.pending_background_tasks),
+                ),
+                awaiting_user: row.waiting_for_input,
+                url: row.link,
+                updated_at: row.updated_at,
+            })
+            .collect();
+        threads.sort_by(|left, right| {
+            right
+                .here
+                .cmp(&left.here)
+                .then_with(|| right.updated_at.cmp(&left.updated_at))
+        });
+        Ok(threads)
+    }
+
+    fn send(&self, thread_id: &str, message: &str) -> Result<(), PortError> {
+        // The CLI has no atomic queue-only mode: a pending question would consume this message.
+        if self.show(thread_id)?.pending_request_count != 0 {
+            return Err(PortError::ThreadAwaitingUser);
+        }
+        let args = vec![
+            OsString::from("thread"),
+            OsString::from("send"),
+            OsString::from(thread_id),
+            OsString::from("-"),
+        ];
+        let command = command_line(&self.t3, &args);
+        let output = self.run_t3(&args, Some(message.as_bytes()), self.action_timeout)?;
+        if !output.status.success() {
+            return Err(t3_failure(command, stderr_text(&output)));
+        }
+        Ok(())
+    }
+
+    fn start(&self, repo: &Repo, title: &str, message: &str) -> Result<ThreadInfo, PortError> {
+        let args = vec![
+            OsString::from("thread"),
+            OsString::from("start"),
+            repo.root.as_os_str().to_os_string(),
+            OsString::from("-"),
+            OsString::from("--title"),
+            OsString::from(title),
+            OsString::from("--json"),
+        ];
+        let command = command_line(&self.t3, &args);
+        let output = self.run_t3(&args, Some(message.as_bytes()), self.action_timeout)?;
+        if !output.status.success() {
+            return Err(t3_failure(command, stderr_text(&output)));
+        }
+        let started: T3Started = serde_json::from_slice(&output.stdout).map_err(|error| {
+            PortError::InvalidData(format!("invalid t3 thread start output: {error}"))
+        })?;
+        // The thread already has its message: failing to read it back is not a failure.
+        let details = self.show(&started.thread_id).ok();
+        let awaiting_user = details
+            .as_ref()
+            .is_some_and(|thread| thread.pending_request_count != 0);
+        let working = details
+            .as_ref()
+            .is_none_or(|thread| is_working(&thread.status, awaiting_user, false));
+        Ok(ThreadInfo {
+            id: started.thread_id,
+            title: title.to_string(),
+            working,
+            awaiting_user,
+            url: details
+                .as_ref()
+                .map(|thread| thread.link.clone())
+                .unwrap_or_default(),
+            updated_at: details.map(|thread| thread.updated_at).unwrap_or_default(),
+            here: false,
+        })
+    }
+}
+
+fn waits_on_background_work(tasks: &[Value]) -> bool {
+    tasks
+        .iter()
+        .any(|task| match task.get("kind").and_then(Value::as_str) {
+            Some("command" | "monitor") => {
+                task.get("awaited").and_then(Value::as_bool) == Some(true)
+            }
+            Some("subagent" | "background_task") => true,
+            _ => false,
+        })
+}
+
+fn is_working(status: &str, awaiting_user: bool, background_work: bool) -> bool {
+    !awaiting_user
+        && (matches!(status, "preparing" | "queued" | "starting" | "running")
+            || (status == "waiting" && background_work))
+}
+
+#[derive(Deserialize)]
+struct T3ThreadStatus {
+    thread: T3ThreadDetail,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct T3ThreadDetail {
+    thread_id: String,
+    pending_request_count: u32,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    link: String,
+    #[serde(default)]
+    updated_at: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct T3Started {
+    thread_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct T3ThreadRow {
+    thread_id: String,
+    relationship_to_parent: Option<String>,
+    #[serde(default)]
+    title: String,
+    #[serde(default)]
+    link: String,
+    #[serde(default)]
+    status: String,
+    #[serde(default)]
+    waiting_for_input: bool,
+    #[serde(default)]
+    blocked_on_thread_wait: bool,
+    #[serde(default)]
+    pending_background_tasks: Vec<Value>,
+    #[serde(default)]
+    settled: bool,
+    #[serde(default)]
+    settled_at: Option<String>,
+    #[serde(default)]
+    updated_at: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct LimList {
+    #[serde(default)]
+    workspaces: Vec<LimWorkspace>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LimWorkspace {
+    #[serde(default)]
+    path: PathBuf,
+    #[serde(default)]
+    threads: Vec<LimThread>,
+}
+
+#[derive(Debug, Deserialize)]
+struct LimThread {
+    #[serde(default)]
+    id: String,
+}
+
+fn here_from_lim(text: &str, workspace_path: &Path) -> HashSet<String> {
+    let Ok(workspace_root) = fs::canonicalize(workspace_path) else {
+        return HashSet::new();
+    };
+    let Ok(list) = serde_json::from_str::<LimList>(text) else {
+        return HashSet::new();
+    };
+    // A checkout can hold others inside, so the row decides, not where a thread runs.
+    list.workspaces
+        .into_iter()
+        .filter(|workspace| {
+            fs::canonicalize(&workspace.path).is_ok_and(|path| path == workspace_root)
+        })
+        .flat_map(|workspace| workspace.threads)
+        .map(|thread| thread.id)
+        .collect()
+}
+
+fn find_program(name: &str) -> Option<PathBuf> {
+    let mut dirs: Vec<PathBuf> = std::env::var_os("PATH")
+        .map(|path| std::env::split_paths(&path).collect())
+        .unwrap_or_default();
+    if let Some(home) = std::env::var_os("HOME") {
+        let home = PathBuf::from(home);
+        dirs.push(home.join(".local/bin"));
+        dirs.push(home.join(".cargo/bin"));
+    }
+    dirs.extend(EXTRA_BIN_DIRS.iter().map(PathBuf::from));
+    dirs.into_iter()
+        .map(|dir| dir.join(name))
+        .find(|candidate| is_executable(candidate))
+}
+
+fn is_executable(path: &Path) -> bool {
+    let Ok(metadata) = fs::metadata(path) else {
+        return false;
+    };
+    if !metadata.is_file() {
+        return false;
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        metadata.permissions().mode() & 0o111 != 0
+    }
+    #[cfg(not(unix))]
+    {
+        true
+    }
+}
+
+fn command_line(program: &Path, args: &[OsString]) -> String {
+    let mut parts = vec![program.display().to_string()];
+    parts.extend(args.iter().map(|arg| arg.to_string_lossy().into_owned()));
+    parts.join(" ")
+}
+
+fn stderr_text(output: &CommandOutput) -> String {
+    String::from_utf8_lossy(&output.stderr).trim().to_string()
+}
+
+fn is_project_missing(stderr: &str) -> bool {
+    stderr
+        .to_ascii_lowercase()
+        .contains("no t3 code project matches")
+}
+
+fn t3_failure(command: String, stderr: String) -> PortError {
+    let lower = stderr.to_ascii_lowercase();
+    if lower.contains("t3 code has moved or been removed") {
+        return t3_missing();
+    }
+    if lower.contains("no running t3 code server")
+        || lower.contains("could not reach the t3 code server")
+        || lower.contains("connection refused")
+        || lower.contains("econnrefused")
+    {
+        return t3_closed();
+    }
+    PortError::CommandFailed { command, stderr }
+}
+
+fn t3_missing() -> PortError {
+    PortError::Io(std::io::Error::new(ErrorKind::NotFound, T3_MISSING))
+}
+
+fn t3_closed() -> PortError {
+    PortError::Io(std::io::Error::other(T3_CLOSED))
+}
+
+enum RunError {
+    NotFound,
+    Io(std::io::Error),
+    TimedOut,
+}
+
+struct CommandOutput {
+    status: ExitStatus,
+    stdout: Vec<u8>,
+    stderr: Vec<u8>,
+}
+
+/// The streams are files, not pipes: a process that the command leaves behind can keep
+/// them open without holding this call or the output of the command.
+fn run_command(
+    program: &Path,
+    args: &[OsString],
+    input: Option<&[u8]>,
+    timeout: Duration,
+) -> Result<CommandOutput, RunError> {
+    let stdin = match input {
+        Some(bytes) => {
+            let mut file = tempfile::tempfile().map_err(RunError::Io)?;
+            file.write_all(bytes)
+                .and_then(|()| file.rewind())
+                .map_err(RunError::Io)?;
+            Stdio::from(file)
+        }
+        None => Stdio::null(),
+    };
+    let stdout = NamedTempFile::new().map_err(RunError::Io)?;
+    let stderr = NamedTempFile::new().map_err(RunError::Io)?;
+    let mut command = Command::new(program);
+    command
+        .args(args)
+        .stdin(stdin)
+        .stdout(stdout.reopen().map_err(RunError::Io)?)
+        .stderr(stderr.reopen().map_err(RunError::Io)?);
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    let mut child = command.spawn().map_err(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            RunError::NotFound
+        } else {
+            RunError::Io(error)
+        }
+    })?;
+    let deadline = Instant::now() + timeout;
+    let status = loop {
+        match child.try_wait() {
+            Ok(Some(status)) => break status,
+            Ok(None) => {
+                if Instant::now() >= deadline {
+                    terminate(&mut child);
+                    return Err(RunError::TimedOut);
+                }
+                thread::sleep(POLL_INTERVAL);
+            }
+            Err(error) => {
+                terminate(&mut child);
+                return Err(RunError::Io(error));
+            }
+        }
+    };
+    Ok(CommandOutput {
+        status,
+        stdout: written(stdout).map_err(RunError::Io)?,
+        stderr: written(stderr).map_err(RunError::Io)?,
+    })
+}
+
+/// What the file holds now. Its position is not the writer's, so a process left behind
+/// can neither move it nor make this read endless.
+fn written(file: NamedTempFile) -> std::io::Result<Vec<u8>> {
+    let file = file.into_file();
+    let length = file.metadata()?.len();
+    let mut bytes = Vec::new();
+    file.take(length).read_to_end(&mut bytes)?;
+    Ok(bytes)
+}
+
+fn terminate(child: &mut Child) {
+    kill_process_group(child.id());
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+#[cfg(unix)]
+fn kill_process_group(pid: u32) {
+    let _ = Command::new("/bin/kill")
+        .arg("-KILL")
+        .arg(format!("-{pid}"))
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+}
+
+#[cfg(not(unix))]
+fn kill_process_group(_pid: u32) {}

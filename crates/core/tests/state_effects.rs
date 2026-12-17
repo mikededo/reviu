@@ -150,6 +150,22 @@ impl Threads for FakeThreads {
             .push(format!("threads:{}", workspace_path.display()));
         self.threads.clone().map_err(port_err)
     }
+
+    fn candidates(
+        &self,
+        _repo: &Repo,
+        _workspace_path: &Path,
+    ) -> Result<Vec<ThreadInfo>, PortError> {
+        Ok(Vec::new())
+    }
+
+    fn send(&self, _thread_id: &str, _message: &str) -> Result<(), PortError> {
+        Err(PortError::InvalidData("threads unavailable".into()))
+    }
+
+    fn start(&self, _repo: &Repo, _title: &str, _message: &str) -> Result<ThreadInfo, PortError> {
+        Err(PortError::InvalidData("threads unavailable".into()))
+    }
 }
 
 struct FakeSettingsStore {
@@ -247,6 +263,8 @@ fn thread(id: &str) -> ThreadInfo {
         working: false,
         awaiting_user: false,
         url: format!("https://t3.example/{id}"),
+        updated_at: String::new(),
+        here: false,
     }
 }
 
