@@ -1634,6 +1634,7 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "set_theme" => Some(Msg::SetTheme(parse_theme(as_text(value?)?)?)),
         "set_tab" => Some(Msg::SetTab(parse_tab(as_text(value?)?)?)),
         "set_compact_headers" => Some(Msg::SetCompactHeaders(as_bool(value?)?)),
+        "set_guide_rail_open" => Some(Msg::SetGuideRailOpen(as_bool(value?)?)),
         "set_file_rule" => {
             let value = value?;
             let kind = match as_text(value.field("kind")?)? {

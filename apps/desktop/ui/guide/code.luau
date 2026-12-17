@@ -4,6 +4,7 @@
 
 local Button = require("../ds/button")
 local FileIcon = require("../code/file_icon")
+local Hatch = require("../ds/hatch")
 local Rows = require("../code/rows")
 require("../ds/theme")
 local Comments = require("./comments")
@@ -274,14 +275,13 @@ end
 
 local function split_side(props: Props, reference: any, side: string, cell: any, spans: any): Node
 	if cell == nil then
-		return ui.row {
+		return ui.row(Hatch.fill {
 			grow = 1,
 			shrink = 1,
 			basis = 0,
 			min_w = 0,
 			min_h = LINE_H,
-			bg = "$hover",
-		}
+		})
 	end
 	local row_bg = kind_paint(tostring(cell.kind or "context"))
 	return ui.row {
@@ -490,14 +490,24 @@ local Block = ui.component(function(props: Props): Node
 
 	local function unified_body(): Node
 		local children: { Node } = {}
+		-- A run of changed lines reads as what was there and then what replaces it.
+		local added: { Node } = {}
+		local function flush()
+			for _, node in added do
+				table.insert(children, node)
+			end
+			table.clear(added)
+		end
 		for index, row in rows do
 			if type(row) == "table" then
 				if row.type == "gap" then
+					flush()
 					table.insert(children, gap_row())
 				elseif row.type == "line" then
 					local left = row.left
 					local right = row.right
 					if type(left) == "table" and type(right) == "table" and left.kind == "context" and right.kind == "context" then
+						flush()
 						table.insert(children, cell_row(props, reference, "new", right, right_spans[index]))
 						table.insert(children, row_area(props, reference, { cell_slot("old", left), cell_slot("new", right) }, drafts))
 					else
@@ -506,13 +516,14 @@ local Block = ui.component(function(props: Props): Node
 							table.insert(children, row_area(props, reference, { cell_slot("old", left) }, drafts))
 						end
 						if type(right) == "table" then
-							table.insert(children, cell_row(props, reference, "new", right, right_spans[index]))
-							table.insert(children, row_area(props, reference, { cell_slot("new", right) }, drafts))
+							table.insert(added, cell_row(props, reference, "new", right, right_spans[index]))
+							table.insert(added, row_area(props, reference, { cell_slot("new", right) }, drafts))
 						end
 					end
 				end
 			end
 		end
+		flush()
 		local props_table: { [any]: any } = { w_full = true, gap = 0 }
 		for _, child in children do
 			table.insert(props_table, child)

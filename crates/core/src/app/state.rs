@@ -6,7 +6,7 @@ use feedback::{Feedback, FeedbackEffect, FeedbackMsg, SentEdit};
 mod theme;
 pub use guide::{
     CodeCell, CodeKey, CodeRow, GuideLoad, GuideLoadResult, OtherFile, ResolvedCode, ResolvedGuide,
-    choose_guide_thread, guide_request_message, guide_view_request,
+    choose_guide_thread, guide_request_message, guide_view_request, known_guide,
 };
 pub use guide_rules::{
     GUIDE_DAY_OPTIONS, GuideRulesState, RepoGuideRulesView, repo_guide_rules_view,
@@ -683,6 +683,7 @@ pub enum Msg {
     SetLayout(DiffLayout),
     SetTheme(ThemeChoice),
     SetCompactHeaders(bool),
+    SetGuideRailOpen(bool),
     SetFileRule {
         kind: FileKind,
         rule: FileRule,
@@ -807,6 +808,7 @@ pub enum Msg {
     GuideLoaded {
         request: u64,
         workspace: String,
+        known: guide::KnownGuide,
         result: Result<GuideLoadResult, String>,
     },
     SelectStop(String),
@@ -824,7 +826,13 @@ pub enum Msg {
     },
     GuideCandidatesLoaded {
         workspace: String,
+        attempt: u64,
         result: Result<Vec<ThreadInfo>, String>,
+    },
+    GuideProgressLoaded {
+        workspace: String,
+        attempt: u64,
+        progress: guide::GuideProgress,
     },
     GuideSettled {
         repo: Repo,
@@ -933,11 +941,18 @@ pub enum Effect {
         repo: Repo,
         workspace: Workspace,
         current: Option<Arc<Diff>>,
-        known: Option<String>,
+        known: guide::KnownGuide,
     },
     LoadGuideCandidates {
         repo: Repo,
         workspace: Workspace,
+        attempt: u64,
+    },
+    LoadGuideProgress {
+        repo: Repo,
+        workspace: Workspace,
+        thread_id: String,
+        attempt: u64,
     },
     RequestGuide {
         request: u64,
@@ -1108,6 +1123,7 @@ pub fn run_effect(ports: &Ports, effect: Effect) -> Msg {
         ),
         effect @ (Effect::LoadGuide { .. }
         | Effect::LoadGuideCandidates { .. }
+        | Effect::LoadGuideProgress { .. }
         | Effect::RequestGuide { .. }
         | Effect::SettleGuide { .. }
         | Effect::SettleGoneGuides { .. }) => guide::run_effect(ports, effect),
@@ -1269,6 +1285,10 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::SetCompactHeaders(compact) => {
             state.settings.compact_headers = compact;
+            save_settings_if_loaded(state)
+        }
+        Msg::SetGuideRailOpen(open) => {
+            state.settings.guide_rail_open = open;
             save_settings_if_loaded(state)
         }
         Msg::SetFileRule { kind, rule } => set_file_rule(state, kind, rule),
@@ -1500,6 +1520,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         | Msg::RequestGuide
         | Msg::GuideRequested { .. }
         | Msg::GuideCandidatesLoaded { .. }
+        | Msg::GuideProgressLoaded { .. }
         | Msg::GuideSettled { .. }
         | Msg::GuidesSettled { .. }
         | Msg::CheckGuideExpiry { .. }

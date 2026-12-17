@@ -1,10 +1,13 @@
 --!strict
 -- The guide rail: a strip of read circles that opens over the guide with the title of
 -- every stop while the pointer or the keyboard is in it. The guide keeps its place.
+-- The reader can also pin it open: then it takes its own room beside the guide.
 
 local Button = require("../ds/button")
+local Icon = require("../ds/icon")
 local Progress = require("../ds/progress")
 local StatusCircle = require("../ds/status_circle")
+local Tooltip = require("../ds/tooltip")
 require("../ds/theme")
 
 type Dispatch = (string, any?) -> ()
@@ -12,6 +15,7 @@ type Dispatch = (string, any?) -> ()
 local TRANSPARENT = "#00000000"
 local ROW_H = 36
 local CIRCLE = 14
+local PIN = 24
 -- From the panel to the card, and from the card, border included, to its rows.
 local EDGE = 5
 local ROW_PAD = 8
@@ -19,9 +23,21 @@ local CLOSED_W = CIRCLE + (ROW_PAD + EDGE) * 2
 local WIDTH = CLOSED_W + EDGE
 local OPEN_W = 336
 local TITLE_GAP = 12
+-- A pinned rail leaves at least this to the guide. With less room it goes back to the strip.
+local GUIDE_MIN_W = 560
 -- Long enough that crossing the strip on the way to the guide does not open it.
 local OPEN_DELAY = 90
 local CLOSE_DELAY = 160
+
+-- Whether there is room to pin the rail in `area`, the width of the rail and the guide.
+local function fits(area: number): boolean
+	return area >= OPEN_W + EDGE + GUIDE_MIN_W
+end
+
+local function pinned(read: () -> any): boolean
+	local snapshot = read()
+	return type(snapshot) == "table" and snapshot.guide_rail_open == true
+end
 
 local function rail_of(read: () -> any): { any }
 	local snapshot = read()
@@ -115,7 +131,7 @@ local function row(
 	}
 end
 
-local function footer(read: () -> any, shown: State<number>): Node
+local function footer(read: () -> any, shown: State<number>, pin: Node): Node
 	local function text(): string
 		local snapshot = read()
 		local guide = if type(snapshot) == "table" then snapshot.guide else nil
@@ -137,43 +153,52 @@ local function footer(read: () -> any, shown: State<number>): Node
 		local explained = math.max(0, total - other)
 		return `{explained} de {total} archivos explicados`
 	end
-	return ui.show(function(): boolean
-		return text() ~= ""
-	end, function(): Node
-		return ui.row {
-			id = "guide-rail-footer",
-			w_full = true,
-			shrink = 0,
-			px = ROW_PAD,
-			pt = "$space.4",
-			pb = "$space.3",
+	return ui.row {
+		id = "guide-rail-footer",
+		w_full = true,
+		h = ROW_H,
+		shrink = 0,
+		mt = "$space.2",
+		-- The icon keeps the column of the circles.
+		pl = ROW_PAD + CIRCLE / 2 - PIN / 2,
+		pr = ROW_PAD,
+		gap = TITLE_GAP + CIRCLE / 2 - PIN / 2,
+		items = "center",
+		ui.div { w = PIN, h = PIN, shrink = 0, pin },
+		ui.text {
+			text,
+			literal = true,
+			grow = 1,
+			basis = 0,
+			min_w = 1,
+			truncate = true,
 			opacity = function(): number
 				return shown:get()
 			end,
-			ui.text {
-				text,
-				literal = true,
-				grow = 1,
-				basis = 0,
-				min_w = 1,
-				truncate = true,
-				text_size = "$font.size.sm",
-				line_height = "$font.line.sm",
-				color = "$text.tertiary",
-			},
-		}
-	end)
+			text_size = "$font.size.sm",
+			line_height = "$font.line.sm",
+			color = "$text.tertiary",
+		},
+	}
 end
 
-local View = ui.component(function(props: { read: () -> any, dispatch: Dispatch }): Node
+local PIN_ID = "guide-rail-pin"
+
+local View = ui.component(function(props: { read: () -> any, dispatch: Dispatch, area: () -> number }): Node
 	local read = props.read
+	local function docked_now(): boolean
+		return pinned(read) and fits(props.area())
+	end
 	local hovered = ui.use_state(false)
 	local focused = ui.use_state("")
 	local open = ui.use_state(false)
-	local shown = ui.use_state(0)
+	local shown = ui.use_state(if docked_now() then 1 else 0)
+	-- How much of its own room beside the guide the rail has taken.
+	local docked = ui.use_state(if docked_now() then 1 else 0)
 	Progress(shown, function(): boolean
-		return open:get()
+		return open:get() or docked_now()
 	end)
+	Progress(docked, docked_now)
 	ui.effect(function()
 		local goal = hovered:get() or focused:get() ~= ""
 		if goal == open:peek() then
@@ -200,11 +225,60 @@ local View = ui.component(function(props: { read: () -> any, dispatch: Dispatch 
 			focused:set("")
 		end
 	end
+	local function toggle_pin()
+		local pin = not pinned(read)
+		props.dispatch("set_guide_rail_open", pin)
+		on_focus(PIN_ID, false)
+		if not pin then
+			-- The pointer is still on the icon: without this the card would stay open.
+			hovered:set(false)
+			open:set(false)
+		end
+	end
+	local function pin_label(): string
+		return if docked_now() then "Contraer las paradas" else "Mantener abiertas las paradas"
+	end
+	local pin = ui.show(function(): boolean
+		return fits(props.area())
+	end, function(): Node
+		return Button {
+			id = PIN_ID,
+			w = PIN,
+			h = PIN,
+			p = 0,
+			gap = 0,
+			shrink = 0,
+			items = "center",
+			justify = "center",
+			rounded = "$radius.md",
+			bg = TRANSPARENT,
+			color = function(): string
+				return if docked_now() then "$text.secondary" else "$text.tertiary"
+			end,
+			cursor = "pointer",
+			hover = { bg = "$hover", color = "$text.primary" },
+			active = { bg = "$pressed", color = "$text.primary" },
+			focus = { outline = 2, outline_offset = -2, outline_color = "$focus.ring", border = 0 },
+			label = pin_label,
+			tooltip = Tooltip.view(pin_label),
+			pressed = docked_now,
+			on_click = toggle_pin,
+			on_focus = function()
+				on_focus(PIN_ID, true)
+			end,
+			on_blur = function()
+				on_focus(PIN_ID, false)
+			end,
+			Icon.view("sidebar-simple", 14),
+		}
+	end)
 	return ui.div {
 		id = "guide-rail",
 		relative = true,
 		z = 1,
-		w = WIDTH,
+		w = function(): number
+			return WIDTH + (OPEN_W + EDGE - WIDTH) * docked:get()
+		end,
 		shrink = 0,
 		h_full = true,
 		min_h = 0,
@@ -217,48 +291,61 @@ local View = ui.component(function(props: { read: () -> any, dispatch: Dispatch 
 			w = function(): number
 				return CLOSED_W + (OPEN_W - CLOSED_W) * shown:get()
 			end,
-			p = EDGE - 1,
-			gap = 0,
-			items = "start",
-			overflow = "hidden",
-			rounded = "$radius.lg",
-			bg = function(): string
-				return if shown:get() > 0 then "$surface.overlay" else TRANSPARENT
-			end,
-			border = 1,
-			border_color = function(): string
-				return if shown:get() > 0 then "$border" else TRANSPARENT
-			end,
-			shadow = function(): string?
-				return if shown:get() > 0 then "$shadow.md" else nil
-			end,
+			items = "stretch",
 			on_hover = function(inside: boolean)
 				hovered:set(inside)
 			end,
-			ui.scroll {
-				id = "guide-rail-scroll",
+			-- The card fades away as the guide makes room for the rail.
+			ui.div {
+				absolute = true,
+				left = 0,
+				right = 0,
+				top = 0,
+				bottom = 0,
+				rounded = "$radius.lg",
+				bg = "$surface.overlay",
+				border = 1,
+				border_color = "$border",
+				shadow = "$shadow.md",
+				opacity = function(): number
+					return if shown:get() > 0 then 1 - docked:get() ^ 3 else 0
+				end,
+			},
+			ui.column {
 				w_full = true,
 				shrink = 1,
 				min_h = 0,
-				scrollbar = false,
-				ui.each(ids, function(id: string): Node
-					return row(read, props.dispatch, id, on_focus, shown)
-				end, {
+				p = EDGE,
+				items = "start",
+				overflow = "hidden",
+				ui.scroll {
+					id = "guide-rail-scroll",
 					w_full = true,
-					gap = 0,
-					key = function(id: string): string
-						return id
-					end,
-				}),
+					shrink = 1,
+					min_h = 0,
+					scrollbar = false,
+					ui.each(ids, function(id: string): Node
+						return row(read, props.dispatch, id, on_focus, shown)
+					end, {
+						w_full = true,
+						gap = 0,
+						key = function(id: string): string
+							return id
+						end,
+					}),
+				},
+				footer(read, shown, pin),
 			},
-			footer(read, shown),
 		},
 	}
 end)
 
 return {
-	WIDTH = WIDTH,
-	view = function(read: () -> any, dispatch: Dispatch): Node
-		return View { read = read, dispatch = dispatch }
+	-- The room the rail takes from `area`.
+	width = function(read: () -> any, area: number): number
+		return if pinned(read) and fits(area) then OPEN_W + EDGE else WIDTH
+	end,
+	view = function(read: () -> any, dispatch: Dispatch, area: () -> number): Node
+		return View { read = read, dispatch = dispatch, area = area }
 	end,
 }

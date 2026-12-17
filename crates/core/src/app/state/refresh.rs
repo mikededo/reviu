@@ -135,7 +135,9 @@ impl AppState {
                 request: self.next_stats,
             });
         }
-        reads.extend(self.background_guide_reads(turn));
+        if !self.awaits_guide() {
+            reads.extend(self.background_guide_reads(turn));
+        }
         reads
     }
 
@@ -294,9 +296,9 @@ impl AppState {
                 let effects = stats_loaded(self, workspace, self.next_stats, Ok(diff));
                 Some(effects)
             }
-            msg @ (Msg::GuideLoaded { .. } | Msg::GuideCandidatesLoaded { .. }) => {
-                self.accept_guide_background(msg)
-            }
+            msg @ (Msg::GuideLoaded { .. }
+            | Msg::GuideCandidatesLoaded { .. }
+            | Msg::GuideProgressLoaded { .. }) => self.accept_guide_background(msg),
             _ => None,
         }
     }

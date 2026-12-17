@@ -90,9 +90,21 @@ fn request_value(request: &view::RequestView) -> Value {
         ]),
         view::RequestView::Pending {
             stopped,
+            stops,
+            said,
             thread_title,
             thread_url,
         } => Value::record([
+            (
+                "stops",
+                Value::List(
+                    stops
+                        .iter()
+                        .map(|title| Value::from(title.as_str()))
+                        .collect(),
+                ),
+            ),
+            ("said", optional_text(said.as_deref())),
             (
                 "state",
                 Value::from(if *stopped { "stopped" } else { "waiting" }),

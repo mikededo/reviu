@@ -185,14 +185,20 @@ type CommentableProps = {
 	dispatch: Dispatch,
 	point: string,
 	title: string,
+	-- The measure of the text and of its comments. The block itself is full width.
 	max_w: any?,
+	-- Centres the button on the first line when that line is taller than it.
+	button_top: number?,
 	content: Node,
 }
+
+local COMMENTS_MAX_W = ui.raw(720, "widest comment card, as in Code")
 
 local CommentButton = ui.component(function(props: {
 	read: () -> any,
 	point: string,
 	title: string,
+	top: number,
 	visible: () -> boolean,
 	on_focus: () -> (),
 	on_blur: () -> (),
@@ -201,8 +207,9 @@ local CommentButton = ui.component(function(props: {
 	return Button {
 		id = props.id,
 		absolute = true,
-		top = 0,
-		right = ui.raw(-28, "comment button sits outside the block's top right corner"),
+		top = props.top,
+		-- In the page's margin: one column for every section, and never over a figure.
+		right = ui.raw(-28, "comment button sits in the margin of the page"),
 		label = "Comentar",
 		tooltip = "Comentar",
 		w = 24,
@@ -249,6 +256,7 @@ local Commentable = ui.component(function(props: CommentableProps): Node
 	local below = ui.show(has_below, function(): Node
 		return ui.column {
 			w_full = true,
+			max_w = props.max_w or COMMENTS_MAX_W,
 			gap = "$space.2",
 			mt = "$space.3",
 			ui.show(function(): boolean
@@ -263,7 +271,7 @@ local Commentable = ui.component(function(props: CommentableProps): Node
 			end),
 		}
 	end)
-	local content_props: { [any]: any } = {
+	return ui.column {
 		id = `guide-block-{props.point}`,
 		relative = true,
 		w_full = true,
@@ -271,12 +279,18 @@ local Commentable = ui.component(function(props: CommentableProps): Node
 		on_hover = function(inside: boolean)
 			hovered:set(inside)
 		end,
-		props.content,
+		ui.column {
+			w_full = true,
+			max_w = props.max_w,
+			items = "stretch",
+			props.content,
+		},
 		CommentButton {
 			id = `guide-comment-{props.point}`,
 			read = read,
 			point = props.point,
 			title = props.title,
+			top = props.button_top or 0,
 			visible = visible,
 			on_focus = function()
 				focused:set(true)
@@ -287,10 +301,6 @@ local Commentable = ui.component(function(props: CommentableProps): Node
 		},
 		below,
 	}
-	if props.max_w ~= nil then
-		content_props.max_w = props.max_w
-	end
-	return ui.column(content_props)
 end)
 
 function M.commentable(props: CommentableProps): Node

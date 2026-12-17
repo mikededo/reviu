@@ -92,6 +92,7 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
                 sampling.performance.sample(runtime).await;
             });
             cx.tasks.spawn(desktop.clone().watch_project());
+            cx.tasks.spawn(desktop.clone().watch_guide());
             if let Ok(executable) = std::env::current_exe() {
                 desktop.apply(Msg::SetGuideCommand(cli::guide_command(
                     &executable,

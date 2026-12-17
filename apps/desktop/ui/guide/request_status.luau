@@ -24,7 +24,7 @@ function M.send(read: () -> any, dispatch: Dispatch)
 	end
 end
 
-function M.view(read: () -> any, dispatch: Dispatch): Node
+function M.view(read: () -> any, dispatch: Dispatch, centered: boolean?): Node
 	local function field(key: string): string
 		local request = M.read(read)
 		return if type(request) == "table" and type(request[key]) == "string" then request[key] else ""
@@ -34,6 +34,7 @@ function M.view(read: () -> any, dispatch: Dispatch): Node
 	end
 	return ui.row {
 		id = "guide-request-status",
+		justify = if centered then "center" else "start",
 		items = "center",
 		gap = "$space.2",
 		flex_wrap = true,
@@ -51,6 +52,11 @@ function M.view(read: () -> any, dispatch: Dispatch): Node
 					end
 					return `«{field("thread_title")}» terminó sin guardar la guía.`
 				elseif state == "waiting" then
+					-- The empty guide has its own place for it.
+					local view = guide(read)
+					if field("said") ~= "" and type(view) == "table" and view.state ~= "empty" then
+						return `«{field("thread_title")}»: {field("said")}`
+					end
 					return `Pedida a «{field("thread_title")}»`
 				end
 				return ""
@@ -59,6 +65,7 @@ function M.view(read: () -> any, dispatch: Dispatch): Node
 			wrap = true,
 			text_size = "$font.size.md",
 			line_height = "$font.line.md",
+			align = if centered then "center" else "start",
 			color = "$text.secondary",
 		},
 		ui.show(function(): boolean

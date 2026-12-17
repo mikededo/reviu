@@ -64,6 +64,10 @@ pub(crate) fn full_value_with_images(
         ("hide_empty", Value::Bool(state.settings.hide_empty)),
         ("guide_days", Value::Num(state.settings.guide_days as f64)),
         (
+            "guide_rail_open",
+            Value::Bool(state.settings.guide_rail_open),
+        ),
+        (
             "guide_rules",
             Value::from(state.guide_rules.general.as_str()),
         ),

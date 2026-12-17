@@ -4,7 +4,7 @@ use std::sync::{Arc, Mutex};
 
 use reviu_core::app::state::{
     AppState, CodeKey, CodeRow, Effect, GuideLoad, GuideLoadResult, Load, Msg, Ports, Route, Tab,
-    WorkspaceEntry, guide_request_message, guide_view_request, update,
+    WorkspaceEntry, guide_request_message, guide_view_request, known_guide, update,
 };
 use reviu_core::app::view::{self, GuidePosition, GuideScreen};
 use reviu_core::domain::diff::{Diff, parse_git_patch};
@@ -19,7 +19,8 @@ use reviu_core::domain::workspace::{
     ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace,
 };
 use reviu_core::ports::{
-    GuideStore, PortError, ReviewStore, SettingsStore, Snapshot, ThreadInfo, Threads, Vcs,
+    GuideStore, PortError, ReviewStore, SettingsStore, Snapshot, ThreadInfo, ThreadMessage,
+    Threads, Vcs,
 };
 
 fn err(message: impl Into<String>) -> PortError {
@@ -273,6 +274,7 @@ struct FakeThreads {
     candidates: Result<Vec<ThreadInfo>, String>,
     newly_awaiting: Option<&'static str>,
     lost: bool,
+    messages: Vec<ThreadMessage>,
     start: Result<ThreadInfo, String>,
     log: CallLog,
 }
@@ -289,6 +291,9 @@ impl Threads for FakeThreads {
         self.log
             .push(format!("threads.candidates:{}", workspace_path.display()));
         self.candidates.clone().map_err(err)
+    }
+    fn messages(&self, _thread_id: &str) -> Result<Vec<ThreadMessage>, PortError> {
+        Ok(self.messages.clone())
     }
     fn send(&self, thread_id: &str, message: &str) -> Result<(), PortError> {
         self.log.push(format!("threads.send:{thread_id}:{message}"));
@@ -373,6 +378,7 @@ impl Harness {
                 candidates: Ok(vec![thread("t1", false, true), thread("t2", true, false)]),
                 newly_awaiting: None,
                 lost: false,
+                messages: Vec::new(),
                 start: Ok(thread("t3", true, true)),
                 log: log.clone(),
             }),
@@ -581,6 +587,7 @@ fn a_replacement_keeps_read_when_only_prose_changes_and_loses_when_code_changes(
     let message = Msg::GuideLoaded {
         request: 999,
         workspace: "a".into(),
+        known: known_guide(&state),
         result: Ok(GuideLoadResult::Loaded(Arc::new(
             match &state.open.as_ref().expect("open").guide_load {
                 GuideLoad::Ready(resolved) => resolved.as_ref().clone(),
@@ -927,6 +934,7 @@ fn a_request_that_may_have_arrived_is_not_sent_elsewhere_and_a_guide_settles_it(
     state.accept_background(Msg::GuideLoaded {
         request: 0,
         workspace: "a".into(),
+        known: known_guide(&state),
         result: Ok(GuideLoadResult::Loaded(same)),
     });
     assert!(guide_view_request(&state, "a").is_some());
@@ -940,7 +948,7 @@ fn a_request_that_may_have_arrived_is_not_sent_elsewhere_and_a_guide_settles_it(
         },
     );
     update(&mut state, Msg::SetTab(Tab::Code));
-    let reads = state.background_reads(0);
+    let reads = state.background_guide_reads(0);
     assert!(
         reads
             .iter()
@@ -956,9 +964,18 @@ fn a_request_that_may_have_arrived_is_not_sent_elsewhere_and_a_guide_settles_it(
     state.accept_background(Msg::GuideLoaded {
         request: 0,
         workspace: "a".into(),
+        known: known_guide(&state),
         result: Ok(GuideLoadResult::Loaded(Arc::new(newer))),
     });
     assert!(guide_view_request(&state, "a").is_none());
+}
+
+/// When the guide on screen was written.
+fn shown(state: &AppState) -> Option<String> {
+    match &state.open.as_ref()?.guide_load {
+        GuideLoad::Ready(resolved) => Some(resolved.guide.source.generated_at.clone()),
+        _ => None,
+    }
 }
 
 #[test]
@@ -978,11 +995,13 @@ fn an_unreadable_guide_from_a_stopped_thread_can_be_asked_again() {
         state.accept_background(Msg::GuideLoaded {
             request: 0,
             workspace: "a".into(),
+            known: known_guide(state),
             result: Err("bad file".into()),
         })
     };
     let listed = |working| Msg::GuideCandidatesLoaded {
         workspace: "a".into(),
+        attempt: 0,
         result: Ok(vec![thread("t3", working, false)]),
     };
     state.accept_background(listed(true));
@@ -991,7 +1010,54 @@ fn an_unreadable_guide_from_a_stopped_thread_can_be_asked_again() {
     assert!(matches!(view::guide(&state), Some(GuideScreen::Ready(_))));
     assert!(update(&mut state, Msg::RequestGuide).is_empty());
 
+    // Reads from before it stopped say nothing about what it left, even if it had
+    // stopped once already.
+    let working = known_guide(&state);
     state.accept_background(listed(false));
+    let earlier_stop = known_guide(&state);
+    state.accept_background(listed(true));
+    state.accept_background(listed(false));
+    for known in [working, earlier_stop] {
+        for result in [Ok(GuideLoadResult::Unchanged), Err("bad file".into())] {
+            let late = Msg::GuideLoaded {
+                request: 0,
+                workspace: "a".into(),
+                known: known.clone(),
+                result,
+            };
+            assert!(state.accept_background(late).is_none());
+        }
+    }
+    // Nothing read before asking again can hide the guide while the thread may be at
+    // work on the new request, whether it is on its way or may have arrived.
+    let mut asking = state.clone();
+    let known = known_guide(&asking);
+    let unchanged = Msg::GuideLoaded {
+        request: 0,
+        workspace: "a".into(),
+        known: known.clone(),
+        result: Ok(GuideLoadResult::Unchanged),
+    };
+    assert!(asking.accept_background(unchanged).is_some());
+    let late = Msg::GuideLoaded {
+        request: 0,
+        workspace: "a".into(),
+        known,
+        result: Err("bad file".into()),
+    };
+    let sent = update(&mut asking, Msg::RequestGuide).remove(0);
+    assert!(asking.accept_background(late.clone()).is_none());
+    Arc::get_mut(&mut harness.threads).unwrap().lost = true;
+    let unknown = reviu_core::app::state::run_effect(&harness.ports(), sent);
+    update(&mut asking, unknown);
+    Arc::get_mut(&mut harness.threads).unwrap().lost = false;
+    assert!(matches!(
+        guide_view_request(&asking, "a"),
+        Some(view::RequestView::Failed(failure)) if failure.uncertain
+    ));
+    assert!(asking.accept_background(late).is_none());
+    assert!(matches!(view::guide(&asking), Some(GuideScreen::Ready(_))));
+
     assert!(unreadable(&mut state).is_some());
     assert!(
         unreadable(&mut state).is_none(),
@@ -1015,6 +1081,170 @@ fn an_unreadable_guide_from_a_stopped_thread_can_be_asked_again() {
     update(&mut state, result);
     state.accept_background(listed(true));
     assert_eq!(update(&mut state, Msg::RequestGuide).len(), 1);
+}
+
+#[test]
+fn an_awaited_guide_shows_only_what_the_thread_says_about_it() {
+    let mut harness = Harness::new();
+    let mut state = harness.state();
+    let loaded = harness.open_guide(&mut state);
+    update(&mut state, loaded);
+    assert!(!state.awaits_guide());
+    state.workspaces[0].review.guide_request = Some(GuideRequest {
+        thread_id: "t3".into(),
+        thread_title: "Thread t3".into(),
+        thread_url: String::new(),
+        previous: None,
+    });
+    assert!(state.awaits_guide());
+    assert!(
+        !state
+            .background_reads(0)
+            .iter()
+            .any(|effect| matches!(effect, Effect::LoadGuide { .. })),
+        "the guide's own watch reads it"
+    );
+
+    let message = |from_user, turn: &str, text: &str| ThreadMessage {
+        from_user,
+        text: text.into(),
+        turn: Some(turn.into()),
+    };
+    let request = guide_request_message(&state.workspaces[0].workspace.path, "reviu guide", false);
+    let progress = |harness: &mut Harness, state: &mut AppState, messages| {
+        Arc::get_mut(&mut harness.threads).unwrap().messages = messages;
+        let read = state.background_guide_reads(1).remove(0);
+        assert!(matches!(read, Effect::LoadGuideProgress { .. }));
+        let result = reviu_core::app::state::run_effect(&harness.ports(), read);
+        let redraws = state.accept_background(result).is_some();
+        let Some(view::RequestView::Pending { said, .. }) = guide_view_request(state, "a") else {
+            panic!("expected a pending request");
+        };
+        (redraws, said)
+    };
+    // It is still finishing something else: that is not about the guide.
+    let mut messages = vec![
+        message(true, "r1", "Arregla la fecha"),
+        message(true, "r2", &request),
+        message(false, "r1", "Fecha arreglada."),
+    ];
+    assert_eq!(
+        progress(&mut harness, &mut state, messages.clone()),
+        (false, None)
+    );
+    messages.push(message(false, "r2", "Leo `card.ts`:\n\n- detalle"));
+    let said = Some("Leo card.ts".to_string());
+    assert_eq!(
+        progress(&mut harness, &mut state, messages.clone()),
+        (true, said.clone())
+    );
+    assert_eq!(
+        progress(&mut harness, &mut state, messages),
+        (false, said.clone()),
+        "an idle read redraws nothing"
+    );
+    assert_eq!(
+        progress(&mut harness, &mut state, Vec::new()),
+        (false, said),
+        "a read without messages keeps the last line"
+    );
+}
+
+#[test]
+fn a_late_read_undoes_neither_a_newer_guide_nor_a_newer_request() {
+    let mut harness = Harness::new();
+    let mut state = harness.state();
+    let loaded = harness.open_guide(&mut state);
+    update(&mut state, loaded);
+
+    let GuideLoad::Ready(first) = state.open.as_ref().unwrap().guide_load.clone() else {
+        panic!("expected a guide");
+    };
+    let read = |state: &AppState, generated_at: &str| {
+        let mut guide = (*first).clone();
+        guide.guide.source.generated_at = generated_at.into();
+        Msg::GuideLoaded {
+            request: 0,
+            workspace: "a".into(),
+            known: known_guide(state),
+            result: Ok(GuideLoadResult::Loaded(Arc::new(guide))),
+        }
+    };
+    let late = read(&state, "2030-01-01T00:00:00Z");
+    let newest = read(&state, "2030-01-02T00:00:00Z");
+    assert!(state.accept_background(newest).is_some());
+    assert!(state.accept_background(late).is_none());
+    assert_eq!(shown(&state).as_deref(), Some("2030-01-02T00:00:00Z"));
+
+    // Ask, read its progress, ask the same thread again: the first reading comes late.
+    let ask = |state: &mut AppState, harness: &Harness| {
+        let effect = update(state, Msg::RequestGuide).remove(0);
+        let result = reviu_core::app::state::run_effect(&harness.ports(), effect);
+        update(state, result);
+    };
+    ask(&mut state, &harness);
+    let message = |from_user, text: String| ThreadMessage {
+        from_user,
+        text,
+        turn: Some("r1".into()),
+    };
+    let request = guide_request_message(&state.workspaces[0].workspace.path, "reviu guide", true);
+    Arc::get_mut(&mut harness.threads).unwrap().messages = vec![
+        message(true, request),
+        message(false, "Del intento anterior".into()),
+    ];
+    let late = reviu_core::app::state::run_effect(
+        &harness.ports(),
+        state.background_guide_reads(1).remove(0),
+    );
+    Arc::get_mut(&mut harness.threads).unwrap().candidates = Ok(vec![thread("t3", false, true)]);
+    let list = |state: &AppState| {
+        let read = state
+            .background_guide_reads(0)
+            .into_iter()
+            .find(|effect| matches!(effect, Effect::LoadGuideCandidates { .. }))
+            .expect("a list of threads");
+        reviu_core::app::state::run_effect(&harness.ports(), read)
+    };
+    for _ in 0..2 {
+        let idle_thread = list(&state);
+        state.accept_background(idle_thread);
+    }
+    let unchanged = |state: &AppState| Msg::GuideLoaded {
+        request: 0,
+        workspace: "a".into(),
+        known: known_guide(state),
+        result: Ok(GuideLoadResult::Unchanged),
+    };
+    let idle = unchanged(&state);
+    state.accept_background(idle);
+    let late_list = list(&state);
+    assert!(
+        !state.awaits_guide(),
+        "a stopped thread is followed by the slower project pass"
+    );
+    assert!(
+        !state
+            .background_reads(1)
+            .iter()
+            .any(|effect| matches!(effect, Effect::LoadGuideProgress { .. }))
+    );
+    ask(&mut state, &harness);
+    assert!(state.awaits_guide());
+    assert!(state.accept_background(late).is_none());
+    for _ in 0..2 {
+        state.accept_background(late_list.clone());
+    }
+    let idle = unchanged(&state);
+    state.accept_background(idle);
+    assert!(matches!(
+        guide_view_request(&state, "a"),
+        Some(view::RequestView::Pending {
+            said: None,
+            stopped: false,
+            ..
+        })
+    ));
 }
 
 #[test]
@@ -1358,7 +1588,7 @@ fn a_guide_that_expires_while_a_new_one_is_pending_is_still_awaited() {
             result: Ok(true),
         },
     );
-    let reads = state.background_reads(0);
+    let reads = state.background_guide_reads(0);
     let position = |wanted: fn(&Effect) -> bool| reads.iter().position(wanted);
     let thread = position(|effect| matches!(effect, Effect::LoadGuideCandidates { .. }));
     let guide = position(|effect| matches!(effect, Effect::LoadGuide { .. }));
@@ -1568,13 +1798,17 @@ fn background_candidate_lists_confirm_stopped_and_fill_the_thread_link() {
     for turn in 1..4 {
         assert!(
             !state
-                .background_reads(turn)
+                .background_guide_reads(turn)
                 .iter()
                 .any(|effect| { matches!(effect, Effect::LoadGuideCandidates { .. }) })
         );
     }
-    let reads = state.background_reads(0);
-    let Some(Effect::LoadGuideCandidates { repo, workspace }) = reads
+    let reads = state.background_guide_reads(0);
+    let Some(Effect::LoadGuideCandidates {
+        repo,
+        workspace,
+        attempt,
+    }) = reads
         .iter()
         .find(|effect| matches!(effect, Effect::LoadGuideCandidates { .. }))
     else {
@@ -1589,6 +1823,7 @@ fn background_candidate_lists_confirm_stopped_and_fill_the_thread_link() {
         Effect::LoadGuideCandidates {
             repo: repo.clone(),
             workspace: workspace.clone(),
+            attempt: *attempt,
         },
     );
     // First read keeps waiting, but takes the missing link and saves.
@@ -1626,6 +1861,7 @@ fn background_candidate_lists_confirm_stopped_and_fill_the_thread_link() {
         Effect::LoadGuideCandidates {
             repo: repo.clone(),
             workspace: workspace.clone(),
+            attempt: *attempt,
         },
     );
     // The thread may have saved the guide before stopping: read it before offering a retry.
@@ -1637,6 +1873,7 @@ fn background_candidate_lists_confirm_stopped_and_fill_the_thread_link() {
     let unchanged = Msg::GuideLoaded {
         request: 0,
         workspace: "a".into(),
+        known: known_guide(&state),
         result: Ok(GuideLoadResult::Unchanged),
     };
     assert!(state.accept_background(unchanged).is_some());
@@ -1706,6 +1943,7 @@ fn foreground_load_failure_sets_notice_and_keeps_last_guide() {
         Msg::GuideLoaded {
             request,
             workspace: "a".into(),
+            known: Default::default(),
             result: Err("boom".into()),
         },
     );
@@ -1715,6 +1953,7 @@ fn foreground_load_failure_sets_notice_and_keeps_last_guide() {
     let msg = Msg::GuideLoaded {
         request: 0,
         workspace: "a".into(),
+        known: known_guide(&state),
         result: Err("boom".into()),
     };
     assert!(state.accept_background(msg).is_none());

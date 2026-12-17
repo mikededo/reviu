@@ -83,6 +83,21 @@ fn settings_read_legacy_visibility_booleans_without_writing_them() {
 }
 
 #[test]
+fn a_pinned_guide_rail_is_stored_only_while_it_is_pinned() {
+    let pinned = Settings {
+        guide_rail_open: true,
+        ..Settings::default()
+    };
+    let json = serde_json::to_string(&pinned).unwrap();
+    assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), pinned);
+    assert!(
+        !serde_json::to_string(&Settings::default())
+            .unwrap()
+            .contains("guide_rail_open")
+    );
+}
+
+#[test]
 fn settings_reject_unknown_fields_and_keep_zero_guide_days() {
     assert!(serde_json::from_str::<Settings>(r#"{"theme":"dark","draftz":true}"#).is_err());
     let zero: Settings = serde_json::from_str(r#"{"guide_days":0}"#).unwrap();

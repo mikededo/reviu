@@ -87,6 +87,19 @@ pub trait GuideStore: Send + Sync {
     /// Copy the images, whose `file` is an absolute path, and replace the stored
     /// guide. On failure the previous guide stays as it was.
     fn save(&self, repo: &Repo, workspace: &str, guide: &Guide) -> Result<(), PortError>;
+    /// The titles of the stops of a guide being written, to show while waiting for it.
+    /// Saving the guide removes them. Empty when unknown.
+    fn plan(&self, _repo: &Repo, _workspace: &str) -> Result<Vec<String>, PortError> {
+        Ok(Vec::new())
+    }
+    fn save_plan(
+        &self,
+        _repo: &Repo,
+        _workspace: &str,
+        _stops: &[String],
+    ) -> Result<(), PortError> {
+        Ok(())
+    }
     /// Where a stored guide's `GuideImage::file` is relative to.
     fn images_dir(&self, repo: &Repo, workspace: &str) -> PathBuf;
     /// Start or stop the countdown for this head. Only call `verify_finished`
@@ -123,11 +136,23 @@ pub struct ThreadInfo {
     pub here: bool,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ThreadMessage {
+    pub from_user: bool,
+    pub text: String,
+    /// The turn it belongs to, if known: a message and what the agent says about it share it.
+    pub turn: Option<String>,
+}
+
 pub trait Threads: Send + Sync {
     fn for_workspace(&self, workspace_path: &Path) -> Result<Vec<ThreadInfo>, PortError>;
     /// Threads of the repository a reader can write to, never another agent's helpers:
     /// this workspace's first, then the rest, each most recent first.
     fn candidates(&self, repo: &Repo, workspace_path: &Path) -> Result<Vec<ThreadInfo>, PortError>;
+    /// The thread's latest messages, oldest first. A turn in progress has the ones said so far.
+    fn messages(&self, _thread_id: &str) -> Result<Vec<ThreadMessage>, PortError> {
+        Ok(Vec::new())
+    }
     /// Send without interrupting work. Check for pending user input
     /// immediately before sending; if detected, return `ThreadAwaitingUser` without sending.
     fn send(&self, thread_id: &str, message: &str) -> Result<(), PortError>;

@@ -14,6 +14,7 @@ use reviu_core::ports::Snapshot;
 const USAGE: &str = "\
 Usage:
   reviu guide brief [--workspace <path>]
+  reviu guide plan <title>... [--workspace <path>]
   reviu guide check <file> [--workspace <path>]
   reviu guide save <file> [--workspace <path>]
   reviu guide show [--workspace <path>]
@@ -22,6 +23,10 @@ Usage:
 enum Invocation {
     Help,
     Brief {
+        workspace: Option<PathBuf>,
+    },
+    Plan {
+        stops: Vec<String>,
         workspace: Option<PathBuf>,
     },
     Check {
@@ -54,6 +59,7 @@ pub fn workspace_directory(args: &[OsString], cwd: &Path) -> PathBuf {
     let workspace = if args.get(1) == Some(&OsString::from("guide")) {
         match parse_guide_args(&args[2..]) {
             Ok(Invocation::Brief { workspace })
+            | Ok(Invocation::Plan { workspace, .. })
             | Ok(Invocation::Check { workspace, .. })
             | Ok(Invocation::Save { workspace, .. })
             | Ok(Invocation::Show { workspace }) => workspace,
@@ -94,7 +100,7 @@ fn parse_guide_args(rest: &[OsString]) -> Result<Invocation, ParseError> {
     let command = command.to_str().ok_or(ParseError::Usage)?;
     match command {
         "--help" | "-h" => Ok(Invocation::Help),
-        "brief" | "check" | "save" | "show" => parse_command(command, args),
+        "brief" | "plan" | "check" | "save" | "show" => parse_command(command, args),
         _ => Err(ParseError::Usage),
     }
 }
@@ -141,6 +147,18 @@ fn parse_command(command: &str, args: &[OsString]) -> Result<Invocation, ParseEr
                 Ok(Invocation::Show { workspace })
             }
         }
+        "plan" => {
+            let stops: Option<Vec<String>> = positional
+                .iter()
+                .map(|title| title.to_str().map(|title| title.trim().to_string()))
+                .collect();
+            match stops {
+                Some(stops) if !stops.is_empty() && stops.iter().all(|title| !title.is_empty()) => {
+                    Ok(Invocation::Plan { stops, workspace })
+                }
+                _ => Err(ParseError::Usage),
+            }
+        }
         "check" | "save" => {
             if positional.len() != 1 {
                 return Err(ParseError::Usage);
@@ -167,6 +185,9 @@ fn execute(
     match invocation {
         Invocation::Help => print_usage_to(out, 0),
         Invocation::Brief { workspace } => run_brief(ports, cwd, workspace.as_deref(), out, err),
+        Invocation::Plan { stops, workspace } => {
+            run_plan(&stops, ports, cwd, workspace.as_deref(), out, err)
+        }
         Invocation::Show { workspace } => run_show(ports, cwd, workspace.as_deref(), out, err),
         Invocation::Check { file, workspace } => finish_draft(
             Goal::Check,
@@ -241,6 +262,27 @@ fn run_brief(
         let _ = writeln!(out);
     }
     ExitCode::SUCCESS
+}
+
+fn run_plan(
+    stops: &[String],
+    ports: &Ports,
+    cwd: &Path,
+    workspace: Option<&Path>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> ExitCode {
+    let (repo, workspace) = match resolve_workspace(ports, cwd, workspace) {
+        Ok(found) => found,
+        Err(message) => return fail(err, message),
+    };
+    match ports.guides.save_plan(&repo, &workspace.name, stops) {
+        Ok(()) => {
+            let _ = writeln!(out, "ok");
+            ExitCode::SUCCESS
+        }
+        Err(error) => fail(err, error),
+    }
 }
 
 fn run_show(
@@ -737,6 +779,22 @@ mod tests {
             "draft.json",
             &draft_json("src/card.ts", "new", 2, 3, "const b = 3;"),
         );
+        let repo = GitCli::new().repo(&root).expect("repo");
+        let root_text = root.to_str().expect("root");
+        let plan = |titles: &[&str]| {
+            let args = [
+                &["reviu", "guide", "plan", "--workspace", root_text],
+                titles,
+            ]
+            .concat();
+            run_cli(&args, &ports, temp.path()).0
+        };
+        assert_eq!(plan(&["Una parada", " "]), ExitCode::from(2));
+        assert_eq!(plan(&["Una parada", "Otra"]), ExitCode::SUCCESS);
+        assert_eq!(
+            store.plan(&repo, "default").expect("plan"),
+            ["Una parada", "Otra"]
+        );
         let (code, out, err) = run_cli(
             &[
                 "reviu",
@@ -744,15 +802,15 @@ mod tests {
                 "save",
                 draft.to_str().expect("draft path"),
                 "--workspace",
-                root.to_str().expect("root"),
+                root_text,
             ],
             &ports,
             temp.path(),
         );
         assert_eq!(code, ExitCode::SUCCESS, "stderr: {err}");
         assert!(out.trim().ends_with("guide.json"), "stdout: {out}");
+        assert!(store.plan(&repo, "default").expect("plan").is_empty());
 
-        let repo = GitCli::new().repo(&root).expect("repo");
         let stored = GuideStore::load(store.as_ref(), &repo, "default")
             .expect("load")
             .expect("stored guide");

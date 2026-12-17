@@ -115,6 +115,7 @@ They run in the workspace, or with `--workspace <path>`. They never modify the r
 
 ```sh
 reviu guide brief          # how to write a guide, my rules, the changed files and the current guide: all an agent needs
+reviu guide plan <title>…   # the stops being written, shown to the waiting reviewer until the guide is saved
 reviu guide check <file>   # validate a draft; prints every problem; exit 1 when invalid
 reviu guide save <file>    # validate and store; prints nothing to fix or the same problems
 reviu guide show           # the stored draft as JSON, to update it

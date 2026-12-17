@@ -192,7 +192,7 @@ local function view(props: Props): Node
 		id = "guide-files",
 		w_full = true,
 		items = "start",
-		gap = props.block_gap(),
+		gap = props.block_gap,
 		ui.column {
 			w_full = true,
 			items = "start",

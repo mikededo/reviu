@@ -737,3 +737,35 @@ fi"#,
     assert!(!started.working);
     assert_eq!(started.updated_at, "2026-01-01T00:00:00.000Z");
 }
+
+#[test]
+fn messages_keep_their_turn_and_author() {
+    let temp = tempfile::tempdir().expect("temp dir");
+    let t3 = write_script(
+        temp.path(),
+        "t3",
+        r#"[ "$*" = "thread show --messages 40 --json thread-123" ]
+echo '{"thread":{"threadId":"thread-123"},"messages":[{"role":"user","runId":"r1","text":"Haz la guía"},{"role":"assistant","runId":"r1","text":"Leo el cambio."},{"role":"system","runId":"r1","text":"Contexto compactado."},{"role":"user","runId":null,"text":"Y luego esto"}],"error":null}'"#,
+    );
+    let messages = T3Threads::with_binaries(t3, None)
+        .messages("thread-123")
+        .expect("messages");
+    let seen: Vec<_> = messages
+        .iter()
+        .map(|message| {
+            (
+                message.from_user,
+                message.turn.as_deref(),
+                message.text.as_str(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        seen,
+        [
+            (true, Some("r1"), "Haz la guía"),
+            (false, Some("r1"), "Leo el cambio."),
+            (true, None, "Y luego esto"),
+        ]
+    );
+}

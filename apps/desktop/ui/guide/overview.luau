@@ -208,6 +208,7 @@ local function view(props: Props): Node
 		point = "overview",
 		title = title,
 		max_w = ui.raw(820, "header title measure"),
+		button_top = 6,
 		content = ui.column {
 			w_full = true,
 			items = "start",
@@ -226,7 +227,7 @@ local function view(props: Props): Node
 		id = "guide-overview",
 		w_full = true,
 		items = "start",
-		gap = props.block_gap(),
+		gap = props.block_gap,
 		header,
 		grid(cards, props),
 	}

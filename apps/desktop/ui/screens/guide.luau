@@ -87,14 +87,15 @@ local function scroll_key(read: () -> any): string
 	return workspace_key .. "|" .. position_key(guide.position)
 end
 
-local function initial_width(): number
+-- The rail and the guide together.
+local function initial_area(): number
 	local window = ui.window.size:get()
 	if type(window) ~= "table" or type(window.width) ~= "number" then
-		return 800
+		return 848
 	end
 	local compact = Width.compact()
 	local sidebar = if compact then 232 else 288
-	return math.max(0, window.width - sidebar - Rail.WIDTH - 16)
+	return math.max(0, window.width - sidebar - 16)
 end
 
 local function inline_action(id: string, label: string, on_click: () -> ()): Node
@@ -174,8 +175,14 @@ local Ready = ui.component(function(props: Props): Node
 	local read = props.read
 	local dispatch = props.dispatch
 	local scroll_offset = ui.use_state(SCROLL_OFFSETS[scroll_key(read)] or 0)
-	local content_width = ui.use_state(initial_width())
+	local area = ui.use_state(initial_area())
+	local content_width = ui.use_state(math.max(0, area:peek() - Rail.width(read, area:peek())))
 	local last_key = scroll_key(read)
+	local arriving = EmptyState.take_awaited(read) and not ui.prefers.reduced_motion:peek()
+	local arrival = ui.use_state(if arriving then 0 else 1)
+	if arriving then
+		anime.animate(arrival, { value = 1, duration = 640, ease = "out(4)" })
+	end
 
 	ui.effect(function()
 		local key = scroll_key(read)
@@ -215,8 +222,7 @@ local Ready = ui.component(function(props: Props): Node
 			return "none"
 		end
 		local workspace_key = if type(guide.workspace_key) == "string" then guide.workspace_key else ""
-		local bucket = if width() >= 1080 then "wide" else "narrow"
-		return workspace_key .. "|" .. bucket .. "|" .. encode(guide.position)
+		return `{workspace_key}|{encode(guide.position)}`
 	end)
 
 	local function position_content(): Node
@@ -273,6 +279,10 @@ local Ready = ui.component(function(props: Props): Node
 
 	return ui.row {
 		id = "guide-ready",
+		opacity = arrival,
+		y = function(): number
+			return (1 - arrival:get()) * 24
+		end,
 		w_full = true,
 		grow = 1,
 		basis = 0,
@@ -280,7 +290,12 @@ local Ready = ui.component(function(props: Props): Node
 		items = "stretch",
 		gap = 0,
 		bg = "$surface.base",
-		Rail.view(read, dispatch),
+		on_resize = function(size: Size)
+			area:set(math.floor(size.w + 0.5))
+		end,
+		Rail.view(read, dispatch, function(): number
+			return area:get()
+		end),
 		ui.column {
 			id = "guide-main",
 			w_full = true,

@@ -7,6 +7,7 @@ use zgx_script::{PathKey, Value};
 use super::{Comparison, Desktop, RepoPath, Route, one_based_index};
 use crate::model;
 
+const GUIDE_PAUSE: Duration = Duration::from_secs(2);
 const MIN_PAUSE: Duration = Duration::from_secs(4);
 const MAX_PAUSE: Duration = Duration::from_secs(30);
 const EXPIRY_INTERVAL: Duration = Duration::from_secs(60 * 60);
@@ -42,6 +43,35 @@ impl Desktop {
                 .elapsed()
                 .saturating_mul(4)
                 .clamp(MIN_PAUSE, MAX_PAUSE);
+        }
+    }
+
+    /// The project's pass slows down with the repository: follow an awaited guide apart.
+    pub(crate) async fn watch_guide(self: Rc<Self>) {
+        let mut turn = 0usize;
+        loop {
+            zgx::timer::sleep(GUIDE_PAUSE).await;
+            if self.shutting_down.get() {
+                return;
+            }
+            turn = if self.state.borrow().awaits_guide() {
+                self.watch_guide_once(turn).await;
+                turn.wrapping_add(1)
+            } else {
+                0
+            };
+        }
+    }
+
+    pub(super) async fn watch_guide_once(&self, turn: usize) {
+        if self.diff_started.get().is_some() {
+            return;
+        }
+        let reads = self.state.borrow().background_guide_reads(turn);
+        for effect in reads {
+            if !self.refresh_read(effect).await {
+                return;
+            }
         }
     }
 

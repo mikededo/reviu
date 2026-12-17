@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use reviu_core::domain::workspace::Repo;
-use reviu_core::ports::{PortError, ThreadInfo, Threads};
+use reviu_core::ports::{PortError, ThreadInfo, ThreadMessage, Threads};
 use serde::Deserialize;
 use serde_json::Value;
 use tempfile::NamedTempFile;
@@ -209,6 +209,32 @@ impl Threads for T3Threads {
         Ok(threads)
     }
 
+    fn messages(&self, thread_id: &str) -> Result<Vec<ThreadMessage>, PortError> {
+        let args = ["thread", "show", "--messages", "40", "--json", thread_id].map(OsString::from);
+        let output = self.run_t3(&args, self.list_timeout)?;
+        if !output.status.success() {
+            return Err(t3_failure(
+                command_line(&self.t3, &args),
+                stderr_text(&output),
+            ));
+        }
+        let shown: T3ThreadMessages = serde_json::from_slice(&output.stdout).map_err(|error| {
+            PortError::InvalidData(format!(
+                "No se pudo leer la respuesta de `t3 thread show`: {error}"
+            ))
+        })?;
+        Ok(shown
+            .messages
+            .into_iter()
+            .filter(|message| matches!(message.role.as_str(), "user" | "assistant"))
+            .map(|message| ThreadMessage {
+                from_user: message.role == "user",
+                text: message.text,
+                turn: message.run_id,
+            })
+            .collect())
+    }
+
     fn send(&self, thread_id: &str, message: &str) -> Result<(), PortError> {
         // The CLI has no atomic queue-only mode: a pending question would consume this message.
         if self.show(thread_id)?.pending_request_count != 0 {
@@ -288,6 +314,20 @@ fn is_working(status: &str, awaiting_user: bool, background_work: bool) -> bool 
     !awaiting_user
         && (matches!(status, "preparing" | "queued" | "starting" | "running")
             || (status == "waiting" && background_work))
+}
+
+#[derive(Deserialize)]
+struct T3ThreadMessages {
+    messages: Vec<T3Message>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct T3Message {
+    role: String,
+    text: String,
+    #[serde(default)]
+    run_id: Option<String>,
 }
 
 #[derive(Deserialize)]

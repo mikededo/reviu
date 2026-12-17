@@ -32,6 +32,9 @@ pub enum RequestView {
     Failed(GuideRequestFailure),
     Pending {
         stopped: bool,
+        /// Titles of the stops being written, once the thread has decided them.
+        stops: Vec<String>,
+        said: Option<String>,
         thread_title: String,
         thread_url: Option<String>,
     },

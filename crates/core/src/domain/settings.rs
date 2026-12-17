@@ -96,6 +96,9 @@ pub struct Settings {
     pub files: FileRules,
     pub guide_rules: String,
     pub guide_days: u32,
+    // Written only when pinned: an older Reviu refuses settings it does not know.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub guide_rail_open: bool,
 }
 
 impl Default for Settings {
@@ -111,6 +114,7 @@ impl Default for Settings {
             files: FileRules::default(),
             guide_rules: String::new(),
             guide_days: 14,
+            guide_rail_open: false,
         }
     }
 }
@@ -130,6 +134,7 @@ struct SettingsJson {
     files: Option<FileRules>,
     guide_rules: String,
     guide_days: u32,
+    guide_rail_open: bool,
 }
 
 impl Default for SettingsJson {
@@ -148,6 +153,7 @@ impl Default for SettingsJson {
             files: None,
             guide_rules: defaults.guide_rules,
             guide_days: defaults.guide_days,
+            guide_rail_open: defaults.guide_rail_open,
         }
     }
 }
@@ -169,6 +175,7 @@ impl<'de> Deserialize<'de> for Settings {
             files: json.files.unwrap_or_default(),
             guide_rules: json.guide_rules,
             guide_days: json.guide_days.min(365),
+            guide_rail_open: json.guide_rail_open,
         };
         if json.files.is_none() {
             if json.hide_generated == Some(true) {

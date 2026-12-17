@@ -3,6 +3,7 @@
 
 local Metrics = require("../ds/metrics")
 local Button = require("../ds/button")
+local Hatch = require("../ds/hatch")
 local Icon = require("../ds/icon")
 local rv = require("./row_view")
 local Comments = require("./comments")
@@ -446,24 +447,22 @@ local function side_gutter(side: SideLine?, row: number?, name: string, env: Env
 	if side then
 		return gutter(row, name, side.no, side.kind, env, { number_cell(side.no) })
 	end
-	return ui.div {
+	return ui.div(Hatch.fill {
 		w = GUTTER_W,
 		shrink = 0,
-		bg = "$reviu.hover",
 		border_sides = if name == "new" then { 0, 0, 0, 1 } else { 0, 0, 0, 0 },
 		border_color = "$reviu.line",
-	}
+	})
 end
 
 local function side_code(side: SideLine?, row: SplitLine, side_name: string, env: Env): Node
 	if not side then
-		return ui.div {
+		return ui.div(Hatch.fill({
 			grow = 1,
 			shrink = 1,
 			basis = 0,
 			min_w = 0,
-			bg = "$reviu.hover",
-		}
+		}, (ui.theme.get("reviu.size.gutter") :: number?) or 0))
 	end
 	local bg = kind_colors(side.kind)
 	local code = code_text(side.text, side.spans, "$reviu.space.compact", row, side_name, env)

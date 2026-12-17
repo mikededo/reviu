@@ -90,6 +90,11 @@ impl FsStore {
         self.guide_dir(repo, workspace).join("images")
     }
 
+    /// Beside the guide's folder: expiry looks at what is inside it.
+    fn plan_path(&self, repo: &Repo, workspace: &str) -> PathBuf {
+        self.workspace_dir(repo, workspace).join("guide-plan.json")
+    }
+
     fn rules_path(&self, repo: &Repo) -> PathBuf {
         self.repo_dir(repo).join("rules.md")
     }
@@ -229,7 +234,28 @@ impl GuideStore for FsStore {
         remove_marker(&self.guide_dir(repo, workspace).join(FINISHED_MARKER))?;
         write_atomic(&path, &json)?;
         let _ = remove_unreferenced_images(&images_dir, &referenced);
+        let _ = remove_marker(&self.plan_path(repo, workspace));
         Ok(())
+    }
+
+    fn plan(&self, repo: &Repo, workspace: &str) -> Result<Vec<String>, PortError> {
+        let path = self.plan_path(repo, workspace);
+        match fs::read_to_string(&path) {
+            Ok(content) => serde_json::from_str(&content)
+                .map_err(|error| PortError::InvalidData(format!("{}: {error}", path.display()))),
+            Err(error) if error.kind() == ErrorKind::NotFound => Ok(Vec::new()),
+            Err(error) => Err(PortError::Io(error)),
+        }
+    }
+
+    fn save_plan(&self, repo: &Repo, workspace: &str, stops: &[String]) -> Result<(), PortError> {
+        let path = self.plan_path(repo, workspace);
+        if stops.is_empty() {
+            return remove_marker(&path);
+        }
+        let json = serde_json::to_string_pretty(stops)
+            .map_err(|error| PortError::InvalidData(format!("{}: {error}", path.display())))?;
+        write_atomic(&path, &json)
     }
 
     fn images_dir(&self, repo: &Repo, workspace: &str) -> PathBuf {

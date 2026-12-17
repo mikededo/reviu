@@ -807,6 +807,14 @@ fn settings_defaults_and_file_rule_setters_save_only_once_loaded() {
     let mut ready = AppState::new();
     update(&mut ready, Msg::SettingsLoaded(Ok(Settings::default())));
     assert_eq!(
+        update(&mut ready, Msg::SetGuideRailOpen(true)),
+        vec![Effect::SaveSettings(Settings {
+            guide_rail_open: true,
+            ..Settings::default()
+        })]
+    );
+    update(&mut ready, Msg::SetGuideRailOpen(false));
+    assert_eq!(
         update(&mut ready, Msg::SetCompactHeaders(true)),
         vec![Effect::SaveSettings(Settings {
             compact_headers: true,

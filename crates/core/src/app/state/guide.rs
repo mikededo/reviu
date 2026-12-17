@@ -12,7 +12,7 @@ use crate::domain::guide::{CodeRef, Guide, GuideDraft, GuideSource, Stop};
 use crate::domain::review::{GuideRequest, ReviewStatus, Side, Target};
 use crate::domain::settings::{FileKind, file_kind};
 use crate::domain::workspace::{DiffRange, Repo, RepoPath, Workspace};
-use crate::ports::{PortError, Snapshot, ThreadInfo, Vcs};
+use crate::ports::{PortError, Snapshot, ThreadInfo, ThreadMessage, Vcs};
 
 use super::{AppState, Effect, Msg, NoticeKind, OpenWorkspace, Ports, Route};
 
@@ -170,9 +170,23 @@ impl GuideRequestFailure {
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub(crate) struct GuideRequestWatch {
+    /// Tells this request from an earlier one to the same thread.
+    pub attempt: u64,
     pub lists_read: u32,
     pub working: bool,
+    /// How many lists found it at work: what tells one stop from a later one.
+    pub runs: u32,
     pub stopped: bool,
+    pub progress: GuideProgress,
+}
+
+/// What can be told about a guide while its thread writes it.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GuideProgress {
+    /// The titles of its stops, once the thread has decided them.
+    pub stops: Vec<String>,
+    /// The last thing the thread said about this request.
+    pub said: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -182,17 +196,48 @@ pub(super) struct FailedRequest {
     previous: Option<String>,
 }
 
+const WRITE_GUIDE: &str = "Escribe la guía de este cambio para Reviu.";
+const UPDATE_GUIDE: &str = "Actualiza la guía de este cambio en Reviu.";
+
 pub fn guide_request_message(workspace_path: &Path, command: &str, update: bool) -> String {
-    let intro = if update {
-        "Actualiza la guía de este cambio en Reviu."
-    } else {
-        "Escribe la guía de este cambio para Reviu."
-    };
+    let intro = if update { UPDATE_GUIDE } else { WRITE_GUIDE };
     let path = workspace_path.display();
     let quoted = shell_quote(&workspace_path.to_string_lossy());
     format!(
         "{intro}\n\nWorkspace: `{path}`\n\nEjecuta `{command} brief --workspace {quoted}` y sigue sus instrucciones. No cambies el código."
     )
+}
+
+const SAID_LIMIT: usize = 160;
+
+/// The first line of the last thing the thread said in the turn that answers the request.
+fn said_since_request(messages: &[ThreadMessage], workspace_path: &Path) -> Option<String> {
+    let path = format!("Workspace: `{}`", workspace_path.display());
+    let request = messages.iter().rposition(|message| {
+        message.from_user
+            && (message.text.starts_with(WRITE_GUIDE) || message.text.starts_with(UPDATE_GUIDE))
+            && message.text.contains(&path)
+    })?;
+    let (asked, after) = messages[request..].split_first()?;
+    asked.turn.as_ref()?;
+    let text = &after
+        .iter()
+        .rfind(|message| {
+            !message.from_user && message.turn == asked.turn && !message.text.trim().is_empty()
+        })?
+        .text;
+    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+    let plain = line.replace("**", "").replace('`', "");
+    let plain = plain.trim_start_matches('#').trim().trim_end_matches(':');
+    if plain.is_empty() {
+        return None;
+    }
+    if plain.chars().count() <= SAID_LIMIT {
+        return Some(plain.to_string());
+    }
+    let cut: String = plain.chars().take(SAID_LIMIT).collect();
+    let cut = cut.rsplit_once(' ').map_or(cut.as_str(), |(head, _)| head);
+    Some(format!("{cut}…"))
 }
 
 fn hash_field(bytes: &mut Vec<u8>, value: &str) {
@@ -873,7 +918,7 @@ pub(super) fn run_effect(ports: &Ports, effect: Effect) -> Msg {
                 let Some(guide) = guide else {
                     return Ok(GuideLoadResult::Missing);
                 };
-                if known.as_deref() == Some(guide.source.generated_at.as_str()) {
+                if known.generated_at.as_deref() == Some(guide.source.generated_at.as_str()) {
                     return Ok(GuideLoadResult::Unchanged);
                 }
                 let target = workspace.clone();
@@ -889,17 +934,46 @@ pub(super) fn run_effect(ports: &Ports, effect: Effect) -> Msg {
             Msg::GuideLoaded {
                 request,
                 workspace: workspace.name,
+                known,
                 result,
             }
         }
-        Effect::LoadGuideCandidates { repo, workspace } => {
+        Effect::LoadGuideCandidates {
+            repo,
+            workspace,
+            attempt,
+        } => {
             let result = ports
                 .threads
                 .candidates(&repo, &workspace.path)
                 .map_err(|error| error.to_string());
             Msg::GuideCandidatesLoaded {
                 workspace: workspace.name,
+                attempt,
                 result,
+            }
+        }
+
+        Effect::LoadGuideProgress {
+            repo,
+            workspace,
+            thread_id,
+            attempt,
+        } => {
+            // Both only make the wait clearer: without them the request goes on the same.
+            let stops = ports
+                .guides
+                .plan(&repo, &workspace.name)
+                .unwrap_or_default();
+            let said = ports
+                .threads
+                .messages(&thread_id)
+                .ok()
+                .and_then(|messages| said_since_request(&messages, &workspace.path));
+            Msg::GuideProgressLoaded {
+                workspace: workspace.name,
+                attempt,
+                progress: GuideProgress { stops, said },
             }
         }
 
@@ -912,6 +986,8 @@ pub(super) fn run_effect(ports: &Ports, effect: Effect) -> Msg {
             command,
         } => {
             let result = (|| {
+                // A plan left by an abandoned request would be taken for this one's.
+                let _ = ports.guides.save_plan(&repo, &workspace.name, &[]);
                 let mut threads = ports
                     .threads
                     .candidates(&repo, &workspace.path)
@@ -1011,6 +1087,7 @@ pub(super) fn guide_load_effect(state: &mut AppState, foreground: bool) -> Vec<E
     else {
         return Vec::new();
     };
+    let known = known_guide(state);
     let Some(open) = state.open.as_mut().filter(|open| open.name == name) else {
         return Vec::new();
     };
@@ -1019,10 +1096,6 @@ pub(super) fn guide_load_effect(state: &mut AppState, foreground: bool) -> Vec<E
     }
     state.next_guide_request += 1;
     let request = state.next_guide_request;
-    let known = match &open.guide_load {
-        GuideLoad::Ready(resolved) => Some(resolved.guide.source.generated_at.clone()),
-        _ => None,
-    };
     let current = open.diff.ready().cloned();
     if !matches!(open.guide_load, GuideLoad::Ready(_)) {
         open.guide_load = GuideLoad::Loading;
@@ -1081,13 +1154,58 @@ fn seems_stopped(state: &AppState, workspace: &str) -> bool {
 }
 
 /// The thread can save the guide and stop between two reads, so it only counts as
-/// stopped once the guide has been read after its thread.
+/// stopped once a read that began after that finds nothing new.
+fn read_after_stop(state: &AppState, workspace: &str, known: &KnownGuide) -> bool {
+    known.stopped.is_some() && known.stopped == seen_stop(state, workspace)
+}
+
+/// The stop of the last request. While another one is being sent it says nothing: the
+/// thread may already be at work on it.
+fn seen_stop(state: &AppState, workspace: &str) -> Option<(u64, u32)> {
+    let repo = state.repo.ready()?;
+    if state
+        .guide_sends
+        .values()
+        .any(|send| send.repo.root == repo.root && send.workspace.name == workspace)
+    {
+        return None;
+    }
+    let watch = state.guide_watches.get(workspace)?;
+    seems_stopped(state, workspace).then_some((watch.attempt, watch.runs))
+}
+
 fn confirm_stopped(state: &mut AppState, workspace: &str) -> bool {
-    let stopped = seems_stopped(state, workspace);
-    let Some(watch) = state.guide_watches.get_mut(workspace) else {
-        return false;
+    state
+        .guide_watches
+        .get_mut(workspace)
+        .is_some_and(|watch| !std::mem::replace(&mut watch.stopped, true))
+}
+
+/// What was known when a read of the guide began: a late read must not undo a newer
+/// guide or request.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct KnownGuide {
+    /// When the guide on screen was written: what tells it from any other.
+    pub generated_at: Option<String>,
+    /// The stop of the thread that had already been seen: its request and its runs.
+    pub stopped: Option<(u64, u32)>,
+}
+
+pub fn known_guide(state: &AppState) -> KnownGuide {
+    let Some(open) = state.open.as_ref() else {
+        return KnownGuide::default();
     };
-    std::mem::replace(&mut watch.stopped, stopped) != stopped
+    KnownGuide {
+        generated_at: shown_guide(&open.guide_load),
+        stopped: seen_stop(state, &open.name),
+    }
+}
+
+fn shown_guide(load: &GuideLoad) -> Option<String> {
+    match load {
+        GuideLoad::Ready(resolved) => Some(resolved.guide.source.generated_at.clone()),
+        _ => None,
+    }
 }
 
 fn may_have_arrived(state: &AppState, repo: &Repo, workspace: &Workspace) -> bool {
@@ -1117,11 +1235,14 @@ pub fn guide_view_request(state: &AppState, workspace: &str) -> Option<RequestVi
         return Some(RequestView::Failed(failed.failure.clone()));
     }
     let request = entry.review.guide_request.as_ref()?;
+    let watch = state.guide_watches.get(workspace);
+    let progress = watch
+        .map(|watch| watch.progress.clone())
+        .unwrap_or_default();
     Some(RequestView::Pending {
-        stopped: state
-            .guide_watches
-            .get(workspace)
-            .is_some_and(|watch| watch.stopped),
+        stopped: watch.is_some_and(|watch| watch.stopped),
+        stops: progress.stops,
+        said: progress.said,
         thread_title: request.thread_title.clone(),
         thread_url: (!request.thread_url.is_empty()).then(|| request.thread_url.clone()),
     })
@@ -1471,6 +1592,17 @@ fn request_guide(state: &mut AppState) -> Vec<Effect> {
     }]
 }
 
+fn watch_again(state: &mut AppState, workspace: &str) {
+    state.next_guide_request += 1;
+    state.guide_watches.insert(
+        workspace.to_string(),
+        GuideRequestWatch {
+            attempt: state.next_guide_request,
+            ..GuideRequestWatch::default()
+        },
+    );
+}
+
 fn guide_requested(
     state: &mut AppState,
     id: u64,
@@ -1491,6 +1623,10 @@ fn guide_requested(
     let info = match result {
         Ok(info) => info,
         Err(failure) => {
+            // It may have arrived: what was seen of the thread before asking is old.
+            if failure.uncertain && state.retains_repo_root(&repo.root) {
+                watch_again(state, &workspace.name);
+            }
             state.guide_request_errors.insert(
                 request_key(&repo, &workspace),
                 FailedRequest { failure, previous },
@@ -1514,9 +1650,7 @@ fn guide_requested(
     {
         entry.review.guide_request = Some(request.clone());
         let review = entry.review.clone();
-        state
-            .guide_watches
-            .insert(name.clone(), GuideRequestWatch::default());
+        watch_again(state, &name);
         super::record_review_edit(state, &name, super::ReviewEdit::GuideRequest(Some(request)));
         vec![Effect::SaveReview {
             repo,
@@ -1715,6 +1849,7 @@ fn guide_point_for(draft: &GuideDraft, key: &CodeKey) -> Option<String> {
 pub(super) fn guide_candidates(
     state: &mut AppState,
     workspace: &str,
+    attempt: u64,
     result: Result<Vec<ThreadInfo>, String>,
 ) -> Option<Vec<Effect>> {
     let threads = result.ok()?;
@@ -1727,10 +1862,15 @@ pub(super) fn guide_candidates(
         .guide_watches
         .entry(workspace.to_string())
         .or_default();
+    // A list from before asking again would show the new request as stopped.
+    if watch.attempt != attempt {
+        return None;
+    }
     watch.lists_read = watch.lists_read.saturating_add(1);
     watch.working = threads
         .iter()
         .any(|thread| thread.id == request.thread_id && thread.working);
+    watch.runs = watch.runs.saturating_add(u32::from(watch.working));
     let mut changed = watch.working && std::mem::take(&mut watch.stopped);
     let mut effects = Vec::new();
     if request.thread_url.is_empty()
@@ -1775,6 +1915,7 @@ pub(super) fn handle(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             request,
             workspace,
             result,
+            ..
         } => {
             let matches = {
                 let Route::Workspace { name, .. } = &state.route else {
@@ -1822,8 +1963,18 @@ pub(super) fn handle(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             (side, number),
             body,
         ),
-        Msg::GuideCandidatesLoaded { workspace, result } => {
-            guide_candidates(state, &workspace, result).unwrap_or_default()
+        Msg::GuideCandidatesLoaded {
+            workspace,
+            attempt,
+            result,
+        } => guide_candidates(state, &workspace, attempt, result).unwrap_or_default(),
+        Msg::GuideProgressLoaded {
+            workspace,
+            attempt,
+            progress,
+        } => {
+            guide_progress(state, &workspace, attempt, progress);
+            Vec::new()
         }
         Msg::GuideSettled {
             repo,
@@ -1962,7 +2113,69 @@ fn check_expiry(state: &mut AppState, hourly: bool) -> Vec<Effect> {
     settle_all(state)
 }
 
+fn guide_progress(
+    state: &mut AppState,
+    workspace: &str,
+    attempt: u64,
+    mut progress: GuideProgress,
+) -> bool {
+    let requested = state
+        .workspaces
+        .iter()
+        .any(|entry| entry.workspace.name == workspace && entry.review.guide_request.is_some());
+    if !requested {
+        return false;
+    }
+    let watch = state
+        .guide_watches
+        .entry(workspace.to_string())
+        .or_default();
+    if watch.attempt != attempt {
+        return false;
+    }
+    // One failed read must not blank what is on screen.
+    if progress.said.is_none() {
+        progress.said = watch.progress.said.clone();
+    }
+    if progress.stops.is_empty() {
+        progress.stops = watch.progress.stops.clone();
+    }
+    if watch.progress == progress {
+        return false;
+    }
+    watch.progress = progress;
+    true
+}
+
 impl AppState {
+    /// A guide may be on its way to the open workspace. Once its thread has stopped, the
+    /// project's own pass is enough to notice a late guide or the thread going on.
+    pub fn awaits_guide(&self) -> bool {
+        let Route::Workspace { name, .. } = &self.route else {
+            return false;
+        };
+        let Some(repo) = self.repo.ready() else {
+            return false;
+        };
+        self.workspaces
+            .iter()
+            .find(|entry| &entry.workspace.name == name)
+            .is_some_and(|entry| {
+                let stopped = self
+                    .guide_watches
+                    .get(name)
+                    .is_some_and(|watch| watch.stopped);
+                (entry.review.guide_request.is_some() && !stopped)
+                    || may_have_arrived(self, repo, &entry.workspace)
+                    || self
+                        .guide_sends
+                        .values()
+                        .any(|send| send.is_for(repo, &entry.workspace))
+            })
+    }
+
+    /// While a guide is awaited only its own watch runs these, so that a guide read
+    /// always follows the thread listing of its turn.
     pub fn background_guide_reads(&self, turn: usize) -> Vec<Effect> {
         let Some(repo) = self.repo.ready().cloned() else {
             return Vec::new();
@@ -1993,21 +2206,29 @@ impl AppState {
             .any(|send| send.is_for(&repo, &entry.workspace));
         let uncertain = may_have_arrived(self, &repo, &entry.workspace);
         let mut effects = Vec::new();
-        // The thread before the guide: one that saved it and stopped in between must not
-        // look as if it had stopped without it.
+        let watch = self.guide_watches.get(name);
+        let attempt = watch.map_or(0, |watch| watch.attempt);
+        if let Some(request) = &entry.review.guide_request
+            && !watch.is_some_and(|watch| watch.stopped)
+        {
+            effects.push(Effect::LoadGuideProgress {
+                repo: repo.clone(),
+                workspace: entry.workspace.clone(),
+                thread_id: request.thread_id.clone(),
+                attempt,
+            });
+        }
         if pending && turn.is_multiple_of(4) {
             effects.push(Effect::LoadGuideCandidates {
                 repo: repo.clone(),
                 workspace: entry.workspace.clone(),
+                attempt,
             });
         }
         if (matches!(tab, super::Tab::Guide) || pending || sending || uncertain)
             && open.guide_load_request.is_none()
         {
-            let known = match &open.guide_load {
-                GuideLoad::Ready(resolved) => Some(resolved.guide.source.generated_at.clone()),
-                _ => None,
-            };
+            let known = known_guide(self);
             effects.push(Effect::LoadGuide {
                 request: 0,
                 repo,
@@ -2024,6 +2245,7 @@ impl AppState {
             Msg::GuideLoaded {
                 request,
                 workspace,
+                known,
                 result,
             } => {
                 if request != 0 {
@@ -2035,16 +2257,17 @@ impl AppState {
                 if name != &workspace {
                     return None;
                 }
-                let open = self
-                    .open
-                    .as_ref()
-                    .filter(|open| open.name == workspace && open.guide_load_request.is_none())?;
+                let open = self.open.as_ref().filter(|open| {
+                    open.name == workspace
+                        && open.guide_load_request.is_none()
+                        && shown_guide(&open.guide_load) == known.generated_at
+                })?;
                 let effects = match result {
                     Ok(GuideLoadResult::Unchanged) => None,
                     Err(text) => {
                         // The thread may have left a guide nobody can read: say that
                         // instead of showing the old one as if nothing had arrived.
-                        if !seems_stopped(self, &workspace) {
+                        if !read_after_stop(self, &workspace, &known) {
                             return None;
                         }
                         let failed = GuideLoad::Failed(text);
@@ -2078,17 +2301,27 @@ impl AppState {
                         Some(effects)
                     }
                 };
-                let confirmed = confirm_stopped(self, &workspace);
+                let confirmed =
+                    read_after_stop(self, &workspace, &known) && confirm_stopped(self, &workspace);
                 effects.or_else(|| confirmed.then(Vec::new))
             }
-            Msg::GuideCandidatesLoaded { workspace, result } => {
+            Msg::GuideProgressLoaded {
+                workspace,
+                attempt,
+                progress,
+            } => guide_progress(self, &workspace, attempt, progress).then(Vec::new),
+            Msg::GuideCandidatesLoaded {
+                workspace,
+                attempt,
+                result,
+            } => {
                 let Route::Workspace { name, .. } = &self.route else {
                     return None;
                 };
                 if name != &workspace {
                     return None;
                 }
-                guide_candidates(self, &workspace, result)
+                guide_candidates(self, &workspace, attempt, result)
             }
             _ => None,
         }

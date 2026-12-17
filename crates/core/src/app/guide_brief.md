@@ -8,9 +8,10 @@ The reviewer wants three things from it: to learn the subject when it is not obv
 
 1. Read the change below and this conversation. The reasons live in the conversation, not in the diff.
 2. Decide the stops. One per idea the reviewer must understand, in the order that makes the next one easier. A one-line fix can be a whole stop; a 300-line rename can be none. Most changes need 1 to 5.
-3. Write the draft as JSON in a temporary file outside the repository.
-4. Run `{command} save <file> --workspace {workspace}`. It validates and stores it. Fix every problem it lists and run it again.
-5. If you change this code again later in this conversation, update the guide before you finish: `{command} show --workspace {workspace}` prints the current draft. Keep the ids of points that still exist, so the reviewer's comments stay attached.
+3. Run `{command} plan "<title of the first stop>" "<title of the second>" … --workspace {workspace}` as soon as you have decided them. The reviewer is waiting and sees the guide take shape. Run it again if the stops change. They also see your latest message: before each step, say in one short sentence, in their language, what you are looking at.
+4. Write the draft as JSON in a temporary file outside the repository.
+5. Run `{command} save <file> --workspace {workspace}`. It validates and stores it. Fix every problem it lists and run it again.
+6. If you change this code again later in this conversation, update the guide before you finish: `{command} show --workspace {workspace}` prints the current draft. Keep the ids of points that still exist, so the reviewer's comments stay attached.
 
 Do not modify the repository to write the guide.
 

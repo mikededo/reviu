@@ -23,6 +23,21 @@ export type Props = {
 	block_gap: () -> number,
 }
 
+-- Decisions and questions are short notes: past these widths they sit side by side.
+local NOTES_GAP_X = 64
+local NOTES_GAP_Y = 22
+local NOTES_GROUP_GAP = 40
+
+-- How many columns of notes fit in the page.
+local function columns(inner: number): number
+	if inner >= 1400 then
+		return 3
+	elseif inner >= 880 then
+		return 2
+	end
+	return 1
+end
+
 -- Wider than this, the boxes of a diagram drift apart.
 local FIGURE_MAX_W = 1120
 
@@ -91,12 +106,17 @@ local function open_images(visual: any, index: number)
 end
 
 local function visual_block(visual: any, props: Props, point: string?, title: string?, width_fn: () -> number): Node
-	local node = Visual.view {
-		visual = visual,
-		width = width_fn,
-		on_open_image = function(index: number)
-			open_images(visual, index)
-		end,
+	local node = ui.column {
+		w_full = true,
+		max_w = FIGURE_MAX_W,
+		items = "stretch",
+		Visual.view {
+			visual = visual,
+			width = width_fn,
+			on_open_image = function(index: number)
+				open_images(visual, index)
+			end,
+		},
 	}
 	if point == nil then
 		return node
@@ -214,7 +234,6 @@ end)
 local function with_figure(props: Props, text: Node, visual: any, point: string?, title: string?): Node
 	return ui.column {
 		w_full = true,
-		max_w = FIGURE_MAX_W,
 		items = "stretch",
 		gap = ui.raw(28, "space between a text and its figure"),
 		text,
@@ -233,6 +252,7 @@ local function header(stop: any, props: Props): Node
 		point = tostring(stop.point or stop.id or ""),
 		title = tostring(stop.point_title or stop.title or ""),
 		max_w = ui.raw(820, "header title measure"),
+		button_top = 6,
 		content = ui.column {
 			w_full = true,
 			items = "start",
@@ -442,6 +462,88 @@ local function folded_group(id: string, title: string, refs: { any }, props: Pro
 	return ui.column(props_table)
 end
 
+-- A titled group of notes, laid out in rows of `count`.
+local function notes_group(title: string, color: string?, blocks: { Node }, count: number): Node
+	local group: { [any]: any } = {
+		w_full = true,
+		items = "stretch",
+		gap = NOTES_GAP_Y,
+		group_heading(title, color),
+	}
+	for first = 1, #blocks, count do
+		local row: { [any]: any } = { w_full = true, items = "start", gap = NOTES_GAP_X }
+		for index = first, first + count - 1 do
+			table.insert(row, ui.column { grow = 1, shrink = 1, basis = 0, min_w = 0, blocks[index] })
+		end
+		table.insert(group, ui.row(row))
+	end
+	return ui.column(group)
+end
+
+-- Decisions and questions share the width of the page. Each takes the columns it can
+-- fill, so a stop with one of each does not leave a hole beside them.
+local function notes_row(decisions: { any }, questions: { any }, props: Props): Node?
+	if #decisions == 0 and #questions == 0 then
+		return nil
+	end
+	local function decisions_group(count: number): Node
+		local blocks: { Node } = {}
+		for _, decision in decisions do
+			table.insert(blocks, decision_block(decision, props))
+		end
+		return notes_group("Decisiones del agente", nil, blocks, count)
+	end
+	local function questions_group(count: number): Node
+		local blocks: { Node } = {}
+		for _, question in questions do
+			table.insert(blocks, question_block(question, props))
+		end
+		return notes_group("Preguntas del agente", "$warning", blocks, count)
+	end
+	local function share(count: number, group: Node): Node
+		return ui.column { grow = count, shrink = 1, basis = 0, min_w = 0, group }
+	end
+	local function laid_out(available: number): Node
+		if #questions == 0 then
+			return decisions_group(math.min(available, #decisions))
+		elseif #decisions == 0 then
+			return questions_group(math.min(available, #questions))
+		elseif available == 1 then
+			return ui.column {
+				w_full = true,
+				items = "stretch",
+				gap = NOTES_GROUP_GAP,
+				decisions_group(1),
+				questions_group(1),
+			}
+		end
+		local for_decisions = math.min(available - 1, #decisions)
+		local for_questions = math.min(available - for_decisions, #questions)
+		return ui.row {
+			w_full = true,
+			items = "start",
+			gap = NOTES_GAP_X,
+			share(for_decisions, decisions_group(for_decisions)),
+			share(for_questions, questions_group(for_questions)),
+		}
+	end
+	-- Only the notes are laid out again when the width changes: the rest of the stop keeps
+	-- what the reader has open.
+	return ui.switch(function(): string
+		return tostring(columns(props.inner()))
+	end, {
+		["1"] = function(): Node
+			return laid_out(1)
+		end,
+		["2"] = function(): Node
+			return laid_out(2)
+		end,
+		["3"] = function(): Node
+			return laid_out(3)
+		end,
+	})
+end
+
 local function decisions_section(stop: any, props: Props): Node?
 	local decisions: { any } = if type(stop.decisions) == "table" then stop.decisions else {}
 	local questions: { any } = if type(stop.questions) == "table" then stop.questions else {}
@@ -451,35 +553,9 @@ local function decisions_section(stop: any, props: Props): Node?
 		return nil
 	end
 	local groups: { Node } = {}
-	if #decisions > 0 then
-		local children: { Node } = { group_heading("Decisiones del agente") }
-		for _, decision in decisions do
-			table.insert(children, decision_block(decision, props))
-		end
-		local props_table: { [any]: any } = {
-			w_full = true,
-			items = "stretch",
-			gap = ui.raw(22, "decisions rhythm"),
-		}
-		for _, child in children do
-			table.insert(props_table, child)
-		end
-		table.insert(groups, ui.column(props_table))
-	end
-	if #questions > 0 then
-		local q_children: { Node } = { group_heading("Preguntas del agente", "$warning") }
-		for _, question in questions do
-			table.insert(q_children, question_block(question, props))
-		end
-		local q_props: { [any]: any } = {
-			w_full = true,
-			items = "stretch",
-			gap = ui.raw(22, "questions rhythm"),
-		}
-		for _, child in q_children do
-			table.insert(q_props, child)
-		end
-		table.insert(groups, ui.column(q_props))
+	local notes = notes_row(decisions, questions, props)
+	if notes ~= nil then
+		table.insert(groups, notes)
 	end
 	local tests_group = folded_group("tests", "Tests", tests, props)
 	if tests_group ~= nil then
@@ -492,7 +568,7 @@ local function decisions_section(stop: any, props: Props): Node?
 	local props_table: { [any]: any } = {
 		w_full = true,
 		items = "stretch",
-		gap = ui.raw(40, "space between decisions, questions, tests and more code"),
+		gap = NOTES_GROUP_GAP,
 	}
 	for _, group in groups do
 		table.insert(props_table, group)
@@ -522,7 +598,7 @@ local function view(props: Props): Node
 		id = "guide-stop",
 		w_full = true,
 		items = "stretch",
-		gap = props.block_gap(),
+		gap = props.block_gap,
 	}
 	for _, child in children do
 		table.insert(props_table, child)

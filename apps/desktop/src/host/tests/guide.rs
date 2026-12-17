@@ -9,18 +9,28 @@ use reviu_core::domain::guide::{
 use reviu_core::domain::review::{Side, Target};
 use reviu_core::domain::settings::Settings;
 use reviu_core::domain::workspace::{CommitId, RepoPath};
-use reviu_core::ports::{GuideStore, PortError, ThreadInfo, Threads};
+use reviu_core::ports::{GuideStore, PortError, ThreadInfo, ThreadMessage, Threads};
 use zgx_script::driver::first_value;
 use zgx_script::testing::TestApp;
 
 use super::Harness;
 use crate::host::Desktop;
 
+#[derive(Default)]
 struct FakeGuides {
     guide: Mutex<Option<Guide>>,
+    plan: Mutex<Vec<String>>,
 }
 
 impl GuideStore for FakeGuides {
+    fn plan(
+        &self,
+        _repo: &reviu_core::domain::workspace::Repo,
+        _workspace: &str,
+    ) -> Result<Vec<String>, PortError> {
+        Ok(self.plan.lock().expect("plan lock").clone())
+    }
+
     fn load(
         &self,
         _repo: &reviu_core::domain::workspace::Repo,
@@ -69,12 +79,26 @@ impl GuideStore for FakeGuides {
     }
 }
 
+#[derive(Default)]
 struct FakeThreads {
     candidates: Vec<ThreadInfo>,
     sent: Mutex<Vec<(String, String)>>,
+    said: Mutex<Option<String>>,
 }
 
 impl Threads for FakeThreads {
+    fn messages(&self, _thread_id: &str) -> Result<Vec<ThreadMessage>, PortError> {
+        let message = |from_user, text| ThreadMessage {
+            from_user,
+            text,
+            turn: Some("r1".into()),
+        };
+        let sent = self.sent.lock().expect("sent lock");
+        let asked = sent.iter().map(|(_, text)| message(true, text.clone()));
+        let said = self.said.lock().expect("said lock").clone();
+        Ok(asked.chain(said.map(|text| message(false, text))).collect())
+    }
+
     fn for_workspace(
         &self,
         _workspace_path: &std::path::Path,
@@ -212,6 +236,7 @@ fn harness(guide: Option<Guide>) -> Harness {
         .load = Ok(Settings::default());
     harness.guides = Some(Arc::new(FakeGuides {
         guide: Mutex::new(guide),
+        ..FakeGuides::default()
     }) as Arc<dyn GuideStore>);
     harness
 }
@@ -524,6 +549,7 @@ fn replacing_a_line_keeps_unsaved_composer_text_and_refuses_the_draft() {
     let mut harness = harness(Some(guide.clone()));
     let guides = Arc::new(FakeGuides {
         guide: Mutex::new(Some(guide.clone())),
+        ..FakeGuides::default()
     });
     harness.guides = Some(guides.clone());
     let (desktop, app) = open_workspace(&harness, (1100., 720.));
@@ -636,6 +662,13 @@ fn folded_code_opens_below_its_row() {
         app.wait_until(|app| app.find("guide-line:tests|uno||0:old:1").is_some()),
         "the folded code did not open"
     );
+    // A new width only lays the decisions and questions out again.
+    app.ui.scene.borrow_mut().resize(2000., 720.);
+    app.frames(4);
+    assert!(app.find("guide-line:tests|uno||0:old:1").is_some());
+    app.ui.scene.borrow_mut().resize(1100., 720.);
+    app.frames(4);
+    bring_into_view(&mut app, &format!("{fold}-toggle"));
     app.click(&format!("{fold}-toggle"));
     assert!(
         app.wait_until(|app| app.find("guide-line:tests|uno||0:old:1").is_none()),
@@ -658,11 +691,12 @@ fn generating_a_guide_sends_once_and_shows_status_in_place() {
             here: true,
         }],
         sent: Mutex::new(Vec::new()),
+        ..FakeThreads::default()
     });
     harness.threads = Some(fake.clone() as Arc<dyn Threads>);
-    let (desktop, app) = open_workspace(&harness, (1100., 720.));
-    let _desktop = desktop;
-    let mut app = app;
+    let guides = Arc::new(FakeGuides::default());
+    harness.guides = Some(guides.clone());
+    let (desktop, mut app) = open_workspace(&harness, (1100., 720.));
     app.click("tab-guide");
     assert!(app.wait_until(|app| app.shown("guide-generate")));
     let title = app.bounds("guide-title");
@@ -673,8 +707,33 @@ fn generating_a_guide_sends_once_and_shows_status_in_place() {
             .any(|text| text == "Pedida a «Hilo ocupado»")
     }));
     assert!(!app.shown("guide-generate"));
-    assert_eq!(app.bounds("guide-title"), title);
+    assert_eq!(app.bounds("guide-title").y, title.y);
     assert_eq!(fake.sent.lock().unwrap().len(), 1);
+
+    // What the thread does reaches the page through the guide's own watch.
+    let said = |app: &mut TestApp, stops: &[&str], said: &str, heading: &str| {
+        *fake.said.lock().unwrap() = Some(said.into());
+        *guides.plan.lock().unwrap() = stops.iter().map(|stop| stop.to_string()).collect();
+        let watching = desktop.clone();
+        app.executor
+            .borrow_mut()
+            .spawn(async move { watching.watch_guide_once(1).await });
+        assert!(app.wait_until(|app| {
+            let texts = app.texts();
+            [said, heading]
+                .iter()
+                .chain(stops)
+                .all(|wanted| texts.iter().any(|text| text == wanted))
+        }));
+        assert_eq!(app.bounds("guide-title").y, title.y, "the page jumped");
+    };
+    said(&mut app, &[], "Leo el cambio", "Preparando la guía");
+    said(
+        &mut app,
+        &["La fecha era otra", "El aviso llega antes"],
+        "Escribo el borrador",
+        "Escribiendo 2 paradas",
+    );
     assert_eq!(app.error(), None);
 }
 
@@ -718,6 +777,7 @@ fn guide_feedback_write_failures_recover_without_sending_the_request_again() {
             here: true,
         }],
         sent: Mutex::new(Vec::new()),
+        ..FakeThreads::default()
     });
     harness.threads = Some(threads.clone());
     let reviews = Arc::new(RetryReview::default());
@@ -832,6 +892,115 @@ fn the_rail_opens_over_the_guide_for_the_pointer_and_the_keyboard() {
         "the focus did not stay on the row after the clicked one"
     );
     assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_pinned_rail_takes_its_own_room_and_gives_it_back() {
+    const STRIP: f32 = 45.;
+    const PINNED: f32 = 341.;
+    let harness = harness(Some(sample_guide()));
+    let (desktop, app) = open_workspace(&harness, (1400., 720.));
+    let (desktop, mut app) = open_guide(desktop, app);
+    let rail_is = |app: &mut TestApp, width: f32| {
+        app.wait_until(|app| (app.bounds("guide-rail").width - width).abs() < 0.5)
+    };
+    let guide = app.bounds("guide-scroll");
+    assert!(rail_is(&mut app, STRIP));
+
+    app.hover("guide-rail-uno");
+    app.click("guide-rail-pin");
+    app.hover("guide-scroll");
+    assert!(
+        rail_is(&mut app, PINNED),
+        "the rail did not take its own room"
+    );
+    assert!(desktop.state.borrow().settings.guide_rail_open);
+    app.frames(30);
+    assert!((app.bounds("guide-rail-panel").width - 336.).abs() < 0.5);
+    assert!((app.bounds("guide-scroll").x - guide.x - (PINNED - STRIP)).abs() < 0.5);
+
+    // Without room for both, the guide keeps it and the choice is kept for later.
+    app.ui.scene.borrow_mut().resize(1000., 720.);
+    assert!(rail_is(&mut app, STRIP), "the rail squeezed the guide");
+    assert!(!app.shown("guide-rail-pin"));
+    app.ui.scene.borrow_mut().resize(1400., 720.);
+    assert!(rail_is(&mut app, PINNED));
+
+    app.click("guide-rail-pin");
+    assert!(rail_is(&mut app, STRIP), "the rail stayed pinned");
+    assert!(!desktop.state.borrow().settings.guide_rail_open);
+    assert!(app.wait_until(|app| app.bounds("guide-scroll") == guide));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn comment_buttons_share_one_column_at_the_right_of_every_section() {
+    let harness = harness(Some(sample_guide()));
+    let (desktop, app) = open_workspace(&harness, (1600., 900.));
+    let (_, mut app) = open_guide(desktop, app);
+    app.click("guide-rail-uno");
+    assert!(app.wait_until(|app| app.find("guide-comment-cambio-uno").is_some()));
+    app.frames(2);
+    let content = app.bounds("guide-content");
+    let column = app.bounds("guide-comment-uno").x;
+    for id in [
+        "guide-comment-uno/visual",
+        "guide-comment-uno/context",
+        "guide-comment-cambio-uno",
+        "guide-comment-pregunta-uno",
+    ] {
+        assert_eq!(app.bounds(id).x, column, "{id}");
+    }
+    let button = app.bounds("guide-comment-uno");
+    let code = app.bounds("guide-code-change|uno|0|0");
+    assert!(button.x >= code.x + code.width, "{button:?} over {code:?}");
+    assert!(button.x + button.width <= content.x + content.width);
+}
+
+#[test]
+fn decisions_and_questions_share_the_width_only_when_both_fit() {
+    for (width, beside) in [(1600., true), (1100., false)] {
+        let harness = harness(Some(sample_guide()));
+        let (desktop, app) = open_workspace(&harness, (width, 900.));
+        let (_, mut app) = open_guide(desktop, app);
+        app.click("guide-rail-uno");
+        assert!(app.wait_until(|app| app.find("guide-block-pregunta-uno").is_some()));
+        app.frames(2);
+        let decision = app.bounds("guide-block-decision-uno");
+        let question = app.bounds("guide-block-pregunta-uno");
+        if beside {
+            assert_eq!(decision.y, question.y);
+            assert!(question.x > decision.x + decision.width);
+        } else {
+            assert_eq!(decision.x, question.x);
+            assert!(question.y > decision.y + decision.height);
+        }
+    }
+}
+
+#[test]
+fn unified_code_shows_what_was_there_before_what_replaces_it() {
+    let mut harness = harness(Some(sample_guide()));
+    Arc::get_mut(&mut harness.vcs).expect("unique vcs").diff = Box::new(|_, _| {
+        let mut diff = super::code_diff();
+        diff.files = reviu_core::domain::diff::parse_git_patch(
+            "diff --git a/src/a.rs b/src/a.rs\n\
+             --- a/src/a.rs\n\
+             +++ b/src/a.rs\n\
+             @@ -1,3 +1,3 @@\n ctx\n-old one\n-old two\n+new one\n+new two\n",
+        )
+        .expect("patch parses");
+        Ok(diff)
+    });
+    let (desktop, app) = open_workspace(&harness, (760., 900.));
+    let (_, mut app) = open_guide(desktop, app);
+    app.click("guide-rail-uno");
+    let lines = ["old:2", "old:3", "new:2", "new:3"]
+        .map(|line| format!("guide-line:change|uno|0|0:{line}"));
+    assert!(app.wait_until(|app| app.find(&lines[3]).is_some()));
+    app.frames(2);
+    let tops = lines.map(|id| app.bounds(&id).y);
+    assert!(tops.is_sorted(), "{tops:?}");
 }
 
 #[test]
