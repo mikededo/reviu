@@ -69,7 +69,9 @@ impl Desktop {
 
     /// Stop the pass if a newer foreground operation superseded this read.
     async fn refresh_read(&self, effect: Effect) -> bool {
-        let generation = self.repo_generation.get();
+        let generation = self
+            .repo_generation
+            .load(std::sync::atomic::Ordering::SeqCst);
         let project = self.project_generation.get();
         let request = self.state.borrow().next_request;
         let active = matches!(
@@ -104,7 +106,10 @@ impl Desktop {
             return false;
         };
         if self.shutting_down.get()
-            || generation != self.repo_generation.get()
+            || generation
+                != self
+                    .repo_generation
+                    .load(std::sync::atomic::Ordering::SeqCst)
             || project != self.project_generation.get()
             || request != self.state.borrow().next_request
             || self.diff_started.get().is_some()
@@ -115,38 +120,31 @@ impl Desktop {
             return true;
         }
         let Some(mut msg) = msg else { return true };
-        let effects =
-            {
-                let mut state = self.state.borrow_mut();
-                if let Msg::RepoLoaded(result) = &mut msg {
-                    let Ok((repo, entries)) = result else {
-                        return false;
-                    };
-                    if state.repo.ready() != Some(repo) {
-                        return false;
-                    }
-                    let composing = self.composing.get();
-                    state.retain_compositions(entries, |name| {
-                        let key = model::workspace_identity(&repo.root, name);
-                        composing.field(&key).and_then(super::as_bool) == Some(true)
-                            || self.review_writes.borrow().get(name).is_some_and(|status| {
-                                *super::lock(status) != super::ReviewWrite::Saved
-                            })
-                    });
-                }
-                let route = state.route.clone();
-                let Some(effects) = state.accept_background(msg) else {
-                    return true;
+        let effects = {
+            let mut state = self.state.borrow_mut();
+            if let Msg::RepoLoaded(result) = &mut msg {
+                let Ok((repo, entries)) = result else {
+                    return false;
                 };
-                self.restore_task_anchor(&state);
-                if active || route != state.route {
-                    self.performance.reset();
+                if state.repo.ready() != Some(repo) {
+                    return false;
                 }
-                if active {
-                    self.performance.record_diff(elapsed);
-                }
-                effects
+                state
+                    .retain_compositions(entries, |name| self.protects_workspace(&repo.root, name));
+            }
+            let route = state.route.clone();
+            let Some(effects) = state.accept_background(msg) else {
+                return true;
             };
+            self.restore_task_anchor(&state);
+            if active || route != state.route {
+                self.performance.reset();
+            }
+            if active {
+                self.performance.record_diff(elapsed);
+            }
+            effects
+        };
         self.publish();
         self.spawn_effects(effects, false);
         true
@@ -158,7 +156,7 @@ impl Desktop {
     }
 
     pub(super) fn current_anchor(&self, state: &AppState) -> Option<(String, (RepoPath, usize))> {
-        let key = model::workspace_key(state);
+        let key = model::reading_key(state);
         let row = self
             .reading_rows
             .get()
@@ -184,7 +182,7 @@ impl Desktop {
         let Some(diff) = open.diff.ready() else {
             return;
         };
-        let key = model::workspace_key(state);
+        let key = model::reading_key(state);
         let Some((path, offset)) = self.reading_anchors.borrow_mut().remove(&key) else {
             return;
         };

@@ -1,7 +1,8 @@
 use std::cell::RefCell;
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
@@ -82,9 +83,13 @@ impl Drop for TempDir {
 }
 
 fn workspace(name: &str, head: &str) -> Workspace {
+    workspace_at(name, head, &format!("/repo/{name}"))
+}
+
+fn workspace_at(name: &str, head: &str, path: &str) -> Workspace {
     Workspace {
         name: name.to_string(),
-        path: PathBuf::from(format!("/repo/{name}")),
+        path: PathBuf::from(path),
         head: Revision {
             commit: CommitId::new(head),
             change: ChangeId::new(format!("change-{name}")),
@@ -112,11 +117,18 @@ new file mode 100644\n\
     }
 }
 
+struct ListingGate {
+    entered: Mutex<mpsc::Sender<()>>,
+    release: Mutex<mpsc::Receiver<()>>,
+}
+
 struct RecordingVcs {
     prefix: &'static str,
     repo: Repo,
     workspaces: Vec<Workspace>,
     events: Arc<Mutex<Vec<String>>>,
+    fail_repo: AtomicBool,
+    listing_gate: Mutex<Option<ListingGate>>,
 }
 
 impl RecordingVcs {
@@ -131,7 +143,20 @@ impl RecordingVcs {
             repo,
             workspaces,
             events,
+            fail_repo: AtomicBool::new(false),
+            listing_gate: Mutex::new(None),
         }
+    }
+
+    fn fail_repo(&self, fail: bool) {
+        self.fail_repo.store(fail, Ordering::SeqCst);
+    }
+
+    fn gate_next_listing(&self, entered: mpsc::Sender<()>, release: mpsc::Receiver<()>) {
+        *self.listing_gate.lock().expect("listing gate lock") = Some(ListingGate {
+            entered: Mutex::new(entered),
+            release: Mutex::new(release),
+        });
     }
 
     fn record(&self, event: String) {
@@ -145,11 +170,27 @@ impl RecordingVcs {
 impl Vcs for RecordingVcs {
     fn repo(&self, cwd: &Path) -> Result<Repo, PortError> {
         self.record(format!("repo:{}", cwd.display()));
+        if self.fail_repo.load(Ordering::SeqCst) {
+            return Err(PortError::Io(std::io::Error::other("repo listing failed")));
+        }
         Ok(self.repo.clone())
     }
 
     fn workspaces(&self, _repo: &Repo) -> Result<Vec<Workspace>, PortError> {
         self.record("workspaces".to_string());
+        let gate = self.listing_gate.lock().expect("listing gate lock").take();
+        if let Some(gate) = gate {
+            gate.entered
+                .lock()
+                .expect("listing gate entered")
+                .send(())
+                .expect("signal listing start");
+            gate.release
+                .lock()
+                .expect("listing gate release")
+                .recv()
+                .expect("wait for listing release");
+        }
         Ok(self.workspaces.clone())
     }
 
@@ -164,12 +205,20 @@ struct SaveGate {
     release: Mutex<mpsc::Receiver<()>>,
 }
 
+struct ReviewLoadGate {
+    entered: Mutex<mpsc::Sender<()>>,
+    release: Mutex<mpsc::Receiver<()>>,
+}
+
 struct FakeReviews {
-    load: WorkspaceReview,
+    initial: WorkspaceReview,
+    stored: Mutex<HashMap<(PathBuf, String), WorkspaceReview>>,
     events: Arc<Mutex<Vec<String>>>,
-    saved: Mutex<Vec<(PathBuf, String, bool)>>,
+    saved: Mutex<Vec<(PathBuf, String, bool, String)>>,
     gate: Option<SaveGate>,
     first: AtomicBool,
+    gate_skip: AtomicUsize,
+    load_gate: Mutex<Option<ReviewLoadGate>>,
     fail_load: AtomicBool,
     fail_save: AtomicBool,
 }
@@ -177,19 +226,33 @@ struct FakeReviews {
 impl FakeReviews {
     fn new(load: WorkspaceReview, events: Arc<Mutex<Vec<String>>>, gate: Option<SaveGate>) -> Self {
         Self {
-            load,
+            initial: load,
+            stored: Mutex::new(HashMap::new()),
             events,
             saved: Mutex::new(Vec::new()),
             gate,
             first: AtomicBool::new(true),
+            gate_skip: AtomicUsize::new(0),
+            load_gate: Mutex::new(None),
             fail_load: AtomicBool::new(false),
             fail_save: AtomicBool::new(false),
         }
     }
+
+    fn skip_gated_saves(&self, count: usize) {
+        self.gate_skip.store(count, Ordering::SeqCst);
+    }
+
+    fn gate_next_load(&self, entered: mpsc::Sender<()>, release: mpsc::Receiver<()>) {
+        *self.load_gate.lock().expect("load gate lock") = Some(ReviewLoadGate {
+            entered: Mutex::new(entered),
+            release: Mutex::new(release),
+        });
+    }
 }
 
 impl ReviewStore for FakeReviews {
-    fn load(&self, _repo: &Repo, workspace: &str) -> Result<WorkspaceReview, PortError> {
+    fn load(&self, repo: &Repo, workspace: &str) -> Result<WorkspaceReview, PortError> {
         self.events
             .lock()
             .expect("events lock")
@@ -197,7 +260,27 @@ impl ReviewStore for FakeReviews {
         if self.fail_load.load(Ordering::SeqCst) {
             return Err(PortError::Io(std::io::Error::other("review load failed")));
         }
-        Ok(self.load.clone())
+        let snapshot = self
+            .stored
+            .lock()
+            .expect("stored lock")
+            .get(&(repo.root.clone(), workspace.to_string()))
+            .cloned()
+            .unwrap_or_else(|| self.initial.clone());
+        let gate = self.load_gate.lock().expect("load gate lock").take();
+        if let Some(gate) = gate {
+            gate.entered
+                .lock()
+                .expect("load gate entered")
+                .send(())
+                .expect("signal review load start");
+            gate.release
+                .lock()
+                .expect("load gate release")
+                .recv()
+                .expect("wait for review load release");
+        }
+        Ok(snapshot)
     }
 
     fn save(
@@ -207,7 +290,12 @@ impl ReviewStore for FakeReviews {
         review: &WorkspaceReview,
     ) -> Result<(), PortError> {
         if let Some(gate) = &self.gate
-            && self.first.swap(false, Ordering::SeqCst)
+            && if self.gate_skip.load(Ordering::SeqCst) > 0 {
+                self.gate_skip.fetch_sub(1, Ordering::SeqCst);
+                false
+            } else {
+                self.first.swap(false, Ordering::SeqCst)
+            }
         {
             gate.started
                 .lock()
@@ -227,10 +315,15 @@ impl ReviewStore for FakeReviews {
                 .push(format!("review.save.failed:{workspace}"));
             return Err(PortError::Io(std::io::Error::other("review save failed")));
         }
+        self.stored
+            .lock()
+            .expect("stored lock")
+            .insert((repo.root.clone(), workspace.to_string()), review.clone());
         self.saved.lock().expect("saved lock").push((
             repo.root.clone(),
             workspace.to_string(),
             review.reviewed_at.is_some(),
+            review.note.clone(),
         ));
         self.events.lock().expect("events lock").push(format!(
             "review.save:{workspace}:{}",
@@ -315,6 +408,26 @@ fn wait_contains(app: &mut TestApp, id: &str, needle: &str) {
     );
 }
 
+fn wait_event_count(events: &Arc<Mutex<Vec<String>>>, event: &str, count: usize) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let seen = events
+            .lock()
+            .expect("events lock")
+            .iter()
+            .filter(|entry| entry.as_str() == event)
+            .count();
+        if seen >= count {
+            return;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "event {event:?} appeared {seen} times, expected {count}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 fn start_switch_with(
     app: &TestApp,
     desktop: &Rc<Desktop>,
@@ -372,6 +485,10 @@ fn switching_project_waits_for_pending_saves_then_loads_with_new_vcs() {
     let (desktop, mut app) = mount(old_vcs, reviews.clone(), settings, &old_root);
     wait_text(&mut app, "repo_state", "ready");
     wait_contains(&mut app, "home", "a:unreviewed");
+    assert!(app.wait_until(|_| matches!(
+        desktop.state.borrow().settings_load,
+        reviu_core::app::state::Load::Ready(())
+    )));
 
     app.click("theme-dark");
     wait_text(&mut app, "theme_choice", "dark");
@@ -729,6 +846,256 @@ fn failed_note_save_keeps_the_note_across_reload_and_project_switch() {
     reviews.fail_save.store(false, Ordering::SeqCst);
     let switch = start_switch_with(&app, &desktop, "/work/new".into(), project("new"));
     assert_eq!(wait_switch(&mut app, &switch), Ok(true));
+    let saved = reviews.saved.lock().expect("saved lock").clone();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].0, PathBuf::from("/work/old"));
+    assert_eq!(saved[0].1, "a");
+    assert_eq!(saved[0].3, "Keep me");
+}
+
+#[test]
+fn home_reload_retries_failed_note_and_waits_for_save_before_reading() {
+    use reviu_core::app::state::Msg;
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let reviews = Arc::new(FakeReviews::new(
+        WorkspaceReview::default(),
+        events.clone(),
+        None,
+    ));
+    let root = PathBuf::from("/work/repo");
+    let vcs = Arc::new(RecordingVcs::new(
+        "old",
+        Repo {
+            root: root.clone(),
+            name: "old".into(),
+        },
+        vec![workspace("a", "a-head")],
+        events.clone(),
+    ));
+    let (desktop, mut app) = mount(vcs, reviews.clone(), Arc::default(), &root);
+    wait_text(&mut app, "repo_state", "ready");
+    reviews.fail_save.store(true, Ordering::SeqCst);
+    desktop.apply(Msg::SetReviewNote {
+        workspace: "a".into(),
+        note: "Keep me".into(),
+    });
+    wait_text(&mut app, "notice", "No se pudo guardar");
+    let repo_reads = || {
+        events
+            .lock()
+            .expect("events lock")
+            .iter()
+            .filter(|event| event.as_str() == "old:repo:/work/repo")
+            .count()
+    };
+    let before = repo_reads();
+    reviews.fail_save.store(false, Ordering::SeqCst);
+    app.click("reload");
+    assert!(
+        app.wait_until(|app| {
+            repo_reads() > before
+                && app.text("repo_state") == "ready"
+                && !reviews.saved.lock().expect("saved lock").is_empty()
+        }),
+        "home reload did not retry the failed note and continue"
+    );
+    let saved = reviews.saved.lock().expect("saved lock").clone();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(saved[0].0, root);
+    assert_eq!(saved[0].1, "a");
+    assert_eq!(saved[0].3, "Keep me");
+    let log = events.lock().expect("events lock").clone();
+    let save = log
+        .iter()
+        .position(|event| event.as_str() == "review.save:a:false")
+        .expect("retry save recorded");
+    let reload = log
+        .iter()
+        .rposition(|event| event.as_str() == "old:repo:/work/repo")
+        .expect("reload repo read recorded");
+    assert!(
+        save < reload,
+        "reload must wait for the retried save: {log:?}"
+    );
+}
+
+#[test]
+fn home_reload_keeps_composer_checkout_until_the_composer_closes() {
+    use reviu_core::app::state::Msg;
+    use zgx_script::{PathKey, Value};
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let reviews = Arc::new(FakeReviews::new(
+        WorkspaceReview::default(),
+        events.clone(),
+        None,
+    ));
+    let root = PathBuf::from("/work/repo");
+    let old_vcs = Arc::new(RecordingVcs::new(
+        "old",
+        Repo {
+            root: root.clone(),
+            name: "old".into(),
+        },
+        vec![workspace("a", "a-head")],
+        events.clone(),
+    ));
+    let (desktop, mut app) = mount(old_vcs, reviews, Arc::default(), &root);
+    wait_text(&mut app, "repo_state", "ready");
+    app.click("open-a");
+    wait_text(&mut app, "route", "workspace");
+    assert!(app.wait_until(|_| {
+        events
+            .lock()
+            .expect("events lock")
+            .iter()
+            .any(|event| event.as_str() == "old:diff:a:Refresh")
+    }));
+    let key = crate::model::workspace_identity(&root, "a");
+    let set_composing = |open: bool| {
+        let next = desktop
+            .composing
+            .get()
+            .set_path(&[PathKey::Key(key.as_str().into())], Value::Bool(open))
+            .expect("composing flag");
+        desktop.composing.set(next);
+    };
+    set_composing(true);
+    desktop.apply(Msg::GoHome);
+
+    let new_vcs = Arc::new(RecordingVcs::new(
+        "new",
+        Repo {
+            root: root.clone(),
+            name: "old".into(),
+        },
+        vec![
+            workspace_at("a", "a-head", "/repo/replacement"),
+            workspace("b", "b-head"),
+        ],
+        events,
+    ));
+    let ports = desktop.ports.borrow().clone();
+    desktop.ports.replace(Arc::new(Ports {
+        vcs: new_vcs,
+        reviews: ports.reviews.clone(),
+        guides: ports.guides.clone(),
+        threads: ports.threads.clone(),
+        settings: ports.settings.clone(),
+    }));
+    app.click("reload");
+    assert!(
+        app.wait_until(|_| {
+            let state = desktop.state.borrow();
+            state
+                .workspaces
+                .iter()
+                .any(|entry| entry.workspace.name == "b")
+                && state.workspaces.iter().any(|entry| {
+                    entry.workspace.name == "a" && entry.workspace.path == Path::new("/repo/a")
+                })
+        }),
+        "reload did not retain the composer checkout"
+    );
+
+    set_composing(false);
+    app.click("reload");
+    assert!(
+        app.wait_until(|_| {
+            desktop.state.borrow().workspaces.iter().any(|entry| {
+                entry.workspace.name == "a"
+                    && entry.workspace.path == Path::new("/repo/replacement")
+            })
+        }),
+        "reload did not replace the checkout after the composer closed"
+    );
+}
+
+#[test]
+fn replaced_checkout_scopes_the_reading_key_to_its_path() {
+    use reviu_core::app::state::Msg;
+    use zgx_script::{PathKey, Value};
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let reviews = Arc::new(FakeReviews::new(
+        WorkspaceReview::default(),
+        events.clone(),
+        None,
+    ));
+    let root = PathBuf::from("/work/repo");
+    let old_vcs = Arc::new(RecordingVcs::new(
+        "old",
+        Repo {
+            root: root.clone(),
+            name: "old".into(),
+        },
+        vec![workspace("a", "a-head")],
+        events.clone(),
+    ));
+    let (desktop, mut app) = mount(old_vcs, reviews, Arc::default(), &root);
+    wait_text(&mut app, "repo_state", "ready");
+    app.click("open-a");
+    wait_text(&mut app, "route", "workspace");
+    assert!(app.wait_until(|_| {
+        events
+            .lock()
+            .expect("events lock")
+            .iter()
+            .any(|event| event.as_str() == "old:diff:a:Refresh")
+    }));
+    let (workspace_key, old_reading) = {
+        let state = desktop.state.borrow();
+        (
+            crate::model::workspace_key(&state),
+            crate::model::reading_key(&state),
+        )
+    };
+    let positions = desktop
+        .reading_rows
+        .get()
+        .set_path(&[PathKey::Key(old_reading.as_str().into())], Value::Num(3.))
+        .expect("reading position");
+    desktop.reading_rows.set(positions);
+    desktop.apply(Msg::GoHome);
+
+    let new_vcs = Arc::new(RecordingVcs::new(
+        "new",
+        Repo {
+            root: root.clone(),
+            name: "old".into(),
+        },
+        vec![workspace_at("a", "a-head", "/repo/replacement")],
+        events,
+    ));
+    let ports = desktop.ports.borrow().clone();
+    desktop.ports.replace(Arc::new(Ports {
+        vcs: new_vcs,
+        reviews: ports.reviews.clone(),
+        guides: ports.guides.clone(),
+        threads: ports.threads.clone(),
+        settings: ports.settings.clone(),
+    }));
+    app.click("reload");
+    assert!(
+        app.wait_until(|_| {
+            desktop.state.borrow().workspaces.iter().any(|entry| {
+                entry.workspace.name == "a"
+                    && entry.workspace.path == Path::new("/repo/replacement")
+            })
+        }),
+        "reload did not replace the checkout"
+    );
+    app.click("open-a");
+    wait_text(&mut app, "route", "workspace");
+    let state = desktop.state.borrow();
+    let new_reading = crate::model::reading_key(&state);
+    assert_eq!(crate::model::workspace_key(&state), workspace_key);
+    assert_ne!(new_reading, old_reading);
+    assert!(
+        desktop.reading_rows.get().field(&new_reading).is_none(),
+        "replaced checkout inherited the old reading position"
+    );
 }
 
 #[test]
@@ -964,6 +1331,861 @@ fn workspace_key_is_scoped_by_repo_root_for_same_workspace_name() {
     let new_key = app.text("workspace_key");
     assert!(old_key.contains("/work/repo"), "old key: {old_key:?}");
     assert!(new_key.contains("/work/other"), "new key: {new_key:?}");
+}
+
+#[test]
+fn home_reload_guard_uses_the_retained_repo_after_a_listing_failure() {
+    use reviu_core::app::state::Msg;
+    use zgx_script::{PathKey, Value};
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let reviews = Arc::new(FakeReviews::new(
+        WorkspaceReview::default(),
+        events.clone(),
+        None,
+    ));
+    let root = PathBuf::from("/work/repo");
+    let old_vcs = Arc::new(RecordingVcs::new(
+        "old",
+        Repo {
+            root: root.clone(),
+            name: "old".into(),
+        },
+        vec![workspace("a", "a-head")],
+        events.clone(),
+    ));
+    let (desktop, mut app) = mount(old_vcs, reviews, Arc::default(), &root);
+    wait_text(&mut app, "repo_state", "ready");
+    app.click("open-a");
+    wait_text(&mut app, "route", "workspace");
+    assert!(app.wait_until(|_| {
+        events
+            .lock()
+            .expect("events lock")
+            .iter()
+            .any(|event| event.as_str() == "old:diff:a:Refresh")
+    }));
+    let key = crate::model::workspace_identity(&root, "a");
+    let set_composing = |open: bool| {
+        let next = desktop
+            .composing
+            .get()
+            .set_path(&[PathKey::Key(key.as_str().into())], Value::Bool(open))
+            .expect("composing flag");
+        desktop.composing.set(next);
+    };
+    set_composing(true);
+    desktop.apply(Msg::GoHome);
+
+    let replacement_vcs = Arc::new(RecordingVcs::new(
+        "replacement",
+        Repo {
+            root: root.clone(),
+            name: "old".into(),
+        },
+        vec![
+            workspace_at("a", "a-head", "/repo/replacement"),
+            workspace("b", "b-head"),
+        ],
+        events.clone(),
+    ));
+    let ports = desktop.ports.borrow().clone();
+    desktop.ports.replace(Arc::new(Ports {
+        vcs: replacement_vcs.clone(),
+        reviews: ports.reviews.clone(),
+        guides: ports.guides.clone(),
+        threads: ports.threads.clone(),
+        settings: ports.settings.clone(),
+    }));
+    replacement_vcs.fail_repo(true);
+    app.click("reload");
+    wait_text(&mut app, "notice", "No se pudo abrir el repositorio");
+    assert!(desktop.state.borrow().workspaces.iter().any(|entry| {
+        entry.workspace.name == "a" && entry.workspace.path == Path::new("/repo/a")
+    }));
+
+    replacement_vcs.fail_repo(false);
+    app.click("reload");
+    assert!(
+        app.wait_until(|_| {
+            let state = desktop.state.borrow();
+            state
+                .workspaces
+                .iter()
+                .any(|entry| entry.workspace.name == "b")
+                && state.workspaces.iter().any(|entry| {
+                    entry.workspace.name == "a" && entry.workspace.path == Path::new("/repo/a")
+                })
+        }),
+        "reload after a listing failure did not retain the composer checkout"
+    );
+}
+
+#[test]
+fn blocked_reload_resumes_its_repository_request_after_opening_a_workspace() {
+    use reviu_core::app::state::{Msg, Route, Tab};
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let reviews = Arc::new(FakeReviews::new(
+        WorkspaceReview::default(),
+        events.clone(),
+        Some(SaveGate {
+            started: Mutex::new(started_tx),
+            release: Mutex::new(release_rx),
+        }),
+    ));
+    reviews.skip_gated_saves(2);
+    let root = PathBuf::from("/work/repo");
+    let old_vcs = Arc::new(RecordingVcs::new(
+        "old",
+        Repo {
+            root: root.clone(),
+            name: "old".into(),
+        },
+        vec![workspace("a", "a-head")],
+        events.clone(),
+    ));
+    let (desktop, mut app) = mount(old_vcs, reviews.clone(), Arc::default(), &root);
+    wait_text(&mut app, "repo_state", "ready");
+    reviews.fail_save.store(true, Ordering::SeqCst);
+    desktop.apply(Msg::SetReviewNote {
+        workspace: "a".into(),
+        note: "Keep me".into(),
+    });
+    wait_event_count(&events, "review.save.failed:a", 1);
+
+    let reload_vcs = Arc::new(RecordingVcs::new(
+        "reload",
+        Repo {
+            root: root.clone(),
+            name: "old".into(),
+        },
+        vec![workspace("a", "a-head"), workspace("b", "b-head")],
+        events.clone(),
+    ));
+    let ports = desktop.ports.borrow().clone();
+    desktop.ports.replace(Arc::new(Ports {
+        vcs: reload_vcs,
+        reviews: ports.reviews.clone(),
+        guides: ports.guides.clone(),
+        threads: ports.threads.clone(),
+        settings: ports.settings.clone(),
+    }));
+    desktop.apply(Msg::Reload);
+    desktop.apply(Msg::OpenWorkspace("a".into()));
+    wait_event_count(&events, "review.save.failed:a", 2);
+    reviews.fail_save.store(false, Ordering::SeqCst);
+    desktop.apply(Msg::SetReviewNote {
+        workspace: "a".into(),
+        note: "Keep me too".into(),
+    });
+    started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("replacement save reaches the gate");
+    app.frames(4);
+    {
+        let state = desktop.state.borrow();
+        assert!(
+            state.repo_reload_pending(),
+            "a pending replacement save cleared the reload mark"
+        );
+        assert!(state.background_listing().is_none());
+    }
+    assert_ne!(
+        app.text("notice"),
+        "Hay cambios de la revisión pendientes de guardar"
+    );
+    release_tx.send(()).expect("release replacement save");
+    assert!(
+        app.wait_until(|_| {
+            let state = desktop.state.borrow();
+            state
+                .workspaces
+                .iter()
+                .any(|entry| entry.workspace.name == "b")
+        }),
+        "blocked reload did not resume its repository request"
+    );
+    let state = desktop.state.borrow();
+    assert_eq!(
+        state.route,
+        Route::Workspace {
+            name: "a".into(),
+            tab: Tab::Code,
+        }
+    );
+    assert!(
+        state.background_listing().is_some(),
+        "the repository reload mark stayed set and blocked discovery"
+    );
+}
+
+#[test]
+fn home_reload_waits_for_feedback_edits_queued_during_the_barrier() {
+    use reviu_core::app::state::Msg;
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let reviews = Arc::new(FakeReviews::new(
+        WorkspaceReview::default(),
+        events.clone(),
+        Some(SaveGate {
+            started: Mutex::new(started_tx),
+            release: Mutex::new(release_rx),
+        }),
+    ));
+    let root = PathBuf::from("/work/repo");
+    let vcs = Arc::new(RecordingVcs::new(
+        "old",
+        Repo {
+            root: root.clone(),
+            name: "old".into(),
+        },
+        vec![workspace("a", "a-head")],
+        events.clone(),
+    ));
+    let (desktop, mut app) = mount(vcs, reviews, Arc::default(), &root);
+    wait_text(&mut app, "repo_state", "ready");
+    let repo_reads = || {
+        events
+            .lock()
+            .expect("events lock")
+            .iter()
+            .filter(|event| event.as_str() == "old:repo:/work/repo")
+            .count()
+    };
+    let before = repo_reads();
+    desktop.apply(Msg::SetReviewNote {
+        workspace: "a".into(),
+        note: "first".into(),
+    });
+    started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("first save holds the worker");
+    desktop.apply(Msg::Reload);
+    desktop.apply(Msg::SetReviewNote {
+        workspace: "a".into(),
+        note: "second".into(),
+    });
+    release_tx.send(()).expect("release first save");
+    assert!(
+        app.wait_until(|_| repo_reads() > before),
+        "home reload did not read after the queued feedback save"
+    );
+    let log = events.lock().expect("events lock").clone();
+    let saves: Vec<_> = log
+        .iter()
+        .enumerate()
+        .filter(|(_, event)| event.as_str() == "review.save:a:false")
+        .map(|(index, _)| index)
+        .collect();
+    assert_eq!(saves.len(), 2, "expected both feedback saves: {log:?}");
+    let read = log
+        .iter()
+        .rposition(|event| event.as_str() == "old:repo:/work/repo")
+        .expect("repository read recorded");
+    assert!(
+        saves[1] < read,
+        "repository read started before the queued feedback save finished: {log:?}"
+    );
+}
+
+#[test]
+fn palette_reload_advances_the_generation_before_reading() {
+    use reviu_core::app::palette::{Command as PaletteCommand, PaletteMsg};
+    use reviu_core::app::state::{Load, Msg, WorkspaceEntry};
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let reviews = Arc::new(FakeReviews::new(
+        WorkspaceReview {
+            note: "Current".into(),
+            ..WorkspaceReview::default()
+        },
+        events.clone(),
+        None,
+    ));
+    let root = PathBuf::from("/work/repo");
+    let vcs = Arc::new(RecordingVcs::new(
+        "old",
+        Repo {
+            root: root.clone(),
+            name: "old".into(),
+        },
+        vec![workspace("a", "a-head")],
+        events,
+    ));
+    let (desktop, mut app) = mount(vcs, reviews, Arc::default(), &root);
+    wait_text(&mut app, "repo_state", "ready");
+    let generation = desktop.repo_generation.load(Ordering::SeqCst);
+    desktop.apply(Msg::Palette(PaletteMsg::Open));
+    let selected = desktop
+        .state
+        .borrow()
+        .palette
+        .as_ref()
+        .expect("palette opened")
+        .items
+        .iter()
+        .position(|item| matches!(item.command, PaletteCommand::Reload))
+        .expect("reload action");
+    desktop
+        .state
+        .borrow_mut()
+        .palette
+        .as_mut()
+        .expect("palette opened")
+        .selected = selected;
+    desktop.apply(Msg::Palette(PaletteMsg::Confirm));
+    assert_eq!(
+        desktop.repo_generation.load(Ordering::SeqCst),
+        generation + 1
+    );
+    let stale = WorkspaceEntry {
+        workspace: workspace("a", "a-head"),
+        review: WorkspaceReview {
+            note: "Stale".into(),
+            ..WorkspaceReview::default()
+        },
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    };
+    desktop.apply_reply(super::Reply::Repo {
+        generation,
+        msg: Msg::RepoLoaded(Ok((
+            Repo {
+                root: root.clone(),
+                name: "old".into(),
+            },
+            vec![stale],
+        ))),
+        cwd: root.clone(),
+        write_seq: 0,
+    });
+    assert!(app.wait_until(|_| { desktop.state.borrow().repo.ready().is_some() }));
+    let note = desktop.state.borrow().workspaces[0].review.note.clone();
+    assert_eq!(note, "Current");
+}
+
+#[test]
+fn project_switch_while_reload_is_blocked_leaves_no_mark_or_stale_resumption() {
+    use reviu_core::app::state::Msg;
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let reviews = Arc::new(FakeReviews::new(
+        WorkspaceReview::default(),
+        events.clone(),
+        Some(SaveGate {
+            started: Mutex::new(started_tx),
+            release: Mutex::new(release_rx),
+        }),
+    ));
+    let old_root = PathBuf::from("/work/old");
+    let old_vcs = Arc::new(RecordingVcs::new(
+        "old",
+        Repo {
+            root: old_root.clone(),
+            name: "old".into(),
+        },
+        vec![workspace("a", "a-head")],
+        events.clone(),
+    ));
+    let (desktop, mut app) = mount(old_vcs, reviews.clone(), Arc::default(), &old_root);
+    wait_text(&mut app, "repo_state", "ready");
+    desktop.apply(Msg::SetReviewNote {
+        workspace: "a".into(),
+        note: "Keep me".into(),
+    });
+    started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("pending save holds the worker");
+    desktop.apply(Msg::Reload);
+    let new_vcs = Arc::new(RecordingVcs::new(
+        "new",
+        Repo {
+            root: PathBuf::from("/work/new"),
+            name: "new".into(),
+        },
+        vec![workspace("n", "n-head")],
+        events.clone(),
+    ));
+    let done = start_switch_with(&app, &desktop, "/work/new".into(), new_vcs);
+    release_tx.send(()).expect("release pending save");
+    assert_eq!(wait_switch(&mut app, &done), Ok(true));
+    wait_text(&mut app, "repo_state", "ready");
+    let log = events.lock().expect("events lock").clone();
+    assert_eq!(
+        log.iter()
+            .filter(|event| event.as_str() == "old:repo:/work/old")
+            .count(),
+        1,
+        "the abandoned reload read the old repository: {log:?}"
+    );
+    let state = desktop.state.borrow();
+    assert_eq!(
+        state.repo.ready().expect("new project").root,
+        PathBuf::from("/work/new")
+    );
+    assert!(
+        state
+            .workspaces
+            .iter()
+            .any(|entry| entry.workspace.name == "n")
+    );
+    assert!(
+        state
+            .workspaces
+            .iter()
+            .all(|entry| entry.workspace.name != "a")
+    );
+    assert!(!state.repo_reload_pending());
+    assert!(state.background_listing().is_some());
+}
+
+#[test]
+fn reload_rereads_when_feedback_is_saved_during_the_listing() {
+    use reviu_core::app::state::Msg;
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let reviews = Arc::new(FakeReviews::new(
+        WorkspaceReview::default(),
+        events.clone(),
+        None,
+    ));
+    let root = PathBuf::from("/work/repo");
+    let old_vcs = Arc::new(RecordingVcs::new(
+        "old",
+        Repo {
+            root: root.clone(),
+            name: "old".into(),
+        },
+        vec![workspace("a", "a-head")],
+        events.clone(),
+    ));
+    let (desktop, mut app) = mount(old_vcs.clone(), reviews.clone(), Arc::default(), &root);
+    wait_text(&mut app, "repo_state", "ready");
+    let workspaces_read = || {
+        events
+            .lock()
+            .expect("events lock")
+            .iter()
+            .filter(|event| event.as_str() == "old:workspaces")
+            .count()
+    };
+    let before = workspaces_read();
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    old_vcs.gate_next_listing(entered_tx, release_rx);
+    desktop.apply(Msg::Reload);
+    entered_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("reload listing reaches the gate");
+    desktop.apply(Msg::OpenWorkspace("a".into()));
+    desktop.apply(Msg::SetReviewNote {
+        workspace: "a".into(),
+        note: "Keep me".into(),
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while reviews.saved.lock().expect("saved lock").is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the feedback save did not finish during the listing"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    release_tx.send(()).expect("release listing");
+    assert!(
+        app.wait_until(|_| workspaces_read() > before + 1),
+        "the stale listing was applied instead of triggering a reread"
+    );
+    assert_eq!(desktop.state.borrow().workspaces[0].review.note, "Keep me");
+}
+
+#[test]
+fn shutdown_during_a_gated_listing_returns_without_waiting_for_it() {
+    use reviu_core::app::state::Msg;
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let reviews = Arc::new(FakeReviews::new(
+        WorkspaceReview::default(),
+        events.clone(),
+        None,
+    ));
+    let root = PathBuf::from("/work/repo");
+    let old_vcs = Arc::new(RecordingVcs::new(
+        "old",
+        Repo {
+            root: root.clone(),
+            name: "old".into(),
+        },
+        vec![workspace("a", "a-head")],
+        events,
+    ));
+    let (desktop, mut app) = mount(old_vcs.clone(), reviews, Arc::default(), &root);
+    wait_text(&mut app, "repo_state", "ready");
+    desktop.apply(Msg::SetReviewNote {
+        workspace: "a".into(),
+        note: "before shutdown".into(),
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while desktop.has_unsaved_feedback() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the save worker did not become idle before reload"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    old_vcs.gate_next_listing(entered_tx, release_rx);
+    desktop.apply(Msg::Reload);
+    entered_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("reload listing reaches the gate");
+    let worker = desktop.begin_shutdown();
+    let (done_tx, done_rx) = mpsc::channel();
+    let helper = std::thread::spawn(move || {
+        if let Some(worker) = worker {
+            worker.finish();
+        }
+        let _ = done_tx.send(());
+    });
+    if done_rx.recv_timeout(Duration::from_secs(1)).is_err() {
+        let _ = release_tx.send(());
+        let _ = done_rx.recv_timeout(Duration::from_secs(2));
+        panic!("shutdown waited for the gated listing");
+    }
+    release_tx.send(()).expect("release listing");
+    helper.join().expect("shutdown helper joins");
+}
+
+#[test]
+fn same_root_picker_after_a_listing_error_uses_the_recovery_guard() {
+    use reviu_core::app::state::Msg;
+    use zgx_script::{PathKey, Value};
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let reviews = Arc::new(FakeReviews::new(
+        WorkspaceReview::default(),
+        events.clone(),
+        None,
+    ));
+    let root = PathBuf::from("/work/repo");
+    let old_vcs = Arc::new(RecordingVcs::new(
+        "old",
+        Repo {
+            root: root.clone(),
+            name: "old".into(),
+        },
+        vec![workspace("a", "a-head")],
+        events.clone(),
+    ));
+    let (desktop, mut app) = mount(old_vcs.clone(), reviews, Arc::default(), &root);
+    wait_text(&mut app, "repo_state", "ready");
+    app.click("open-a");
+    wait_text(&mut app, "route", "workspace");
+    assert!(app.wait_until(|_| {
+        events
+            .lock()
+            .expect("events lock")
+            .iter()
+            .any(|event| event.as_str() == "old:diff:a:Refresh")
+    }));
+    let key = crate::model::workspace_identity(&root, "a");
+    let next = desktop
+        .composing
+        .get()
+        .set_path(&[PathKey::Key(key.as_str().into())], Value::Bool(true))
+        .expect("composing flag");
+    desktop.composing.set(next);
+    desktop.apply(Msg::GoHome);
+    old_vcs.fail_repo(true);
+    app.click("reload");
+    wait_text(&mut app, "notice", "No se pudo abrir el repositorio");
+
+    let picker_vcs = Arc::new(RecordingVcs::new(
+        "picker",
+        Repo {
+            root: root.clone(),
+            name: "old".into(),
+        },
+        vec![
+            workspace_at("a", "a-head", "/repo/replacement"),
+            workspace("b", "b-head"),
+        ],
+        events,
+    ));
+    let done = start_switch_with(&app, &desktop, root.clone(), picker_vcs);
+    assert_eq!(wait_switch(&mut app, &done), Ok(true));
+    wait_text(&mut app, "repo_state", "ready");
+    let state = desktop.state.borrow();
+    assert!(state.workspaces.iter().any(|entry| {
+        entry.workspace.name == "a" && entry.workspace.path == Path::new("/repo/a")
+    }));
+    assert!(
+        state
+            .workspaces
+            .iter()
+            .all(|entry| entry.workspace.path != Path::new("/repo/replacement"))
+    );
+    assert!(
+        state
+            .workspaces
+            .iter()
+            .any(|entry| entry.workspace.name == "b")
+    );
+}
+
+#[test]
+fn failed_switch_during_startup_restarts_the_current_repository_load() {
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let reviews = Arc::new(FakeReviews::new(
+        WorkspaceReview::default(),
+        events.clone(),
+        None,
+    ));
+    let root = PathBuf::from("/work/repo");
+    let old_vcs = Arc::new(RecordingVcs::new(
+        "old",
+        Repo {
+            root: root.clone(),
+            name: "old".into(),
+        },
+        vec![workspace("a", "a-head")],
+        events.clone(),
+    ));
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    old_vcs.gate_next_listing(entered_tx, release_rx);
+    let (desktop, mut app) = mount(old_vcs.clone(), reviews, Arc::default(), &root);
+    entered_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("startup listing reaches the gate");
+    let bad_vcs = Arc::new(RecordingVcs::new(
+        "bad",
+        Repo {
+            root: PathBuf::from("/bad"),
+            name: "bad".into(),
+        },
+        Vec::new(),
+        events.clone(),
+    ));
+    bad_vcs.fail_repo(true);
+    let done = start_switch_with(&app, &desktop, PathBuf::from("/bad"), bad_vcs);
+    assert!(wait_switch(&mut app, &done).is_err());
+    release_tx.send(()).expect("release startup listing");
+    wait_text(&mut app, "repo_state", "ready");
+    assert!(
+        events
+            .lock()
+            .expect("events lock")
+            .iter()
+            .filter(|event| event.as_str() == "old:workspaces")
+            .count()
+            >= 2
+    );
+}
+
+#[test]
+fn same_root_picker_rereads_when_feedback_is_saved_while_loading() {
+    use reviu_core::app::state::Msg;
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let reviews = Arc::new(FakeReviews::new(
+        WorkspaceReview {
+            note: "old".into(),
+            ..WorkspaceReview::default()
+        },
+        events.clone(),
+        None,
+    ));
+    let root = PathBuf::from("/work/repo");
+    let old_vcs = Arc::new(RecordingVcs::new(
+        "old",
+        Repo {
+            root: root.clone(),
+            name: "old".into(),
+        },
+        vec![workspace("a", "a-head")],
+        events.clone(),
+    ));
+    let (desktop, mut app) = mount(old_vcs.clone(), reviews.clone(), Arc::default(), &root);
+    wait_text(&mut app, "repo_state", "ready");
+    assert_eq!(desktop.state.borrow().workspaces[0].review.note, "old");
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    reviews.gate_next_load(entered_tx, release_rx);
+    let picker_vcs = Arc::new(RecordingVcs::new(
+        "picker",
+        Repo {
+            root: root.clone(),
+            name: "old".into(),
+        },
+        vec![workspace("a", "a-head")],
+        events.clone(),
+    ));
+    let done = start_switch_with(&app, &desktop, root.clone(), picker_vcs);
+    entered_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("picker read reaches the gate");
+    desktop.apply(Msg::SetReviewNote {
+        workspace: "a".into(),
+        note: "new".into(),
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while reviews.saved.lock().expect("saved lock").is_empty() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the feedback save did not finish during the picker read"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    old_vcs.fail_repo(true);
+    desktop.apply(Msg::Reload);
+    wait_text(&mut app, "notice", "No se pudo abrir el repositorio");
+    release_tx.send(()).expect("release picker read");
+    assert_eq!(wait_switch(&mut app, &done), Ok(true));
+    wait_text(&mut app, "repo_state", "ready");
+    assert_eq!(desktop.state.borrow().workspaces[0].review.note, "new");
+    assert!(
+        events
+            .lock()
+            .expect("events lock")
+            .iter()
+            .filter(|event| event.as_str() == "review.load:a")
+            .count()
+            >= 3,
+        "picker did not reread after the feedback save"
+    );
+    desktop.apply(Msg::SetReviewed {
+        workspace: "a".into(),
+        reviewed: true,
+    });
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    loop {
+        let saved = reviews.saved.lock().expect("saved lock").clone();
+        if saved.len() >= 2 {
+            assert_eq!(saved.last().expect("saved").3, "new");
+            break;
+        }
+        assert!(
+            std::time::Instant::now() < deadline,
+            "the follow-up review save did not finish"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
+#[test]
+fn picker_reply_waits_while_a_feedback_save_is_pending() {
+    use reviu_core::app::state::Msg;
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    let reviews = Arc::new(FakeReviews::new(
+        WorkspaceReview {
+            note: "old".into(),
+            ..WorkspaceReview::default()
+        },
+        events.clone(),
+        Some(SaveGate {
+            started: Mutex::new(started_tx),
+            release: Mutex::new(release_rx),
+        }),
+    ));
+    let root = PathBuf::from("/work/repo");
+    let old_vcs = Arc::new(RecordingVcs::new(
+        "old",
+        Repo {
+            root: root.clone(),
+            name: "old".into(),
+        },
+        vec![workspace("a", "a-head")],
+        events.clone(),
+    ));
+    let (desktop, mut app) = mount(old_vcs, reviews.clone(), Arc::default(), &root);
+    wait_text(&mut app, "repo_state", "ready");
+    app.click("open-a");
+    wait_text(&mut app, "route", "workspace");
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .is_some_and(|open| open.diff.ready().is_some())
+    }));
+    let picker_vcs = Arc::new(RecordingVcs::new(
+        "picker",
+        Repo {
+            root: root.clone(),
+            name: "old".into(),
+        },
+        vec![workspace("a", "a-head")],
+        events.clone(),
+    ));
+    let done = start_switch_with(&app, &desktop, root.clone(), picker_vcs);
+    let reply_pending = || {
+        desktop
+            .results
+            .lock()
+            .items
+            .iter()
+            .any(|reply| matches!(reply, super::Reply::Project { .. }))
+    };
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !reply_pending() {
+        assert!(
+            std::time::Instant::now() < deadline,
+            "picker reply did not reach the queue"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    desktop.apply(Msg::SetReviewNote {
+        workspace: "a".into(),
+        note: "new".into(),
+    });
+    started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("feedback save reaches the gate");
+    assert!(
+        app.wait_until(|_| !reply_pending()),
+        "picker reply stayed queued instead of waiting for the pending save"
+    );
+    assert_eq!(app.text("route"), "workspace");
+    app.click("theme-dark");
+    wait_text(&mut app, "theme_choice", "dark");
+    assert_eq!(app.text("route"), "workspace");
+    release_tx.send(()).expect("release feedback save");
+    assert_eq!(wait_switch(&mut app, &done), Ok(true));
+    wait_text(&mut app, "route", "home");
+    assert_eq!(desktop.state.borrow().workspaces[0].review.note, "new");
+    assert!(
+        events
+            .lock()
+            .expect("events lock")
+            .iter()
+            .filter(|event| event.as_str() == "review.load:a")
+            .count()
+            >= 3,
+        "picker did not reread after the pending feedback save"
+    );
+    assert_eq!(
+        reviews
+            .saved
+            .lock()
+            .expect("saved lock")
+            .last()
+            .expect("saved")
+            .3,
+        "new"
+    );
 }
 
 #[path = "tests/refresh.rs"]

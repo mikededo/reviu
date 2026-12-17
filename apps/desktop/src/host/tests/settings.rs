@@ -2731,9 +2731,9 @@ fn choosing_a_theme_row_assigns_it_to_its_appearance() {
 
     app.click("settings-theme-use-theme-1");
     assert!(app.wait_until(|app| main_panel_fill(app) == Color(0x11, 0x22, 0x33, 255)));
-    assert!(harness.saved().last().is_some_and(|s| {
+    wait_saved(&mut app, &harness, |s| {
         s.dark_theme.as_ref().map(|id| id.as_str()) == Some("theme-1") && s.light_theme.is_none()
-    }));
+    });
     assert_eq!(checked(&mut app, "theme-1"), Some(true));
     assert_eq!(checked(&mut app, "included-dark"), Some(false));
 

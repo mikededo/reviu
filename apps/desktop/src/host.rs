@@ -2,6 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::{Poll, Waker};
@@ -12,7 +13,7 @@ use reviu_core::app::context::ExpandedFile;
 use reviu_core::app::diff_rows::{DiffRows, Row, RowIndex};
 use reviu_core::app::palette::PaletteMsg;
 use reviu_core::app::state::{
-    AppState, Comparison, DiffLayout, Effect, Msg, Ports, Route, Tab, ThemeChoice, ThemeMsg,
+    AppState, Comparison, DiffLayout, Effect, Load, Msg, Ports, Route, Tab, ThemeChoice, ThemeMsg,
     ThemeSource, run_effect, update,
 };
 use reviu_core::app::view;
@@ -86,10 +87,11 @@ pub(crate) fn install(
         system_dark: Box::new(system_dark),
         results: Queue::new(),
         stats_fanout: RefCell::new(StatsFanout::default()),
-        repo_generation: Cell::new(0),
+        repo_generation: Arc::new(AtomicU64::new(0)),
         project_generation: Cell::new(0),
         saver: RefCell::new(None),
-        review_writes: RefCell::new(HashMap::new()),
+        review_writes: Arc::new(Mutex::new(HashMap::new())),
+        feedback_seq: Arc::new(AtomicU64::new(0)),
         shutting_down: Cell::new(false),
         started: Cell::new(false),
         code_version: Cell::new(0),
@@ -140,10 +142,11 @@ pub(crate) struct Desktop {
     system_dark: Box<dyn Fn() -> bool>,
     results: Arc<Queue<Reply>>,
     stats_fanout: RefCell<StatsFanout>,
-    repo_generation: Cell<u64>,
+    repo_generation: Arc<AtomicU64>,
     project_generation: Cell<u64>,
     saver: RefCell<Option<SaveWorker>>,
-    review_writes: RefCell<HashMap<String, Arc<Mutex<ReviewWrite>>>>,
+    review_writes: Arc<Mutex<HashMap<String, Arc<Mutex<ReviewWrite>>>>>,
+    feedback_seq: Arc<AtomicU64>,
     shutting_down: Cell<bool>,
     started: Cell<bool>,
     code_version: Cell<u64>,
@@ -290,6 +293,8 @@ impl Desktop {
         vcs: Arc<dyn Vcs>,
     ) -> LatestReceiver<Result<bool, String>> {
         let (sender, receiver) = zgx::task::latest::<Result<bool, String>>();
+        self.state.borrow_mut().abandon_repo_reload();
+        self.repo_generation.fetch_add(1, Ordering::SeqCst);
         self.retry_failed_feedback();
         let generation = self.project_generation.get().saturating_add(1);
         self.project_generation.set(generation);
@@ -301,18 +306,21 @@ impl Desktop {
             threads: current.threads.clone(),
             settings: current.settings.clone(),
         });
+        let write_seq = self.feedback_seq.load(Ordering::SeqCst);
         let barrier = self.save_barrier();
         let results = self.results.clone();
         std::thread::spawn(move || {
             if let Some(done) = barrier {
                 let _ = done.recv();
             }
-            let msg = run_effect(&candidate, Effect::LoadRepo { cwd });
+            let msg = run_effect(&candidate, Effect::LoadRepo { cwd: cwd.clone() });
             results.push(Reply::Project {
                 generation,
                 ports: candidate,
                 msg,
                 reply: sender,
+                cwd,
+                write_seq,
             });
         });
         receiver
@@ -333,25 +341,112 @@ impl Desktop {
                 }
                 self.apply(msg);
             }
-            Reply::Repo { generation, msg } => {
-                if generation == self.repo_generation.get() && !self.cancel_unsafe_reload() {
-                    self.apply(msg);
+            Reply::Repo {
+                generation,
+                msg,
+                cwd,
+                write_seq,
+            } => {
+                if generation != self.repo_generation.load(Ordering::SeqCst)
+                    || !self.state.borrow().repo_reload_pending()
+                {
+                    return;
                 }
+                let (pending, failed) = self.feedback_write_state();
+                if pending {
+                    self.wait_for_save_barrier(move || Reply::Repo {
+                        generation,
+                        msg,
+                        cwd,
+                        write_seq,
+                    });
+                    return;
+                }
+                if failed {
+                    self.cancel_reload_for_failed_feedback();
+                    return;
+                }
+                if self.feedback_seq.load(Ordering::SeqCst) != write_seq {
+                    self.apply(Msg::ResumeRepoReload { cwd });
+                    return;
+                }
+                let msg = self.guard_reload_listing(msg);
+                self.apply(msg);
             }
+            Reply::ReloadReady {
+                generation,
+                ports,
+                effect,
+            } => self.advance_reload(generation, ports, effect),
             Reply::Project {
                 generation,
                 ports,
                 msg,
                 reply,
-            } => {
-                if generation == self.project_generation.get() && !self.shutting_down.get() {
-                    self.finish_project(ports, msg, reply);
-                } else {
-                    let _ = reply.send(Err("the project switch was superseded".to_string()));
-                }
-            }
+                cwd,
+                write_seq,
+            } => self.continue_project(generation, ports, msg, reply, cwd, write_seq),
             Reply::Syntax(completion) => self.complete_syntax(completion),
         }
+    }
+
+    fn continue_project(
+        &self,
+        generation: u64,
+        ports: Arc<Ports>,
+        msg: Msg,
+        reply: LatestSender<Result<bool, String>>,
+        cwd: PathBuf,
+        write_seq: u64,
+    ) {
+        if generation != self.project_generation.get() || self.shutting_down.get() {
+            let _ = reply.send(Err("the project switch was superseded".to_string()));
+            return;
+        }
+        let (pending, failed) = self.feedback_write_state();
+        if pending {
+            self.wait_for_save_barrier(move || Reply::Project {
+                generation,
+                ports,
+                msg,
+                reply,
+                cwd,
+                write_seq,
+            });
+            return;
+        }
+        if failed {
+            self.restart_load_after_failed_switch();
+            let _ = reply.send(Err(UNSAVED_FEEDBACK.into()));
+            return;
+        }
+        if self.feedback_seq.load(Ordering::SeqCst) != write_seq {
+            self.reread_project_switch(generation, ports, cwd, reply);
+            return;
+        }
+        self.finish_project(ports, msg, reply);
+    }
+
+    fn reread_project_switch(
+        &self,
+        generation: u64,
+        ports: Arc<Ports>,
+        cwd: PathBuf,
+        reply: LatestSender<Result<bool, String>>,
+    ) {
+        let write_seq = self.feedback_seq.load(Ordering::SeqCst);
+        let results = self.results.clone();
+        std::thread::spawn(move || {
+            let msg = run_effect(&ports, Effect::LoadRepo { cwd: cwd.clone() });
+            results.push(Reply::Project {
+                generation,
+                ports,
+                msg,
+                reply,
+                cwd,
+                write_seq,
+            });
+        });
     }
 
     fn finish_project(
@@ -362,38 +457,48 @@ impl Desktop {
     ) {
         match msg {
             Msg::RepoLoaded(Ok((repo, workspaces))) => {
-                let same_repo = self
+                let same_ready_repo = self
                     .state
                     .borrow()
                     .repo
                     .ready()
                     .is_some_and(|current| current.root == repo.root);
-                if same_repo {
+                if same_ready_repo {
                     // A linked Git worktree and a colocated jj workspace can share a root.
                     // Keep the adapter that produced the retained workspace list.
                     self.apply(Msg::GoHome);
                 } else {
                     if self.has_unsaved_feedback() {
+                        self.restart_load_after_failed_switch();
                         let _ = reply.send(Err(UNSAVED_FEEDBACK.into()));
                         return;
                     }
                     self.ports.replace(ports);
-                    self.repo_generation
-                        .set(self.repo_generation.get().saturating_add(1));
+                    self.repo_generation.fetch_add(1, Ordering::SeqCst);
                     let cleared = self.state.borrow_mut().clear_stale_project_notice();
                     if cleared {
                         self.publish();
                     }
-                    self.apply(Msg::RepoLoaded(Ok((repo, workspaces))));
+                    let msg = self.guard_reload_listing(Msg::RepoLoaded(Ok((repo, workspaces))));
+                    self.apply(msg);
                 }
                 let _ = reply.send(Ok(true));
             }
             Msg::RepoLoaded(Err(error)) => {
+                self.restart_load_after_failed_switch();
                 let _ = reply.send(Err(error));
             }
             _ => {
+                self.restart_load_after_failed_switch();
                 let _ = reply.send(Err("unexpected project load result".to_string()));
             }
+        }
+    }
+
+    fn restart_load_after_failed_switch(&self) {
+        let pending = matches!(self.state.borrow().repo, Load::Idle | Load::Loading);
+        if pending {
+            self.apply(Msg::Reload);
         }
     }
 
@@ -894,15 +999,7 @@ impl Desktop {
                 self.performance.record_diff(started.elapsed());
             }
         }
-        let feedback_edit = matches!(
-            msg,
-            Msg::AddDraft { .. }
-                | Msg::AddFileDraft { .. }
-                | Msg::EditDraft { .. }
-                | Msg::DeleteDraft { .. }
-                | Msg::SetReviewNote { .. }
-                | Msg::ClearGuideResponse { .. }
-        );
+        let feedback_edit = msg.edits_feedback();
         if matches!(&msg, Msg::RepoLoaded(_)) {
             self.stats_fanout.borrow_mut().pending.clear();
         }
@@ -1019,21 +1116,69 @@ impl Desktop {
             }
             let ports = self.ports.borrow().clone();
             let results = self.results.clone();
-            if matches!(&effect, Effect::LoadRepo { .. }) {
-                let generation = self.repo_generation.get() + 1;
-                self.repo_generation.set(generation);
-                // A retry can succeed while the old review is being read. Checking
-                // only at delivery would then accept the stale review.
-                if self.cancel_unsafe_reload() {
-                    continue;
-                }
-                let barrier = self.save_barrier();
+            if let Effect::LoadRepo { cwd } = &effect {
+                let cwd = cwd.clone();
+                self.retry_failed_feedback();
+                let generation = self.repo_generation.fetch_add(1, Ordering::SeqCst) + 1;
+                let writes = Arc::clone(&self.review_writes);
+                let generations = Arc::clone(&self.repo_generation);
+                let feedback_seq = Arc::clone(&self.feedback_seq);
+                let mut sender = self
+                    .saver
+                    .borrow()
+                    .as_ref()
+                    .map(|worker| worker.sender.clone());
+                let mut barrier = self.save_barrier();
+                let results = self.results.clone();
                 std::thread::spawn(move || {
-                    if let Some(done) = barrier {
-                        let _ = done.recv();
+                    loop {
+                        if let Some(done) = barrier.take() {
+                            let _ = done.recv();
+                        }
+                        if generations.load(Ordering::SeqCst) != generation {
+                            return;
+                        }
+                        let write_seq = feedback_seq.load(Ordering::SeqCst);
+                        let (pending, failed) = feedback_write_state_of(&writes);
+                        if pending {
+                            let Some(worker) = &sender else {
+                                results.push(Reply::ReloadReady {
+                                    generation,
+                                    ports,
+                                    effect,
+                                });
+                                return;
+                            };
+                            let (done_tx, done_rx) = mpsc::channel();
+                            if worker.send(WorkerJob::Barrier(done_tx)).is_err() {
+                                results.push(Reply::ReloadReady {
+                                    generation,
+                                    ports,
+                                    effect,
+                                });
+                                return;
+                            }
+                            barrier = Some(done_rx);
+                            continue;
+                        }
+                        if failed {
+                            results.push(Reply::ReloadReady {
+                                generation,
+                                ports,
+                                effect,
+                            });
+                            return;
+                        }
+                        drop(sender.take());
+                        let msg = run_effect(&ports, effect);
+                        results.push(Reply::Repo {
+                            generation,
+                            msg,
+                            cwd,
+                            write_seq,
+                        });
+                        return;
                     }
-                    let msg = run_effect(&ports, effect);
-                    results.push(Reply::Repo { generation, msg });
                 });
                 continue;
             }
@@ -1079,43 +1224,99 @@ impl Desktop {
         None
     }
 
-    fn cancel_unsafe_reload(&self) -> bool {
-        if !self.has_unsaved_feedback() {
-            return false;
+    fn advance_reload(&self, generation: u64, ports: Arc<Ports>, effect: Effect) {
+        if generation != self.repo_generation.load(Ordering::SeqCst)
+            || !self.state.borrow().repo_reload_pending()
+        {
+            return;
         }
+        let Effect::LoadRepo { cwd } = &effect else {
+            return;
+        };
+        let cwd = cwd.clone();
+        let write_seq = self.feedback_seq.load(Ordering::SeqCst);
+        let (pending, failed) = self.feedback_write_state();
+        if pending {
+            self.wait_for_save_barrier(move || Reply::ReloadReady {
+                generation,
+                ports,
+                effect,
+            });
+            return;
+        }
+        if failed {
+            self.cancel_reload_for_failed_feedback();
+            return;
+        }
+        let results = self.results.clone();
+        std::thread::spawn(move || {
+            let msg = run_effect(&ports, effect);
+            results.push(Reply::Repo {
+                generation,
+                msg,
+                cwd,
+                write_seq,
+            });
+        });
+    }
+
+    fn wait_for_save_barrier(&self, reply: impl FnOnce() -> Reply + Send + 'static) {
+        let barrier = self.save_barrier();
+        let results = self.results.clone();
+        std::thread::spawn(move || {
+            if let Some(done) = barrier {
+                let _ = done.recv();
+            }
+            results.push(reply());
+        });
+    }
+
+    fn cancel_reload_for_failed_feedback(&self) {
         self.state.borrow_mut().cancel_reload_for_pending_feedback();
         self.publish();
-        true
+    }
+
+    fn feedback_write_state(&self) -> (bool, bool) {
+        feedback_write_state_of(&self.review_writes)
     }
 
     fn has_unsaved_feedback(&self) -> bool {
-        let mut writes = self.review_writes.borrow_mut();
-        writes.retain(|_, status| *lock(status) != ReviewWrite::Saved);
-        !writes.is_empty()
+        let (pending, failed) = self.feedback_write_state();
+        pending || failed
     }
 
     fn retry_failed_feedback(&self) {
-        let retries: Vec<_> = {
-            let state = self.state.borrow();
-            let Some(repo) = state.repo.ready() else {
-                return;
-            };
-            let writes = self.review_writes.borrow();
-            state
-                .workspaces
+        let retries = {
+            let failed: BTreeSet<String> = lock(&self.review_writes)
                 .iter()
-                .filter_map(|entry| {
-                    let workspace = &entry.workspace.name;
-                    let status = writes.get(workspace)?;
-                    (*lock(status) == ReviewWrite::Failed).then(|| Effect::SaveReview {
-                        repo: repo.clone(),
-                        workspace: workspace.clone(),
-                        review: entry.review.clone(),
-                    })
-                })
-                .collect()
+                .filter(|(_, status)| *lock(status) == ReviewWrite::Failed)
+                .map(|(name, _)| name.clone())
+                .collect();
+            self.state.borrow().failed_feedback_retries(&failed)
         };
-        self.spawn_effects(retries, true);
+        self.spawn_effects(retries, false);
+    }
+
+    fn guard_reload_listing(&self, msg: Msg) -> Msg {
+        let Msg::RepoLoaded(Ok((repo, mut entries))) = msg else {
+            return msg;
+        };
+        let mut state = self.state.borrow_mut();
+        if !state.retains_repo_root(&repo.root) {
+            return Msg::RepoLoaded(Ok((repo, entries)));
+        }
+        state.retain_compositions(&mut entries, |name| {
+            self.protects_workspace(&repo.root, name)
+        });
+        Msg::RepoLoaded(Ok((repo, entries)))
+    }
+
+    pub(super) fn protects_workspace(&self, root: &Path, name: &str) -> bool {
+        let key = model::workspace_identity(root, name);
+        self.composing.get().field(&key).and_then(as_bool) == Some(true)
+            || lock(&self.review_writes)
+                .get(name)
+                .is_some_and(|status| *lock(status) != ReviewWrite::Saved)
     }
 
     fn enqueue_save(&self, effect: Effect, feedback_edit: bool) -> bool {
@@ -1126,8 +1327,8 @@ impl Desktop {
         let worker = slot.get_or_insert_with(|| self.start_saver());
         // Each write replaces a full review. An older success must never acknowledge
         // a newer edit, including one made while another project was loading.
-        let mut writes = self.review_writes.borrow_mut();
-        let saved = match &effect {
+        let mut writes = lock(&self.review_writes);
+        let write_status = match &effect {
             Effect::SaveReview { workspace, .. }
                 if feedback_edit
                     || writes
@@ -1140,12 +1341,15 @@ impl Desktop {
             }
             _ => None,
         };
+        let review_write = matches!(&effect, Effect::SaveReview { .. });
         let sent = worker
             .sender
-            .send(WorkerJob::Effect(Box::new(effect), saved.clone()))
+            .send(WorkerJob::Effect(Box::new(effect), write_status.clone()))
             .is_ok();
-        if !sent && let Some(status) = saved {
+        if !sent && let Some(status) = write_status {
             *lock(&status) = ReviewWrite::Failed;
+        } else if sent && review_write {
+            self.feedback_seq.fetch_add(1, Ordering::SeqCst);
         }
         sent
     }
@@ -1191,16 +1395,26 @@ impl Desktop {
         SaveWorker { sender, thread }
     }
 
-    pub(crate) fn shutdown(&self) {
+    fn begin_shutdown(&self) -> Option<SaveWorker> {
         if self.shutting_down.replace(true) {
-            return;
+            return None;
         }
         self.stats_fanout.borrow_mut().pending.clear();
-        let worker = self.saver.borrow_mut().take();
-        if let Some(SaveWorker { sender, thread }) = worker {
-            drop(sender);
-            let _ = thread.join();
+        self.saver.borrow_mut().take()
+    }
+
+    pub(crate) fn shutdown(&self) {
+        if let Some(worker) = self.begin_shutdown() {
+            worker.finish();
         }
+    }
+}
+
+impl SaveWorker {
+    fn finish(self) {
+        let SaveWorker { sender, thread } = self;
+        drop(sender);
+        let _ = thread.join();
     }
 }
 
@@ -1217,12 +1431,21 @@ enum Reply {
     Repo {
         generation: u64,
         msg: Msg,
+        cwd: PathBuf,
+        write_seq: u64,
     },
     Project {
         generation: u64,
         ports: Arc<Ports>,
         msg: Msg,
         reply: LatestSender<Result<bool, String>>,
+        cwd: PathBuf,
+        write_seq: u64,
+    },
+    ReloadReady {
+        generation: u64,
+        ports: Arc<Ports>,
+        effect: Effect,
     },
     Syntax(SyntaxCompletion),
 }
@@ -1509,6 +1732,23 @@ fn as_u64(value: &Value) -> Option<u64> {
 
 fn one_based_index(value: &Value) -> Option<usize> {
     as_index(value)?.checked_sub(1)
+}
+
+fn feedback_write_state_of(
+    writes: &Mutex<HashMap<String, Arc<Mutex<ReviewWrite>>>>,
+) -> (bool, bool) {
+    let mut writes = lock(writes);
+    writes.retain(|_, status| *lock(status) != ReviewWrite::Saved);
+    let mut pending = false;
+    let mut failed = false;
+    for status in writes.values() {
+        match *lock(status) {
+            ReviewWrite::Pending => pending = true,
+            ReviewWrite::Failed => failed = true,
+            ReviewWrite::Saved => {}
+        }
+    }
+    (pending, failed)
 }
 
 fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {

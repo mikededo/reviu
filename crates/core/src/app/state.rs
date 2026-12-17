@@ -472,12 +472,39 @@ impl AppState {
     }
 
     pub fn cancel_reload_for_pending_feedback(&mut self) {
-        self.review_edits.clear();
-        self.review_load_mark = None;
+        self.abandon_repo_reload();
         self.set_notice(
             NoticeKind::SaveFailure,
             "Hay cambios de la revisión pendientes de guardar",
         );
+    }
+
+    pub fn abandon_repo_reload(&mut self) {
+        self.review_edits.clear();
+        self.review_load_mark = None;
+    }
+
+    pub fn retains_repo_root(&self, root: &Path) -> bool {
+        self.repo_root.as_deref() == Some(root)
+    }
+
+    pub fn repo_reload_pending(&self) -> bool {
+        self.review_load_mark.is_some()
+    }
+
+    pub fn failed_feedback_retries(&self, failed: &BTreeSet<String>) -> Vec<Effect> {
+        let Some(repo) = self.repo.ready().cloned() else {
+            return Vec::new();
+        };
+        self.workspaces
+            .iter()
+            .filter(|entry| failed.contains(&entry.workspace.name))
+            .map(|entry| Effect::SaveReview {
+                repo: repo.clone(),
+                workspace: entry.workspace.name.clone(),
+                review: entry.review.clone(),
+            })
+            .collect()
     }
 
     pub fn clear_stale_project_notice(&mut self) -> bool {
@@ -514,6 +541,9 @@ pub enum Msg {
     GoHome,
     OpenWorkspace(String),
     Reload,
+    ResumeRepoReload {
+        cwd: PathBuf,
+    },
     DiffLoaded {
         request: u64,
         result: Result<Diff, String>,
@@ -616,6 +646,20 @@ pub enum Msg {
     Theme(ThemeMsg),
     Saved(Result<(), String>),
     DismissNotice,
+}
+
+impl Msg {
+    pub fn edits_feedback(&self) -> bool {
+        matches!(
+            self,
+            Msg::AddDraft { .. }
+                | Msg::AddFileDraft { .. }
+                | Msg::EditDraft { .. }
+                | Msg::DeleteDraft { .. }
+                | Msg::SetReviewNote { .. }
+                | Msg::ClearGuideResponse { .. }
+        )
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -865,7 +909,6 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::RepoLoaded(Ok((repo, mut workspaces))) => repo_loaded(state, repo, &mut workspaces),
         Msg::RepoLoaded(Err(text)) => {
-            state.ready_cache.clear();
             state.stats_requests.clear();
             state.review_edits.clear();
             state.review_load_mark = None;
@@ -892,6 +935,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::OpenWorkspace(name) => open_workspace(state, name),
         Msg::Reload => reload(state),
+        Msg::ResumeRepoReload { cwd } => resume_repo_reload(state, cwd),
         Msg::DiffLoaded { request, result } => {
             diff_loaded(state, request, result).into_iter().collect()
         }
@@ -1248,13 +1292,30 @@ fn repo_loaded(
     };
     let retain_open = state.open.as_ref().is_some_and(|open| retained(&open.name));
     let active_invalid = matches!(&state.route, Route::Workspace { name, .. } if !retained(name));
-    // A historical view keeps its task selection only in this cache.
+    let retained_recovery: BTreeSet<String> = if same_repo {
+        state
+            .recovery
+            .iter()
+            .filter(|name| {
+                state.workspaces.iter().any(|previous| {
+                    &previous.workspace.name == *name
+                        && workspaces
+                            .iter()
+                            .any(|loaded| same_checkout(&previous.workspace, &loaded.workspace))
+                })
+            })
+            .cloned()
+            .collect()
+    } else {
+        BTreeSet::new()
+    };
+    // A historical view and retained recovery entries keep their cached diffs.
     state.ready_cache.retain(|cached| {
-        retain_open
-            && state
-                .open
-                .as_ref()
-                .is_some_and(|open| open.comparison != Comparison::Task && open.name == cached.name)
+        retained_recovery.contains(&cached.name)
+            || (retain_open
+                && state.open.as_ref().is_some_and(|open| {
+                    open.comparison != Comparison::Task && open.name == cached.name
+                }))
     });
     state.stats_requests.clear();
     let mark = state.review_load_mark.take();
@@ -1271,7 +1332,7 @@ fn repo_loaded(
     state.repo = Load::Ready(repo.clone());
     state.repo_root = Some(repo.root.clone());
     state.workspaces = std::mem::take(workspaces);
-    state.recovery.clear();
+    state.recovery = retained_recovery;
     state.stack_refresh = None;
 
     if active_invalid {
@@ -1287,6 +1348,7 @@ fn repo_loaded(
                 .find(|entry| entry.workspace.name == name)
                 .map(|entry| entry.workspace.clone());
             if let Some(workspace) = loaded_workspace {
+                let recovering = state.recovery.contains(&name);
                 state.next_request += 1;
                 let request = state.next_request;
                 let active = matches!(&state.route, Route::Workspace { name: route_name, .. } if route_name == &name);
@@ -1297,13 +1359,19 @@ fn repo_loaded(
                 });
                 if let Some(open) = state.open.as_mut() {
                     open.request = request;
-                    if active && !matches!(open.diff, Load::Ready(_)) {
+                    if recovering {
+                        open.pending_comparison = None;
+                        if open.diff.ready().is_none() {
+                            open.diff = Load::Failed("El workspace ya no está disponible".into());
+                        }
+                    }
+                    if active && !recovering && !matches!(open.diff, Load::Ready(_)) {
                         open.diff = Load::Loading;
                     }
                 }
                 sync_open_displayed_head(state);
                 rebuild_tree(state);
-                if active {
+                if active && !recovering {
                     if let Some(open) = state.open.as_mut() {
                         open.pending_comparison = (comparison != Comparison::Task
                             || open.comparison != Comparison::Task)
@@ -1330,6 +1398,9 @@ fn repo_loaded(
     refresh_palette_preserving(state, palette_selection);
     let mut effects = review_saves;
     for entry in &state.workspaces {
+        if state.recovery.contains(&entry.workspace.name) {
+            continue;
+        }
         let workspace = entry.workspace.clone();
         state.next_stats += 1;
         let request = state.next_stats;
@@ -1553,23 +1624,36 @@ fn open_workspace(state: &mut AppState, name: String) -> Vec<Effect> {
     }]
 }
 
+fn resume_repo_reload(state: &mut AppState, cwd: PathBuf) -> Vec<Effect> {
+    if state.review_load_mark.is_none() {
+        return Vec::new();
+    }
+    vec![Effect::LoadRepo { cwd }]
+}
+
 fn reload(state: &mut AppState) -> Vec<Effect> {
     if matches!(&state.route, Route::Workspace {name,..} if state.recovery.contains(name)) {
+        state.abandon_repo_reload();
         return Vec::new();
     }
     if !matches!(state.repo, Load::Ready(_)) {
         if let Some(cwd) = state.repo_root.clone().or_else(|| state.cwd.clone()) {
             return start_repo_load(state, cwd);
         }
+        state.abandon_repo_reload();
         return Vec::new();
     }
-    let Route::Workspace { name, .. } = &state.route else {
-        if let Some(repo) = state.repo.ready() {
-            return start_repo_load(state, repo.root.clone());
+    let name = match &state.route {
+        Route::Workspace { name, .. } => name.clone(),
+        Route::Home => {
+            if let Some(repo) = state.repo.ready() {
+                return start_repo_load(state, repo.root.clone());
+            }
+            state.abandon_repo_reload();
+            return Vec::new();
         }
-        return Vec::new();
     };
-    let name = name.clone();
+    state.abandon_repo_reload();
     let Some(workspace) = state
         .workspaces
         .iter()

@@ -248,7 +248,7 @@ fn refresh_reopening_from_home_remaps_again_when_the_foreground_patch_arrives() 
     wait_text(&mut app, "repo_state", "ready");
     desktop.apply(Msg::OpenWorkspace("a".into()));
     assert!(app.wait_until(|_| desktop.diff_started.get().is_none()));
-    let key = crate::model::workspace_identity(&root, "a");
+    let key = crate::model::reading_key(&desktop.state.borrow());
     let position = desktop
         .reading_rows
         .get()

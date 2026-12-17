@@ -3726,7 +3726,9 @@ fn the_revision_picker_compares_two_commits_and_returns_to_the_full_task() {
     );
     let range_key = crate::model::reading_key(&desktop.state.borrow());
     let owner = crate::model::workspace_key(&desktop.state.borrow());
-    assert_ne!(range_key, owner);
+    let expected_task_key =
+        crate::model::checkout_identity(Path::new("/repo"), Path::new("/repo/a"));
+    assert_ne!(range_key, expected_task_key);
     let positions = desktop
         .reading_rows
         .get()
@@ -3755,7 +3757,10 @@ fn the_revision_picker_compares_two_commits_and_returns_to_the_full_task() {
     );
     assert!(desktop.reading_rows.get().field(&range_key).is_none());
     assert_eq!(owner, crate::model::workspace_key(&desktop.state.borrow()));
-    assert_eq!(owner, crate::model::reading_key(&desktop.state.borrow()));
+    assert_eq!(
+        expected_task_key,
+        crate::model::reading_key(&desktop.state.borrow())
+    );
     assert_eq!(
         displayed().expect("task restored").head.as_str(),
         "bbbbbbbbbbbb2222"

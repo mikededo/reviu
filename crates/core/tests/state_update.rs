@@ -2,7 +2,7 @@
 mod background_refresh;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use reviu_core::app::diff_rows::{DiffRows, Row};
@@ -14,7 +14,7 @@ use reviu_core::app::state::{
 };
 use reviu_core::app::view::hidden_files;
 use reviu_core::domain::diff::{Diff, parse_git_patch};
-use reviu_core::domain::review::{Comment, ReviewStatus, Target, WorkspaceReview};
+use reviu_core::domain::review::{Comment, ReviewStatus, Side, Target, WorkspaceReview};
 use reviu_core::domain::workspace::{
     ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace,
 };
@@ -3624,6 +3624,372 @@ fn home_reload_drops_checkout_state_when_a_workspace_name_is_reused() {
         state.workspaces[0].review.note,
         "Retained by workspace name"
     );
+}
+
+#[test]
+fn feedback_edit_classification_matches_review_feedback_messages() {
+    let base = CommitId::new("a-head");
+    let path = RepoPath::new("a.rs");
+    assert!(
+        Msg::AddDraft {
+            id: "d".into(),
+            workspace: "a".into(),
+            base: base.clone(),
+            head: base.clone(),
+            path: path.clone(),
+            side: Side::New,
+            start: 1,
+            end: 1,
+            body: "x".into(),
+        }
+        .edits_feedback()
+    );
+    assert!(
+        Msg::AddFileDraft {
+            id: "d".into(),
+            workspace: "a".into(),
+            base: base.clone(),
+            head: base.clone(),
+            path: path.clone(),
+            body: "x".into(),
+        }
+        .edits_feedback()
+    );
+    assert!(
+        Msg::EditDraft {
+            workspace: "a".into(),
+            id: "d".into(),
+            body: "x".into(),
+        }
+        .edits_feedback()
+    );
+    assert!(
+        Msg::DeleteDraft {
+            workspace: "a".into(),
+            id: "d".into(),
+        }
+        .edits_feedback()
+    );
+    assert!(
+        Msg::SetReviewNote {
+            workspace: "a".into(),
+            note: "x".into(),
+        }
+        .edits_feedback()
+    );
+    assert!(
+        Msg::ClearGuideResponse {
+            workspace: "a".into(),
+            id: "g".into(),
+        }
+        .edits_feedback()
+    );
+    assert!(!Msg::ToggleSeen(0).edits_feedback());
+    assert!(
+        !Msg::SetReviewed {
+            workspace: "a".into(),
+            reviewed: true,
+        }
+        .edits_feedback()
+    );
+    assert!(
+        !Msg::SetHidden {
+            workspace: "a".into(),
+            hidden: true,
+        }
+        .edits_feedback()
+    );
+    assert!(!Msg::Reload.edits_feedback());
+    assert!(!Msg::Saved(Ok(())).edits_feedback());
+}
+
+#[test]
+fn failed_feedback_retries_build_saves_for_failed_workspaces_only() {
+    let mut state = state_with_entries(vec![entry("a"), entry("b")]);
+    state.workspaces[0].review.note = "Keep me".into();
+    let failed = BTreeSet::from(["a".to_string(), "missing".to_string()]);
+    assert_eq!(
+        state.failed_feedback_retries(&failed),
+        vec![Effect::SaveReview {
+            repo: repo(),
+            workspace: "a".into(),
+            review: state.workspaces[0].review.clone(),
+        }]
+    );
+    assert!(state.failed_feedback_retries(&BTreeSet::new()).is_empty());
+    let idle = AppState::new();
+    assert!(idle.failed_feedback_retries(&failed).is_empty());
+}
+
+#[test]
+fn home_reload_recovery_guard_retains_the_checkout_and_suppresses_its_reads() {
+    let mut state = state_with_entries(vec![entry("a")]);
+    open_diff(&mut state, "a", diff_of(&["old.rs"], "a-head"));
+    update(&mut state, Msg::GoHome);
+    let old_path = state.workspaces[0].workspace.path.clone();
+    let mut replacement = entry("a");
+    replacement.workspace.path = PathBuf::from("/repo/replacement");
+    let mut entries = vec![replacement.clone(), entry("b")];
+    state.retain_compositions(&mut entries, |name| name == "a");
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
+    let kept = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == "a")
+        .expect("retained checkout");
+    assert_eq!(kept.workspace.path, old_path);
+    assert!(
+        state
+            .workspaces
+            .iter()
+            .any(|entry| entry.workspace.name == "b")
+    );
+    assert!(effects.iter().all(|effect| {
+        !matches!(
+            effect,
+            Effect::LoadStats { workspace, .. } if workspace.name == "a"
+        )
+    }));
+    assert!(effects.iter().any(|effect| {
+        matches!(
+            effect,
+            Effect::LoadStats { workspace, .. } if workspace.name == "b"
+        )
+    }));
+    assert!(update(&mut state, Msg::OpenWorkspace("a".into())).is_empty());
+    assert!(update(&mut state, Msg::Reload).is_empty());
+
+    let mut released = vec![replacement, entry("b")];
+    state.retain_compositions(&mut released, |_| false);
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), released))));
+    let current = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == "a")
+        .expect("replacement checkout");
+    assert_eq!(current.workspace.path, PathBuf::from("/repo/replacement"));
+    assert!(effects.iter().any(|effect| {
+        matches!(
+            effect,
+            Effect::LoadStats { workspace, .. } if workspace.name == "a"
+        )
+    }));
+}
+
+#[test]
+fn retained_repo_root_survives_a_listing_failure() {
+    let mut state = state_with_workspaces(&["a"]);
+    let root = PathBuf::from("/repo");
+    assert!(state.retains_repo_root(&root));
+    assert!(!state.retains_repo_root(Path::new("/other")));
+    update(
+        &mut state,
+        Msg::RepoLoaded(Err("temporary listing failure".into())),
+    );
+    assert_eq!(state.repo, Load::Failed("temporary listing failure".into()));
+    assert!(state.retains_repo_root(&root));
+    assert_eq!(state.workspaces[0].workspace.name, "a");
+}
+
+#[test]
+fn resume_repo_reload_finishes_the_original_repository_request_after_opening_a_workspace() {
+    let mut state = state_with_workspaces(&["a"]);
+    let cwd = PathBuf::from("/repo");
+    assert_eq!(
+        update(&mut state, Msg::Reload),
+        vec![Effect::LoadRepo { cwd: cwd.clone() }]
+    );
+    assert!(
+        update(&mut state, Msg::OpenWorkspace("a".into()))
+            .iter()
+            .any(|effect| matches!(effect, Effect::LoadDiff { .. }))
+    );
+    update(
+        &mut state,
+        Msg::SetReviewNote {
+            workspace: "a".into(),
+            note: "Keep me".into(),
+        },
+    );
+    assert_eq!(
+        update(&mut state, Msg::ResumeRepoReload { cwd: cwd.clone() }),
+        vec![Effect::LoadRepo { cwd }]
+    );
+    assert!(state.background_listing().is_none());
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![entry("a")]))));
+    assert_eq!(state.workspaces[0].review.note, "Keep me");
+    assert!(state.background_listing().is_some());
+}
+
+#[test]
+fn workspace_reload_or_abandon_clears_a_pending_repository_reload_mark() {
+    let mut state = state_with_workspaces(&["a"]);
+    let cwd = PathBuf::from("/repo");
+    update(&mut state, Msg::Reload);
+    update(&mut state, Msg::OpenWorkspace("a".into()));
+    let effects = update(&mut state, Msg::Reload);
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::LoadDiff { .. }))
+    );
+    assert!(state.background_listing().is_some());
+    assert!(update(&mut state, Msg::ResumeRepoReload { cwd }).is_empty());
+
+    update(&mut state, Msg::GoHome);
+    update(&mut state, Msg::Reload);
+    assert!(state.background_listing().is_none());
+    state.abandon_repo_reload();
+    assert!(state.background_listing().is_some());
+}
+
+#[test]
+fn home_reload_keeps_the_cached_diff_of_a_recovery_workspace() {
+    let mut state = state_with_entries(vec![entry("a"), entry("b")]);
+    let old = diff_of(&["a.rs"], "a-head");
+    open_diff(&mut state, "a", old.clone());
+    update(&mut state, Msg::GoHome);
+    update(&mut state, Msg::OpenWorkspace("b".into()));
+    update(&mut state, Msg::GoHome);
+    let mut entries = vec![entry("b")];
+    state.retain_compositions(&mut entries, |name| name == "a");
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
+    assert!(effects.iter().all(|effect| {
+        !matches!(
+            effect,
+            Effect::LoadStats { workspace, .. } if workspace.name == "a"
+        )
+    }));
+    let reopen = update(&mut state, Msg::OpenWorkspace("a".into()));
+    assert!(
+        reopen.is_empty(),
+        "recovery workspace tried to read its unavailable checkout: {reopen:?}"
+    );
+    assert_eq!(
+        open(&state).diff.ready().map(|diff| diff.as_ref()),
+        Some(&old)
+    );
+}
+
+#[test]
+fn repo_listing_error_keeps_the_recovery_workspace_cached_diff() {
+    let mut state = state_with_entries(vec![entry("a"), entry("b")]);
+    let old = diff_of(&["a.rs"], "a-head");
+    open_diff(&mut state, "a", old.clone());
+    update(&mut state, Msg::GoHome);
+    update(&mut state, Msg::OpenWorkspace("b".into()));
+    update(&mut state, Msg::GoHome);
+    let mut entries = vec![entry("b")];
+    state.retain_compositions(&mut entries, |name| name == "a");
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
+    update(&mut state, Msg::RepoLoaded(Err("listing failed".into())));
+    assert_eq!(state.repo, Load::Failed("listing failed".into()));
+    let mut entries = vec![entry("b")];
+    state.retain_compositions(&mut entries, |name| name == "a");
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
+    let reopen = update(&mut state, Msg::OpenWorkspace("a".into()));
+    assert!(
+        reopen.is_empty(),
+        "recovery workspace tried to read its unavailable checkout: {reopen:?}"
+    );
+    assert_eq!(
+        open(&state).diff.ready().map(|diff| diff.as_ref()),
+        Some(&old)
+    );
+}
+
+#[test]
+fn recovery_suppresses_a_pending_comparison_and_clears_its_spinner() {
+    use reviu_core::app::state::Comparison;
+    let mut state = state_with_entries(vec![entry("a"), entry("b")]);
+    open_diff(&mut state, "a", diff_of(&["one.rs"], "current"));
+    let base = CommitId::new("a".repeat(40));
+    state.workspaces[0].review.reviewed_at = Some(base.clone());
+    let choice = Comparison::SinceReview { base };
+    update(&mut state, Msg::SelectComparison(choice.clone()));
+    assert_eq!(open(&state).pending_comparison.as_ref(), Some(&choice));
+    let mut entries = vec![entry("b")];
+    state.retain_compositions(&mut entries, |name| name == "a");
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
+    assert_eq!(open(&state).pending_comparison, None);
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::LoadComparison { .. }))
+    );
+}
+
+#[test]
+fn repo_listing_error_keeps_all_cached_diffs_for_the_next_reconciliation() {
+    let mut state = state_with_entries(vec![entry("a"), entry("b")]);
+    let old = diff_of(&["a.rs"], "a-head");
+    open_diff(&mut state, "a", old.clone());
+    update(&mut state, Msg::GoHome);
+    update(&mut state, Msg::OpenWorkspace("b".into()));
+    update(&mut state, Msg::GoHome);
+    update(&mut state, Msg::RepoLoaded(Err("listing failed".into())));
+    let mut entries = vec![entry("b")];
+    state.retain_compositions(&mut entries, |name| name == "a");
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
+    let reopen = update(&mut state, Msg::OpenWorkspace("a".into()));
+    assert!(
+        reopen.is_empty(),
+        "recovery workspace tried to read its unavailable checkout: {reopen:?}"
+    );
+    assert_eq!(
+        open(&state).diff.ready().map(|diff| diff.as_ref()),
+        Some(&old)
+    );
+}
+
+#[test]
+fn recovery_suppresses_a_cold_read_and_marks_the_diff_failed() {
+    let mut state = state_with_entries(vec![entry("a"), entry("b")]);
+    update(&mut state, Msg::Reload);
+    update(&mut state, Msg::OpenWorkspace("a".into()));
+    assert_eq!(open(&state).diff, Load::Loading);
+    let mut entries = vec![entry("a"), entry("b")];
+    entries[0].workspace.path = PathBuf::from("/repo/replacement");
+    state.retain_compositions(&mut entries, |name| name == "a");
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
+    assert_eq!(
+        open(&state).diff,
+        Load::Failed("El workspace ya no está disponible".into())
+    );
+}
+
+#[test]
+fn recovery_keeps_a_cached_diff_only_when_the_checkout_path_matches() {
+    let mut state = state_with_entries(vec![entry("a"), entry("b")]);
+    let old = diff_of(&["a.rs"], "a-head");
+    open_diff(&mut state, "a", old);
+    update(&mut state, Msg::GoHome);
+    update(&mut state, Msg::OpenWorkspace("b".into()));
+    update(&mut state, Msg::GoHome);
+    let mut listing = vec![entry("b")];
+    state.retain_compositions(&mut listing, |name| name == "a");
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), listing))));
+    let mut replacement = entry("a");
+    replacement.workspace.path = PathBuf::from("/repo/replacement");
+    let effects = update(
+        &mut state,
+        Msg::RepoLoaded(Ok((repo(), vec![replacement, entry("b")]))),
+    );
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::LoadStats { workspace, .. }
+            if workspace.name == "a" && workspace.path == Path::new("/repo/replacement")
+    )));
+    let reopen = update(&mut state, Msg::OpenWorkspace("a".into()));
+    assert!(
+        matches!(
+            reopen.as_slice(),
+            [Effect::LoadDiff { workspace, .. }]
+                if workspace.path == Path::new("/repo/replacement")
+        ),
+        "replacement checkout did not trigger a read: {reopen:?}"
+    );
+    assert!(open(&state).diff.is_loading());
 }
 
 #[test]

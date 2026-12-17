@@ -228,8 +228,32 @@ pub(crate) fn workspace_key(state: &AppState) -> String {
     workspace_identity(&repo.root, &open.name)
 }
 
+pub(crate) fn checkout_identity(root: &Path, path: &Path) -> String {
+    workspace_identity(root, path.to_string_lossy().as_ref())
+}
+
+fn checkout_key(state: &AppState) -> String {
+    if workspace_key(state).is_empty() {
+        return String::new();
+    }
+    let Some(open) = &state.open else {
+        return String::new();
+    };
+    let Some(repo) = state.repo.ready() else {
+        return String::new();
+    };
+    let Some(entry) = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == open.name)
+    else {
+        return String::new();
+    };
+    checkout_identity(&repo.root, &entry.workspace.path)
+}
+
 pub(crate) fn reading_key(state: &AppState) -> String {
-    let key = workspace_key(state);
+    let key = checkout_key(state);
     let Some(open) = &state.open else { return key };
     if key.is_empty() || matches!(open.comparison, reviu_core::app::state::Comparison::Task) {
         return key;
