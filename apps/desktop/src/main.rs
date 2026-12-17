@@ -14,6 +14,8 @@ use zgx_script::ScriptHost;
 
 mod cli;
 mod host;
+#[cfg(target_os = "macos")]
+mod login_path;
 mod model;
 mod performance;
 mod project;
@@ -31,6 +33,8 @@ fn entry() -> std::path::PathBuf {
 }
 
 fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
+    #[cfg(target_os = "macos")]
+    login_path::adopt();
     let cwd = std::env::current_dir()?;
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let vcs_dir = cli::workspace_directory(&args, &cwd);
