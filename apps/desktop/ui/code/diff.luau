@@ -32,6 +32,8 @@ export type Model = {
 	scroll_to: ScrollTo?,
 }
 
+local LANDING_PASSES = 8
+
 local function header_height(): number
 	return Metrics.bar()
 end
@@ -116,6 +118,11 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 			return map[workspace_key]
 		end
 		return nil
+	end
+	local function projection_count_peek(): number
+		local entry = projection_entry_peek()
+		local value: any = if type(entry) == "table" then entry.count else nil
+		return if type(value) == "number" and value > 0 then math.floor(value) else 0
 	end
 	local current_keys: any = {}
 	ui.effect(function()
@@ -206,12 +213,19 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 
 	local visible_rows: { [string]: any } = {}
 	local row_start = 0
+	local built_rows: { [any]: boolean } = {}
+	-- The row a restore is landing on, from the restore until it is laid out.
+	-- Meanwhile `visible_rows` holds the old rows: they would name the wrong
+	-- file in the pinned header and measure a wrong inset.
+	local landing_row: number? = nil
+	-- Layouts left to settle in. Zero until the list has the new rows.
+	local landing_passes = 0
 	local function projection_is_current(): boolean
 		return rows_active:peek() == workspace_key
 	end
 	ui.effect(function()
 		local offset = scroll_offset:get()
-		if top_row:get() > 0 and projection_is_current() then
+		if top_row:get() > 0 and projection_is_current() and not landing_row then
 			inset_by_key[workspace_key] = math.max(0, offset - row_start)
 		end
 	end)
@@ -232,7 +246,7 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 	end
 
 	local function recompute_top()
-		if generation ~= view_generation then
+		if generation ~= view_generation or landing_row then
 			return
 		end
 		local min = math.huge
@@ -540,7 +554,12 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 			visible = false,
 			element = nil :: any,
 			header = false,
+			key = key,
+			ref = ui.ref(),
+			laid_y = nil :: number?,
+			laid_height = nil :: number?,
 		}
+		built_rows[entry] = true
 		-- zgx can deliver a queued visibility change after recycling the row.
 		local disposed = false
 		local mounted_index: number? = nil
@@ -560,7 +579,7 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 				header_tick:set(header_tick:peek() + 1)
 			end
 			local current = row_now_peek()
-			if on and restore_row ~= nil and current == restore_row and element ~= nil then
+			if on and not landing_row and restore_row ~= nil and current == restore_row and element ~= nil then
 				restore_row = nil
 				local list = list_ref:peek()
 				if list and list.y and element.y then
@@ -574,6 +593,7 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 		end
 		ui.on_cleanup(function()
 			disposed = true
+			built_rows[entry] = nil
 			remove_visible(key, entry)
 			if mounted_index ~= nil and mounted[mounted_index] == true then
 				mounted[mounted_index] = nil
@@ -607,7 +627,7 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 			return payload_cache
 		end
 		if not payload then
-			return ui.div { w_full = true, min_h = "$reviu.font.line.code", on_visible = set_visible }
+			return ui.div { ref = entry.ref, w_full = true, min_h = "$reviu.font.line.code", on_visible = set_visible }
 		end
 		if payload.type == "file_header" then
 			entry.header = true
@@ -618,6 +638,7 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 				comment_disabled = comment_disabled,
 				dispatch = dispatch,
 				on_visible = set_visible,
+				ref = entry.ref,
 			}, live_payload)
 		end
 		local function render_content(current_payload: rv.RowView, current_at: number): Node
@@ -683,6 +704,7 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 		return ui.column {
 			w_full = true,
 			gap = 0,
+			ref = entry.ref,
 			on_visible = set_visible,
 			ui.presence(function(): string
 				return tostring(row_now())
@@ -788,6 +810,111 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 		end
 	end)
 
+	-- `on_visible` and `ui.after(0)` come after the paint, too late to place a
+	-- restored row. A followed size changes between layout and paint, so this
+	-- box's height is bumped to hear when the rows are laid out.
+	local layout_ref = ui.ref()
+	local layout_pass = ui.use_state(0)
+	local laid_count = -1
+
+	local function finish_landing()
+		if restore_row == landing_row then
+			restore_row = nil
+		end
+		landing_row = nil
+		landing_passes = 0
+		local list = list_ref:peek()
+		if not list or not list.y or not list.height then
+			recompute_top()
+			return
+		end
+		local top, bottom = list.y, list.y + list.height
+		for entry in built_rows do
+			local el = entry.ref:peek()
+			if el and el.y and el.height then
+				local shown = el.y + el.height > top and el.y < bottom
+				entry.visible = shown
+				entry.element = if shown then el else nil
+				if shown then
+					visible_rows[entry.key] = entry
+				elseif visible_rows[entry.key] == entry then
+					visible_rows[entry.key] = nil
+				end
+			end
+		end
+		recompute_top()
+		local current = top_row:peek()
+		-- Rows above may have come or gone: the saved inset counts from here.
+		measure_top(current)
+		sticky_shift:set(sticky_shift_for_top(current, sticky_data()))
+	end
+
+	ui.effect(function()
+		local _ = layout_ref.height
+		if not landing_row or landing_passes == 0 or generation ~= view_generation then
+			return
+		end
+		landing_passes -= 1
+		-- The list applies the heights measured in this layout after this runs.
+		-- Once a layout repeats the last one, it has nothing left to apply.
+		local settled, count = true, 0
+		for entry in built_rows do
+			local el = entry.ref:peek()
+			local y, height = if el then el.y else nil, if el then el.height else nil
+			if entry.laid_y ~= y or entry.laid_height ~= height then
+				entry.laid_y, entry.laid_height = y, height
+				settled = false
+			end
+			count += 1
+		end
+		if count ~= laid_count then
+			laid_count = count
+			settled = false
+		end
+		if settled or landing_passes == 0 then
+			finish_landing()
+			return
+		end
+		-- Near the end the list can't scroll as far as asked. The next layout
+		-- then repeats this one, and the landing ends there.
+		local list = list_ref:peek()
+		if restore_row == landing_row and list and list.y then
+			for entry in built_rows do
+				if entry.index:peek() == landing_row and entry.laid_y and entry.laid_height then
+					local inset = math.min(restore_inset, math.max(0, entry.laid_height - 1))
+					local delta = entry.laid_y - list.y + inset
+					if math.abs(delta) >= 0.5 then
+						scroll_offset:set(math.max(0, scroll_offset:peek() + delta))
+					end
+					break
+				end
+			end
+		end
+		layout_pass:set(layout_pass:peek() + 1)
+	end)
+
+	-- The host publishes the restore before the rows it belongs to. Effects run
+	-- oldest first, so one made once the list is mounted runs after the list
+	-- took those rows.
+	ui.effect(function()
+		local list = list_ref:get()
+		if not list then
+			return
+		end
+		ui.effect(function()
+			local _ = row_projection:get()
+			local row = landing_row
+			if not row or row > projection_count_peek() then
+				return
+			end
+			landing_passes = LANDING_PASSES
+			laid_count = -1
+			top_row:set(row)
+			list:scroll_to_row(row, { align = "start" })
+			layout_pass:set(layout_pass:peek() + 1)
+		end)
+	end)
+
 	local last_restore_token = restore_signal:peek().token or 0
 	ui.effect(function()
 		local signal = restore_signal:get()
@@ -800,37 +927,23 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 			return
 		end
 		local row = if type(signal.row) == "number" then math.floor(signal.row) else 0
-		local entry = projection_entry_peek()
-		local limit: any = if type(entry) == "table" then entry.count else nil
-		limit = if type(limit) == "number" and limit > 0 then math.floor(limit) else 0
-		if row < 1 or row > limit then
+		if row < 1 then
 			return
 		end
 		restore_inset = if signal.keep_inset == true then inset_by_key[workspace_key] or 0 else 0
 		restore_row = row
-		local list = list_ref:peek()
-		if not list then
+		if not list_ref:peek() then
 			return
 		end
-		list:scroll_to_row(row, { align = "start" })
+		-- A second restore before this one is laid out starts from its inset.
+		inset_by_key[workspace_key] = restore_inset
+		landing_row = row
+		landing_passes = 0
 		ui.after(0, function()
-			if tearing_down or generation ~= view_generation or restore_row ~= row then
-				return
-			end
-			local list_el = list_ref:peek()
-			for _, entry in visible_rows do
-				if entry.index:peek() == row and entry.visible and entry.element ~= nil then
-					local el = entry.element
-					if list_el and list_el.y and el.y then
-						local delta = el.y - list_el.y
-							+ math.min(restore_inset, math.max(0, (el.height or line_height()) - 1))
-						restore_row = nil
-						if math.abs(delta) >= 0.5 then
-							scroll_offset:set(math.max(0, scroll_offset:peek() + delta))
-						end
-					end
-					break
-				end
+			-- The rows never came: nothing will be laid out. Otherwise wait
+			-- for the layout, since a timer can run ahead of it.
+			if landing_row and landing_passes == 0 and not tearing_down and generation == view_generation then
+				finish_landing()
 			end
 		end)
 	end)
@@ -1005,6 +1118,17 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 		end,
 		list,
 		overlay,
+		ui.div {
+			ref = layout_ref,
+			absolute = true,
+			top = 0,
+			left = 0,
+			w = 1,
+			h = function(): number
+				return 1 + layout_pass:get() % 64
+			end,
+			pointer_events = "none",
+		},
 	}
 end
 

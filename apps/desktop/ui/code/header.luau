@@ -22,6 +22,7 @@ export type Env = {
 	comment_file: (string) -> (),
 	comment_disabled: () -> boolean,
 	on_visible: ((boolean, any?) -> ())?,
+	ref: any?,
 }
 
 local function fast_ms(): number
@@ -391,6 +392,7 @@ local Header = ui.component(function(props: { payload: FileHeader, current: (() 
 		bg = "$reviu.window",
 		border_sides = { 0, 0, 1, 0 },
 		border_color = "$reviu.line",
+		ref = env.ref,
 		on_visible = env.on_visible,
 		on_resize = function(size: Size)
 			show_status:set(size.w >= STATUS_MIN_W)

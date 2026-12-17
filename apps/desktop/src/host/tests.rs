@@ -2638,6 +2638,223 @@ fn expanding_a_visible_gap_keeps_the_preceding_lines_in_place() {
     assert_eq!(app.error(), None);
 }
 
+/// Click and stop at the first frame a window would paint. `TestApp` reads run
+/// the timers that layout makes due, which hides what that frame showed.
+fn click_to_first_paint(app: &mut TestApp, target: &str) {
+    let bounds = app.bounds(target);
+    let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+    let button = zgx::input::PointerButton::Primary;
+    app.ui
+        .dispatch(zgx::input::InputEvent::PointerMove { x, y });
+    app.ui
+        .dispatch(zgx::input::InputEvent::PointerDown { x, y, button });
+    app.ui
+        .dispatch(zgx::input::InputEvent::PointerUp { x, y, button });
+    app.settle();
+    app.ui.prepare_frame();
+}
+
+fn painted_texts(app: &TestApp, root: &str) -> Vec<String> {
+    let scene = app.ui.scene.borrow();
+    let mut nodes = vec![app.handle.find(root).expect("painted root")];
+    let mut texts = Vec::new();
+    while let Some(node) = nodes.pop() {
+        if let NodeKind::Text { text, .. } = scene.kind(node) {
+            texts.push(text.to_string());
+        }
+        nodes.extend(scene.children(node).iter().rev());
+    }
+    texts
+}
+
+/// Every text of the diff and its pinned header, where the window shows it.
+fn painted_diff(app: &TestApp) -> Vec<(String, i32)> {
+    let scene = app.ui.scene.borrow();
+    let list = app.handle.find("diff-list").expect("diff list");
+    let view = scene.bounds(list);
+    let mut nodes = vec![list, app.handle.find("diff-sticky").expect("pinned header")];
+    let mut texts = Vec::new();
+    while let Some(node) = nodes.pop() {
+        let text = match scene.kind(node) {
+            NodeKind::Text { text, .. } => text.to_string(),
+            NodeKind::RichText { text } => text.text().to_string(),
+            _ => String::new(),
+        };
+        let bounds = scene.hit_bounds(node);
+        if !text.is_empty() && bottom_edge(bounds) > view.y && bounds.y < bottom_edge(view) {
+            texts.push((text.chars().take(24).collect(), bounds.y.round() as i32));
+        }
+        nodes.extend(scene.children(node));
+    }
+    texts.sort();
+    texts
+}
+
+/// The app showing files of `lines` lines each, with `file` at the top and
+/// `scroll` points scrolled into it.
+fn reading_files(lines: &[usize], file: usize, scroll: f32) -> (Harness, Rc<Desktop>, TestApp) {
+    let mut patch = String::new();
+    for (index, lines) in lines.iter().enumerate() {
+        let path = format!("f{index:02}.rs");
+        patch.push_str(&format!(
+            "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{lines} @@\n"
+        ));
+        for line in 1..=*lines {
+            patch.push_str(&format!("+f{index:02}-line{line}\n"));
+        }
+    }
+    let diff = Diff {
+        range: DiffRange {
+            base: CommitId::new("aaaaaaaaaaaa1111"),
+            head: CommitId::new("bbbbbbbbbbbb2222"),
+        },
+        files: parse_git_patch(&patch).expect("fixture patch parses"),
+    };
+    let mut fixture = harness();
+    Arc::get_mut(&mut fixture.vcs).expect("unique vcs").diff =
+        Box::new(move |_, _| Ok(diff.clone()));
+    let (desktop, mut app) = mount_shell_at(&fixture, Some((1000., 420.)));
+    app.ui.scene.borrow_mut().resize(1000., 420.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.shown("diff-list")));
+    desktop.apply(Msg::ClickFile {
+        file,
+        shift: false,
+        toggle: false,
+    });
+    app.frames(5);
+    app.scroll("diff-list", scroll);
+    app.frames(4);
+    (fixture, desktop, app)
+}
+
+#[test]
+fn collapsing_the_pinned_file_paints_its_final_place_at_once() {
+    // In the middle, with the next header pushing the pinned one, and last in
+    // the list, where it can't reach the top once collapsed.
+    for (case, lines, file, scroll) in [
+        ("middle", [20; 12], 5, 140.),
+        ("header under the pinned one", [20; 12], 5, 12.),
+        ("pushed by the next header", [3; 12], 5, 84.),
+        ("last file", [20; 12], 11, 60.),
+    ] {
+        let (_fixture, desktop, mut app) = reading_files(&lines, file, scroll);
+        let name = format!("f{file:02}.rs");
+        assert_eq!(app.text("diff-sticky"), name, "{case}");
+        let before = painted_diff(&app);
+        desktop.apply(Msg::ToggleSeen(file));
+        app.settle();
+        app.ui.prepare_frame();
+        let first = painted_diff(&app);
+        app.frames(6);
+        assert_ne!(before, first, "{case}: nothing collapsed");
+        assert_eq!(first, painted_diff(&app), "{case}");
+        assert_eq!(app.error(), None);
+    }
+}
+
+#[test]
+fn marking_files_above_twice_in_a_frame_keeps_the_reader_still() {
+    let (_fixture, desktop, app) = reading_files(&[20; 12], 5, 147.);
+    let before = painted_diff(&app);
+    for marks in [[1, 2], [2, 1]] {
+        for file in marks {
+            desktop.apply(Msg::ToggleSeen(file));
+        }
+        app.settle();
+        app.ui.prepare_frame();
+        assert_eq!(painted_diff(&app), before);
+        app.frames(6);
+        assert_eq!(painted_diff(&app), before);
+    }
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_refresh_that_wraps_the_line_above_keeps_the_pinned_header() {
+    let diff = tall_diff("a", 40);
+    let mut next = diff.clone();
+    next.files[7].hunks[0].lines[0].text = "a very long identifier ".repeat(70).into();
+    next.files[7].fingerprint = next.files[7].fingerprint.wrapping_add(1);
+    let mut fixture = harness();
+    Arc::get_mut(&mut fixture.vcs).expect("unique vcs").diff =
+        Box::new(move |_, _| Ok(diff.clone()));
+    let (desktop, mut app) = mount_shell_at(&fixture, Some((1000., 420.)));
+    app.ui.scene.borrow_mut().resize(1000., 420.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.shown("diff-list")));
+    desktop.apply(Msg::ClickFile {
+        file: 8,
+        shift: false,
+        toggle: false,
+    });
+    app.frames(5);
+    // The line that changes sits hidden under the pinned header.
+    let shown = |app: &TestApp| {
+        let mut texts = painted_diff(app);
+        let top = app
+            .ui
+            .scene
+            .borrow()
+            .bounds(app.handle.find("diff-sticky").unwrap())
+            .y;
+        texts.retain(|(_, y)| *y as f32 > top);
+        texts
+    };
+    let before = shown(&app);
+    assert_eq!(app.text("diff-sticky"), "f08.rs");
+    let request = desktop.state.borrow().open.as_ref().expect("open").request;
+    desktop.apply(Msg::DiffLoaded {
+        request,
+        result: Ok(next),
+    });
+    app.settle();
+    app.ui.prepare_frame();
+    assert_eq!(shown(&app), before);
+    app.frames(6);
+    assert_eq!(shown(&app), before);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_refresh_inside_a_huge_wrapped_line_keeps_the_reader_in_it() {
+    let mut diff = tall_diff("a", 12);
+    diff.files[5].hunks[0].lines[0].text = "a very long identifier ".repeat(600).into();
+    let mut next = diff.clone();
+    next.files[5].fingerprint = next.files[5].fingerprint.wrapping_add(1);
+    let mut fixture = harness();
+    Arc::get_mut(&mut fixture.vcs).expect("unique vcs").diff =
+        Box::new(move |_, _| Ok(diff.clone()));
+    let (desktop, mut app) = mount_shell_at(&fixture, Some((1000., 420.)));
+    app.ui.scene.borrow_mut().resize(1000., 420.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.shown("diff-list")));
+    desktop.apply(Msg::ClickFile {
+        file: 5,
+        shift: false,
+        toggle: false,
+    });
+    app.frames(5);
+    app.scroll("diff-list", 1500.);
+    app.frames(4);
+    assert_eq!(app.text("diff-sticky"), "f05.rs");
+    let before = painted_diff(&app);
+    let request = desktop.state.borrow().open.as_ref().expect("open").request;
+    desktop.apply(Msg::DiffLoaded {
+        request,
+        result: Ok(next),
+    });
+    app.settle();
+    app.ui.prepare_frame();
+    assert_eq!(painted_diff(&app), before);
+    app.frames(6);
+    assert_eq!(painted_diff(&app), before);
+    assert_eq!(app.error(), None);
+}
+
 #[test]
 fn toggling_a_seen_header_updates_the_diff_in_place_without_a_jump() {
     let mut fixture = harness();
@@ -2689,7 +2906,13 @@ fn toggling_a_seen_header_updates_the_diff_in_place_without_a_jump() {
             .expect("file row")
             + 1
     );
-    app.click(&checkbox);
+    let header = app.find(&header_selector).expect("toggled header");
+    click_to_first_paint(&mut app, &checkbox);
+    let painted = app.ui.scene.borrow().bounds(header);
+    assert!(
+        (painted.y - header_before.y).abs() < 0.01,
+        "the toggled header jumped for a frame: {header_before:?} -> {painted:?}"
+    );
     let path = reviu_core::domain::workspace::RepoPath::new(format!("f{file:02}.rs"));
     assert!(app.wait_until(|_| {
         desktop
@@ -2756,7 +2979,15 @@ fn collapsing_the_pinned_file_leaves_its_header_at_the_top_in_place() {
     assert_eq!(app.text("diff-sticky"), "f05.rs");
     let list = app.find("diff-list").expect("diff list");
     let list_bounds = app.bounds("diff-list");
-    app.click(r#"#diff-sticky >> role:checkbox "Marcar como visto""#);
+    click_to_first_paint(
+        &mut app,
+        r#"#diff-sticky >> role:checkbox "Marcar como visto""#,
+    );
+    let pinned = painted_texts(&app, "diff-sticky");
+    assert!(
+        pinned.iter().any(|text| text == "f05.rs"),
+        "another file was pinned for a frame: {pinned:?}"
+    );
     let path = reviu_core::domain::workspace::RepoPath::new("f05.rs");
     assert!(app.wait_until(|_| {
         desktop

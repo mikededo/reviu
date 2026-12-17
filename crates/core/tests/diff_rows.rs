@@ -640,6 +640,13 @@ fn restoring_a_rebuilt_projection_keeps_the_row_or_collapses_to_its_header() {
         collapsed.restore_after_rebuild(&before, &diff, header),
         Some(RowRestore {
             row: collapsed.row_of_file(0).expect("header"),
+            keep_inset: false,
+        })
+    );
+    assert_eq!(
+        collapsed.restore_after_rebuild(&before, &diff, before.row_of_file(1).expect("header")),
+        Some(RowRestore {
+            row: collapsed.row_of_file(1).expect("header"),
             keep_inset: true,
         })
     );

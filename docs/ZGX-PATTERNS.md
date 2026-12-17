@@ -521,6 +521,8 @@ Tooltip: `.tooltip("Copy link")` (or `Tooltip::from(view).interactive(true)`) sh
 
 A disabled node takes the pointer and hovers nothing, its parents included (`hit_target_in`, `.refs/zgx/crates/zgx/src/input.rs:3305`), so neither its own tooltip nor a parent's opens. In Luau, give the disabled button `pointer_events = "none"` and put the tooltip on a wrapper (`apps/desktop/ui/guide/empty.luau`).
 
+Luau `on_visible` runs after the frame paints (`.refs/zgx/crates/zgx-script/src/native/areas/events.rs:966`), and `ui.after(0)` can run before the next layout or after its paint. To correct geometry without a visible jump, follow a size (`ref.height`): it changes between layout and paint. That notice is one layout pass, not settled geometry: a measured list applies its row heights afterwards, so repeat until a pass matches the one before in rows, positions and heights, with a cap. `diff.luau` bumps a hidden box for this. `TestApp::frame` and every `TestApp` read run those timers, which hides the bad frame: call `app.settle()` and `app.ui.prepare_frame()` and read `app.handle` and the scene (`click_to_first_paint` in `apps/desktop/src/host/tests.rs`).
+
 `.refs/zgx/crates/zgx-components/examples/catalog.rs:106-108`:
 ```rust
 button()

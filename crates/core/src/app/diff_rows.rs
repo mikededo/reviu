@@ -485,9 +485,14 @@ impl DiffRows {
                     .position(|candidate| shares_line(candidate, old))
             });
         if let Some(index) = same {
+            // A collapsed file is only its header. Keeping the inset would
+            // scroll away the header the reader just marked.
+            let folded = matches!(old, Row::FileHeader { .. })
+                && before.has_body(row)
+                && !self.has_body(index);
             return Some(RowRestore {
                 row: index,
-                keep_inset: true,
+                keep_inset: !folded,
             });
         }
         let (path, local) = before.reading_anchor(diff, row)?;
@@ -496,6 +501,13 @@ impl DiffRows {
             row: mapped,
             keep_inset: matches!(old, Row::FileHeader { .. }),
         })
+    }
+
+    /// Whether the file whose header is at `header` shows any row under it.
+    fn has_body(&self, header: usize) -> bool {
+        self.rows
+            .get(header + 1)
+            .is_some_and(|row| !matches!(row, Row::FileHeader { .. }))
     }
 
     pub fn restore_after_refresh(
