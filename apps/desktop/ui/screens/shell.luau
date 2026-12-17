@@ -5,6 +5,7 @@ local Action = require("../ds/action")
 local IconAction = require("../ds/icon_action")
 local Icon = require("../ds/icon")
 local Home = require("./home")
+local StatusCircle = require("../ds/status_circle")
 local Sidebar = require("./sidebar")
 local Stack = require("./stack")
 local progress = require("../ds/progress")
@@ -328,37 +329,8 @@ local function files_label(read: () -> Model): string
 	return `{h.files} {unit}`
 end
 
-local function change_counts(read: () -> Model, id: string): Node
-	return ui.rich {
-		id = id,
-		invisible = function(): boolean
-			return not loaded(read)
-		end,
-		min_w = 0,
-		shrink = 0,
-		font = "$font.mono",
-		weight = "$font.weight.light",
-		text_size = "$font.size.sm",
-		ui.span {
-			function(): string
-				local h = read().header
-				return `+{if h == nil then 0 else h.additions}`
-			end,
-			color = "$success",
-		},
-		ui.span { " " },
-		ui.span {
-			function(): string
-				local h = read().header
-				return `−{if h == nil then 0 else h.deletions}`
-			end,
-			color = "$danger",
-		},
-	}
-end
-
 local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind: string, value: any?) -> ()): Node
-	local function display(): string
+	local function display(): StatusCircle.Status
 		local h = read().header
 		if h == nil then
 			return "new"
@@ -392,7 +364,7 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 		border = 1,
 		border_color = "$border",
 		rounded = "$radius.full",
-		Sidebar.status_mark(display),
+		StatusCircle.view(display, 12),
 		ui.text {
 			function(): string
 				local label = Sidebar.STATUS_LABEL[display()]
@@ -634,11 +606,7 @@ local function workspace_view(read: () -> Model, peek: () -> Model, dispatch: (k
 							basis = 0,
 							min_h = 0,
 							workspace_tabs(read, dispatch),
-							Guide.view(function(): string
-								return files_label(read)
-							end, ui.show(function(): boolean
-								return loaded(read)
-							end, change_counts(read, "guide-counts"))),
+							Guide.view(),
 						}
 					end,
 					code = function(): Node

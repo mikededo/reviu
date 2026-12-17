@@ -716,8 +716,21 @@ fn tabs_navigate_via_shell_buttons_and_number_keys_outside_fields() {
             && app.find("guide").is_some()
             && app.find("code-ready").is_none()
             && app.text("guide-title") == "Esta tarea no tiene guía"
-            && app.text("guide-unavailable") == "No disponible"
+            && app.find("guide-generate").is_some_and(|button| {
+                app.ui
+                    .semantics
+                    .borrow()
+                    .get(button)
+                    .is_some_and(|node| node.disabled)
+            })
     }));
+    let unavailable = "Generar guía no está disponible";
+    assert!(!app.texts().iter().any(|text| text == unavailable));
+    app.hover("guide-generate");
+    assert!(
+        app.wait_until(|app| app.texts().iter().any(|text| text == unavailable)),
+        "hovering the disabled action did not explain it"
+    );
     app.click("tab-code");
     assert!(app.wait_until(|app| {
         app.error().is_none() && app.find("guide").is_none() && app.find("code-ready").is_some()
@@ -1214,4 +1227,13 @@ fn both_dialogs_zoom_and_fade_out_before_unmounting() {
         assert!(!app.shown(panel), "{panel} stayed open on {dismissal}");
         assert_eq!(app.error(), None);
     }
+}
+
+#[test]
+fn sidebar_search_and_workspace_labels_start_on_one_line() {
+    let harness = harness();
+    let (_, mut app) = ready_shell(&harness);
+    let search = app.bounds(r#"#sidebar-search >> "Buscar…""#);
+    let workspace = app.bounds(r#"#workspace-a >> "a""#);
+    assert_eq!(search.x, workspace.x);
 }

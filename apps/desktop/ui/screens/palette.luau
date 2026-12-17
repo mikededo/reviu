@@ -9,6 +9,7 @@ local Empty = require("../ds/empty")
 
 local Icon = require("../ds/icon")
 local FileIcon = require("../code/file_icon")
+local StatusCircle = require("../ds/status_circle")
 local Sidebar = require("./sidebar")
 
 export type Item = {
@@ -193,7 +194,7 @@ local function build_rows(palette: PaletteState?): { Row }
 	return rows
 end
 
-local function detail_status_key(detail: string): string
+local function detail_status_key(detail: string): StatusCircle.Status
 	if detail == "Revisado" then
 		return "done"
 	elseif detail == "Nuevos cambios" then
@@ -209,7 +210,7 @@ local function item_icon(item: Item): Node
 		return FileIcon.view(item.title, 14)
 	end
 	if item.group == "workspaces" then
-		return Sidebar.status_mark(function(): string
+		return StatusCircle.view(function(): StatusCircle.Status
 			return detail_status_key(item.detail)
 		end)
 	end

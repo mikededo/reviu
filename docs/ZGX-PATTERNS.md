@@ -519,6 +519,8 @@ Use `.placeholder("Search")` for placeholder text (no size change) and `.select_
 
 Tooltip: `.tooltip("Copy link")` (or `Tooltip::from(view).interactive(true)`) shows after 300 ms rest, closes on leave/press/key, and takes the theme's overlay look (`.refs/zgx/crates/zgx/src/compose_tooltip.rs:22-33,81-95`, `.refs/zgx/docs/composition.md:850-863`).
 
+A disabled node takes the pointer and hovers nothing, its parents included (`hit_target_in`, `.refs/zgx/crates/zgx/src/input.rs:3305`), so neither its own tooltip nor a parent's opens. In Luau, give the disabled button `pointer_events = "none"` and put the tooltip on a wrapper (`apps/desktop/ui/guide/empty.luau`).
+
 `.refs/zgx/crates/zgx-components/examples/catalog.rs:106-108`:
 ```rust
 button()

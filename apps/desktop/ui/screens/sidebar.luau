@@ -3,10 +3,7 @@ local Metrics = require("../ds/metrics")
 local Button = require("../ds/button")
 local Icon = require("../ds/icon")
 local IconAction = require("../ds/icon_action")
-
-local function app_color(name: string): string
-	return ui.raw(ui.theme.get(name) :: string, `theme token {name} has no standard alias`)
-end
+local StatusCircle = require("../ds/status_circle")
 
 local Width = require("../ds/width")
 
@@ -32,6 +29,7 @@ type Snapshot = {
 }
 
 local TRANSPARENT = "#00000000"
+local SEARCH_BORDER = 1
 local HOVER_STYLE: Styles = { bg = "$hover" }
 local PRESSED_STYLE: Styles = { bg = "$pressed" }
 
@@ -59,7 +57,7 @@ local MENU_STYLE: Styles = {
 	shadow = "$shadow.md",
 }
 
-local function status_key(status: string, working: boolean): string
+local function status_key(status: string, working: boolean): StatusCircle.Status
 	if working then
 		return "working"
 	end
@@ -73,51 +71,6 @@ local function status_key(status: string, working: boolean): string
 		return "done"
 	end
 	return "new"
-end
-
-local function branch_color(key: string): string
-	if key == "new" or key == "sent" then
-		return app_color("reviu.hue.blue")
-	elseif key == "changed" then
-		return "$warning"
-	elseif key == "done" then
-		return "$success"
-	elseif key == "working" then
-		return "$text.disabled"
-	end
-	return "$text.tertiary"
-end
-
-local function status_mark(display: () -> string): Node
-	local done = ui.row {
-		items = "center",
-		opacity = 0.8,
-		Icon.view("done", 12, "$success"),
-	}
-	local dot = ui.div {
-		w = 7,
-		h = 7,
-		shrink = 0,
-		rounded = "$radius.full",
-		border = 1.5,
-		border_color = function(): string
-			return if display() == "sent" then "$accent" else TRANSPARENT
-		end,
-		bg = function(): string
-			local key = display()
-			if key == "new" then
-				return "$accent"
-			elseif key == "changed" then
-				return "$warning"
-			elseif key == "working" then
-				return "$text.tertiary"
-			end
-			return TRANSPARENT
-		end,
-	}
-	return ui.show(function(): boolean
-		return display() == "done"
-	end, done, dot)
 end
 
 local function context_items(
@@ -202,15 +155,14 @@ local function workspace_row(item: Item, dispatch: (kind: string, value: any?) -
 		active = active,
 		focus = RING,
 		description = STATUS_LABEL[key],
-		color = function(): string
-			return branch_color(key)
-		end,
 		on_click = click,
 		context_menu = function()
 			return context_items(item.name, item.status, item.working, item.hidden, dispatch)
 		end,
 		context_menu_style = MENU_STYLE,
-		Icon.view("branch", 14),
+		StatusCircle.view(function(): StatusCircle.Status
+			return key
+		end),
 		ui.text {
 			item.name,
 			literal = true,
@@ -340,13 +292,13 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 		mb = "$space.4",
 		h = "$control.height",
 		py = 0,
-		pl = "$space.4",
+		pl = Metrics.group - SEARCH_BORDER,
 		pr = "$space.3",
-		gap = "$space.3",
+		gap = "$space.4",
 		items = "center",
 		justify = "start",
 		shrink = 0,
-		border = 1,
+		border = SEARCH_BORDER,
 		border_color = "$border",
 		bg = "$hover",
 		color = "$text.tertiary",
@@ -494,8 +446,6 @@ return {
 	RING = RING,
 	MENU_STYLE = MENU_STYLE,
 	status_key = status_key,
-	branch_color = branch_color,
-	status_mark = status_mark,
 	context_items = context_items,
 	collapsed_titlebar = collapsed_titlebar,
 	restore_focus = restore_focus,

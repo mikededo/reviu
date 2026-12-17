@@ -3,6 +3,7 @@ local Metrics = require("../ds/metrics")
 local Button = require("../ds/button")
 local Action = require("../ds/action")
 local Icon = require("../ds/icon")
+local StatusCircle = require("../ds/status_circle")
 local Sidebar = require("./sidebar")
 
 local function app_color(name: string): string
@@ -440,9 +441,9 @@ local function card_node(card: Card, dispatch: (kind: string, value: any?) -> ()
 					shrink = 0,
 					items = "center",
 					gap = "$space.3",
-					Sidebar.status_mark(function(): string
+					StatusCircle.view(function(): StatusCircle.Status
 						return key
-					end),
+					end, 12),
 					ui.text {
 						status_text,
 						literal = true,

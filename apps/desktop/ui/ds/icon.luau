@@ -17,7 +17,6 @@ export type Name =
 	| "chat-teardrop-text"
 	| "check"
 	| "check-circle"
-	| "check-circle-fill"
 	| "code"
 	| "columns"
 	| "dots-three"
@@ -61,7 +60,6 @@ export type Name =
 	| "chevR"
 	| "folderOpen"
 	| "checkCircle"
-	| "done"
 	| "branch"
 	| "comment"
 	| "send"
@@ -84,7 +82,6 @@ local ALIASES: { [string]: string } = {
 	chevR = "caret-right",
 	folderOpen = "folder-open",
 	checkCircle = "check-circle",
-	done = "check-circle-fill",
 	branch = "git-branch",
 	comment = "chat-teardrop-text",
 	send = "paper-plane-tilt",
