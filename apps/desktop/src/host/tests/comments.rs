@@ -123,6 +123,10 @@ fn composer_value(app: &mut TestApp) -> Option<String> {
     first_value(&app.ui, input)
 }
 
+fn composer_count(app: &TestApp) -> usize {
+    app.handle.find_all("comment-composer").len()
+}
+
 fn shift_click(app: &mut TestApp, id: &str) {
     let bounds = app.bounds(id);
     let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
@@ -195,6 +199,7 @@ fn gutter_clicks_save_single_and_range_drafts_across_unified_and_split() {
 
     app.click("line-gutter-new-5");
     wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2");
+    settle_motion(&mut app);
     shift_click(&mut app, "line-gutter-new-6");
     wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2–L3");
     settle_motion(&mut app);
@@ -203,6 +208,12 @@ fn gutter_clicks_save_single_and_range_drafts_across_unified_and_split() {
     assert!(
         (0. ..=12.).contains(&(composer.y - last.y - last.height)),
         "composer {composer:?} is not below the last selected line {last:?}"
+    );
+    let next = app.bounds("#diff-list row 7");
+    assert!(
+        next.y >= composer.y + composer.height - 0.05,
+        "next row {next:?} starts above composer bottom {:?}",
+        composer.y + composer.height
     );
     app.fill("comment-composer-input", "Comentario de rango");
     app.click("comment-composer-save");
@@ -371,6 +382,22 @@ fn persisted_draft_edits_and_deletes_via_comments_list_in_split_and_unified() {
         }),
         "edit composer did not prefill the saved body: {}",
         app.tree()
+    );
+    let panel = app.bounds("comments-panel-slot");
+    let composer = app.bounds("comment-composer");
+    assert!(composer.width > 0. && composer.width <= 720.);
+    assert!(
+        composer.x + composer.width <= panel.x + 0.05,
+        "composer {composer:?} overlaps the open panel {panel:?}"
+    );
+    let diff = app.bounds("diff-list");
+    assert!(
+        composer.y > diff.y + diff.height / 2.,
+        "a narrow inline cap did not fall back to the docked composer: {composer:?}"
+    );
+    assert!(
+        app.find("#diff-list >> #comment-composer").is_none(),
+        "the docked fallback stayed inside a diff row"
     );
     app.fill("comment-composer-input", "Cuerpo editado");
     app.click("comment-composer-save");
@@ -583,6 +610,22 @@ fn edit_buttons_keep_unsaved_inline_and_panel_compositions() {
 
     app.click("comment-list-edit-draft-first");
     wait_composer(&mut app, "Editar comentario · src/a.rs · L2");
+    settle_motion(&mut app);
+    let panel = app.bounds("comments-panel-slot");
+    let composer = app.bounds("comment-composer");
+    assert!(
+        composer.width >= 320. && composer.width <= 720.,
+        "inline composer width {} is outside 320–720 pt",
+        composer.width
+    );
+    assert!(
+        composer.x + composer.width <= panel.x + 0.05,
+        "inline composer {composer:?} overlaps the open panel {panel:?}"
+    );
+    assert!(
+        app.find("#diff-list row 5 >> #comment-composer").is_some(),
+        "the composer did not stay inline inside its diff row with the panel open"
+    );
     app.fill("comment-composer-input", "Primero desde panel sin guardar");
     app.click("comment-list-edit-draft-second");
     app.frames(2);
@@ -1349,6 +1392,7 @@ fn composer_opens_and_closes_coherently_and_restores_focus() {
         app.error()
     );
     let gutter = app.find("line-gutter-new-5").expect("gutter");
+    let line_before = app.bounds("line-gutter-new-5");
     let content_before = app.bounds("workspace-content");
     let diff_before = app.bounds("diff-list");
     app.click("line-gutter-new-5");
@@ -1376,6 +1420,16 @@ fn composer_opens_and_closes_coherently_and_restores_focus() {
     assert!(
         (0. ..=12.).contains(&(open_bounds.y - line.y - line.height)),
         "composer {open_bounds:?} is not below line {line:?}"
+    );
+    assert_eq!(
+        line.y, line_before.y,
+        "the selected line moved while the composer opened"
+    );
+    let next = app.bounds("#diff-list row 6");
+    assert!(
+        next.y >= open_bounds.y + open_bounds.height - 0.05,
+        "next row {next:?} starts above composer bottom {:?}",
+        open_bounds.y + open_bounds.height
     );
     assert!(
         open_bounds.x >= line.x + line.width,
@@ -1557,6 +1611,252 @@ fn comment_action_buttons_are_pill_shaped_with_immediate_hover_and_press() {
 }
 
 #[test]
+fn docked_composer_uses_body_width_above_the_panel_at_minimum_window() {
+    let harness = harness_with_draft();
+    let (_desktop, mut app) = open_shell(&harness);
+    app.click("comments-toggle");
+    settle_motion(&mut app);
+    let viewport = app.ui.runtime.signal((760., 500.));
+    app.host.window_size(viewport);
+    app.ui.scene.borrow_mut().resize(760., 500.);
+    app.frames(2);
+    assert!(app.wait_until(|app| app.shown("comment-list-edit-draft-loaded")));
+    app.click("comment-list-edit-draft-loaded");
+    wait_composer(&mut app, "Editar comentario · src/a.rs · L2–L3");
+    settle_motion(&mut app);
+    let body = app.bounds("workspace-body");
+    let panel = app.bounds("comments-panel-slot");
+    let composer = app.bounds("comment-composer");
+    let expected = (body.width - 32.).min(720.);
+    assert!(
+        composer.width >= 320. && (composer.width - expected).abs() < 1.0,
+        "minimum-window docked width {} is not body {} minus padding (expected {expected})",
+        composer.width,
+        body.width
+    );
+    assert!(composer.x >= body.x && composer.x + composer.width <= body.x + body.width + 0.05);
+    assert!(
+        composer.x + composer.width > panel.x,
+        "a window too narrow for panel-left space should dock above the panel: {composer:?} {panel:?}"
+    );
+    app.click("comment-composer-cancel");
+    wait_composer_closed(&mut app);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn composer_near_the_viewport_bottom_reveals_its_bottom_without_autofocus_scrolling() {
+    let harness = base_harness(Settings::default(), |_, _| Ok(super::tall_diff("a", 30)));
+    let (_desktop, mut app) = open_shell(&harness);
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.shown("line-gutter-new-27")),
+        "edge row did not render: {}",
+        app.tree()
+    );
+    app.scroll("diff-list", 180.);
+    app.frames(2);
+    let diff_before = app.bounds("diff-list");
+    let line_before = app.bounds("line-gutter-new-27");
+    assert!(
+        line_before.y > diff_before.y + diff_before.height / 2.,
+        "fixture row is not near the viewport bottom: {line_before:?} in {diff_before:?}"
+    );
+    app.click("line-gutter-new-27");
+    wait_composer(&mut app, "Nuevo comentario · f08.rs · L1");
+    settle_motion(&mut app);
+    let diff = app.bounds("diff-list");
+    let line = app.bounds("line-gutter-new-27");
+    let composer = app.bounds("comment-composer");
+    let gap = diff.y + diff.height - (composer.y + composer.height);
+    assert!(
+        (-0.05..=20.).contains(&gap),
+        "composer bottom {} is not minimally inside the viewport {}",
+        composer.y + composer.height,
+        diff.y + diff.height
+    );
+    assert!(
+        line.y < line_before.y,
+        "the edge composer was not revealed by a scroll"
+    );
+    assert!(
+        line.y + line.height > diff.y + diff.height / 2.,
+        "the selected line was scrolled too far up: {line:?} in {diff:?}"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn composer_keeps_panel_open_width_until_the_panel_exit_finishes() {
+    let harness = harness_with_draft();
+    let (_desktop, mut app) = open_shell(&harness);
+    app.ui.scene.borrow_mut().resize(1600., 960.);
+    app.frames(2);
+    app.click("comments-toggle");
+    settle_motion(&mut app);
+    assert!(app.wait_until(|app| app.shown("comment-list-edit-draft-loaded")));
+    app.click("comment-list-edit-draft-loaded");
+    wait_composer(&mut app, "Editar comentario · src/a.rs · L2–L3");
+    settle_motion(&mut app);
+    let panel_before = app.bounds("comments-panel-slot");
+    let composer_before = app.bounds("comment-composer");
+    assert!(
+        composer_before.width >= 320. && composer_before.width < 720.,
+        "fixture composer is not inline-capped by the open panel: {composer_before:?}"
+    );
+    assert!(composer_before.x + composer_before.width <= panel_before.x + 0.05);
+    app.click("comments-close");
+    app.frame();
+    let panel_mid = app.bounds("comments-panel-slot");
+    let composer_mid = app.bounds("comment-composer");
+    assert!(app.shown("comments-panel"));
+    assert!(
+        (composer_mid.width - composer_before.width).abs() < 0.05,
+        "composer widened before the panel finished exiting: {} -> {}",
+        composer_before.width,
+        composer_mid.width
+    );
+    assert!(
+        composer_mid.x + composer_mid.width <= panel_mid.x + 0.05,
+        "composer overlapped the exiting panel: {composer_mid:?} {panel_mid:?}"
+    );
+    settle_motion(&mut app);
+    let composer_after = app.bounds("comment-composer");
+    assert!(
+        composer_after.width > composer_before.width,
+        "composer did not return to its full width after the panel closed: {composer_after:?}"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn editing_a_distant_draft_in_guide_does_not_queue_a_code_scroll() {
+    let mut harness = base_harness(Settings::default(), |_, _| Ok(super::tall_diff("a", 160)));
+    let draft = Comment {
+        id: "far".to_string(),
+        target: Target::Lines(Anchor {
+            path: RepoPath::new("f90.rs"),
+            side: Side::New,
+            start: 1,
+            end: 1,
+            excerpt: "a90".to_string(),
+        }),
+        body: "Lejano".to_string(),
+        made_at: CommitId::new("bbbbbbbbbbbb2222"),
+    };
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(WorkspaceReview {
+        drafts: vec![draft],
+        ..Default::default()
+    });
+    let (desktop, mut app) = open_shell(&harness);
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.find("line-gutter-new-3").is_some()),
+        "diff did not render: {:?}",
+        app.error()
+    );
+    app.click("tab-guide");
+    assert!(app.wait_until(|app| app.shown("guide")));
+    app.click("comments-toggle");
+    settle_motion(&mut app);
+    assert!(app.wait_until(|app| app.shown("comment-list-edit-far")));
+    app.click("comment-list-edit-far");
+    wait_composer(&mut app, "Editar comentario · f90.rs · L1");
+    assert_eq!(composer_value(&mut app).as_deref(), Some("Lejano"));
+    assert!(
+        desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .is_some_and(|open| open.scroll_to.is_none()),
+        "editing in Guide queued a Code scroll request"
+    );
+    app.click("comment-composer-cancel");
+    wait_composer_closed(&mut app);
+    app.click("tab-code");
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.shown("line-gutter-new-3")),
+        "returning to Code lost the saved reading position: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("line-gutter-new-273").is_none(),
+        "returning to Code jumped to the distant draft row"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn editing_a_distant_draft_in_guide_stays_docked_after_switching_to_code_without_cancel() {
+    let mut harness = base_harness(Settings::default(), |_, _| Ok(super::tall_diff("a", 160)));
+    let draft = Comment {
+        id: "far".to_string(),
+        target: Target::Lines(Anchor {
+            path: RepoPath::new("f90.rs"),
+            side: Side::New,
+            start: 1,
+            end: 1,
+            excerpt: "a90".to_string(),
+        }),
+        body: "Lejano".to_string(),
+        made_at: CommitId::new("bbbbbbbbbbbb2222"),
+    };
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(WorkspaceReview {
+        drafts: vec![draft],
+        ..Default::default()
+    });
+    let (desktop, mut app) = open_shell(&harness);
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.find("line-gutter-new-3").is_some()),
+        "diff did not render: {:?}",
+        app.error()
+    );
+    app.click("tab-guide");
+    assert!(app.wait_until(|app| app.shown("guide")));
+    app.click("comments-toggle");
+    settle_motion(&mut app);
+    assert!(app.wait_until(|app| app.shown("comment-list-edit-far")));
+    app.click("comment-list-edit-far");
+    wait_composer(&mut app, "Editar comentario · f90.rs · L1");
+    app.click("tab-code");
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none()
+                && app.shown("line-gutter-new-3")
+                && app.shown("comment-composer")
+                && app.shown("comment-composer-save")
+                && app.shown("comment-composer-cancel")
+        }),
+        "switching Guide to Code lost the docked editor: {} {:?}",
+        app.tree(),
+        app.error()
+    );
+    settle_motion(&mut app);
+    assert!(
+        app.find("#diff-list >> #comment-composer").is_none(),
+        "distant unmounted anchor was treated as inline"
+    );
+    assert!(
+        desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .is_some_and(|open| open.scroll_to.is_none()),
+        "switching Guide to Code queued a Code scroll request"
+    );
+    assert!(
+        app.find("line-gutter-new-273").is_none(),
+        "switching Guide to Code jumped to the distant draft row"
+    );
+    assert_eq!(composer_value(&mut app).as_deref(), Some("Lejano"));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn dragging_gutters_saves_a_range_in_either_direction_and_layout() {
     for (layout, from, to) in [("view-unified", 5, 6), ("view-split", 5, 4)] {
         let harness = code_harness(Settings::default());
@@ -1565,8 +1865,36 @@ fn dragging_gutters_saves_a_range_in_either_direction_and_layout() {
         let source = format!("line-gutter-new-{from}");
         let destination = format!("line-gutter-new-{to}");
         assert!(app.wait_until(|app| app.shown(&source) && app.shown(&destination)));
+        let last_id = if layout == "view-unified" {
+            "line-gutter-new-6"
+        } else {
+            "line-gutter-new-5"
+        };
+        let last_before = app.bounds(last_id);
         app.drag(&source, &destination);
         wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2–L3");
+        settle_motion(&mut app);
+        let last = app.bounds(last_id);
+        assert_eq!(
+            last.y, last_before.y,
+            "the last selected line moved while the composer opened in {layout}"
+        );
+        let composer = app.bounds("comment-composer");
+        assert!(
+            (0. ..=12.).contains(&(composer.y - last.y - last.height)),
+            "composer {composer:?} is not below the last selected line {last:?} in {layout}"
+        );
+        let next_id = if layout == "view-unified" {
+            "#diff-list row 7"
+        } else {
+            "#diff-list row 6"
+        };
+        let next = app.bounds(next_id);
+        assert!(
+            next.y >= composer.y + composer.height - 0.05,
+            "next row {next:?} starts above composer bottom {:?} in {layout}",
+            composer.y + composer.height
+        );
         let side = if layout == "view-unified" {
             "unified"
         } else {
@@ -1681,7 +2009,8 @@ fn unified_changes_accept_both_number_columns_and_the_sign_without_losing_text()
     assert_eq!(removed.x, left.x);
     assert_eq!(right.x, left.x + 36.);
     assert_eq!(right.x + right.width, added.x + added.width);
-    let click = |app: &mut TestApp, row: Rect, offset: f32, label: &str| {
+    let click = |app: &mut TestApp, id: &str, offset: f32, label: &str| {
+        let row = app.bounds(id);
         let x = left.x + offset;
         let y = row.y + row.height / 2.;
         let button = PointerButton::Primary;
@@ -1693,13 +2022,16 @@ fn unified_changes_accept_both_number_columns_and_the_sign_without_losing_text()
         assert_eq!(app.find("diff-list"), Some(list));
     };
     let removed_label = "Nuevo comentario · src/a.rs · L2 (anterior)";
-    click(&mut app, removed, 54., removed_label);
-    let input = app.find("comment-composer-input").unwrap();
+    click(&mut app, "line-gutter-old-4", 54., removed_label);
     app.fill("comment-composer-input", "Una sola nota");
     for offset in [12., 54., 80.] {
-        click(&mut app, added, offset, "Nuevo comentario · src/a.rs · L2");
-        click(&mut app, removed, offset, removed_label);
-        assert_eq!(app.find("comment-composer-input"), Some(input));
+        click(
+            &mut app,
+            "line-gutter-new-5",
+            offset,
+            "Nuevo comentario · src/a.rs · L2",
+        );
+        click(&mut app, "line-gutter-old-4", offset, removed_label);
         assert_eq!(composer_value(&mut app).as_deref(), Some("Una sola nota"));
     }
     app.click("comment-composer-save");
@@ -1707,6 +2039,204 @@ fn unified_changes_accept_both_number_columns_and_the_sign_without_losing_text()
     assert!(
         matches!(&drafts_of(&desktop)[0].target, Target::Lines(anchor) if anchor.side == Side::Old && anchor.excerpt == "old")
     );
+}
+
+#[test]
+fn inline_composer_keeps_its_text_when_its_virtualized_row_unmounts_and_returns() {
+    let harness = base_harness(Settings::default(), |_, _| Ok(super::tall_diff("a", 160)));
+    let (_desktop, mut app) = open_shell(&harness);
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.shown("line-gutter-new-3")),
+        "tall diff did not render: {:?}",
+        app.error()
+    );
+    let line_before = app.bounds("line-gutter-new-3");
+    app.click("line-gutter-new-3");
+    wait_composer(&mut app, "Nuevo comentario · f00.rs · L1");
+    app.fill("comment-composer-input", "Sigue aquí");
+    settle_motion(&mut app);
+    assert_eq!(
+        composer_value(&mut app).as_deref(),
+        Some("Sigue aquí"),
+        "composer text was not stored before its row scrolled away"
+    );
+
+    app.scroll("diff-list", 6000.);
+    app.frames(3);
+    assert!(
+        app.find("comment-composer").is_none(),
+        "composer stayed mounted after its row left the virtual list: {}",
+        app.tree()
+    );
+    assert_eq!(composer_count(&app), 0);
+    app.scroll("diff-list", -100_000.);
+    app.frames(2);
+    wait_composer(&mut app, "Nuevo comentario · f00.rs · L1");
+    assert_eq!(
+        composer_value(&mut app).as_deref(),
+        Some("Sigue aquí"),
+        "composer text was lost when its row remounted"
+    );
+    let line_after = app.bounds("line-gutter-new-3");
+    assert!(
+        (line_after.y - line_before.y).abs() < 0.05,
+        "remounting the composer moved the selected line: {line_before:?} -> {line_after:?}"
+    );
+    assert_ne!(
+        app.ui.input.focused(),
+        app.find("comment-composer-input"),
+        "remounting the composer stole focus back into the editor"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn editing_a_draft_scrolls_its_anchor_row_into_view_before_opening_inline() {
+    let mut harness = base_harness(Settings::default(), |_, _| Ok(super::tall_diff("a", 160)));
+    let draft = Comment {
+        id: "far".to_string(),
+        target: Target::Lines(Anchor {
+            path: RepoPath::new("f90.rs"),
+            side: Side::New,
+            start: 1,
+            end: 1,
+            excerpt: "a90".to_string(),
+        }),
+        body: "Lejano".to_string(),
+        made_at: CommitId::new("bbbbbbbbbbbb2222"),
+    };
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(WorkspaceReview {
+        drafts: vec![draft],
+        ..Default::default()
+    });
+    let (desktop, mut app) = open_shell(&harness);
+    app.ui.scene.borrow_mut().resize(1600., 300.);
+    app.frames(2);
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.find("line-gutter-new-3").is_some()),
+        "tall diff did not render: {:?}",
+        app.error()
+    );
+    let line_id = {
+        let state = desktop.state.borrow();
+        let open = state.open.as_ref().expect("open workspace");
+        let diff = open.diff.ready().expect("ready diff");
+        let file = diff
+            .files
+            .iter()
+            .position(|file| file.path.as_str() == "f90.rs")
+            .expect("f90 file");
+        format!(
+            "line-gutter-new-{}",
+            open.rows.row_of_file(file).expect("row") + 3
+        )
+    };
+    assert!(!app.shown(&line_id));
+    app.click("comments-toggle");
+    settle_motion(&mut app);
+    assert!(app.wait_until(|app| app.shown("comment-list-edit-far")));
+    app.click("comment-list-edit-far");
+    wait_composer(&mut app, "Editar comentario · f90.rs · L1");
+    assert!(
+        app.wait_until(|app| app.shown(&line_id)),
+        "the draft anchor row was not scrolled into view: {}",
+        app.tree()
+    );
+    settle_motion(&mut app);
+    assert_eq!(composer_value(&mut app).as_deref(), Some("Lejano"));
+    let line = app.bounds(&line_id);
+    let composer = app.bounds("comment-composer");
+    let diff = app.bounds("diff-list");
+    assert!(
+        composer.y >= line.y + line.height
+            && composer.y + composer.height <= diff.y + diff.height + 0.05,
+        "composer {composer:?} is not inside the revealed anchor below {line:?}"
+    );
+    let panel = app.bounds("comments-panel-slot");
+    assert!(
+        composer.x + composer.width <= panel.x + 0.05,
+        "composer {composer:?} overlaps the open panel {panel:?}"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn edit_composer_rechecks_its_draft_by_id_after_the_diff_changes() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let changed_patch = "\
+diff --git a/src/a.rs b/src/a.rs
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -1,2 +1,3 @@ fn main()
+ ctx
+-old
++other
++added
+diff --git a/src/b.rs b/src/b.rs
+new file mode 100644
+--- /dev/null
++++ b/src/b.rs
+@@ -0,0 +1,2 @@
++one
++two
+";
+    let harness = base_harness(Settings::default(), move |_, snapshot| {
+        let mut diff = super::code_diff();
+        if snapshot == Snapshot::Refresh && count.fetch_add(1, Ordering::SeqCst) > 0 {
+            diff.files = parse_git_patch(changed_patch).expect("changed fixture patch parses");
+        }
+        Ok(diff)
+    });
+    let mut harness = harness;
+    let draft = line_draft("draft-loaded", 2, 3, "new", "Borrador inicial");
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(WorkspaceReview {
+        drafts: vec![draft],
+        ..Default::default()
+    });
+    let (desktop, mut app) = open_shell(&harness);
+    assert!(
+        app.wait_until(|_| calls.load(Ordering::SeqCst) >= 1),
+        "the initial background refresh did not finish"
+    );
+    assert!(
+        app.wait_until(|app| app.find("comment-edit-draft-loaded").is_some()),
+        "inline draft did not render: {}",
+        app.tree()
+    );
+    app.click("comment-edit-draft-loaded");
+    wait_composer(&mut app, "Editar comentario · src/a.rs · L2–L3");
+    app.fill("comment-composer-input", "Editando");
+    settle_motion(&mut app);
+
+    desktop.apply(Msg::Reload);
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none() && app.find(r#"#diff-list row 5 >> "other""#).is_some()
+        }),
+        "changed diff did not render: {}",
+        app.tree()
+    );
+    assert!(
+        app.shown("comment-composer"),
+        "the edit composer closed after its anchor became outdated"
+    );
+    assert_eq!(
+        app.text("comment-composer-target"),
+        "Editar comentario · src/a.rs · L2–L3"
+    );
+    assert_eq!(composer_value(&mut app).as_deref(), Some("Editando"));
+    let diff = app.bounds("diff-list");
+    let composer = app.bounds("comment-composer");
+    assert!(
+        composer.y > diff.y + diff.height / 2.,
+        "the outdated edit stayed attached to unrelated code: {composer:?} in {diff:?}"
+    );
+    assert_eq!(app.error(), None);
 }
 
 #[test]
@@ -2556,5 +3086,436 @@ fn review_preview_keeps_the_note_and_drops_a_withdrawn_guide_response() {
         Some("Mirar el borde")
     );
     assert_eq!(drafts_of(&desktop)[0].body, "Borrador inicial");
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn editing_a_draft_below_viewport_content_reveals_the_composer_bottom() {
+    let body = "Borrador muy largo ".repeat(300);
+    let harness = harness_with_drafts(vec![line_draft("long", 2, 3, "new", &body)]);
+    let (_desktop, mut app) = open_shell(&harness);
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.find("comments-toggle").is_some()),
+        "workspace did not render: {:?}",
+        app.error()
+    );
+    assert!(app.wait_until(|app| app.shown("comment-edit-long")));
+    app.click("comment-edit-long");
+    wait_composer(&mut app, "Editar comentario · src/a.rs · L2–L3");
+    settle_motion(&mut app);
+    assert!(
+        app.find("#diff-list >> #comment-composer").is_some(),
+        "composer was not inline in its row: {}",
+        app.tree()
+    );
+    let diff = app.bounds("diff-list");
+    let composer = app.bounds("comment-composer");
+    let gap = diff.y + diff.height - (composer.y + composer.height);
+    assert!(
+        (-0.05..=20.).contains(&gap),
+        "composer bottom {} was not revealed inside viewport {} while draft content filled it: {composer:?} {diff:?}",
+        composer.y + composer.height,
+        diff.y + diff.height
+    );
+    assert!(composer.y >= diff.y && composer.y < diff.y + diff.height);
+    assert_eq!(composer_count(&app), 1);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn composer_exit_animation_keeps_exactly_one_copy() {
+    let harness = harness_with_draft();
+    let (_desktop, mut app) = open_shell(&harness);
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.find("line-gutter-new-5").is_some()),
+        "workspace did not render: {:?}",
+        app.error()
+    );
+    app.click("line-gutter-new-5");
+    wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2");
+    for frame in 0..20 {
+        assert_eq!(
+            composer_count(&app),
+            1,
+            "opening frame {frame}: {}",
+            app.tree()
+        );
+        app.frame();
+        if !app.clock.wants_frame() {
+            break;
+        }
+    }
+    settle_motion(&mut app);
+    assert_eq!(composer_count(&app), 1);
+    app.keys("Escape");
+    assert!(app.clock.wants_frame(), "closing composer did not animate");
+    let mut saw_intermediate = false;
+    for frame in 0..40 {
+        let opacity = app.opacity("comment-composer");
+        if opacity > 0. && opacity < 1. {
+            saw_intermediate = true;
+        }
+        assert_eq!(
+            composer_count(&app),
+            1,
+            "inline closing frame {frame} rendered a duplicate composer: {}",
+            app.tree()
+        );
+        if !app.clock.wants_frame() {
+            break;
+        }
+        app.frame();
+    }
+    assert!(
+        saw_intermediate,
+        "closing animation was not observed: {}",
+        app.tree()
+    );
+    settle_motion(&mut app);
+    assert_eq!(composer_count(&app), 1);
+    assert!(!app.shown("comment-composer"));
+
+    app.click("comments-toggle");
+    settle_motion(&mut app);
+    let viewport = app.ui.runtime.signal((760., 500.));
+    app.host.window_size(viewport);
+    app.ui.scene.borrow_mut().resize(760., 500.);
+    app.frames(2);
+    assert!(app.wait_until(|app| app.shown("comment-list-edit-draft-loaded")));
+    app.click("comment-list-edit-draft-loaded");
+    wait_composer(&mut app, "Editar comentario · src/a.rs · L2–L3");
+    settle_motion(&mut app);
+    assert_eq!(composer_count(&app), 1);
+    app.ui.scene.borrow_mut().resize(1600., 900.);
+    for frame in 0..6 {
+        app.frame();
+        assert_eq!(
+            composer_count(&app),
+            1,
+            "inline switch frame {frame} rendered a duplicate composer: {}",
+            app.tree()
+        );
+    }
+    app.ui.scene.borrow_mut().resize(760., 500.);
+    for frame in 0..6 {
+        app.frame();
+        assert_eq!(
+            composer_count(&app),
+            1,
+            "docked switch frame {frame} rendered a duplicate composer: {}",
+            app.tree()
+        );
+    }
+    app.keys("Escape");
+    assert!(
+        app.clock.wants_frame(),
+        "docked closing composer did not animate"
+    );
+    let mut saw_docked = false;
+    for frame in 0..40 {
+        let opacity = app.opacity("comment-composer");
+        if opacity > 0. && opacity < 1. {
+            saw_docked = true;
+        }
+        assert_eq!(
+            composer_count(&app),
+            1,
+            "docked closing frame {frame} rendered a duplicate composer: {}",
+            app.tree()
+        );
+        if !app.clock.wants_frame() {
+            break;
+        }
+        app.frame();
+    }
+    assert!(
+        saw_docked,
+        "docked closing animation was not observed: {}",
+        app.tree()
+    );
+    settle_motion(&mut app);
+    assert_eq!(composer_count(&app), 1);
+    assert!(!app.shown("comment-composer"));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn marking_an_earlier_file_seen_does_not_re_reveal_an_open_composer() {
+    let mut harness = base_harness(Settings::default(), |_, _| Ok(super::tall_diff("a", 160)));
+    let draft = Comment {
+        id: "far".to_string(),
+        target: Target::Lines(Anchor {
+            path: RepoPath::new("f90.rs"),
+            side: Side::New,
+            start: 1,
+            end: 1,
+            excerpt: "a90".to_string(),
+        }),
+        body: "Lejano".to_string(),
+        made_at: CommitId::new("bbbbbbbbbbbb2222"),
+    };
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(WorkspaceReview {
+        drafts: vec![draft],
+        ..Default::default()
+    });
+    let (desktop, mut app) = open_shell(&harness);
+    app.ui.scene.borrow_mut().resize(1600., 300.);
+    app.frames(2);
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.find("line-gutter-new-3").is_some()),
+        "tall diff did not render: {:?}",
+        app.error()
+    );
+    app.click("comments-toggle");
+    settle_motion(&mut app);
+    assert!(app.wait_until(|app| app.shown("comment-list-edit-far")));
+    app.click("comment-list-edit-far");
+    wait_composer(&mut app, "Editar comentario · f90.rs · L1");
+    settle_motion(&mut app);
+    assert!(
+        app.find("#diff-list >> #comment-composer").is_some(),
+        "composer was not inline before the row reindex: {}",
+        app.tree()
+    );
+    let diff = app.bounds("diff-list");
+    let composer = app.bounds("comment-composer");
+    assert!(
+        (-0.05..=20.).contains(&(diff.y + diff.height - (composer.y + composer.height))),
+        "composer was not initially revealed at the viewport bottom: {composer:?} {diff:?}"
+    );
+
+    desktop.apply(Msg::ToggleSeen(0));
+    for frame in 0..12 {
+        app.frame();
+        assert!(
+            desktop
+                .state
+                .borrow()
+                .open
+                .as_ref()
+                .is_some_and(|open| open.scroll_to.is_none()),
+            "marking an earlier file seen re-fired the composer reveal at frame {frame}"
+        );
+    }
+    settle_motion(&mut app);
+    assert!(app.shown("comment-composer"));
+    assert!(
+        app.find("#diff-list >> #comment-composer").is_some(),
+        "composer did not remain inline after the row reindex: {}",
+        app.tree()
+    );
+    assert_eq!(composer_count(&app), 1);
+    let diff = app.bounds("diff-list");
+    let composer = app.bounds("comment-composer");
+    assert!(
+        (-0.05..=20.).contains(&(diff.y + diff.height - (composer.y + composer.height))),
+        "the open composer moved away after row restore: {composer:?} {diff:?}"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn cancelling_edit_before_the_distant_draft_jump_applies_does_not_scroll() {
+    let mut harness = base_harness(Settings::default(), |_, _| Ok(super::tall_diff("a", 160)));
+    let draft = Comment {
+        id: "far".to_string(),
+        target: Target::Lines(Anchor {
+            path: RepoPath::new("f90.rs"),
+            side: Side::New,
+            start: 1,
+            end: 1,
+            excerpt: "a90".to_string(),
+        }),
+        body: "Lejano".to_string(),
+        made_at: CommitId::new("bbbbbbbbbbbb2222"),
+    };
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(WorkspaceReview {
+        drafts: vec![draft],
+        ..Default::default()
+    });
+    let (desktop, mut app) = open_shell(&harness);
+    app.ui.theme().set_system_preferences(SystemPreferences {
+        reduced_motion: true,
+        ..Default::default()
+    });
+    app.ui.scene.borrow_mut().resize(1600., 900.);
+    app.frames(2);
+    app.click("comments-toggle");
+    settle_motion(&mut app);
+    assert!(app.wait_until(|app| app.shown("comment-list-edit-far")));
+    let anchor_line = {
+        let state = desktop.state.borrow();
+        let open = state.open.as_ref().expect("open workspace");
+        let diff = open.diff.ready().expect("ready diff");
+        let file = diff
+            .files
+            .iter()
+            .position(|file| file.path.as_str() == "f90.rs")
+            .expect("f90 file");
+        format!(
+            "line-gutter-new-{}",
+            open.rows.row_of_file(file).expect("row") + 3
+        )
+    };
+    assert!(app.find(&anchor_line).is_none());
+
+    let (x, y) = button_center(&mut app, "comment-list-edit-far");
+    let button = PointerButton::Primary;
+    app.ui.dispatch(InputEvent::PointerMove { x, y });
+    app.ui.dispatch(InputEvent::PointerDown { x, y, button });
+    app.ui.dispatch(InputEvent::PointerUp { x, y, button });
+    assert!(
+        desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .is_some_and(|open| open.scroll_to.is_some()),
+        "Editar did not queue its jump request"
+    );
+    app.settle();
+    app.ui.prepare_frame();
+    let cancel = app
+        .handle
+        .find("comment-composer-cancel")
+        .expect("cancel button mounted");
+    let bounds = app.ui.scene.borrow().bounds(cancel);
+    assert!(
+        bounds.width > 0. && bounds.height > 0.,
+        "cancel bounds {bounds:?}"
+    );
+    let (cx, cy) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+    app.ui.dispatch(InputEvent::PointerMove { x: cx, y: cy });
+    app.ui.dispatch(InputEvent::PointerDown {
+        x: cx,
+        y: cy,
+        button,
+    });
+    app.ui.dispatch(InputEvent::PointerUp {
+        x: cx,
+        y: cy,
+        button,
+    });
+    assert!(
+        desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .is_some_and(|open| open.scroll_to.is_none()),
+        "Cancelar did not clear the queued Editar jump"
+    );
+    app.frames(4);
+    assert!(
+        desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .is_some_and(|open| open.scroll_to.is_none()),
+        "the cancelled jump was queued again"
+    );
+    assert!(
+        app.find("line-gutter-new-3").is_some(),
+        "the cancelled edit scrolled the diff: {}",
+        app.tree()
+    );
+    assert!(
+        app.find(&anchor_line).is_none(),
+        "the cancelled edit jumped to the distant draft row"
+    );
+    assert!(!app.shown("comment-composer"));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn closing_panel_with_a_scrolled_away_docked_anchor_keeps_the_docked_editor_visible() {
+    let mut harness = base_harness(Settings::default(), |_, _| Ok(super::tall_diff("a", 160)));
+    let draft = Comment {
+        id: "far".to_string(),
+        target: Target::Lines(Anchor {
+            path: RepoPath::new("f90.rs"),
+            side: Side::New,
+            start: 1,
+            end: 1,
+            excerpt: "a90".to_string(),
+        }),
+        body: "Lejano".to_string(),
+        made_at: CommitId::new("bbbbbbbbbbbb2222"),
+    };
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(WorkspaceReview {
+        drafts: vec![draft],
+        ..Default::default()
+    });
+    let (_desktop, mut app) = open_shell(&harness);
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.find("line-gutter-new-3").is_some()),
+        "tall diff did not render: {:?}",
+        app.error()
+    );
+    let anchor_line = {
+        let state = _desktop.state.borrow();
+        let open = state.open.as_ref().expect("open workspace");
+        let diff = open.diff.ready().expect("ready diff");
+        let file = diff
+            .files
+            .iter()
+            .position(|file| file.path.as_str() == "f90.rs")
+            .expect("f90 file");
+        format!(
+            "line-gutter-new-{}",
+            open.rows.row_of_file(file).expect("row") + 3
+        )
+    };
+    app.click("comments-toggle");
+    settle_motion(&mut app);
+    assert!(app.wait_until(|app| app.shown("comment-list-edit-far")));
+    app.click("comment-list-edit-far");
+    wait_composer(&mut app, "Editar comentario · f90.rs · L1");
+    settle_motion(&mut app);
+    assert!(
+        app.find("#diff-list >> #comment-composer").is_none(),
+        "expected the narrow window with the panel open to dock the editor: {}",
+        app.tree()
+    );
+    app.fill("comment-composer-input", "Texto conservado");
+    assert!(app.wait_until(|app| app.shown(&anchor_line)));
+    let list = app.bounds("diff-list");
+    app.ui.dispatch(InputEvent::Scroll {
+        x: list.x + 8.,
+        y: list.y + list.height / 2.,
+        delta_x: 0.,
+        delta_y: -100_000.,
+    });
+    app.settle();
+    app.frames(2);
+    assert!(
+        app.find(&anchor_line).is_none(),
+        "the anchor row stayed mounted after scrolling away: {}",
+        app.tree()
+    );
+    assert!(app.shown("comment-composer"));
+    app.click("comments-close");
+    settle_motion(&mut app);
+    assert!(
+        app.shown("comment-composer"),
+        "closing the panel hid the docked editor with its anchor scrolled away: {}",
+        app.tree()
+    );
+    assert!(
+        app.find("#diff-list >> #comment-composer").is_none(),
+        "the editor should stay docked with no mounted inline row"
+    );
+    assert_eq!(
+        composer_value(&mut app).as_deref(),
+        Some("Texto conservado")
+    );
+    assert_eq!(composer_count(&app), 1);
     assert_eq!(app.error(), None);
 }

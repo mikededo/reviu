@@ -14,6 +14,7 @@ export type Dispatch = (kind: string, value: unknown) -> ()
 export type ScrollTo = {
 	id: number,
 	row: number,
+	align: string?,
 }
 
 export type Snapshot = {
@@ -36,6 +37,7 @@ export type Snapshot = {
 	selected_count: number,
 	files: number,
 	seen_count: number,
+	seen_ratio: number,
 	hidden_files: number?,
 	review_error: string?,
 }
@@ -59,6 +61,7 @@ local EMPTY: Snapshot = {
 	selected_count = 0,
 	files = 0,
 	seen_count = 0,
+	seen_ratio = 0,
 	hidden_files = 0,
 	review_error = nil,
 }

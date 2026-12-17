@@ -5,11 +5,12 @@ use reviu_core::app::state::{
     update,
 };
 use reviu_core::app::view::{
-    RowView, SideLine, header, hidden_files, home, needs_project, row_count, row_view, seen_count,
-    sidebar, tree,
+    COMPOSER_MAX_WIDTH, COMPOSER_MIN_WIDTH, ComposerAnchor, ComposerLayout, RowView, SideLine,
+    TreeProgress, composer_layout, composer_reveal_delta, composer_row, header, hidden_files, home,
+    needs_project, row_count, row_view, seen_count, sidebar, tree, tree_progress,
 };
 use reviu_core::domain::diff::{Diff, LineKind, parse_git_patch};
-use reviu_core::domain::review::{Comment, ReviewStatus, Target, WorkspaceReview};
+use reviu_core::domain::review::{Comment, ReviewStatus, Side, Target, WorkspaceReview};
 use reviu_core::domain::workspace::{
     ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace,
 };
@@ -998,6 +999,303 @@ fn seen_count_uses_full_ready_diff_independent_of_filter_collapse_and_stale_fing
             .is_some_and(|row| row.seen)
     );
     assert_eq!(seen_count(&state), 1);
+}
+
+#[test]
+fn tree_progress_counts_visible_files_and_publishes_the_seen_ratio() {
+    let mut state = state_with_workspaces(&["a"]);
+    assert_eq!(
+        tree_progress(&state),
+        TreeProgress {
+            seen: 0,
+            files: 0,
+            ratio: 0.0,
+        }
+    );
+    open_diff(
+        &mut state,
+        "a",
+        diff_of(&["src/a.rs", "Cargo.lock", "src/b.rs"], "a-head"),
+    );
+    assert_eq!(
+        tree_progress(&state),
+        TreeProgress {
+            seen: 0,
+            files: 3,
+            ratio: 0.0,
+        }
+    );
+    update(&mut state, Msg::ToggleSeen(0));
+    assert_eq!(
+        tree_progress(&state),
+        TreeProgress {
+            seen: 1,
+            files: 3,
+            ratio: 1.0 / 3.0,
+        }
+    );
+    update(&mut state, Msg::SetHideLockfiles(true));
+    update(&mut state, Msg::SetFilter("zzz".to_string()));
+    assert_eq!(
+        tree_progress(&state),
+        TreeProgress {
+            seen: 1,
+            files: 2,
+            ratio: 0.5,
+        }
+    );
+    update(&mut state, Msg::Reload);
+    let request = state.open.as_ref().expect("open workspace").request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(Diff {
+                range: DiffRange {
+                    base: CommitId::new("base"),
+                    head: CommitId::new("a-head"),
+                },
+                files: parse_git_patch(&format!(
+                    "{}{}{}",
+                    added_patch_with("src/a.rs", "y"),
+                    added_patch("Cargo.lock"),
+                    added_patch("src/b.rs")
+                ))
+                .expect("fixture patch parses"),
+            }),
+        },
+    );
+    assert_eq!(
+        tree_progress(&state),
+        TreeProgress {
+            seen: 0,
+            files: 2,
+            ratio: 0.0,
+        }
+    );
+}
+
+#[test]
+fn composer_row_follows_the_last_selected_line_in_unified_split_and_folded_diffs() {
+    let patch = "\
+diff --git a/src/a.rs b/src/a.rs
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -1,2 +1,3 @@ fn main()
+ ctx
+-old
++new
++added
+";
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(
+        &mut state,
+        "a",
+        Diff {
+            range: DiffRange {
+                base: CommitId::new("base"),
+                head: CommitId::new("a-head"),
+            },
+            files: parse_git_patch(patch).expect("fixture patch parses"),
+        },
+    );
+    let anchor = |path, side, line| ComposerAnchor {
+        workspace: "a",
+        base: Some("base"),
+        head: Some("a-head"),
+        path,
+        side,
+        line,
+        outdated: false,
+        draft_id: None,
+    };
+    assert_eq!(
+        composer_row(&state, anchor("src/a.rs", Side::Old, 2)),
+        Some(3)
+    );
+    assert_eq!(
+        composer_row(&state, anchor("src/a.rs", Side::New, 1)),
+        Some(2)
+    );
+    assert_eq!(
+        composer_row(&state, anchor("src/a.rs", Side::New, 2)),
+        Some(4)
+    );
+    assert_eq!(
+        composer_row(&state, anchor("src/a.rs", Side::New, 3)),
+        Some(5)
+    );
+    assert_eq!(
+        composer_row(&state, anchor("src/a.rs", Side::New, 99)),
+        None
+    );
+    assert_eq!(composer_row(&state, anchor("src/b.rs", Side::New, 1)), None);
+    let mut outdated = anchor("src/a.rs", Side::New, 2);
+    outdated.outdated = true;
+    assert_eq!(composer_row(&state, outdated), None);
+    assert_eq!(
+        composer_row(
+            &state,
+            ComposerAnchor {
+                base: Some("other-base"),
+                ..anchor("src/a.rs", Side::New, 2)
+            }
+        ),
+        None
+    );
+    assert_eq!(
+        composer_row(
+            &state,
+            ComposerAnchor {
+                workspace: "b",
+                ..anchor("src/a.rs", Side::New, 2)
+            }
+        ),
+        None
+    );
+
+    update(&mut state, Msg::ToggleCollapsed(0));
+    assert_eq!(composer_row(&state, anchor("src/a.rs", Side::New, 2)), None);
+    update(&mut state, Msg::ToggleCollapsed(0));
+    update(&mut state, Msg::SetLayout(DiffLayout::Split));
+    assert_eq!(
+        composer_row(&state, anchor("src/a.rs", Side::Old, 2)),
+        Some(3)
+    );
+    assert_eq!(
+        composer_row(&state, anchor("src/a.rs", Side::New, 2)),
+        Some(3)
+    );
+    assert_eq!(
+        composer_row(&state, anchor("src/a.rs", Side::New, 3)),
+        Some(4)
+    );
+    assert_eq!(composer_row(&state, anchor("src/a.rs", Side::Old, 3)), None);
+}
+
+#[test]
+fn composer_layout_docks_when_the_panel_leaves_less_than_the_minimum_width() {
+    assert_eq!(
+        composer_layout(false, false, Some(200.0), 94.0, 448.0, Some(802.0), 16.0),
+        ComposerLayout::DockedCenter {
+            width: COMPOSER_MAX_WIDTH
+        }
+    );
+    assert_eq!(
+        composer_layout(true, false, Some(200.0), 94.0, 448.0, Some(802.0), 16.0),
+        ComposerLayout::Inline {
+            width: COMPOSER_MAX_WIDTH
+        }
+    );
+    assert_eq!(
+        composer_layout(true, true, Some(1600.0), 94.0, 448.0, Some(1302.0), 16.0),
+        ComposerLayout::Inline {
+            width: COMPOSER_MAX_WIDTH
+        }
+    );
+    let edge = 448.0 + 94.0 + COMPOSER_MIN_WIDTH;
+    assert_eq!(
+        composer_layout(true, true, Some(edge), 94.0, 448.0, Some(1302.0), 16.0),
+        ComposerLayout::Inline {
+            width: COMPOSER_MIN_WIDTH
+        }
+    );
+    assert_eq!(
+        composer_layout(
+            true,
+            true,
+            Some(edge - 0.01),
+            94.0,
+            448.0,
+            Some(802.0),
+            16.0
+        ),
+        ComposerLayout::DockedLeft { width: 338.0 }
+    );
+    assert_eq!(
+        composer_layout(true, true, Some(482.0), 94.0, 448.0, Some(802.0), 16.0),
+        ComposerLayout::DockedLeft { width: 338.0 }
+    );
+    assert_eq!(
+        composer_layout(true, true, Some(341.0), 94.0, 448.0, Some(518.0), 16.0),
+        ComposerLayout::DockedCenter { width: 486.0 }
+    );
+    assert_eq!(
+        composer_layout(true, true, Some(341.0), 94.0, 448.0, Some(340.0), 16.0),
+        ComposerLayout::DockedCenter {
+            width: COMPOSER_MIN_WIDTH
+        }
+    );
+    assert_eq!(
+        composer_layout(true, true, Some(341.0), 94.0, 448.0, Some(300.0), 16.0),
+        ComposerLayout::DockedCenter { width: 300.0 }
+    );
+    assert_eq!(
+        composer_layout(true, true, Some(341.0), 94.0, 448.0, Some(860.0), 16.0),
+        ComposerLayout::DockedLeft { width: 396.0 }
+    );
+    assert_eq!(
+        composer_layout(true, true, Some(341.0), 94.0, 448.0, Some(1300.0), 16.0),
+        ComposerLayout::DockedLeft {
+            width: COMPOSER_MAX_WIDTH
+        }
+    );
+    for list_width in [0.0, -10.0, f64::NAN, f64::INFINITY] {
+        assert_eq!(
+            composer_layout(true, true, Some(list_width), 94.0, 448.0, Some(802.0), 16.0),
+            ComposerLayout::DockedLeft { width: 338.0 },
+            "list width {list_width}"
+        );
+    }
+    assert_eq!(
+        composer_layout(true, true, Some(1200.0), f64::NAN, 448.0, Some(802.0), 16.0),
+        ComposerLayout::DockedLeft { width: 338.0 }
+    );
+    for panel_width in [0.0, -448.0] {
+        assert_eq!(
+            composer_layout(
+                true,
+                true,
+                Some(1200.0),
+                94.0,
+                panel_width,
+                Some(802.0),
+                16.0
+            ),
+            ComposerLayout::DockedCenter {
+                width: COMPOSER_MAX_WIDTH
+            }
+        );
+    }
+    assert_eq!(
+        composer_layout(true, true, Some(341.0), 94.0, 448.0, None, 16.0),
+        ComposerLayout::DockedCenter {
+            width: COMPOSER_MIN_WIDTH
+        }
+    );
+    assert_eq!(
+        composer_layout(false, true, Some(1600.0), 94.0, 448.0, Some(1302.0), 16.0),
+        ComposerLayout::DockedLeft { width: 720.0 }
+    );
+}
+
+#[test]
+fn composer_reveal_delta_uses_at_rest_bottom_geometry() {
+    assert_eq!(composer_reveal_delta(100.0, 100.0, 50.0, 200.0), None);
+    assert_eq!(composer_reveal_delta(100.0, 100.0, 50.0, 199.0), Some(1.0));
+    assert_eq!(composer_reveal_delta(100.0, 100.0, 50.0, 250.0), None);
+    assert_eq!(
+        composer_reveal_delta(100.0, 200.0, 50.0, 150.0),
+        Some(150.0)
+    );
+    assert_eq!(composer_reveal_delta(20.0, 200.0, 50.0, 150.0), Some(70.0));
+    assert_eq!(
+        composer_reveal_delta(-70.0, 200.0, 50.0, 150.0),
+        Some(-20.0)
+    );
+    assert_eq!(composer_reveal_delta(100.0, 0.0, 50.0, 200.0), None);
+    assert_eq!(composer_reveal_delta(f64::NAN, 100.0, 50.0, 200.0), None);
+    assert_eq!(composer_reveal_delta(100.0, 100.0, 200.0, 200.0), None);
 }
 
 #[test]

@@ -9,8 +9,8 @@ use reviu_core::app::diff_rows::{DiffRows, Row};
 use reviu_core::app::file_tree::{TreeKind, file_tree};
 use reviu_core::app::palette::{Command as PaletteCommand, items as palette_items};
 use reviu_core::app::state::{
-    AppState, DiffLayout, DiffStats, Effect, Load, Msg, Notice, Route, ScrollRequest, Settings,
-    Tab, ThemeChoice, WorkspaceEntry, refresh_workspaces, update,
+    AppState, DiffLayout, DiffStats, Effect, Load, Msg, Notice, Route, ScrollAlign, ScrollRequest,
+    Settings, Tab, ThemeChoice, WorkspaceEntry, refresh_workspaces, update,
 };
 use reviu_core::app::view::hidden_files;
 use reviu_core::domain::diff::{Diff, parse_git_patch};
@@ -907,13 +907,23 @@ fn hiding_files_filters_diff_tree_palette_jumps_selection_and_review_but_keeps_r
     update(&mut state, Msg::NextFile { from_row: first });
     assert_eq!(
         open(&state).scroll_to,
-        Some(ScrollRequest { id: 1, row: last })
+        Some(ScrollRequest {
+            id: 1,
+            row: last,
+            align: ScrollAlign::Start,
+            delta: None
+        })
     );
     update(&mut state, Msg::ScrollApplied(1));
     update(&mut state, Msg::PrevFile { from_row: last });
     assert_eq!(
         open(&state).scroll_to,
-        Some(ScrollRequest { id: 2, row: first })
+        Some(ScrollRequest {
+            id: 2,
+            row: first,
+            align: ScrollAlign::Start,
+            delta: None
+        })
     );
     update(&mut state, Msg::ScrollApplied(2));
     update(
@@ -926,7 +936,9 @@ fn hiding_files_filters_diff_tree_palette_jumps_selection_and_review_but_keeps_r
         open(&state).scroll_to,
         Some(ScrollRequest {
             id: 3,
-            row: last + 2
+            row: last + 2,
+            align: ScrollAlign::Start,
+            delta: None
         })
     );
     update(&mut state, Msg::ScrollApplied(3));
@@ -1417,6 +1429,8 @@ fn click_file_plain_selects_only_file_and_scrolls_to_header() {
         Some(ScrollRequest {
             id: 1,
             row: workspace.rows.row_of_file(1).expect("file row"),
+            align: ScrollAlign::Start,
+            delta: None
         })
     );
     assert_eq!(state.next_scroll, 1);
@@ -1437,6 +1451,8 @@ fn click_file_plain_selects_only_file_and_scrolls_to_header() {
         Some(ScrollRequest {
             id: 2,
             row: workspace.rows.row_of_file(2).expect("file row"),
+            align: ScrollAlign::Start,
+            delta: None
         })
     );
 }
@@ -1753,6 +1769,8 @@ fn next_and_prev_change_set_scroll_and_do_nothing_at_ends() {
         Some(ScrollRequest {
             id: 1,
             row: expected_next,
+            align: ScrollAlign::Start,
+            delta: None
         })
     );
     assert_eq!(state.next_scroll, 1);
@@ -1773,6 +1791,8 @@ fn next_and_prev_change_set_scroll_and_do_nothing_at_ends() {
         Some(ScrollRequest {
             id: 2,
             row: expected_prev,
+            align: ScrollAlign::Start,
+            delta: None
         })
     );
 
@@ -1804,14 +1824,24 @@ fn next_and_prev_file_scroll_to_adjacent_file_headers() {
     assert!(effects.is_empty());
     assert_eq!(
         open(&state).scroll_to,
-        Some(ScrollRequest { id: 1, row: second })
+        Some(ScrollRequest {
+            id: 1,
+            row: second,
+            align: ScrollAlign::Start,
+            delta: None
+        })
     );
 
     let effects = update(&mut state, Msg::PrevFile { from_row: second });
     assert!(effects.is_empty());
     assert_eq!(
         open(&state).scroll_to,
-        Some(ScrollRequest { id: 2, row: first })
+        Some(ScrollRequest {
+            id: 2,
+            row: first,
+            align: ScrollAlign::Start,
+            delta: None
+        })
     );
 
     update(&mut state, Msg::ScrollApplied(2));

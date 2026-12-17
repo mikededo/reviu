@@ -38,6 +38,7 @@ export type Model = {
 	selected_count: number,
 	files: number,
 	seen_count: number,
+	seen_ratio: number,
 	review_error: string?,
 }
 
@@ -49,6 +50,7 @@ local EMPTY_MODEL: Model = {
 	selected_count = 0,
 	files = 0,
 	seen_count = 0,
+	seen_ratio = 0,
 	review_error = nil,
 }
 
@@ -177,30 +179,39 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 	local workspace_key = ui.computed(function(): string
 		return get_model().workspace_key
 	end)
-	local function seen_ratio(): number
-		local total = file_count:get()
-		return if total > 0 then math.clamp(seen_count:get() / total, 0, 1) else 0
-	end
-	local ratio = ui.computed(seen_ratio)
-	local fill = ui.use_state(seen_ratio())
+	local ratio = ui.computed(function(): number
+		local value: any = get_model().seen_ratio
+		return if type(value) == "number" then math.clamp(value, 0, 1) else 0
+	end)
+	local progress_visible = ui.computed(function(): boolean
+		return selected_count:get() <= 1
+	end)
+	local fill = ui.use_state(ratio:get())
 	local previous_workspace = workspace_key:peek()
 	ui.effect(function()
 		local goal = ratio:get()
 		local key = workspace_key:get()
 		local reduced = ui.prefers.reduced_motion:get()
+		local visible = progress_visible:get()
 		if previous_workspace ~= key or reduced then
 			previous_workspace = key
 			fill:set(goal)
-		elseif fill:peek() ~= goal then
-			local clip = anime.animate(fill, {
-				value = goal,
-				duration = ui.theme.get("motion.duration.fast") :: number,
-				ease = ui.theme.get("motion.ease.standard") :: string,
-			})
-			ui.on_cleanup(function()
-				clip:cancel()
-			end)
+			return
 		end
+		if not visible then
+			return
+		end
+		if fill:peek() == goal then
+			return
+		end
+		local clip = anime.animate(fill, {
+			value = goal,
+			duration = ui.theme.get("motion.duration.fast") :: number,
+			ease = ui.theme.get("motion.ease.standard") :: string,
+		})
+		ui.on_cleanup(function()
+			clip:cancel()
+		end)
 	end)
 
 	local function has_review_error(): boolean
@@ -654,7 +665,7 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 		px = "$reviu.size.contentInset",
 		py = "$space.4",
 		ui.show(function(): boolean
-			return selected_count:get() > 1
+			return not progress_visible:get()
 		end, ui.row {
 			w_full = true,
 			items = "center",

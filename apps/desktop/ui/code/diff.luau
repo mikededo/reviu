@@ -14,6 +14,8 @@ type Dispatch = (string, any) -> ()
 export type ScrollTo = {
 	id: number,
 	row: number,
+	align: string?,
+	delta: number?,
 }
 
 export type Model = {
@@ -153,6 +155,10 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 	local scroll_offset = ui.use_state(if restore_row then (restore_row - 1) * line_height() else 0)
 	local top_row = ui.use_state(0)
 	local list_ref = ui.ref()
+	ui.effect(function()
+		local width = list_ref.width
+		Comments.set_list_width(if type(width) == "number" and width > 0 then width else nil)
+	end)
 	local tearing_down = false
 	local cancel_sticky_shift: (() -> ())? = nil
 
@@ -672,16 +678,14 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 				})
 				if node then
 					local inline = Comments.inline(read, drafts, row_now, old, new, layout, dispatch)
-					Comments.place_composer(
-						current_at,
-						old,
-						new,
-						layout,
-						line_ref,
-						list_ref,
-						scroll_offset
-					)
-					return ui.column { w_full = true, gap = 0, node, inline }
+					local composer = Comments.composer_slot(read, dispatch, row_now, old, new, layout, list_ref)
+					return ui.column {
+						w_full = true,
+						gap = 0,
+						node,
+						inline,
+						composer,
+					}
 				end
 			else
 				local node = rows.render(current_payload, {
@@ -984,27 +988,50 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 				dispatch("scroll_applied", id)
 				return
 			end
-			now:scroll_to_row(row, { align = "start" })
-			local info = sticky_data()
-			if not sticky_contains(info.rows, row) and #info.rows > 0 then
-				ui.after(0, function()
-					if applied_scroll:peek() ~= id then
-						return
-					end
-					if active_key:peek() == workspace_key then
-						local next_offset = math.max(0, scroll_offset:peek() - header_height())
-						scroll_offset:set(next_offset)
-						jump:set({
-							key = workspace_key,
-							version = current_version(),
-							row = row,
-							offset = next_offset,
-						})
-					end
-					dispatch("scroll_applied", id)
-				end)
-			else
+			local snapshot = read()
+			local active = if type(snapshot) == "table" then (snapshot :: any).scroll_to else nil
+			if type(active) ~= "table" or active.id ~= id then
+				return
+			end
+			local delta = active.delta
+			if type(delta) == "number" then
+				if delta == delta and delta ~= 0 then
+					scroll_offset:set(math.max(0, scroll_offset:peek() + delta))
+				end
 				dispatch("scroll_applied", id)
+				return
+			end
+			local nearest = active.align == "nearest" or request.align == "nearest"
+			now:scroll_to_row(row, { align = if nearest then "nearest" else "start" })
+			if nearest then
+				dispatch("scroll_applied", id)
+			else
+				local info = sticky_data()
+				if not sticky_contains(info.rows, row) and #info.rows > 0 then
+					ui.after(0, function()
+						if applied_scroll:peek() ~= id then
+							return
+						end
+						local latest = read()
+						local current = if type(latest) == "table" then (latest :: any).scroll_to else nil
+						if type(current) ~= "table" or current.id ~= id then
+							return
+						end
+						if active_key:peek() == workspace_key then
+							local next_offset = math.max(0, scroll_offset:peek() - header_height())
+							scroll_offset:set(next_offset)
+							jump:set({
+								key = workspace_key,
+								version = current_version(),
+								row = row,
+								offset = next_offset,
+							})
+						end
+						dispatch("scroll_applied", id)
+					end)
+				else
+					dispatch("scroll_applied", id)
+				end
 			end
 		end)
 	end)

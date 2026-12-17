@@ -2,9 +2,13 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use reviu_core::app::state::{
-    AppState, DiffLayout, Effect, Load, Msg, Settings, WorkspaceEntry, update,
+    AppState, DiffLayout, Effect, Load, Msg, ScrollAlign, ScrollRequest, Settings, Tab,
+    WorkspaceEntry, update,
 };
-use reviu_core::app::view::{self, DiffTarget, DraftView, diff_target, drafts, range_target};
+use reviu_core::app::view::{
+    self, ComposerAnchor, DiffTarget, DraftView, composer_row, diff_target, draft_row, drafts,
+    range_target,
+};
 use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::guide::GuideResponse;
 use reviu_core::domain::review::{Anchor, Comment, ReviewStatus, Side, Target, WorkspaceReview};
@@ -1493,6 +1497,383 @@ fn diff_target_resolves_active_unified_and_split_rows_for_each_side() {
 
     update(&mut state, Msg::GoHome);
     assert_eq!(diff_target(&state, 2, Side::Old), None);
+}
+
+#[test]
+fn draft_row_and_scroll_to_draft_require_a_current_valid_line_anchor() {
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", rich_diff("a-head"));
+    let effects = update(
+        &mut state,
+        Msg::AddDraft {
+            id: "range".to_string(),
+            workspace: "a".to_string(),
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/a.rs"),
+            side: Side::New,
+            start: 2,
+            end: 3,
+            body: "nota".to_string(),
+        },
+    );
+    assert_eq!(effects.len(), 1);
+    let row = draft_row(&state, "a", "range").expect("draft anchor row");
+    assert_eq!(
+        composer_row(
+            &state,
+            ComposerAnchor {
+                workspace: "a",
+                base: Some("base"),
+                head: Some("a-head"),
+                path: "src/a.rs",
+                side: Side::New,
+                line: 3,
+                outdated: false,
+                draft_id: Some("range"),
+            }
+        ),
+        Some(row)
+    );
+    assert_eq!(draft_row(&state, "a", "missing"), None);
+    assert_eq!(draft_row(&state, "b", "range"), None);
+
+    update(&mut state, Msg::SetComposerSession { session: Some(7) });
+    update(
+        &mut state,
+        Msg::ScrollToDraft {
+            workspace: "a".to_string(),
+            id: "range".to_string(),
+        },
+    );
+    let request = open(&state).scroll_to.expect("scroll request");
+    assert_eq!(request.row, row);
+    update(&mut state, Msg::ScrollApplied(request.id));
+    assert!(open(&state).scroll_to.is_none());
+
+    update(&mut state, Msg::ToggleSeen(0));
+    assert!(open(&state).collapsed.contains(&RepoPath::new("src/a.rs")));
+    assert_eq!(draft_row(&state, "a", "range"), None);
+    update(
+        &mut state,
+        Msg::ScrollToDraft {
+            workspace: "a".to_string(),
+            id: "range".to_string(),
+        },
+    );
+    assert!(open(&state).scroll_to.is_none());
+    update(&mut state, Msg::ToggleSeen(0));
+
+    update(
+        &mut state,
+        Msg::AddFileDraft {
+            id: "file".to_string(),
+            workspace: "a".to_string(),
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/a.rs"),
+            body: "archivo".to_string(),
+        },
+    );
+    assert_eq!(draft_row(&state, "a", "file"), None);
+
+    update(&mut state, Msg::Reload);
+    let request = open(&state).request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(rich_diff("other-head")),
+        },
+    );
+    assert_eq!(draft_row(&state, "a", "range"), Some(row));
+    assert_eq!(
+        composer_row(
+            &state,
+            ComposerAnchor {
+                workspace: "a",
+                base: Some("base"),
+                head: Some("a-head"),
+                path: "src/a.rs",
+                side: Side::New,
+                line: 3,
+                outdated: false,
+                draft_id: None,
+            }
+        ),
+        None
+    );
+    assert_eq!(
+        composer_row(
+            &state,
+            ComposerAnchor {
+                workspace: "a",
+                base: Some("base"),
+                head: Some("other-head"),
+                path: "src/a.rs",
+                side: Side::New,
+                line: 3,
+                outdated: false,
+                draft_id: Some("range"),
+            }
+        ),
+        Some(row)
+    );
+    assert_eq!(
+        composer_row(
+            &state,
+            ComposerAnchor {
+                workspace: "a",
+                base: Some("base"),
+                head: Some("other-head"),
+                path: "src/a.rs",
+                side: Side::New,
+                line: 3,
+                outdated: false,
+                draft_id: Some("file"),
+            }
+        ),
+        None
+    );
+}
+
+#[test]
+fn scroll_to_composer_scopes_its_reveal_to_the_composer_session_and_row_generation() {
+    let mut state = state_with_workspaces(&["a", "b"]);
+    open_diff(&mut state, "a", rich_diff("a-head"));
+    update(&mut state, Msg::SetComposerSession { session: Some(7) });
+    update(
+        &mut state,
+        Msg::ScrollToComposer {
+            row: 3,
+            session: 7,
+            delta: 12.0,
+        },
+    );
+    assert_eq!(
+        open(&state).scroll_to,
+        Some(ScrollRequest {
+            id: 1,
+            row: 3,
+            align: ScrollAlign::Nearest,
+            delta: Some(12.0),
+        })
+    );
+    update(
+        &mut state,
+        Msg::ScrollToComposer {
+            row: 3,
+            session: 8,
+            delta: 12.0,
+        },
+    );
+    assert_eq!(open(&state).scroll_to.map(|scroll| scroll.id), Some(1));
+    update(
+        &mut state,
+        Msg::ScrollToComposer {
+            row: 999,
+            session: 7,
+            delta: 12.0,
+        },
+    );
+    assert_eq!(open(&state).scroll_to.map(|scroll| scroll.id), Some(1));
+
+    update(&mut state, Msg::SetComposerSession { session: None });
+    assert_eq!(open(&state).scroll_to, None);
+    update(&mut state, Msg::SetComposerSession { session: Some(9) });
+    update(
+        &mut state,
+        Msg::ScrollToComposer {
+            row: 3,
+            session: 9,
+            delta: 12.0,
+        },
+    );
+    assert!(open(&state).scroll_to.is_some());
+    update(&mut state, Msg::SetComposerSession { session: Some(10) });
+    assert_eq!(open(&state).scroll_to, None);
+    update(
+        &mut state,
+        Msg::ScrollToComposer {
+            row: 3,
+            session: 10,
+            delta: 12.0,
+        },
+    );
+    update(&mut state, Msg::SetTab(Tab::Guide));
+    assert_eq!(open(&state).scroll_to, None);
+    update(&mut state, Msg::SetTab(Tab::Code));
+    update(
+        &mut state,
+        Msg::ScrollToComposer {
+            row: 3,
+            session: 10,
+            delta: 12.0,
+        },
+    );
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 0,
+            shift: false,
+            toggle: false,
+        },
+    );
+    assert_ne!(
+        open(&state).scroll_to.map(|scroll| scroll.align),
+        Some(ScrollAlign::Nearest)
+    );
+    update(&mut state, Msg::SetComposerSession { session: Some(11) });
+    update(
+        &mut state,
+        Msg::ScrollToComposer {
+            row: 3,
+            session: 11,
+            delta: 12.0,
+        },
+    );
+    update(&mut state, Msg::SetLayout(DiffLayout::Split));
+    assert_eq!(open(&state).scroll_to, None);
+    update(
+        &mut state,
+        Msg::ScrollToComposer {
+            row: 3,
+            session: 11,
+            delta: 12.0,
+        },
+    );
+    update(&mut state, Msg::OpenWorkspace("b".to_string()));
+    assert_eq!(open(&state).scroll_to, None);
+}
+
+#[test]
+fn composer_jump_and_reveal_share_one_composer_scope_and_drop_rules() {
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", rich_diff("a-head"));
+    update(
+        &mut state,
+        Msg::AddDraft {
+            id: "range".to_string(),
+            workspace: "a".to_string(),
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/a.rs"),
+            side: Side::New,
+            start: 2,
+            end: 3,
+            body: "nota".to_string(),
+        },
+    );
+    let row = draft_row(&state, "a", "range").expect("draft anchor row");
+    update(
+        &mut state,
+        Msg::ScrollToDraft {
+            workspace: "a".to_string(),
+            id: "range".to_string(),
+        },
+    );
+    assert_eq!(
+        open(&state).scroll_to,
+        None,
+        "a jump without a composer session is not composer-scoped"
+    );
+
+    update(&mut state, Msg::SetComposerSession { session: Some(7) });
+    update(
+        &mut state,
+        Msg::ScrollToDraft {
+            workspace: "a".to_string(),
+            id: "range".to_string(),
+        },
+    );
+    assert_eq!(
+        open(&state).scroll_to,
+        Some(ScrollRequest {
+            id: 1,
+            row,
+            align: ScrollAlign::Start,
+            delta: None,
+        })
+    );
+    update(&mut state, Msg::ScrollApplied(1));
+    assert_eq!(open(&state).scroll_to, None);
+
+    update(
+        &mut state,
+        Msg::ScrollToDraft {
+            workspace: "a".to_string(),
+            id: "range".to_string(),
+        },
+    );
+    update(&mut state, Msg::SetComposerSession { session: None });
+    assert_eq!(open(&state).scroll_to, None);
+
+    update(&mut state, Msg::SetComposerSession { session: Some(8) });
+    update(
+        &mut state,
+        Msg::ScrollToDraft {
+            workspace: "a".to_string(),
+            id: "range".to_string(),
+        },
+    );
+    assert!(open(&state).scroll_to.is_some());
+    update(&mut state, Msg::SetTab(Tab::Guide));
+    assert_eq!(open(&state).scroll_to, None);
+
+    update(&mut state, Msg::SetTab(Tab::Code));
+    update(&mut state, Msg::SetComposerSession { session: Some(9) });
+    update(
+        &mut state,
+        Msg::ScrollToDraft {
+            workspace: "a".to_string(),
+            id: "range".to_string(),
+        },
+    );
+    assert!(open(&state).scroll_to.is_some());
+    update(&mut state, Msg::SetLayout(DiffLayout::Split));
+    assert_eq!(open(&state).scroll_to, None);
+}
+
+#[test]
+fn scroll_to_draft_is_ignored_outside_the_code_tab() {
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", rich_diff("a-head"));
+    update(
+        &mut state,
+        Msg::AddDraft {
+            id: "far".to_string(),
+            workspace: "a".to_string(),
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/a.rs"),
+            side: Side::New,
+            start: 2,
+            end: 3,
+            body: "nota".to_string(),
+        },
+    );
+    update(&mut state, Msg::SetTab(Tab::Guide));
+    update(
+        &mut state,
+        Msg::ScrollToDraft {
+            workspace: "a".to_string(),
+            id: "far".to_string(),
+        },
+    );
+    assert_eq!(open(&state).scroll_to, None);
+    update(&mut state, Msg::SetTab(Tab::Code));
+    update(&mut state, Msg::SetComposerSession { session: Some(7) });
+    update(
+        &mut state,
+        Msg::ScrollToDraft {
+            workspace: "a".to_string(),
+            id: "far".to_string(),
+        },
+    );
+    assert_eq!(
+        open(&state).scroll_to.map(|scroll| scroll.align),
+        Some(ScrollAlign::Start)
+    );
 }
 
 #[test]

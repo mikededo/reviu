@@ -11,6 +11,11 @@ use super::Desktop;
 use crate::model;
 
 static NEXT_ID: AtomicU64 = AtomicU64::new(0);
+static NEXT_SESSION: AtomicU64 = AtomicU64::new(1);
+
+pub(super) fn new_session() -> u64 {
+    NEXT_SESSION.fetch_add(1, Ordering::Relaxed)
+}
 
 pub(super) fn new_id() -> String {
     let counter = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -22,6 +27,104 @@ pub(super) fn new_id() -> String {
     bytes[8..16].copy_from_slice(&u64::from(std::process::id()).to_le_bytes());
     bytes[16..24].copy_from_slice(&counter.to_le_bytes());
     format!("draft-{:016x}", reviu_core::domain::diff::fnv1a_64(&bytes))
+}
+
+pub(super) fn composer_row(desktop: &Desktop, arg: Value) -> Value {
+    let Some(workspace) = field_text(&arg, "workspace") else {
+        return Value::Nil;
+    };
+    let Some(path) = field_text(&arg, "path") else {
+        return Value::Nil;
+    };
+    let Some(side) = field_text(&arg, "side").and_then(parse_side) else {
+        return Value::Nil;
+    };
+    let Some(line) = arg.field("line").and_then(as_u32) else {
+        return Value::Nil;
+    };
+    let outdated = matches!(arg.field("outdated"), Some(Value::Bool(true)));
+    let base = field_text(&arg, "base");
+    let head = field_text(&arg, "head");
+    let draft_id = field_text(&arg, "draft_id");
+    let state = desktop.state.borrow();
+    let anchor = view::ComposerAnchor {
+        workspace,
+        base,
+        head,
+        path,
+        side,
+        line,
+        outdated,
+        draft_id,
+    };
+    view::composer_row(&state, anchor).map_or(Value::Nil, |row| Value::Num((row + 1) as f64))
+}
+
+pub(super) fn composer_reveal_delta(arg: Value) -> Value {
+    let Some(anchor_bottom) = number_field(&arg, "anchor_bottom") else {
+        return Value::Nil;
+    };
+    let Some(composer_height) = number_field(&arg, "composer_height") else {
+        return Value::Nil;
+    };
+    let Some(viewport_top) = number_field(&arg, "viewport_top") else {
+        return Value::Nil;
+    };
+    let Some(viewport_bottom) = number_field(&arg, "viewport_bottom") else {
+        return Value::Nil;
+    };
+    view::composer_reveal_delta(
+        anchor_bottom,
+        composer_height,
+        viewport_top,
+        viewport_bottom,
+    )
+    .map_or(Value::Nil, Value::Num)
+}
+
+pub(super) fn composer_layout(arg: Value) -> Value {
+    let has_anchor = matches!(arg.field("has_anchor"), Some(Value::Bool(true)));
+    let panel_open = matches!(arg.field("panel_open"), Some(Value::Bool(true)));
+    let list_width = match arg.field("list_width") {
+        Some(Value::Num(width)) => Some(*width),
+        _ => None,
+    };
+    let body_width = match arg.field("body_width") {
+        Some(Value::Num(width)) => Some(*width),
+        _ => None,
+    };
+    let Some(indent) = number_field(&arg, "indent") else {
+        return Value::Nil;
+    };
+    let Some(panel_width) = number_field(&arg, "panel_width") else {
+        return Value::Nil;
+    };
+    let padding = number_field(&arg, "padding").unwrap_or(0.0);
+    let (mode, width, align) = match view::composer_layout(
+        has_anchor,
+        panel_open,
+        list_width,
+        indent,
+        panel_width,
+        body_width,
+        padding,
+    ) {
+        view::ComposerLayout::Inline { width } => ("inline", width, "start"),
+        view::ComposerLayout::DockedLeft { width } => ("docked", width, "start"),
+        view::ComposerLayout::DockedCenter { width } => ("docked", width, "center"),
+    };
+    Value::record([
+        ("mode", Value::from(mode)),
+        ("width", Value::Num(width)),
+        ("align", Value::from(align)),
+    ])
+}
+
+fn number_field(value: &Value, key: &str) -> Option<f64> {
+    match value.field(key)? {
+        Value::Num(number) => Some(*number),
+        _ => None,
+    }
 }
 
 pub(super) fn target(desktop: &Desktop, arg: Value) -> Value {
@@ -157,6 +260,41 @@ pub(super) fn parse_clear_guide_response(state: &AppState, value: &Value) -> Opt
     Some(Msg::ClearGuideResponse {
         workspace,
         id: id.to_string(),
+    })
+}
+
+pub(super) fn parse_scroll_to_draft(state: &AppState, value: &Value) -> Option<Msg> {
+    let workspace = field_text(value, "workspace")?.to_string();
+    let workspace_key = field_text(value, "workspace_key")?;
+    if !matches_active_workspace(state, &workspace, workspace_key) {
+        return None;
+    }
+    let id = field_text(value, "id")?;
+    if id.is_empty() {
+        return None;
+    }
+    Some(Msg::ScrollToDraft {
+        workspace,
+        id: id.to_string(),
+    })
+}
+
+pub(super) fn parse_scroll_to_composer(state: &AppState, value: &Value) -> Option<Msg> {
+    let workspace = field_text(value, "workspace")?.to_string();
+    let workspace_key = field_text(value, "workspace_key")?;
+    if !matches_active_workspace(state, &workspace, workspace_key) {
+        return None;
+    }
+    let row = as_index(value.field("row")?)?;
+    let session = as_index(value.field("session")?)? as u64;
+    let delta = number_field(value, "delta")?;
+    if row == 0 || row > view::row_count(state) || session == 0 || !delta.is_finite() {
+        return None;
+    }
+    Some(Msg::ScrollToComposer {
+        row: row - 1,
+        session,
+        delta,
     })
 }
 
@@ -327,6 +465,190 @@ mod tests {
                 id: "d1".to_string(),
             })
         );
+    }
+
+    #[test]
+    fn composer_layout_returns_inline_or_docked_widths() {
+        let layout = |has_anchor: bool,
+                      panel_open: bool,
+                      list_width: Option<f64>,
+                      body_width: Option<f64>| {
+            let mut fields = vec![
+                ("has_anchor", Value::Bool(has_anchor)),
+                ("panel_open", Value::Bool(panel_open)),
+                ("indent", Value::Num(94.0)),
+                ("panel_width", Value::Num(448.0)),
+                ("padding", Value::Num(16.0)),
+            ];
+            if let Some(width) = list_width {
+                fields.push(("list_width", Value::Num(width)));
+            }
+            if let Some(width) = body_width {
+                fields.push(("body_width", Value::Num(width)));
+            }
+            composer_layout(Value::record(fields))
+        };
+        let inline = layout(true, true, Some(1600.0), Some(1302.0));
+        assert_eq!(inline.field("mode").and_then(as_text), Some("inline"));
+        assert_eq!(inline.field("width"), Some(&Value::Num(720.0)));
+        let minimum = layout(true, true, Some(862.0), Some(1302.0));
+        assert_eq!(minimum.field("mode").and_then(as_text), Some("inline"));
+        assert_eq!(minimum.field("width"), Some(&Value::Num(320.0)));
+        let narrow = layout(true, true, Some(482.0), Some(802.0));
+        assert_eq!(narrow.field("mode").and_then(as_text), Some("docked"));
+        assert_eq!(narrow.field("width"), Some(&Value::Num(338.0)));
+        assert_eq!(narrow.field("align").and_then(as_text), Some("start"));
+        let minimum_window = layout(true, true, Some(341.0), Some(518.0));
+        assert_eq!(
+            minimum_window.field("mode").and_then(as_text),
+            Some("docked")
+        );
+        assert_eq!(minimum_window.field("width"), Some(&Value::Num(486.0)));
+        assert_eq!(
+            minimum_window.field("align").and_then(as_text),
+            Some("center")
+        );
+        let zero = layout(true, true, Some(0.0), Some(518.0));
+        assert_eq!(zero.field("mode").and_then(as_text), Some("docked"));
+        assert_eq!(zero.field("width"), Some(&Value::Num(486.0)));
+        let closed = layout(true, false, Some(0.0), Some(518.0));
+        assert_eq!(closed.field("mode").and_then(as_text), Some("inline"));
+        assert_eq!(closed.field("width"), Some(&Value::Num(720.0)));
+        let file_comment = layout(false, true, Some(1600.0), Some(1302.0));
+        assert_eq!(file_comment.field("mode").and_then(as_text), Some("docked"));
+        assert_eq!(file_comment.field("width"), Some(&Value::Num(720.0)));
+    }
+
+    #[test]
+    fn parses_scroll_to_composer_only_for_current_rows_and_workspace() {
+        let mut state = state_for("/repo", "a");
+        let key = model::workspace_identity(Path::new("/repo"), "a");
+        let diff = reviu_core::domain::diff::Diff {
+            range: reviu_core::domain::workspace::DiffRange {
+                base: CommitId::new("aaaaaaaaaaaa1111"),
+                head: CommitId::new("bbbbbbbbbbbb2222"),
+            },
+            files: reviu_core::domain::diff::parse_git_patch(
+                "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1 +1 @@\n-old\n+new\n",
+            )
+            .expect("fixture patch"),
+        };
+        let open = state.open.as_mut().expect("open");
+        open.diff = Load::Ready(std::sync::Arc::new(diff));
+        open.rows = std::sync::Arc::new(reviu_core::app::diff_rows::DiffRows::build(
+            open.diff.ready().expect("diff"),
+            reviu_core::domain::settings::DiffLayout::Unified,
+            &std::collections::BTreeSet::new(),
+        ));
+        let valid = Value::record([
+            ("workspace", Value::from("a")),
+            ("workspace_key", Value::from(key.as_str())),
+            ("row", Value::Num(3.0)),
+            ("session", Value::Num(7.0)),
+            ("delta", Value::Num(24.0)),
+        ]);
+        assert_eq!(
+            parse_scroll_to_composer(&state, &valid),
+            Some(Msg::ScrollToComposer {
+                row: 2,
+                session: 7,
+                delta: 24.0,
+            })
+        );
+        let oob = Value::record([
+            ("workspace", Value::from("a")),
+            ("workspace_key", Value::from(key.as_str())),
+            ("row", Value::Num(999.0)),
+            ("session", Value::Num(7.0)),
+            ("delta", Value::Num(24.0)),
+        ]);
+        assert_eq!(parse_scroll_to_composer(&state, &oob), None);
+        let zero = Value::record([
+            ("workspace", Value::from("a")),
+            ("workspace_key", Value::from(key.as_str())),
+            ("row", Value::Num(0.0)),
+            ("session", Value::Num(7.0)),
+            ("delta", Value::Num(24.0)),
+        ]);
+        assert_eq!(parse_scroll_to_composer(&state, &zero), None);
+        let wrong_key = Value::record([
+            ("workspace", Value::from("a")),
+            ("workspace_key", Value::from("other")),
+            ("row", Value::Num(3.0)),
+            ("session", Value::Num(7.0)),
+            ("delta", Value::Num(24.0)),
+        ]);
+        assert_eq!(parse_scroll_to_composer(&state, &wrong_key), None);
+        let zero_session = Value::record([
+            ("workspace", Value::from("a")),
+            ("workspace_key", Value::from(key.as_str())),
+            ("row", Value::Num(3.0)),
+            ("session", Value::Num(0.0)),
+            ("delta", Value::Num(24.0)),
+        ]);
+        assert_eq!(parse_scroll_to_composer(&state, &zero_session), None);
+        let infinite_delta = Value::record([
+            ("workspace", Value::from("a")),
+            ("workspace_key", Value::from(key.as_str())),
+            ("row", Value::Num(3.0)),
+            ("session", Value::Num(7.0)),
+            ("delta", Value::Num(f64::INFINITY)),
+        ]);
+        assert_eq!(parse_scroll_to_composer(&state, &infinite_delta), None);
+    }
+
+    #[test]
+    fn composer_reveal_delta_returns_the_at_rest_scroll_needed() {
+        let arg = |anchor_bottom: f64, height: f64, top: f64, bottom: f64| {
+            composer_reveal_delta(Value::record([
+                ("anchor_bottom", Value::Num(anchor_bottom)),
+                ("composer_height", Value::Num(height)),
+                ("viewport_top", Value::Num(top)),
+                ("viewport_bottom", Value::Num(bottom)),
+            ]))
+        };
+        assert_eq!(arg(100.0, 100.0, 50.0, 200.0), Value::Nil);
+        assert_eq!(arg(100.0, 100.0, 50.0, 199.0), Value::Num(1.0));
+        assert_eq!(arg(100.0, 200.0, 50.0, 150.0), Value::Num(150.0));
+        assert_eq!(arg(100.0, 0.0, 50.0, 199.0), Value::Nil);
+    }
+
+    #[test]
+    fn composer_sessions_are_positive_and_distinct() {
+        let first = new_session();
+        let second = new_session();
+        assert!(first > 0);
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn parses_scroll_to_draft_only_for_the_active_workspace() {
+        let state = state_for("/repo", "a");
+        let key = model::workspace_identity(Path::new("/repo"), "a");
+        let valid = Value::record([
+            ("workspace", Value::from("a")),
+            ("workspace_key", Value::from(key.as_str())),
+            ("id", Value::from("d1")),
+        ]);
+        assert_eq!(
+            parse_scroll_to_draft(&state, &valid),
+            Some(Msg::ScrollToDraft {
+                workspace: "a".to_string(),
+                id: "d1".to_string(),
+            })
+        );
+        let wrong_key = Value::record([
+            ("workspace", Value::from("a")),
+            ("workspace_key", Value::from("other")),
+            ("id", Value::from("d1")),
+        ]);
+        assert_eq!(parse_scroll_to_draft(&state, &wrong_key), None);
+        let empty_id = Value::record([
+            ("workspace", Value::from("a")),
+            ("workspace_key", Value::from(key.as_str())),
+            ("id", Value::from("")),
+        ]);
+        assert_eq!(parse_scroll_to_draft(&state, &empty_id), None);
     }
 
     #[test]

@@ -673,6 +673,289 @@ pub fn seen_count(state: &AppState) -> usize {
         .count()
 }
 
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TreeProgress {
+    pub seen: usize,
+    pub files: usize,
+    pub ratio: f64,
+}
+
+pub fn tree_progress(state: &AppState) -> TreeProgress {
+    let Some(open) = state.open.as_ref() else {
+        return TreeProgress {
+            seen: 0,
+            files: 0,
+            ratio: 0.0,
+        };
+    };
+    let Some(diff) = open.diff.ready() else {
+        return TreeProgress {
+            seen: 0,
+            files: 0,
+            ratio: 0.0,
+        };
+    };
+    let entry = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == open.name);
+    let mut seen = 0;
+    let mut files = 0;
+    for file in &diff.files {
+        if state.settings.hides_file(file.path.as_str()) {
+            continue;
+        }
+        files += 1;
+        if entry.is_some_and(|entry| entry.review.is_seen(file)) {
+            seen += 1;
+        }
+    }
+    TreeProgress {
+        seen,
+        files,
+        ratio: if files == 0 {
+            0.0
+        } else {
+            seen as f64 / files as f64
+        },
+    }
+}
+
+pub const COMPOSER_MAX_WIDTH: f64 = 720.0;
+pub const COMPOSER_MIN_WIDTH: f64 = 320.0;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum ComposerLayout {
+    Inline { width: f64 },
+    DockedLeft { width: f64 },
+    DockedCenter { width: f64 },
+}
+
+fn docked_layout(
+    panel_open: bool,
+    panel_width: f64,
+    body_width: Option<f64>,
+    padding: f64,
+) -> ComposerLayout {
+    if !panel_open {
+        return ComposerLayout::DockedCenter {
+            width: COMPOSER_MAX_WIDTH,
+        };
+    }
+    let Some(body_width) = body_width.filter(|width| width.is_finite() && *width > 0.0) else {
+        return ComposerLayout::DockedCenter {
+            width: COMPOSER_MIN_WIDTH,
+        };
+    };
+    let pad = if padding.is_finite() && padding >= 0.0 {
+        padding
+    } else {
+        0.0
+    };
+    let left = if panel_width.is_finite() && panel_width > 0.0 {
+        body_width - panel_width - pad
+    } else {
+        f64::NAN
+    };
+    if left.is_finite() && left >= COMPOSER_MIN_WIDTH {
+        return ComposerLayout::DockedLeft {
+            width: left.min(COMPOSER_MAX_WIDTH),
+        };
+    }
+    let width = if body_width < COMPOSER_MIN_WIDTH {
+        body_width
+    } else {
+        (body_width - pad * 2.0).clamp(COMPOSER_MIN_WIDTH, COMPOSER_MAX_WIDTH)
+    };
+    ComposerLayout::DockedCenter { width }
+}
+
+pub fn composer_layout(
+    has_anchor: bool,
+    panel_open: bool,
+    list_width: Option<f64>,
+    indent: f64,
+    panel_width: f64,
+    body_width: Option<f64>,
+    padding: f64,
+) -> ComposerLayout {
+    if has_anchor {
+        if !panel_open {
+            return ComposerLayout::Inline {
+                width: COMPOSER_MAX_WIDTH,
+            };
+        }
+        if let Some(list_width) = list_width
+            && list_width.is_finite()
+            && list_width > 0.0
+            && indent.is_finite()
+            && panel_width.is_finite()
+            && panel_width > 0.0
+        {
+            let available = list_width - panel_width - indent;
+            if available.is_finite() && available >= COMPOSER_MIN_WIDTH {
+                return ComposerLayout::Inline {
+                    width: available.min(COMPOSER_MAX_WIDTH),
+                };
+            }
+        }
+    }
+    docked_layout(panel_open, panel_width, body_width, padding)
+}
+
+pub fn composer_reveal_delta(
+    anchor_bottom: f64,
+    composer_height: f64,
+    viewport_top: f64,
+    viewport_bottom: f64,
+) -> Option<f64> {
+    if !anchor_bottom.is_finite()
+        || !composer_height.is_finite()
+        || composer_height <= 0.0
+        || !viewport_top.is_finite()
+        || !viewport_bottom.is_finite()
+        || viewport_bottom <= viewport_top
+    {
+        return None;
+    }
+    let bottom = anchor_bottom + composer_height;
+    let delta = bottom - viewport_bottom;
+    if composer_height > viewport_bottom - viewport_top {
+        return (delta != 0.0).then_some(delta);
+    }
+    (delta > 0.0).then_some(delta)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ComposerAnchor<'a> {
+    pub workspace: &'a str,
+    pub base: Option<&'a str>,
+    pub head: Option<&'a str>,
+    pub path: &'a str,
+    pub side: Side,
+    pub line: u32,
+    pub outdated: bool,
+    pub draft_id: Option<&'a str>,
+}
+
+pub fn composer_row(state: &AppState, anchor: ComposerAnchor<'_>) -> Option<usize> {
+    if anchor.outdated {
+        return None;
+    }
+    let Route::Workspace { name, .. } = &state.route else {
+        return None;
+    };
+    if name != anchor.workspace {
+        return None;
+    }
+    let open = state.open.as_ref().filter(|open| open.name == *name)?;
+    let diff = open.diff.ready()?;
+    if anchor
+        .base
+        .is_some_and(|base| base != diff.range.base.as_str())
+        || anchor
+            .head
+            .is_some_and(|head| head != diff.range.head.as_str())
+    {
+        return None;
+    }
+    if let Some(id) = anchor.draft_id {
+        let draft = drafts(state).into_iter().find(|draft| draft.id == id)?;
+        if draft.outdated
+            || draft.path != anchor.path
+            || draft.side != Some(anchor.side)
+            || draft.end != Some(anchor.line)
+        {
+            return None;
+        }
+    }
+    let file = diff
+        .files
+        .iter()
+        .position(|file| file.path.as_str() == anchor.path)?;
+    let shown = open.rows.file(diff, file)?;
+    if shown.path.as_str() != anchor.path {
+        return None;
+    }
+    let start = open.rows.row_of_file(file)?;
+    for index in start..open.rows.rows.len() {
+        let Some(entry) = open.rows.rows.get(index) else {
+            continue;
+        };
+        if index > start && matches!(entry, Row::FileHeader { .. }) {
+            break;
+        }
+        let (hunk, line_index) = match entry {
+            Row::Line {
+                file: row_file,
+                hunk,
+                line,
+            } if row_file == file => (hunk, Some(line)),
+            Row::SplitLine {
+                file: row_file,
+                hunk,
+                left,
+                right,
+            } if row_file == file => {
+                let side = match anchor.side {
+                    Side::Old => left,
+                    Side::New => right,
+                };
+                (hunk, side)
+            }
+            _ => continue,
+        };
+        let Some(line_index) = line_index else {
+            continue;
+        };
+        let Some(line) = shown
+            .hunks
+            .get(hunk)
+            .and_then(|hunk| hunk.lines.get(line_index))
+        else {
+            continue;
+        };
+        let number = match anchor.side {
+            Side::Old => line.old_no,
+            Side::New => line.new_no,
+        };
+        if number == Some(anchor.line) {
+            return Some(index);
+        }
+    }
+    None
+}
+
+pub fn draft_row(state: &AppState, workspace: &str, id: &str) -> Option<usize> {
+    let Route::Workspace { name, .. } = &state.route else {
+        return None;
+    };
+    if name != workspace {
+        return None;
+    }
+    let draft = drafts(state).into_iter().find(|draft| draft.id == id)?;
+    if draft.outdated {
+        return None;
+    }
+    let side = draft.side?;
+    let line = draft.end?;
+    let open = state.open.as_ref().filter(|open| open.name == *name)?;
+    let diff = open.diff.ready()?;
+    composer_row(
+        state,
+        ComposerAnchor {
+            workspace,
+            base: Some(diff.range.base.as_str()),
+            head: Some(diff.range.head.as_str()),
+            path: draft.path.as_str(),
+            side,
+            line,
+            outdated: false,
+            draft_id: None,
+        },
+    )
+}
+
 pub fn row_view(state: &AppState, index: usize) -> Option<RowView> {
     let open = state.open.as_ref()?;
     row_view_of(state, open.rows.rows.get(index)?)

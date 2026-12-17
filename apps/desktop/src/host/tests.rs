@@ -2352,6 +2352,112 @@ fn review_progress_animates_from_its_current_width_and_respects_reduced_motion()
 }
 
 #[test]
+fn tree_progress_animates_from_its_last_shown_width_when_batch_controls_leave() {
+    let mut fixture = harness();
+    Arc::get_mut(&mut fixture.vcs).expect("unique vcs").diff =
+        Box::new(|_, _| Ok(tall_diff("a", 4)));
+    let (desktop, mut app) = mount_shell_at(&fixture, Some((1100., 720.)));
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.shown("tree-progress-track")));
+    let track = app.bounds("tree-progress-track").width;
+    let width = |app: &mut TestApp| app.bounds("tree-progress-fill").width;
+    assert_eq!(width(&mut app), 0.);
+
+    desktop.apply(Msg::ClickFile {
+        file: 0,
+        shift: false,
+        toggle: false,
+    });
+    desktop.apply(Msg::ClickFile {
+        file: 1,
+        shift: true,
+        toggle: false,
+    });
+    app.frames(2);
+    assert!(!app.shown("tree-progress-track"));
+    assert!(app.shown("tree-footer"));
+    desktop.apply(Msg::MarkSelectedSeen);
+    app.frames(2);
+    assert_eq!(
+        desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .expect("open workspace")
+            .selected
+            .len(),
+        2
+    );
+    assert!(!app.shown("tree-progress-track"));
+
+    desktop.apply(Msg::ClickFile {
+        file: 0,
+        shift: false,
+        toggle: false,
+    });
+    app.frames(1);
+    assert!(app.shown("tree-progress-track"));
+    let first = width(&mut app);
+    assert!(
+        first < track / 2. - 0.5,
+        "the bar reappeared at {first} of {track}, not its last shown width"
+    );
+    app.frames(3);
+    let rising = width(&mut app);
+    assert!(
+        rising > first && rising < track / 2.,
+        "the bar did not ease from {first} toward {}: got {rising}",
+        track / 2.
+    );
+    app.frames(12);
+    assert!((width(&mut app) - track / 2.).abs() < 0.5);
+
+    app.ui
+        .theme()
+        .set_system_preferences(zgx::theme::SystemPreferences {
+            reduced_motion: true,
+            ..Default::default()
+        });
+    app.frame();
+    desktop.apply(Msg::ClickFile {
+        file: 2,
+        shift: false,
+        toggle: false,
+    });
+    desktop.apply(Msg::ClickFile {
+        file: 3,
+        shift: true,
+        toggle: false,
+    });
+    app.frames(2);
+    assert!(!app.shown("tree-progress-track"));
+    desktop.apply(Msg::MarkSelectedSeen);
+    app.frames(2);
+    assert_eq!(
+        desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .expect("open workspace")
+            .selected
+            .len(),
+        2
+    );
+    desktop.apply(Msg::ClickFile {
+        file: 2,
+        shift: false,
+        toggle: false,
+    });
+    app.frames(2);
+    assert!(app.shown("tree-progress-track"));
+    assert!((width(&mut app) - track).abs() < 0.5);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn large_scroll_steps_return_to_the_first_unmeasured_wrapped_line() {
     check_scroll_round_trip(0);
     check_scroll_round_trip(41);

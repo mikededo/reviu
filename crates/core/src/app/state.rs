@@ -292,7 +292,7 @@ pub enum Comparison {
     },
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct OpenWorkspace {
     pub name: String,
     pub request: u64,
@@ -313,6 +313,9 @@ pub struct OpenWorkspace {
     diff_bytes: usize,
     expanded_bytes: usize,
     pub scroll_to: Option<ScrollRequest>,
+    composer_session: Option<u64>,
+    composer_scroll: Option<ComposerScroll>,
+    rows_generation: u64,
 }
 
 impl OpenWorkspace {
@@ -337,14 +340,60 @@ impl OpenWorkspace {
             diff_bytes: 0,
             expanded_bytes: 0,
             scroll_to: None,
+            composer_session: None,
+            composer_scroll: None,
+            rows_generation: 0,
         }
+    }
+
+    fn clear_composer_scroll(&mut self) {
+        if let Some(composer) = self.composer_scroll.take()
+            && self
+                .scroll_to
+                .is_some_and(|request| request.id == composer.request)
+        {
+            self.scroll_to = None;
+        }
+    }
+
+    fn expire_composer_scroll(&mut self) {
+        if let Some(composer) = self.composer_scroll.take()
+            && (self.composer_session != Some(composer.session)
+                || self.rows_generation != composer.rows_generation)
+            && self
+                .scroll_to
+                .is_some_and(|request| request.id == composer.request)
+        {
+            self.scroll_to = None;
+        }
+    }
+
+    fn replace_rows(&mut self, rows: Arc<DiffRows>) {
+        self.rows = rows;
+        self.rows_generation = self.rows_generation.wrapping_add(1);
+        self.expire_composer_scroll();
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScrollAlign {
+    Start,
+    Nearest,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ScrollRequest {
     pub id: u64,
     pub row: usize,
+    pub align: ScrollAlign,
+    pub delta: Option<f64>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct ComposerScroll {
+    request: u64,
+    session: u64,
+    rows_generation: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -380,7 +429,7 @@ struct NoticePart {
     text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct AppState {
     pub repo: Load<Repo>,
     pub workspaces: Vec<WorkspaceEntry>,
@@ -526,7 +575,7 @@ impl Default for AppState {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum Msg {
     Started {
         cwd: PathBuf,
@@ -632,6 +681,18 @@ pub enum Msg {
     DeleteDraft {
         workspace: String,
         id: String,
+    },
+    ScrollToDraft {
+        workspace: String,
+        id: String,
+    },
+    ScrollToComposer {
+        row: usize,
+        session: u64,
+        delta: f64,
+    },
+    SetComposerSession {
+        session: Option<u64>,
     },
     SetReviewNote {
         workspace: String,
@@ -956,9 +1017,17 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             Vec::new()
         }
         Msg::SelectComparison(comparison) => select_comparison(state, comparison),
-        Msg::SetTab(tab) => {
-            if let Route::Workspace { tab: current, .. } = &mut state.route {
-                *current = tab;
+        Msg::SetTab(new_tab) => {
+            let changed = match &mut state.route {
+                Route::Workspace { tab, .. } => {
+                    let changed = *tab != new_tab;
+                    *tab = new_tab;
+                    changed
+                }
+                Route::Home => false,
+            };
+            if changed && let Some(open) = state.open.as_mut() {
+                open.clear_composer_scroll();
             }
             Vec::new()
         }
@@ -1127,6 +1196,25 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             body,
         } => edit_draft(state, workspace, id, body),
         Msg::DeleteDraft { workspace, id } => delete_draft(state, workspace, id),
+        Msg::ScrollToDraft { workspace, id } => {
+            scroll_to_draft(state, &workspace, &id);
+            Vec::new()
+        }
+        Msg::ScrollToComposer {
+            row,
+            session,
+            delta,
+        } => {
+            scroll_to_composer(state, row, session, delta);
+            Vec::new()
+        }
+        Msg::SetComposerSession { session } => {
+            if let Some(open) = state.open.as_mut() {
+                open.composer_session = session;
+                open.expire_composer_scroll();
+            }
+            Vec::new()
+        }
         Msg::SetReviewNote { workspace, note } => set_review_note(state, workspace, note),
         Msg::ClearGuideResponse { workspace, id } => clear_guide_response(state, workspace, id),
         Msg::ShowHidden(show) => {
@@ -2207,6 +2295,8 @@ fn install_open_diff(
     open.diff_bytes = measured;
     open.expanded_bytes = 0;
     open.pending_context.clear();
+    open.rows_generation = open.rows_generation.wrapping_add(1);
+    open.composer_scroll = None;
     open.rows = rows;
     if let Some(tree) = tree {
         open.tree = tree;
@@ -2217,6 +2307,8 @@ fn install_open_diff(
 fn leave_open(state: &mut AppState) {
     if let Some(open) = state.open.as_mut() {
         open.scroll_to = None;
+        open.composer_scroll = None;
+        open.composer_session = None;
     }
     remember_open(state);
 }
@@ -2307,6 +2399,8 @@ fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64
             },
         );
         open.pending_context.clear();
+        open.rows_generation = open.rows_generation.wrapping_add(1);
+        open.composer_scroll = None;
         open.rows = Arc::new(DiffRows::empty());
         open.filter = view.filter;
         open.collapsed = view.collapsed;
@@ -2479,9 +2573,12 @@ fn click_file(state: &mut AppState, file: usize, shift: bool, toggle: bool) {
     open.select_anchor = Some(file);
     if let Some(row) = open.rows.row_of_file(file) {
         *next_scroll += 1;
+        open.composer_scroll = None;
         open.scroll_to = Some(ScrollRequest {
             id: *next_scroll,
             row,
+            align: ScrollAlign::Start,
+            delta: None,
         });
     }
 }
@@ -2721,7 +2818,63 @@ fn mark_selected_seen(state: &mut AppState) -> Vec<Effect> {
     }]
 }
 
+fn scroll_to_draft(state: &mut AppState, workspace: &str, id: &str) {
+    if !matches!(state.route, Route::Workspace { tab: Tab::Code, .. }) {
+        return;
+    }
+    let Some(row) = crate::app::view::draft_row(state, workspace, id) else {
+        return;
+    };
+    let Some(session) = state.open.as_ref().and_then(|open| open.composer_session) else {
+        return;
+    };
+    scroll_composer(state, row, session, None);
+}
+
+fn scroll_to_composer(state: &mut AppState, row: usize, session: u64, delta: f64) {
+    scroll_composer(state, row, session, Some(delta));
+}
+
+fn scroll_composer(state: &mut AppState, row: usize, session: u64, delta: Option<f64>) {
+    if !matches!(state.route, Route::Workspace { tab: Tab::Code, .. })
+        || delta.is_some_and(|delta| !delta.is_finite())
+    {
+        return;
+    }
+    let AppState {
+        open, next_scroll, ..
+    } = state;
+    let Some(open) = open.as_mut() else {
+        return;
+    };
+    if open.composer_session != Some(session) || row >= open.rows.rows.len() {
+        return;
+    }
+    open.clear_composer_scroll();
+    *next_scroll += 1;
+    let id = *next_scroll;
+    open.composer_scroll = Some(ComposerScroll {
+        request: id,
+        session,
+        rows_generation: open.rows_generation,
+    });
+    open.scroll_to = Some(ScrollRequest {
+        id,
+        row,
+        align: if delta.is_some() {
+            ScrollAlign::Nearest
+        } else {
+            ScrollAlign::Start
+        },
+        delta,
+    });
+}
+
 fn set_scroll(state: &mut AppState, row: Option<usize>) {
+    set_scroll_aligned(state, row, ScrollAlign::Start);
+}
+
+fn set_scroll_aligned(state: &mut AppState, row: Option<usize>, align: ScrollAlign) {
     let Some(row) = row else {
         return;
     };
@@ -2731,10 +2884,13 @@ fn set_scroll(state: &mut AppState, row: Option<usize>) {
     let Some(open) = open.as_mut() else {
         return;
     };
+    open.composer_scroll = None;
     *next_scroll += 1;
     open.scroll_to = Some(ScrollRequest {
         id: *next_scroll,
         row,
+        align,
+        delta: None,
     });
 }
 
@@ -2744,6 +2900,12 @@ fn scroll_applied(state: &mut AppState, id: u64) {
         && request.id == id
     {
         open.scroll_to = None;
+        if open
+            .composer_scroll
+            .is_some_and(|composer| composer.request == id)
+        {
+            open.composer_scroll = None;
+        }
     }
 }
 
@@ -3285,13 +3447,14 @@ fn rebuild_with_context(state: &mut AppState, expanded: BTreeMap<usize, Expanded
     if let Some(open) = open.as_mut()
         && let Load::Ready(diff) = &open.diff
     {
-        open.rows = Arc::new(DiffRows::with_context(
+        let rows = Arc::new(DiffRows::with_context(
             diff,
             layout,
             &open.collapsed,
             |file| !settings.hides_file(file.path.as_str()),
             expanded,
         ));
+        open.replace_rows(rows);
     }
 }
 

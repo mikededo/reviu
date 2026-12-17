@@ -7,7 +7,6 @@ local Icon = require("../ds/icon")
 local Action = require("../ds/action")
 local IconAction = require("../ds/icon_action")
 local Empty = require("../ds/empty")
-local Width = require("../ds/width")
 
 type Dispatch = (string, any?) -> ()
 
@@ -21,7 +20,9 @@ export type Target = {
 	line: number,
 }
 
-local COMPOSER_W = ui.raw(720, "maximum width of the comment editor")
+local COMPOSER_MAX: number = 720
+local COMPOSER_MIN: number = 320
+local COMPOSER_W = ui.raw(COMPOSER_MAX, "maximum width of the comment editor")
 local COMPOSER_INPUT_H = ui.raw(72, "compact multi-line composer field")
 local COMPOSER_RISE: number = 8
 local function panel_width(): number
@@ -42,10 +43,58 @@ local anchor = ui.state("comments.anchor", nil :: any)
 local pending_state = ui.state("comments.pending_save", nil :: any)
 local input_ref = ui.ref()
 local composer_ref = ui.ref()
-local placement_version = ui.state("comments.placement_version", 0)
-type AnchorSpace = { below: number, left: number }
-local measure_anchor: (() -> AnchorSpace?)? = nil
+local slot_ref = ui.ref()
+local host_ref = ui.ref()
+local list_width = ui.state("comments.list_width", nil :: number?)
+local body_width_state = ui.state("comments.body_width", nil :: number?)
+local focused_composer: string? = nil
+local revealed_composer: number? = nil
+local composer_session = ui.state("comments.composer_session", 0)
+local inline_mounted = ui.state("comments.inline_mounted", 0)
+local inline_shown = ui.state("comments.inline_shown", 0)
+local closing_mode = ui.state("comments.closing_mode", "")
+local closing_placement = ui.state("comments.closing_placement", nil :: any)
+local inline_copy = ui.state("comments.inline_copy", 0)
+local current_placement: any = nil
+local session_dispatch: Dispatch? = nil
 local M = {}
+
+local function send_composer_session()
+	if session_dispatch then
+		session_dispatch("set_composer_session", composer_session:peek())
+	end
+end
+
+local function new_composer_session()
+	local value = ui.call_sync("draft.new_session")
+	local session = if type(value) == "number" and value > 0 then math.floor(value) else 0
+	closing_target:set(nil)
+	closing_mode:set("")
+	closing_placement:set(nil)
+	composer_session:set(session)
+	revealed_composer = nil
+	inline_mounted:set(0)
+	inline_shown:set(0)
+	inline_copy:set(0)
+	send_composer_session()
+end
+
+local function clear_composer_session()
+	if composer_session:peek() == 0 and inline_shown:peek() == 0 then
+		return
+	end
+	composer_session:set(0)
+	revealed_composer = nil
+	inline_mounted:set(0)
+	inline_shown:set(0)
+	send_composer_session()
+end
+
+function M.set_list_width(width: number?)
+	if list_width:peek() ~= width then
+		list_width:set(width)
+	end
+end
 
 local panel_return_focus: any = nil
 local composer_return_focus: any = nil
@@ -63,6 +112,8 @@ end)
 ui.effect(function()
 	if composer_progress:get() == 0 and target_state:get() == nil then
 		closing_target:set(nil)
+		closing_mode:set("")
+		closing_placement:set(nil)
 		body_state:set("")
 	end
 end)
@@ -97,11 +148,18 @@ end
 local function restore_composer(session: any)
 	composer_return_focus = nil
 	closing_target:set(nil)
+	closing_mode:set("")
+	closing_placement:set(nil)
 	target_state:set(session.target)
 	body_state:set(session.body or "")
 	selection:set(session.selection)
 	anchor:set(session.anchor)
 	pending_state:set(session.pending)
+	if type(session.target) == "table" then
+		new_composer_session()
+	else
+		clear_composer_session()
+	end
 end
 
 local function activate_scope(key: string)
@@ -266,6 +324,163 @@ local function same_target(first: any, second: any): boolean
 		and first.side == second.side
 end
 
+local anchor_cache = { key = "", row = nil :: number? }
+
+local function find_draft(snapshot: any, id: string): any
+	for _, draft in drafts_of(snapshot) do
+		if type(draft) == "table" and draft.id == id then
+			return draft
+		end
+	end
+	return nil
+end
+
+local function inline_anchor_row(target: any, snapshot: any): number?
+	if type(target) ~= "table" or type(snapshot) ~= "table" then
+		return nil
+	end
+	if target.side ~= "old" and target.side ~= "new" then
+		return nil
+	end
+	if target.outdated == true then
+		return nil
+	end
+	local last = if type(target["end"]) == "number"
+		then math.floor(target["end"])
+		elseif type(target.line) == "number" then math.floor(target.line)
+		else nil
+	if last == nil or last <= 0 then
+		return nil
+	end
+	if type(target.workspace) ~= "string" or type(target.path) ~= "string" then
+		return nil
+	end
+	if
+		type(target.workspace_key) == "string"
+		and type(snapshot.workspace_key) == "string"
+		and target.workspace_key ~= snapshot.workspace_key
+	then
+		return nil
+	end
+	local draft_id: string? = nil
+	if target.mode == "edit" then
+		if type(target.id) ~= "string" then
+			return nil
+		end
+		local current = find_draft(snapshot, target.id)
+		if not current or current.outdated == true then
+			return nil
+		end
+		if
+			draft_path(current) ~= target.path
+			or current.side ~= target.side
+			or current["end"] ~= last
+			or (type(target.start) == "number" and current.start ~= target.start)
+		then
+			return nil
+		end
+		draft_id = target.id
+	end
+	local base = if type(target.base) == "string" then target.base else nil
+	local head = if type(target.head) == "string" then target.head else nil
+	local generation = if type(snapshot.rows_version) == "number"
+		then snapshot.rows_version
+		elseif type(snapshot.version) == "number" then snapshot.version
+		else 0
+	local key = table.concat({
+		tostring(snapshot.workspace_key or ""),
+		tostring(generation),
+		tostring(snapshot.base or ""),
+		tostring(snapshot.head or ""),
+		tostring(snapshot.layout or ""),
+		tostring(snapshot.count or 0),
+		tostring(target.mode or ""),
+		tostring(draft_id or ""),
+		tostring(target.workspace_key or ""),
+		tostring(target.workspace or ""),
+		tostring(base or ""),
+		tostring(head or ""),
+		target.path,
+		target.side,
+		tostring(last),
+	}, "\0")
+	if anchor_cache.key == key then
+		return anchor_cache.row
+	end
+	local ok, value = pcall(function()
+		return ui.call_sync("diff.composer_row", {
+			workspace = target.workspace,
+			base = base,
+			head = head,
+			path = target.path,
+			side = target.side,
+			line = last,
+			outdated = target.outdated == true,
+			draft_id = draft_id,
+		})
+	end)
+	local row: number? = if ok and type(value) == "number" then math.floor(value) else nil
+	anchor_cache.key = key
+	anchor_cache.row = row
+	return row
+end
+
+local placement_cache = {
+	key = "",
+	value = { mode = "docked", width = COMPOSER_MIN, align = "center" },
+}
+
+local function composer_target_key(target: any): string
+	if type(target) ~= "table" then
+		return ""
+	end
+	return table.concat({
+		tostring(target.mode or ""),
+		tostring(target.id or ""),
+		tostring(target.workspace_key or ""),
+		tostring(target.workspace or ""),
+		tostring(target.path or ""),
+		tostring(target.side or ""),
+		tostring(target.start or 0),
+		tostring(target["end"] or 0),
+	}, "|")
+end
+
+local function composer_placement(read: () -> any, has_anchor: boolean): any
+	local snapshot = read()
+	local layout = if type(snapshot) == "table" and snapshot.layout == "split" then "split" else "unified"
+	local indent = if layout == "split" then Metrics.split_start() else Metrics.unified_start()
+	local panel_open = list_open:get() or panel_progress:get() > 0
+	local width = list_width:get()
+	local body = body_width_state:get()
+	local key = `{tostring(has_anchor)}|{tostring(panel_open)}|{tostring(width)}|{layout}|{tostring(body)}`
+	if placement_cache.key == key then
+		return placement_cache.value
+	end
+	local ok, value = pcall(function()
+		return ui.call_sync("diff.composer_layout", {
+			has_anchor = has_anchor,
+			panel_open = panel_open,
+			list_width = width,
+			indent = indent,
+			panel_width = panel_width(),
+			body_width = body,
+			padding = ui.theme.get("space.6") :: number,
+		})
+	end)
+	local placement = { mode = "docked", width = COMPOSER_MIN, align = "center" }
+	if ok and type(value) == "table" and type(value.width) == "number" and value.width > 0 then
+		placement = {
+			mode = if value.mode == "inline" then "inline" else "docked",
+			width = math.min(COMPOSER_MAX, value.width),
+			align = if value.align == "start" then "start" else "center",
+		}
+	end
+	placement_cache.key = key
+	placement_cache.value = placement
+	return placement
+end
+
 local function remember_composer_focus()
 	if composer_return_focus == nil then
 		composer_return_focus = ui.focus_snapshot()
@@ -273,8 +488,28 @@ local function remember_composer_focus()
 end
 
 local function close_composer()
-	closing_target:set(target_state:peek())
+	local target = target_state:peek()
+	local session = composer_session:peek()
+	local placement = current_placement
+	local mode = if session ~= 0 and inline_copy:peek() == session
+		then "inline"
+		else "docked"
+	if type(placement) ~= "table" or placement.mode ~= mode then
+		placement = if mode == "inline"
+			then { mode = "inline", width = COMPOSER_MAX, align = "start" }
+			else { mode = "docked", width = COMPOSER_MAX, align = "center" }
+	end
+	closing_mode:set(mode)
+	closing_placement:set({
+		mode = mode,
+		width = placement.width,
+		align = placement.align,
+	})
+	focused_composer = nil
+	revealed_composer = nil
+	closing_target:set(target)
 	target_state:set(nil)
+	clear_composer_session()
 	selection:set(nil)
 	anchor:set(nil)
 	pending_state:set(nil)
@@ -297,7 +532,8 @@ local function workspace_of(snapshot: any): string
 	return ""
 end
 
-local function begin_edit(draft: any, workspace: string, workspace_key: string)
+local function begin_edit(draft: any, snapshot: any, workspace_key: string)
+	local workspace = workspace_of(snapshot)
 	if type(draft) ~= "table" or type(draft.id) ~= "string" or workspace == "" or workspace_key == "" then
 		return
 	end
@@ -305,21 +541,28 @@ local function begin_edit(draft: any, workspace: string, workspace_key: string)
 	if type(target_state:peek()) == "table" then
 		return
 	end
+	local current = find_draft(snapshot, draft.id)
+	if not current then
+		return
+	end
 	selection:set(nil)
 	anchor:set(nil)
 	pending_state:set(nil)
-	body_state:set(draft_body(draft))
+	body_state:set(draft_body(current))
 	target_state:set({
 		mode = "edit",
-		id = draft.id,
+		id = current.id,
 		workspace_key = workspace_key,
 		workspace = workspace,
-		path = draft_path(draft),
-		side = draft.side,
-		start = draft.start,
-		["end"] = draft["end"],
-		outdated = draft.outdated == true,
+		base = if type(snapshot.base) == "string" then snapshot.base else "",
+		head = if type(snapshot.head) == "string" then snapshot.head else "",
+		path = draft_path(current),
+		side = current.side,
+		start = current.start,
+		["end"] = current["end"],
+		outdated = current.outdated == true,
 	})
+	new_composer_session()
 	remember_composer_focus()
 end
 
@@ -370,9 +613,31 @@ local function clear_guide_response(read: () -> any, dispatch: Dispatch, id: str
 	})
 end
 
-local function edit_draft(draft: any, read: () -> any)
+local function edit_draft(draft: any, read: () -> any, dispatch: Dispatch)
 	local snapshot = read()
-	begin_edit(draft, workspace_of(snapshot), snapshot_key(snapshot))
+	local workspace = workspace_of(snapshot)
+	local key = snapshot_key(snapshot)
+	if type(draft) ~= "table" or type(draft.id) ~= "string" or workspace == "" or key == "" then
+		return
+	end
+	activate_scope(key)
+	if type(target_state:peek()) == "table" then
+		return
+	end
+	local current = find_draft(snapshot, draft.id)
+	if not current then
+		return
+	end
+	begin_edit(current, snapshot, key)
+	local session = composer_session:peek()
+	if session ~= 0 then
+		dispatch("scroll_to_draft", {
+			workspace = workspace,
+			workspace_key = key,
+			id = current.id,
+			session = session,
+		})
+	end
 end
 
 local function seen_draft_ids(snapshot: any): { [string]: boolean }
@@ -554,7 +819,7 @@ local function inline_card(draft: any, indent: number | (() -> number), read: ()
 					text = "Editar",
 					color = "$reviu.mine.text",
 					on_click = function()
-						edit_draft(draft, read)
+						edit_draft(draft, read, dispatch)
 					end,
 				},
 				Action {
@@ -668,7 +933,7 @@ local function list_card(draft: any, read: () -> any, dispatch: Dispatch): Node
 				text = "Editar",
 				color = "$reviu.mine.text",
 				on_click = function()
-					edit_draft(draft, read)
+					edit_draft(draft, read, dispatch)
 				end,
 			},
 			Action {
@@ -976,7 +1241,12 @@ function M.panel(read: any, dispatch: Dispatch): Node
 	}
 end
 
-local function composer_body(read: () -> any, dispatch: Dispatch, in_code: () -> boolean): Node
+local function composer_body(
+	read: () -> any,
+	dispatch: Dispatch,
+	in_code: () -> boolean,
+	max_width: (() -> number)?
+): Node
 	local editing = function(): boolean
 		local target = target_state:get() or closing_target:get()
 		return type(target) == "table" and target.mode == "edit"
@@ -985,14 +1255,25 @@ local function composer_body(read: () -> any, dispatch: Dispatch, in_code: () ->
 		return composer_progress:get() > 0 and (in_code() or editing())
 	end)
 	ui.effect(function()
-		if visible:get() and target_state:get() ~= nil then
-			ui.after(0, function()
-				local input = input_ref:peek()
-				if input and visible:peek() and target_state:peek() ~= nil then
-					input:focus()
-				end
-			end)
+		local now = target_state:get()
+		if not visible:get() or type(now) ~= "table" then
+			return
 		end
+		local snapshot = read()
+		local row = inline_anchor_row(now, snapshot)
+		local placement = composer_placement(read, row ~= nil)
+		local mode = if row ~= nil and placement.mode == "inline" then "inline" else "docked"
+		local key = `{composer_target_key(now)}|{mode}`
+		if focused_composer == key then
+			return
+		end
+		focused_composer = key
+		ui.after(0, function()
+			local input = input_ref:peek()
+			if input and visible:peek() and target_state:peek() ~= nil and focused_composer == key then
+				input:focus({ scroll = false })
+			end
+		end)
 	end)
 	return ui.column {
 		id = "comment-composer",
@@ -1002,7 +1283,7 @@ local function composer_body(read: () -> any, dispatch: Dispatch, in_code: () ->
 			return if editing() then "Editar comentario" else "Nuevo comentario"
 		end,
 		w_full = true,
-		max_w = COMPOSER_W,
+		max_w = max_width or COMPOSER_W,
 		opacity = function(): number
 			return if visible:get() then composer_progress:get() else 0
 		end,
@@ -1101,6 +1382,7 @@ local function composer_body(read: () -> any, dispatch: Dispatch, in_code: () ->
 end
 
 function M.composer(read: any, dispatch: Dispatch, in_code: () -> boolean): Node
+	session_dispatch = dispatch
 	ui.effect(function()
 		local key = snapshot_key(read())
 		if key == "" then
@@ -1138,84 +1420,264 @@ function M.composer(read: any, dispatch: Dispatch, in_code: () -> boolean): Node
 			end
 		end
 	end)
-	local position = ui.use_state({ bottom = 0, left = 0 })
 	ui.effect(function()
-		local _version = placement_version:get()
-		local measure = measure_anchor
-		local height = composer_ref.height
-		if not measure or not in_code() or not height or height <= 0 then
-			position:set({ bottom = 0, left = 0 })
-			return
+		local width = host_ref.width
+		local next_width = if type(width) == "number" and width > 0 then width else nil
+		if body_width_state:peek() ~= next_width then
+			body_width_state:set(next_width)
 		end
-		-- Follow scrolling and sizing, then measure the line in the new layout.
-		measure()
-		local cancel = ui.after(0, function()
-			local room = measure()
-			local padding = ui.theme.get("space.5") :: number
-			local below = if room then room.below - Metrics.compact() - height - padding else 0
-			position:set({ bottom = math.max(0, below), left = if room and below > 0 then room.left else 0 })
-		end)
-		ui.on_cleanup(cancel)
 	end)
+	local was_in_code = false
+	ui.effect(function()
+		local in_code_now = in_code()
+		if in_code_now and not was_in_code then
+			if inline_shown:peek() ~= 0 then
+				inline_shown:set(0)
+			end
+			if inline_mounted:peek() ~= 0 then
+				inline_mounted:set(0)
+			end
+		end
+		was_in_code = in_code_now
+		if not in_code_now then
+			focused_composer = nil
+		end
+	end)
+	local function active_inline(): boolean
+		local target = target_state:get()
+		if type(target) ~= "table" or not in_code() then
+			return false
+		end
+		local session = composer_session:get()
+		if session == 0 then
+			return false
+		end
+		if inline_mounted:get() ~= session and inline_shown:get() ~= session then
+			return false
+		end
+		local row = inline_anchor_row(target, read())
+		if row == nil then
+			return false
+		end
+		return composer_placement(read, true).mode == "inline"
+	end
+	ui.effect(function()
+		local target = target_state:get()
+		if type(target) == "table" then
+			if active_inline() then
+				current_placement = composer_placement(read, true)
+			else
+				current_placement = composer_placement(read, false)
+			end
+		elseif type(closing_target:get()) ~= "table" then
+			current_placement = nil
+		end
+	end)
+	local function docked_placement(): any
+		if target_state:get() == nil and type(closing_target:get()) == "table" then
+			local frozen = closing_placement:get()
+			if type(frozen) == "table" then
+				return frozen
+			end
+		end
+		return composer_placement(read, false)
+	end
 	return ui.column {
 		id = "comment-composer-host",
+		ref = host_ref,
 		absolute = true,
-		left = function(): number
-			return position:get().left
-		end,
+		left = 0,
 		right = 0,
-		bottom = function(): number
-			return position:get().bottom
-		end,
+		bottom = 0,
 		z = 10,
-		items = "center",
+		items = function(): string
+			return docked_placement().align
+		end,
 		px = "$space.6",
 		pb = "$space.5",
 		pointer_events = "none",
-		composer_body(read, dispatch, in_code),
+		ui.show(function(): boolean
+			if target_state:get() == nil then
+				if type(closing_target:get()) == "table" then
+					return closing_mode:get() ~= "inline"
+				end
+				return true
+			end
+			return not active_inline()
+		end, function(): Node
+			return composer_body(read, dispatch, in_code, function(): number
+				return docked_placement().width
+			end)
+		end),
 	}
 end
 
-function M.place_composer(row: number, old: number?, new: number?, layout: string, line_ref: Ref, list_ref: Ref, offset: State<number>)
+function M.composer_slot(
+	read: () -> any,
+	dispatch: Dispatch,
+	row: number | (() -> number),
+	old: number?,
+	new: number?,
+	layout: string,
+	list_ref: Ref
+): Node
+	local function row_now(): number
+		if type(row) == "function" then
+			return math.floor((row :: () -> number)())
+		end
+		return math.floor(row :: number)
+	end
+	local function is_anchor(): boolean
+		local active = target_state:get()
+		local target = active
+		if type(active) ~= "table" then
+			if closing_mode:get() ~= "inline" then
+				return false
+			end
+			target = closing_target:get()
+		end
+		if type(target) ~= "table" then
+			return false
+		end
+		if type(active) == "table" then
+			local session = composer_session:get()
+			if
+				session == 0
+				or (inline_mounted:get() ~= session and inline_shown:get() ~= session)
+				or composer_placement(read, true).mode ~= "inline"
+			then
+				return false
+			end
+		end
+		local line = if target.side == "old" then old elseif target.side == "new" then new else nil
+		local last = if type(target["end"]) == "number" then math.floor(target["end"]) else nil
+		if line == nil or last == nil or line ~= last then
+			return false
+		end
+		return inline_anchor_row(target, read()) == row_now()
+	end
 	ui.effect(function()
-		local current = target_state:get() or closing_target:get()
-		if not current or current.mode ~= "create" or not current.side then
+		local target = target_state:get()
+		local session = composer_session:get()
+		if type(target) ~= "table" or session == 0 then
 			return
 		end
-		local line_no = if current.side == "old" then old else new
-		if line_no ~= current["end"] or not same_target(current, target_at(row, current.side)) then
+		local line = if target.side == "old" then old elseif target.side == "new" then new else nil
+		local last = if type(target["end"]) == "number" then math.floor(target["end"]) else nil
+		if line == nil or last == nil or line ~= last then
 			return
 		end
-		local function room_below(): AnchorSpace?
-			local _offset = offset:get()
-			local line, list = line_ref:get(), list_ref:get()
-			local line_h, list_h, list_w = line_ref.height, list_ref.height, list_ref.width
-			local line_y, list_y = if line then line.y else nil, if list then list.y else nil
-			if not line_y or not line_h or not list_y or not list_h or not list_w then
-				return nil
-			end
-			local end_y = line_y + line_h - list_y
-			if end_y <= Metrics.bar() or end_y >= list_h then
-				return nil
-			end
-			-- Keep the active gutter free so the reader can extend the range.
-			local indent = if layout == "unified" then Metrics.unified_start()
-				elseif current.side == "new" then list_w / 2 + Metrics.split_start()
-				else Metrics.split_start()
-			-- Leave room for both actions rather than clipping them in a narrow split.
-			if list_w - indent < 220 then
-				return nil
-			end
-			return { below = list_h - end_y, left = Width.files() + indent }
+		if inline_anchor_row(target, read()) ~= row_now() then
+			return
 		end
-		measure_anchor = room_below
-		placement_version:set(placement_version:peek() + 1)
+		if inline_mounted:peek() ~= session then
+			inline_mounted:set(session)
+		end
 		ui.on_cleanup(function()
-			if measure_anchor == room_below then
-				measure_anchor = nil
-				placement_version:set(placement_version:peek() + 1)
+			if inline_mounted:peek() == session then
+				inline_mounted:set(0)
 			end
 		end)
+	end)
+	local indent = if layout == "split" then Metrics.split_start else Metrics.unified_start
+	local function max_width(): number
+		if target_state:get() == nil and type(closing_target:get()) == "table" then
+			local frozen = closing_placement:get()
+			if type(frozen) == "table" and type(frozen.width) == "number" then
+				return math.min(COMPOSER_MAX, frozen.width)
+			end
+		end
+		local placement = composer_placement(read, true)
+		if placement.mode == "inline" then
+			current_placement = placement
+			return placement.width
+		end
+		return COMPOSER_MAX
+	end
+	return ui.show(is_anchor, function(): Node
+		ui.effect(function()
+			local session = composer_session:get()
+			if session == 0 then
+				return
+			end
+			if inline_copy:peek() ~= session then
+				inline_copy:set(session)
+			end
+			if inline_shown:peek() ~= session then
+				inline_shown:set(session)
+			end
+			ui.on_cleanup(function()
+				if inline_copy:peek() == session then
+					inline_copy:set(0)
+				end
+			end)
+		end)
+		ui.effect(function()
+			local target = target_state:get()
+			local session = composer_session:get()
+			if
+				type(target) ~= "table"
+				or session == 0
+				or composer_progress:get() <= 0
+				or inline_mounted:get() ~= session
+				or revealed_composer == session
+			then
+				return
+			end
+			local cancel = ui.after(0, function()
+				local current = target_state:peek()
+				if
+					type(current) ~= "table"
+					or composer_session:peek() ~= session
+					or revealed_composer == session
+				then
+					return
+				end
+				local slot = slot_ref:get()
+				local composer = composer_ref:get()
+				local list = list_ref:get()
+				if not slot or not composer or not list then
+					return
+				end
+				local pad = ui.theme.get("space.4") :: number?
+				if type(pad) ~= "number" then
+					pad = 8
+				end
+				local delta = ui.call_sync("diff.composer_reveal_delta", {
+					anchor_bottom = slot.y + pad,
+					composer_height = composer.height,
+					viewport_top = list.y,
+					viewport_bottom = list.y + list.height,
+				})
+				revealed_composer = session
+				if type(delta) ~= "number" or delta == 0 then
+					return
+				end
+				local snapshot = read()
+				dispatch("scroll_to_composer", {
+					workspace = snapshot.workspace,
+					workspace_key = snapshot.workspace_key,
+					row = row_now(),
+					session = session,
+					delta = delta,
+				})
+			end)
+			ui.on_cleanup(cancel)
+		end)
+		return ui.column {
+			ref = slot_ref,
+			w_full = true,
+			pl = indent,
+			pr = "$space.6",
+			pt = "$space.4",
+			pb = "$space.4",
+			hidden = function(): boolean
+				return composer_progress:get() <= 0
+			end,
+			composer_body(read, dispatch, function(): boolean
+				return true
+			end, max_width),
+		}
 	end)
 end
 
@@ -1277,14 +1739,19 @@ function M.compose_file(snapshot: any, path: string)
 	anchor:set(nil)
 	selection:set(nil)
 	pending_state:set(nil)
-	target_state:set({
+	local previous_key = if type(current) == "table" then composer_target_key(current) else ""
+	local next_target = {
 		mode = "create",
 		workspace_key = key,
 		workspace = snapshot.workspace,
 		base = snapshot.base,
 		head = snapshot.head,
 		path = path,
-	})
+	}
+	target_state:set(next_target)
+	if previous_key ~= composer_target_key(next_target) then
+		new_composer_session()
+	end
 	remember_composer_focus()
 end
 
@@ -1314,7 +1781,8 @@ local function compose(target: Target, first: Target?)
 		body_state:set("")
 	end
 	pending_state:set(nil)
-	target_state:set({
+	local previous_key = if type(current) == "table" then composer_target_key(current) else ""
+	local next_target = {
 		mode = "create",
 		workspace_key = target.workspace_key,
 		workspace = target.workspace,
@@ -1324,7 +1792,11 @@ local function compose(target: Target, first: Target?)
 		side = target.side,
 		start = selected.start,
 		["end"] = selected["end"],
-	})
+	}
+	target_state:set(next_target)
+	if previous_key ~= composer_target_key(next_target) then
+		new_composer_session()
+	end
 	remember_composer_focus()
 end
 

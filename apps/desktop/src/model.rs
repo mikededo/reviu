@@ -5,7 +5,9 @@ pub(crate) use publisher::Publisher;
 pub(crate) use publisher::Section;
 use reviu_core::app::diff_rows::FileNote;
 use reviu_core::app::palette::{Command, PaletteGroup, PaletteItem};
-use reviu_core::app::state::{AppState, DiffLayout, DiffStats, Load, Route, Tab, ThemeChoice};
+use reviu_core::app::state::{
+    AppState, DiffLayout, DiffStats, Load, Route, ScrollAlign, Tab, ThemeChoice,
+};
 use reviu_core::app::view::{self, HomeCard, RowView, SideLine, SidebarItem, TreeRowView};
 use reviu_core::domain::diff::{FileStatus, LineKind};
 use reviu_core::domain::review::ReviewStatus;
@@ -322,33 +324,21 @@ fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
             Value::record([
                 ("id", Value::Num(scroll.id as f64)),
                 ("row", Value::Num((scroll.row + 1) as f64)),
+                (
+                    "align",
+                    Value::from(match scroll.align {
+                        ScrollAlign::Start => "start",
+                        ScrollAlign::Nearest => "nearest",
+                    }),
+                ),
+                ("delta", scroll.delta.map_or(Value::Nil, Value::Num)),
             ])
         });
     let filter = open.map_or("", |open| open.filter.as_str());
     let tree: Vec<Value> = view::tree(state).iter().map(tree_value).collect();
     let selected_count = open.map_or(0, |open| open.selected.len());
     let hidden_files = view::hidden_files(state);
-    let files = open
-        .and_then(|open| open.diff.ready())
-        .map_or(0, |diff| diff.files.len().saturating_sub(hidden_files));
-    let seen_count = open.map_or(0, |open| {
-        let Some(diff) = open.diff.ready() else {
-            return 0;
-        };
-        let Some(entry) = state
-            .workspaces
-            .iter()
-            .find(|entry| entry.workspace.name == open.name)
-        else {
-            return 0;
-        };
-        diff.files
-            .iter()
-            .filter(|file| {
-                !state.settings.hides_file(file.path.as_str()) && entry.review.is_seen(file)
-            })
-            .count()
-    });
+    let progress = view::tree_progress(state);
     let review_error = open
         .and_then(|open| {
             state
@@ -380,8 +370,9 @@ fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
         ("filter", Value::from(filter)),
         ("tree", Value::List(tree.into())),
         ("selected_count", count(selected_count)),
-        ("seen_count", count(seen_count)),
-        ("files", count(files)),
+        ("seen_count", count(progress.seen)),
+        ("seen_ratio", Value::Num(progress.ratio)),
+        ("files", count(progress.files)),
         ("hidden_files", count(hidden_files)),
         ("review_error", optional_text(review_error)),
     ])

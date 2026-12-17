@@ -116,6 +116,15 @@ pub(crate) fn install(
     });
     let targets = desktop.clone();
     host.function("diff.target", move |arg| drafts::target(&targets, arg));
+    let anchors = desktop.clone();
+    host.function("diff.composer_row", move |arg| {
+        drafts::composer_row(&anchors, arg)
+    });
+    host.function("diff.composer_layout", drafts::composer_layout);
+    host.function("diff.composer_reveal_delta", drafts::composer_reveal_delta);
+    host.function("draft.new_session", |_| {
+        Value::Num(drafts::new_session() as f64)
+    });
     desktop
 }
 
@@ -1560,6 +1569,18 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "add_draft" => drafts::parse_add_draft(state, value?),
         "add_file_draft" => drafts::parse_add_file_draft(state, value?),
         "edit_draft" => drafts::parse_edit_draft(state, value?),
+        "scroll_to_draft" => drafts::parse_scroll_to_draft(state, value?),
+        "scroll_to_composer" => drafts::parse_scroll_to_composer(state, value?),
+        "set_composer_session" => {
+            let session = match value {
+                None | Some(Value::Nil) => None,
+                Some(value) => {
+                    let session = as_u64(value)?;
+                    if session == 0 { None } else { Some(session) }
+                }
+            };
+            Some(Msg::SetComposerSession { session })
+        }
         "delete_draft" => drafts::parse_delete_draft(state, value?),
         "set_review_note" => drafts::parse_set_review_note(state, value?),
         "clear_guide_response" => drafts::parse_clear_guide_response(state, value?),
