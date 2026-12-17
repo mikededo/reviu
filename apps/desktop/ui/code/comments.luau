@@ -1220,19 +1220,26 @@ end
 function M.inline(
 	read: () -> any,
 	drafts: State<{ any }>,
-	row: number,
+	row: number | (() -> number),
 	old: number?,
 	new: number?,
 	layout: string,
 	dispatch: Dispatch
 ): Node
 	local indent = if layout == "split" then Metrics.split_start else Metrics.unified_start
+	local function row_now(): number
+		if type(row) == "function" then
+			return math.floor((row :: () -> number)())
+		end
+		return math.floor(row :: number)
+	end
 	local cards = ui.computed(function(): { any }
 		local out: { any } = {}
+		local current = row_now()
 		for _, draft in drafts:get() do
 			local line = if draft.side == "old" then old else new
 			if line and draft.outdated ~= true and draft["end"] == line then
-				local target = target_at(row, draft.side)
+				local target = target_at(current, draft.side)
 				if target and draft.path == target.path then
 					table.insert(out, draft)
 				end
@@ -1376,17 +1383,34 @@ function M.range_end(payload: any, row: number?, generation: number, commit: boo
 	return true
 end
 
-function M.selected_reader(row: number, side: string, line: number?): (() -> boolean)?
+function M.selected_reader(
+	row: number | (() -> number),
+	side: string,
+	line: number?
+): (() -> boolean)?
 	if not line then
 		return nil
 	end
+	local function row_now(): number
+		if type(row) == "function" then
+			return math.floor((row :: () -> number)())
+		end
+		return math.floor(row :: number)
+	end
 	local target: Target? = nil
+	local target_stamp: string? = nil
 	local selected = ui.computed(function(): boolean
 		local current = preview:get() or selection:get()
 		if not current or current.side ~= side or line < current.start or line > current["end"] then
 			return false
 		end
-		target = target or target_at(row, side)
+		local at = row_now()
+		local stamp = `{at}|{side}|{tostring(current.workspace_key)}|{tostring(current.workspace)}|{tostring(current.head)}|{tostring(current.base)}`
+		if target_stamp ~= stamp then
+			target = nil
+			target_stamp = stamp
+		end
+		target = target or target_at(at, side)
 		return same_target(current, target)
 	end)
 	return function(): boolean

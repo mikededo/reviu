@@ -421,7 +421,7 @@ local Ready = ui.component(function(props: { read: () -> Snapshot, dispatch: Dis
 	local dispatch = props.dispatch
 	local projection = ui.computed(function(): string
 		local snapshot = read()
-		return `{snapshot.reading_key or snapshot.workspace_key}:{snapshot.rows_version}`
+		return snapshot.reading_key or snapshot.workspace_key
 	end)
 	local pinned = ui.use_state(nil :: { key: string, file: number }?)
 	local leading = props.leading

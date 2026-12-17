@@ -11,7 +11,7 @@ export type Props = {
 	-- What the box belongs to: when it changes, `seen` is another file's and
 	-- shows at once.
 	scope: (() -> string)?,
-	tooltip: string?,
+	tooltip: string | (() -> string)?,
 	disabled: (() -> boolean)?,
 	on_toggle: () -> (),
 	on_focus: (() -> ())?,

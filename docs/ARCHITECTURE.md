@@ -148,6 +148,7 @@ pub enum Row {
     Note { file: usize, note: FileNote },                                             // a file with nothing to show as lines
 }
 pub enum FileNote { Binary, ModeOnly, RenamedOnly, Empty }
+pub struct RowRestore { pub row: usize, pub keep_inset: bool }
 pub struct DiffRows {
     pub rows: RowIndex,
     pub file_starts: Vec<usize>,
@@ -166,6 +167,9 @@ impl DiffRows {
     pub fn row_of_file(&self, file: usize) -> Option<usize>;
     pub fn next_change(&self, diff: &Diff, from_row: usize) -> Option<usize>;  // first row of the next run of changed lines
     pub fn prev_change(&self, diff: &Diff, from_row: usize) -> Option<usize>;
+    pub fn restore_after_rebuild(&self, before: &Self, diff: &Diff, row: usize) -> Option<RowRestore>;
+    pub fn restore_after_refresh(&self, before: &Self, previous: &Diff, current: &Diff, row: usize) -> Option<RowRestore>;
+    pub fn restore_after_context(&self, before: &Self, diff: &Diff, row: usize) -> Option<RowRestore>;
 }
 ```
 
@@ -173,6 +177,7 @@ impl DiffRows {
 - A collapsed file contributes its `FileHeader` only.
 - Split pairing, inside a hunk: a context line goes on both sides. A run of removed lines followed by a run of added lines is paired row by row; the longer run continues with `None` on the other side.
 - A "change" for `next_change` is a maximal run of consecutive rows that hold an added or removed line. `n`/`p` jump between them across files.
+- `RowRestore` is the reading-position decision after rows change. `restore_after_rebuild` keeps the same `Row` when it still exists; a row removed by collapsing its file resolves to that file's header and drops its inset (`keep_inset: false`). `restore_after_refresh` maps by file path and offset within the file, and `restore_after_context` maps the expanded gap; both keep the measured pixel inset. The desktop publishes the chosen row and whether to keep the inset; Luau only applies it.
 
 ### File tree (`app/file_tree.rs`)
 
@@ -357,7 +362,7 @@ The header follows the anchored `ui.popover` pattern in `.refs/zgx/crates/zgx-sc
 
 ### Scroll position
 
-The desktop view remembers the top visible diff row per workspace. When a context read completes, core maps that row into the expanded diff using the new file start and the context added above the row. Use the reading position at completion so scrolling during the read still works. A newly mounted virtual list initially estimates row heights, so restoring the same pixel offset can land on different lines. Seed the new list with the estimated height of the rows before the mapped row. Once the row is measured, restore the distance already scrolled into it. Keep that distance in the desktop view. When the estimated list is too short to reach the saved row, seek it once with `scroll_to_row` after layout. Remeasure the first visible row on resize. Wheel input and explicit navigation cancel pending restoration. Core owns row arithmetic (`file_at`, `row_of_file`, `next_change`) and requests jumps through `scroll_to`; it never stores pixels.
+The desktop view remembers the top visible diff row per workspace. After every rows change it restores that row explicitly: core chooses the new row with `RowRestore` (`restore_after_rebuild`, `restore_after_refresh` or `restore_after_context`) and the host publishes the row and whether to keep the measured inset. When a context read completes, use the reading position at completion so scrolling during the read still works. A newly mounted virtual list initially estimates row heights, so restoring the same pixel offset can land on different lines. Seed the new list with the estimated height of the rows before the mapped row. Once the row is measured, restore the distance already scrolled into it. Keep that distance in the desktop view. When the estimated list is too short to reach the saved row, seek it once with `scroll_to_row` after layout. Remeasure the first visible row on resize. Wheel input and explicit navigation cancel pending restoration. Leaving the full task saves its file-path and row anchor for restoration against the final task projection on return. Core owns row arithmetic (`file_at`, `row_of_file`, `next_change`, `RowRestore`) and requests jumps through `scroll_to`; it never stores pixels.
 
 ## Decisions
 

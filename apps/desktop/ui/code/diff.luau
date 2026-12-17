@@ -39,6 +39,9 @@ local LIST_PADDING: ScrollPadding = { top = HEADER_H }
 -- View state survives tab switches, workspace switches and model rebuilds.
 local inset_by_key: { [string]: number } = {}
 local row_by_key = ui.shared("diff.row_by_workspace_key", {} :: { [string]: number })
+local row_projection = ui.shared("diff.rows", {} :: any)
+local rows_active = ui.shared("diff.rows_active", "")
+local restore_signal = ui.shared("diff.restore", { token = 0, key = "", row = 0, keep_inset = true } :: any)
 local active_key = ui.state("diff.active_workspace_key", "")
 local applied_scroll = ui.state("diff.applied_scroll", 0)
 local sticky_shift = ui.state("diff.sticky_shift", 0)
@@ -79,42 +82,61 @@ local function sticky_before(rows_sorted: { number }, row: number): number?
 end
 
 local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> ()): Node
-	local model = read()
+	local initial = read()
 	view_generation += 1
 	local generation = view_generation
+	local rows_generation = generation
+	local function current_version(): number
+		local value: any = read().version
+		return if type(value) == "number" then value else 0
+	end
+	local function current_layout(): Layout
+		return if read().layout == "split" then "split" else "unified"
+	end
+	local function current_count(): number
+		local value: any = read().count
+		return if type(value) == "number" and value > 0 then math.floor(value) else 0
+	end
+	local function current_compact(): boolean
+		return read().compact_headers == true
+	end
 
-	local version = model.version
-	local layout: Layout = model.layout
-	local count = math.max(0, model.count)
-	local raw_sticky = model.sticky or {}
-	local sticky_rows: { number } = {}
-	local sticky_set: { [number]: boolean } = {}
-	for _, row_index in raw_sticky do
-		local n = math.floor(row_index)
-		if n >= 1 and n <= count and not sticky_set[n] then
-			sticky_set[n] = true
-			table.insert(sticky_rows, n)
+	local workspace_key = initial.reading_key or initial.workspace_key
+	local file_scope = if initial.workspace_key ~= "" then initial.workspace_key else workspace_key
+	local function scope_key(): string
+		return file_scope
+	end
+	local function projection_entry_peek(): any
+		local map = row_projection:peek()
+		if type(map) == "table" then
+			return map[workspace_key]
 		end
+		return nil
 	end
-	table.sort(sticky_rows)
-	local next_sticky: { [number]: number } = {}
-	for i, row_index in sticky_rows do
-		next_sticky[row_index] = sticky_rows[i + 1]
-	end
-
-	local function sticky_for_top(top: number): number?
-		if top < 1 then
-			top = 1
+	local current_keys: any = {}
+	ui.effect(function()
+		local map = row_projection:get()
+		local entry = if type(map) == "table" then map[workspace_key] else nil
+		current_keys = if type(entry) == "table" and type(entry.keys) == "table" then entry.keys else {}
+	end)
+	local function row_key_at(index: number): number?
+		local entry = projection_entry_peek()
+		local keys = if type(entry) == "table" then entry.keys else nil
+		local key = if type(keys) == "table" then keys[index] else nil
+		if type(key) == "number" then
+			return key
 		end
-		return sticky_before(sticky_rows, top)
+		return nil
 	end
-
-	local workspace_key = model.reading_key or model.workspace_key
-	local saved_row: number? = if workspace_key ~= ""
-		then row_by_key:peek()[workspace_key]
+	local shared_value: any = if workspace_key ~= "" then row_by_key:peek()[workspace_key] else nil
+	local saved_row: number? = if type(shared_value) == "number" then math.floor(shared_value) else nil
+	local initial_count = if type(initial.count) == "number" and initial.count > 0
+		then math.floor(initial.count)
+		else 0
+	local restore_row: number? = if initial.scroll_to == nil and saved_row and saved_row <= initial_count
+		then saved_row
 		else nil
-	local restore_row = if model.scroll_to == nil and saved_row and saved_row <= count then saved_row else nil
-	local inset = if restore_row then inset_by_key[workspace_key] or 0 else 0
+	local restore_inset = if restore_row then inset_by_key[workspace_key] or 0 else 0
 	-- Estimate only the rows before the anchor. A wrapped row's inset can
 	-- exceed the estimate and would otherwise land in the following file.
 	local scroll_offset = ui.use_state(if restore_row then (restore_row - 1) * LINE_ESTIMATE else 0)
@@ -123,21 +145,85 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 	local tearing_down = false
 	local cancel_sticky_shift: (() -> ())? = nil
 
-	local visible: { [number]: Element } = {}
+	local sticky_info: any
+	local function compute_sticky(model: any): any
+		local limit: any = model.count
+		limit = if type(limit) == "number" and limit > 0 then math.floor(limit) else 0
+		local raw: any = model.sticky or {}
+		local list: { number } = {}
+		local seen: { [number]: boolean } = {}
+		for _, row_index in raw do
+			local n = math.floor(row_index)
+			if n >= 1 and n <= limit and not seen[n] then
+				seen[n] = true
+				table.insert(list, n)
+			end
+		end
+		table.sort(list)
+		return { rows = list }
+	end
+	local function sticky_data(): any
+		local info = sticky_info:peek()
+		if info ~= nil then
+			return info
+		end
+		return compute_sticky(read())
+	end
+	sticky_info = ui.computed(function(): any
+		return compute_sticky(read())
+	end)
+
+	local function sticky_for_top(top: number, info: any?): number?
+		if top < 1 then
+			top = 1
+		end
+		local data = info or sticky_data()
+		return sticky_before(data.rows, top)
+	end
+
+	local function sticky_contains(rows_list: { number }, row: number): boolean
+		local found = sticky_before(rows_list, row)
+		return found ~= nil and found == row
+	end
+	local function sticky_next_after(rows_list: { number }, current: number): number?
+		local lo, hi = 1, #rows_list
+		while lo <= hi do
+			local mid = (lo + hi) // 2
+			if rows_list[mid] == current then
+				return rows_list[mid + 1]
+			elseif rows_list[mid] < current then
+				lo = mid + 1
+			else
+				hi = mid - 1
+			end
+		end
+		return nil
+	end
+
+	local visible_rows: { [string]: any } = {}
 	local row_start = 0
+	local function projection_is_current(): boolean
+		return rows_active:peek() == workspace_key
+	end
 	ui.effect(function()
 		local offset = scroll_offset:get()
-		if top_row:get() > 0 then
+		if top_row:get() > 0 and projection_is_current() then
 			inset_by_key[workspace_key] = math.max(0, offset - row_start)
 		end
 	end)
 
 	local function measure_top(index: number)
-		local row = visible[index]
+		local element = nil
+		for _, entry in visible_rows do
+			if entry.index:peek() == index then
+				element = entry.element
+				break
+			end
+		end
 		local list = list_ref:peek()
-		if row and list and row.y and list.y then
-			row_start = scroll_offset:peek() + row.y - list.y
-			inset_by_key[workspace_key] = math.max(0, list.y - row.y)
+		if element and list and element.y and list.y and projection_is_current() then
+			row_start = scroll_offset:peek() + element.y - list.y
+			inset_by_key[workspace_key] = math.max(0, list.y - element.y)
 		end
 	end
 
@@ -146,40 +232,31 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 			return
 		end
 		local min = math.huge
-		for index in visible do
-			if index < min then
-				min = index
+		for _, entry in visible_rows do
+			local at = entry.index:peek()
+			if at < min then
+				min = at
 			end
 		end
-		local current = if min == math.huge then 0 else min
+		local current = if min == math.huge then 0 else math.floor(min)
 		if current ~= top_row:peek() then
 			measure_top(current)
 			top_row:set(current)
 		end
-		if not tearing_down and current >= 1 and current <= count then
-			if workspace_key ~= "" and row_by_key:peek()[workspace_key] ~= current then
+		if not tearing_down and current >= 1 and workspace_key ~= "" then
+			local stored: any = row_by_key:peek()[workspace_key]
+			if stored ~= current and projection_is_current() then
 				row_by_key:set_key(workspace_key, current)
 			end
 		end
 	end
 
-	local function track_visible(index: number, on: boolean, el: Element?)
-		if generation ~= view_generation then
-			return
-		end
-		visible[index] = if on then el else nil
-		local top = top_row:peek()
-		if (on and (top == 0 or index < top)) or (not on and index == top) then
+	local function remove_visible(key: string, entry: any)
+		if visible_rows[key] == entry then
+			visible_rows[key] = nil
 			recompute_top()
-		end
-		if on and index == restore_row and el then
-			restore_row = nil
-			local list = list_ref:peek()
-			if list and list.y and el.y then
-				local delta = el.y - list.y + math.min(inset, math.max(0, (el.height or LINE_ESTIMATE) - 1))
-				if math.abs(delta) >= 0.5 then
-					scroll_offset:set(math.max(0, scroll_offset:peek() + delta))
-				end
+			if entry.header then
+				header_tick:set(header_tick:peek() + 1)
 			end
 		end
 	end
@@ -199,15 +276,16 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 	end)
 
 	local function current_row(): number?
-		if count <= 0 then
+		local limit = current_count()
+		if limit <= 0 then
 			return nil
 		end
 		local pending = jump:peek()
 		if
 			pending.key == workspace_key
-			and pending.version == version
+			and pending.version == current_version()
 			and pending.row >= 1
-			and pending.row <= count
+			and pending.row <= limit
 			and math.abs(scroll_offset:peek() - pending.offset) < 0.5
 		then
 			return pending.row
@@ -215,18 +293,22 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 		local row = math.floor(top_row:peek())
 		if row < 1 then
 			row = 1
-		elseif row > count then
-			row = count
+		elseif row > limit then
+			row = limit
 		end
 		return row
 	end
 
 	local function current_file(): number?
 		local row = current_row()
-		if not row or #sticky_rows == 0 then
+		if not row then
 			return nil
 		end
-		local index = sticky_before(sticky_rows, row)
+		local info = sticky_data()
+		if #info.rows == 0 then
+			return nil
+		end
+		local index = sticky_before(info.rows, row)
 		if not index then
 			return nil
 		end
@@ -283,18 +365,10 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 			end
 			return true
 		elseif key == "d" then
-			dispatch("set_layout", if layout == "split" then "unified" else "split")
+			dispatch("set_layout", if current_layout() == "split" then "unified" else "split")
 			return true
 		end
 		return false
-	end
-
-	local compact = ui.computed(function(): boolean
-		local snapshot: any = read()
-		return snapshot ~= nil and snapshot.compact_headers == true
-	end)
-	local function is_compact(): boolean
-		return compact:get()
 	end
 
 	local function comment_disabled(): boolean
@@ -304,18 +378,28 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 		Comments.compose_file(read(), path)
 	end
 
-	local header_elements: { [number]: any } = {}
+	local function header_element_at(index: number): any?
+		local key = row_key_at(index)
+		if key == nil then
+			return nil
+		end
+		local entry = visible_rows[key]
+		if entry and entry.header and entry.visible and entry.element ~= nil then
+			return entry.element
+		end
+		return nil
+	end
 
-	local function sticky_shift_for_top(top: number): number
-		local active = sticky_for_top(top)
+	local function sticky_shift_for_top(top: number, info: any): number
+		local active = sticky_before(info.rows, top)
 		if not active then
 			return 0
 		end
-		local following = next_sticky[active]
+		local following = sticky_next_after(info.rows, active)
 		if not following then
 			return 0
 		end
-		local el = header_elements[following]
+		local el = header_element_at(following)
 		if not el or not el.mounted then
 			return 0
 		end
@@ -338,9 +422,10 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 	ui.effect(function()
 		local top = top_row:get()
 		local _ = header_tick:get()
-		local active = sticky_for_top(math.floor(top))
-		local following = if active then next_sticky[active] else nil
-		local el = if following then header_elements[following] else nil
+		local info = sticky_info:get()
+		local active = sticky_for_top(math.floor(top), info)
+		local following = if active then sticky_next_after(info.rows, active) else nil
+		local el = if following then header_element_at(following) else nil
 		if not el or not el.mounted then
 			if cancel_sticky_shift then
 				cancel_sticky_shift()
@@ -361,10 +446,11 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 				return
 			end
 			local current_top = math.floor(top_row:peek())
-			local current_active = sticky_for_top(current_top)
-			local current_following = if current_active then next_sticky[current_active] else nil
-			local current_el = if current_following then header_elements[current_following] else nil
-			local value = if current_el and current_el.mounted then sticky_shift_for_top(current_top) else 0
+			local current_info = sticky_data()
+			local current_active = sticky_before(current_info.rows, current_top)
+			local current_following = if current_active then sticky_next_after(current_info.rows, current_active) else nil
+			local current_el = if current_following then header_element_at(current_following) else nil
+			local value = if current_el and current_el.mounted then sticky_shift_for_top(current_top, current_info) else 0
 			if sticky_shift:peek() ~= value then
 				sticky_shift:set(value)
 			end
@@ -434,97 +520,174 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 		return { text = table.concat(lines, "\n") }
 	end
 
-	local function build_row(index: number): Node
-		local payload = fetch_row(index)
-		if layout == "split" then
-			mounted[index] = true
+	local function build_row(key: string, index: State<number>): Node
+		local function row_now(): number
+			return math.floor(index:get())
 		end
+		local function row_now_peek(): number
+			return math.floor(index:peek())
+		end
+		local at = row_now_peek()
+		local payload = fetch_row(at)
+		local layout = current_layout()
+		local entry = {
+			index = index,
+			visible = false,
+			element = nil :: any,
+			header = false,
+		}
 		-- zgx can deliver a queued visibility change after recycling the row.
 		local disposed = false
-		local row_element: any = nil
-		local function on_row_visible(on: boolean, element: Element)
-			if not disposed then
-				track_visible(index, on, element)
-			end
-		end
-		local function on_header_visible(on: boolean, element: any?)
+		local mounted_index: number? = nil
+		local function set_visible(on: boolean, element: any?)
 			if disposed or generation ~= view_generation then
 				return
 			end
-			track_visible(index, on, element)
-			if on and element ~= nil then
-				row_element = element
-				header_elements[index] = element
-			elseif header_elements[index] == row_element then
-				header_elements[index] = nil
+			entry.visible = on and element ~= nil
+			entry.element = if on then element else nil
+			if entry.visible then
+				visible_rows[key] = entry
+			else
+				visible_rows[key] = nil
 			end
-			header_tick:set(header_tick:peek() + 1)
+			recompute_top()
+			if entry.header then
+				header_tick:set(header_tick:peek() + 1)
+			end
+			local current = row_now_peek()
+			if on and restore_row ~= nil and current == restore_row and element ~= nil then
+				restore_row = nil
+				local list = list_ref:peek()
+				if list and list.y and element.y then
+					local delta = element.y - list.y
+						+ math.min(restore_inset, math.max(0, (element.height or LINE_ESTIMATE) - 1))
+					if math.abs(delta) >= 0.5 then
+						scroll_offset:set(math.max(0, scroll_offset:peek() + delta))
+					end
+				end
+			end
 		end
 		ui.on_cleanup(function()
 			disposed = true
-			mounted[index] = nil
-			if generation ~= view_generation then
-				return
-			end
-			track_visible(index, false, nil)
-			if row_element ~= nil and header_elements[index] == row_element then
-				header_elements[index] = nil
-				header_tick:set(header_tick:peek() + 1)
+			remove_visible(key, entry)
+			if mounted_index ~= nil and mounted[mounted_index] == true then
+				mounted[mounted_index] = nil
 			end
 		end)
+		ui.effect(function()
+			local current = math.floor(index:get())
+			if disposed or generation ~= view_generation then
+				return
+			end
+			if mounted_index ~= nil and mounted_index ~= current and mounted[mounted_index] == true then
+				mounted[mounted_index] = nil
+			end
+			mounted_index = current
+			mounted[current] = true
+			if visible_rows[key] == entry then
+				recompute_top()
+				if entry.header then
+					header_tick:set(header_tick:peek() + 1)
+				end
+			end
+		end)
+		local payload_version = -1
+		local payload_cache = payload
+		local function live_payload(): any
+			local version = read().version
+			if version ~= payload_version then
+				payload_version = version
+				payload_cache = fetch_row(row_now_peek()) or payload_cache
+			end
+			return payload_cache
+		end
 		if not payload then
-			return ui.div { w_full = true, min_h = "$reviu.font.line.code", on_visible = on_row_visible }
+			return ui.div { w_full = true, min_h = "$reviu.font.line.code", on_visible = set_visible }
 		end
 		if payload.type == "file_header" then
+			entry.header = true
 			return header.view(payload, {
-				compact = is_compact,
+				compact = current_compact,
+				scope = scope_key,
 				comment_file = comment_file,
 				comment_disabled = comment_disabled,
 				dispatch = dispatch,
-				on_visible = on_header_visible,
-			})
+				on_visible = set_visible,
+			}, live_payload)
 		end
-		local attach_top = index > 1 and sticky_set[index - 1] == true
-		if payload.type == "line" or payload.type == "split_line" then
-			local old, new
-			if payload.type == "line" then
-				old, new = payload.old_no, payload.new_no
+		local function render_content(current_payload: rv.RowView, current_at: number): Node
+			local attach_top = current_at > 1 and sticky_contains(sticky_data().rows, current_at - 1)
+			if current_payload.type == "line" or current_payload.type == "split_line" then
+				local old, new
+				if current_payload.type == "line" then
+					old, new = current_payload.old_no, current_payload.new_no
+				else
+					old = if current_payload.left then current_payload.left.no else nil
+					new = if current_payload.right then current_payload.right.no else nil
+				end
+				local line_ref = ui.ref()
+				local node = rows.render(current_payload, {
+					generation = function(): number
+						return rows_generation
+					end,
+					row_index = row_now,
+					layout = layout,
+					attach_top = attach_top,
+					line_ref = line_ref,
+					on_gutter = function(row_number: number?, side: string, shift: boolean)
+						Comments.gutter_click(
+							if type(row_number) == "number" then row_number else row_now_peek(),
+							side,
+							shift
+						)
+					end,
+					old_selected = Comments.selected_reader(row_now, "old", old),
+					new_selected = Comments.selected_reader(row_now, "new", new),
+				})
+				if node then
+					local inline = Comments.inline(read, drafts, row_now, old, new, layout, dispatch)
+					Comments.place_composer(
+						current_at,
+						old,
+						new,
+						layout,
+						line_ref,
+						list_ref,
+						scroll_offset
+					)
+					return ui.column { w_full = true, gap = 0, node, inline }
+				end
 			else
-				old = if payload.left then payload.left.no else nil
-				new = if payload.right then payload.right.no else nil
+				local node = rows.render(current_payload, {
+					generation = function(): number
+						return rows_generation
+					end,
+					row_index = row_now,
+					layout = layout,
+					attach_top = attach_top,
+					on_expand = function()
+						dispatch("expand_context", row_now_peek())
+					end,
+				})
+				if node then
+					return node
+				end
 			end
-			local line_ref = ui.ref()
-			local node = rows.render(payload, {
-				generation = generation,
-				layout = layout,
-				attach_top = attach_top,
-				line_ref = line_ref,
-				on_gutter = function(_row: number?, side: string, shift: boolean)
-					Comments.gutter_click(index, side, shift)
-				end,
-				old_selected = Comments.selected_reader(index, "old", old),
-				new_selected = Comments.selected_reader(index, "new", new),
-			})
-			if node then
-				local inline = Comments.inline(read, drafts, index, old, new, layout, dispatch)
-				Comments.place_composer(index, old, new, layout, line_ref, list_ref, scroll_offset)
-				return ui.column { w_full = true, gap = 0, on_visible = on_row_visible, node, inline }
-			end
-		else
-			local node = rows.render(payload, {
-				generation = generation,
-				layout = layout,
-				attach_top = attach_top,
-				on_visible = on_row_visible,
-				on_expand = function()
-					dispatch("expand_context", index)
-				end,
-			})
-			if node then
-				return node
-			end
+			return ui.div { w_full = true, min_h = "$reviu.font.line.code" }
 		end
-		return ui.div { w_full = true, min_h = "$reviu.font.line.code", on_visible = on_row_visible }
+		return ui.column {
+			w_full = true,
+			gap = 0,
+			on_visible = set_visible,
+			ui.presence(function(): string
+				return tostring(row_now())
+			end, function(at_key: string): Node
+				local current_at = tonumber(at_key) or row_now_peek()
+				current_at = math.floor(current_at)
+				local current_payload = fetch_row(current_at) or payload
+				return render_content(current_payload, current_at)
+			end),
+		}
 	end
 
 	local function row_text(index: number): string
@@ -535,40 +698,58 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 		return rv.row_text(payload)
 	end
 
-	local header_cases: { [CaseKey]: Node | (() -> Node) } = {}
-	for _, row_index in sticky_rows do
-		local index = row_index
-		header_cases[`{version}:{index}`] = function(): Node
-			local payload = fetch_row(index)
-			if payload and payload.type == "file_header" then
-				-- Follow the mounted header, not every line that passes under it.
-				local file = payload.file
-				ui.effect(function()
-					if not tearing_down and generation == view_generation then
-						on_file(file)
-					end
-				end)
-				return header.view(payload, {
-					compact = is_compact,
-					dispatch = dispatch,
-					comment_file = comment_file,
-					comment_disabled = comment_disabled,
-				})
-			end
-			return ui.div { w_full = true, min_h = "$reviu.size.bar" }
+	local active_sticky = ui.computed(function(): number?
+		local info = sticky_info:get()
+		local top = math.floor(top_row:get())
+		return sticky_before(info.rows, top)
+	end)
+	local sticky_presence_key = ui.computed(function(): number?
+		local _ = current_version()
+		local index = active_sticky:get()
+		if not index then
+			return nil
 		end
-	end
+		return row_key_at(index)
+	end)
 
-	local function sticky_key(): string
-		local index = sticky_for_top(math.floor(top_row:get()))
-		if index then
-			return `{version}:{index}`
+	local function sticky_header(_key: number): Node
+		local index = active_sticky:peek()
+		if not index then
+			return ui.div {}
 		end
-		return "none"
+		local payload = fetch_row(index)
+		if payload and payload.type == "file_header" then
+			-- Follow the mounted header, not every line that passes under it.
+			local file = math.floor(payload.file)
+			ui.effect(function()
+				if not tearing_down and generation == view_generation then
+					on_file(file)
+				end
+			end)
+			local payload_version = -1
+			local payload_cache = payload
+			local function live_payload(): any
+				local version = read().version
+				if version ~= payload_version then
+					payload_version = version
+					local current = active_sticky:peek()
+					payload_cache = if current then fetch_row(current) or payload_cache else payload_cache
+				end
+				return payload_cache
+			end
+			return header.view(payload, {
+				compact = current_compact,
+				scope = scope_key,
+				dispatch = dispatch,
+				comment_file = comment_file,
+				comment_disabled = comment_disabled,
+			}, live_payload)
+		end
+		return ui.div { w_full = true, min_h = "$reviu.size.bar" }
 	end
 
 	local rows_ready = ui.computed(function(): boolean
-		return count <= 0 or top_row:get() >= 1
+		return current_count() <= 0 or top_row:get() >= 1
 	end)
 
 	-- Near the end the estimated offset may be clamped before wrapped rows
@@ -592,12 +773,65 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 		end)
 	end
 
-	local scroll_request = ui.computed(function(): any
-		local snapshot = read()
-		if snapshot.version ~= version then
-			return nil
+	local tracked_version = current_version()
+	ui.effect(function()
+		local version = current_version()
+		if version ~= tracked_version then
+			tracked_version = version
+			rows_generation += 1
+			Comments.clear_preview()
 		end
-		return snapshot.scroll_to
+	end)
+
+	local last_restore_token = restore_signal:peek().token or 0
+	ui.effect(function()
+		local signal = restore_signal:get()
+		local token = if type(signal.token) == "number" then signal.token else 0
+		if token == last_restore_token then
+			return
+		end
+		last_restore_token = token
+		if signal.key ~= workspace_key then
+			return
+		end
+		local row = if type(signal.row) == "number" then math.floor(signal.row) else 0
+		local entry = projection_entry_peek()
+		local limit: any = if type(entry) == "table" then entry.count else nil
+		limit = if type(limit) == "number" and limit > 0 then math.floor(limit) else 0
+		if row < 1 or row > limit then
+			return
+		end
+		restore_inset = if signal.keep_inset == true then inset_by_key[workspace_key] or 0 else 0
+		restore_row = row
+		local list = list_ref:peek()
+		if not list then
+			return
+		end
+		list:scroll_to_row(row, { align = "start" })
+		ui.after(0, function()
+			if tearing_down or generation ~= view_generation or restore_row ~= row then
+				return
+			end
+			local list_el = list_ref:peek()
+			for _, entry in visible_rows do
+				if entry.index:peek() == row and entry.visible and entry.element ~= nil then
+					local el = entry.element
+					if list_el and list_el.y and el.y then
+						local delta = el.y - list_el.y
+							+ math.min(restore_inset, math.max(0, (el.height or LINE_ESTIMATE) - 1))
+						restore_row = nil
+						if math.abs(delta) >= 0.5 then
+							scroll_offset:set(math.max(0, scroll_offset:peek() + delta))
+						end
+					end
+					break
+				end
+			end
+		end)
+	end)
+
+	local scroll_request = ui.computed(function(): any
+		return read().scroll_to
 	end)
 
 	ui.effect(function()
@@ -619,7 +853,7 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 		local row = math.floor(request.row)
 		local id = request.id
 		applied_scroll:set(id)
-		if row < 1 or row > count then
+		if row < 1 or row > current_count() then
 			dispatch("scroll_applied", id)
 			return
 		end
@@ -633,7 +867,8 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 				return
 			end
 			now:scroll_to_row(row, { align = "start" })
-			if not sticky_set[row] and #sticky_rows > 0 then
+			local info = sticky_data()
+			if not sticky_contains(info.rows, row) and #info.rows > 0 then
 				ui.after(0, function()
 					if applied_scroll:peek() ~= id then
 						return
@@ -643,7 +878,7 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 						scroll_offset:set(next_offset)
 						jump:set({
 							key = workspace_key,
-							version = version,
+							version = current_version(),
 							row = row,
 							offset = next_offset,
 						})
@@ -665,7 +900,19 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 		basis = 0,
 		min_h = 0,
 		min_w = 0,
-		count = count,
+		count = function(): number
+			local map = row_projection:get()
+			local entry = if type(map) == "table" then map[workspace_key] else nil
+			local value: any = if type(entry) == "table" then entry.count else nil
+			return if type(value) == "number" and value > 0 then math.floor(value) else 0
+		end,
+		key = function(index: number): number
+			local key = if type(current_keys) == "table" then current_keys[index] else nil
+			if type(key) == "number" then
+				return key
+			end
+			return index
+		end,
 		measured = true,
 		-- Measure a fixed margin with the viewport. In a short window a
 		-- flick can skip wrapped lines before spare-time work reaches them.
@@ -699,9 +946,9 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 			y = function(): number
 				return sticky_shift:get()
 			end,
-			ui.switch(sticky_key, header_cases, function(): Node
-				return ui.div {}
-			end),
+			ui.presence(function(): number?
+				return sticky_presence_key:get()
+			end, sticky_header),
 		},
 	}
 
@@ -716,16 +963,27 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 		bg = "$reviu.surface",
 		relative = true,
 		selectable = true,
-		on_press = if layout == "split" then function(e: PointerEvent)
+		on_press = function(e: PointerEvent)
+			if current_layout() ~= "split" then
+				return
+			end
 			if not e.shift then
 				anchor = column(e)
 			end
 			focus = column(e)
-		end else nil,
-		on_release = if layout == "split" then function(e: PointerEvent)
+		end,
+		on_release = function(e: PointerEvent)
+			if current_layout() ~= "split" then
+				return
+			end
 			focus = column(e)
-		end else nil,
-		on_copy = if layout == "split" then copy_column else nil,
+		end,
+		on_copy = function(request: SelectionCopy): ClipboardContent?
+			if current_layout() ~= "split" then
+				return nil
+			end
+			return copy_column(request)
+		end,
 		focusable = true,
 		focus = { outline = 0 },
 		on_key = on_key,

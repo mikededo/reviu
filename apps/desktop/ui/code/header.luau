@@ -17,6 +17,7 @@ type Dispatch = (string, any) -> ()
 
 export type Env = {
 	compact: () -> boolean,
+	scope: (() -> string)?,
 	dispatch: Dispatch,
 	comment_file: (string) -> (),
 	comment_disabled: () -> boolean,
@@ -109,15 +110,21 @@ end
 
 local function seen_button(
 	payload: FileHeader,
+	live: () -> FileHeader,
+	scope: (() -> string)?,
 	dispatch: Dispatch,
 	disabled: (() -> boolean)?,
 	on_focus: (() -> ())?,
 	on_blur: (() -> ())?
 ): Node
-	local title = if payload.seen then "Marcar como no visto" else "Marcar como visto"
 	return Seen {
-		seen = payload.seen,
-		tooltip = title,
+		seen = function(): boolean
+			return live().seen == true
+		end,
+		scope = scope,
+		tooltip = function(): string
+			return if live().seen then "Marcar como no visto" else "Marcar como visto"
+		end,
 		disabled = disabled,
 		on_focus = on_focus,
 		on_blur = on_blur,
@@ -127,8 +134,14 @@ local function seen_button(
 	}
 end
 
-local function file_collapse_button(payload: FileHeader, dispatch: Dispatch): Node
-	local collapse_label = if payload.collapsed then "Expandir archivo" else "Colapsar archivo"
+local function file_collapse_button(
+	payload: FileHeader,
+	live: () -> FileHeader,
+	dispatch: Dispatch
+): Node
+	local function collapse_label(): string
+		return if live().collapsed then "Expandir archivo" else "Colapsar archivo"
+	end
 	return Button {
 		w = 14,
 		h = 14,
@@ -143,7 +156,7 @@ local function file_collapse_button(payload: FileHeader, dispatch: Dispatch): No
 		cursor = "pointer",
 		selectable = false,
 		label = collapse_label,
-		tooltip = collapse_label,
+		tooltip = Tooltip.view(collapse_label),
 		on_click = function()
 			dispatch("toggle_collapsed", payload.file)
 		end,
@@ -164,11 +177,14 @@ end
 
 local function compact_collapse_button(
 	payload: FileHeader,
+	live: () -> FileHeader,
 	dispatch: Dispatch,
 	on_focus: () -> (),
 	on_blur: () -> ()
 ): Node
-	local collapse_label = if payload.collapsed then "Expandir archivo" else "Colapsar archivo"
+	local function collapse_label(): string
+		return if live().collapsed then "Expandir archivo" else "Colapsar archivo"
+	end
 	return Button {
 		w = 20,
 		h = 20,
@@ -184,18 +200,27 @@ local function compact_collapse_button(
 		cursor = "pointer",
 		selectable = false,
 		label = collapse_label,
-		tooltip = collapse_label,
+		tooltip = Tooltip.view(collapse_label),
 		on_focus = on_focus,
 		on_blur = on_blur,
 		on_click = function()
 			dispatch("toggle_collapsed", payload.file)
 		end,
-		icon.view(if payload.collapsed then "chevR" else "chevD", 12),
+		ui.show(function(): boolean
+			return live().collapsed
+		end, icon.view("chevR", 12), icon.view("chevD", 12)),
 	}
 end
 
-local Header = ui.component(function(props: { payload: FileHeader, env: Env }): Node
+local Header = ui.component(function(props: { payload: FileHeader, current: (() -> FileHeader)?, env: Env }): Node
 	local payload = props.payload
+	local current = props.current
+	local function live(): FileHeader
+		if current ~= nil then
+			return current()
+		end
+		return payload
+	end
 	local env = props.env
 	local dispatch = env.dispatch
 	local function compact(): boolean
@@ -309,9 +334,9 @@ local Header = ui.component(function(props: { payload: FileHeader, env: Env }): 
 				gap = "$space.3",
 				opacity = actions_opacity,
 				x = actions_slide,
-				compact_collapse_button(payload, dispatch, focus_on, focus_off),
+				compact_collapse_button(payload, live, dispatch, focus_on, focus_off),
 				comment_button(),
-				seen_button(payload, dispatch, env.comment_disabled, focus_on, focus_off),
+				seen_button(payload, live, env.scope, dispatch, env.comment_disabled, focus_on, focus_off),
 			},
 			Button {
 				w = 20,
@@ -370,7 +395,7 @@ local Header = ui.component(function(props: { payload: FileHeader, env: Env }): 
 	end, function(): Node
 		return static_file_icon(payload)
 	end, function(): Node
-		return file_collapse_button(payload, dispatch)
+		return file_collapse_button(payload, live, dispatch)
 	end))
 	-- Give the metadata only the space remaining after both action groups.
 	table.insert(row_props, ui.row {
@@ -412,14 +437,14 @@ local Header = ui.component(function(props: { payload: FileHeader, env: Env }): 
 			items = "center",
 			gap = "$space.3",
 			comment_button(),
-			seen_button(payload, dispatch, env.comment_disabled),
+			seen_button(payload, live, env.scope, dispatch, env.comment_disabled),
 		}
 	end))
 	return ui.row(row_props)
 end)
 
-local function view(payload: FileHeader, env: Env): Node
-	return Header { payload = payload, env = env }
+local function view(payload: FileHeader, env: Env, current: (() -> FileHeader)?): Node
+	return Header { payload = payload, current = current, env = env }
 end
 
 return {

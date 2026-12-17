@@ -2,11 +2,13 @@ use std::cell::RefCell;
 use std::path::PathBuf;
 use std::rc::Rc;
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use reviu_core::app::state::Msg;
 use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::settings::DiffLayout;
 use reviu_core::domain::workspace::{CommitId, DiffRange};
+use reviu_core::ports::Snapshot;
 use zgx_script::testing::TestApp;
 use zgx_script::{ScriptHost, Value};
 
@@ -387,6 +389,82 @@ fn pending_highlights_follow_the_viewport_and_keep_resolved_text_mounted() {
         .set(Value::Num((desktop.syntax_version.get() + 1) as f64));
     app.frames(3);
     assert_eq!(mounted_line(&mut app, later), Some(mounted));
+}
+
+fn refresh_tick(desktop: &Rc<Desktop>, app: &mut TestApp) {
+    let worker = desktop.clone();
+    let done = Rc::new(std::cell::Cell::new(false));
+    let finished = done.clone();
+    app.executor.borrow_mut().spawn(async move {
+        worker.refresh_once(0).await;
+        finished.set(true);
+    });
+    assert!(app.wait_until(|_| done.get()));
+}
+
+#[test]
+fn a_refresh_that_wraps_an_unchanged_line_in_a_comment_recolors_it() {
+    let initial_patch = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,2 @@\n-fn old() {}\n+fn new() {}\n let value = 2;\n";
+    let updated_patch = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,3 @@\n-fn old() {}\n+/* open\n let value = 2;\n+close */\n";
+    let initial = diff_with(&[("a.rs", initial_patch.into())], "bbbbbbbbbbbb2222");
+    let updated = diff_with(&[("a.rs", updated_patch.into())], "bbbbbbbbbbbb2222");
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let mut harness = super::harness();
+    Arc::get_mut(&mut harness.vcs).expect("unique vcs").diff = Box::new(move |_, snapshot| {
+        if snapshot == Snapshot::Refresh && count.fetch_add(1, Ordering::SeqCst) > 0 {
+            Ok(updated.clone())
+        } else {
+            Ok(initial.clone())
+        }
+    });
+    let (desktop, mut app) = super::mount_real_shell_with_desktop(&harness);
+    app.ui.scene.borrow_mut().resize(1100., 720.);
+    open_workspace(&desktop, &mut app);
+    assert!(app.wait_until(|app| app.shown("diff-list")));
+    let line = "let value = 2;";
+    let colors = |app: &mut TestApp| -> Option<(Vec<zgx::scene::Color>, zgx::scene::NodeId)> {
+        use zgx::scene::NodeKind;
+        let mut nodes = vec![app.find("diff-list")?];
+        let scene = app.ui.scene.borrow();
+        while let Some(node) = nodes.pop() {
+            if let NodeKind::RichText { text } = scene.kind(node)
+                && text.text() == line
+            {
+                return Some((text.runs().iter().map(|run| run.color).collect(), node));
+            }
+            nodes.extend_from_slice(scene.children(node));
+        }
+        None
+    };
+    let before = app
+        .wait_until(|app| colors(app).is_some())
+        .then(|| colors(&mut app).expect("colored line"));
+    let (before_colors, before_node) = before.expect("initial line was not colored");
+    assert!(
+        before_colors.len() > 1,
+        "initial line was not a multi-token line: {before_colors:?}"
+    );
+    assert!(app.wait_until(|_| desktop.syntax_in_flight.borrow().is_empty()));
+    refresh_tick(&desktop, &mut app);
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .and_then(|open| open.diff.ready())
+            .is_some_and(|diff| diff.files[0].hunks[0].lines[1].text == "/* open")
+    }));
+    assert!(app.wait_until(|_| desktop.syntax_in_flight.borrow().is_empty()));
+    let after = app
+        .wait_until(|app| {
+            colors(app).is_some_and(|(colors, node)| node != before_node && colors.len() == 1)
+        })
+        .then(|| colors(&mut app).expect("comment line"));
+    let (after_colors, _) = after.expect("comment line did not replace the keyword colors");
+    assert_ne!(after_colors, before_colors);
+    assert_eq!(app.error(), None);
 }
 
 #[test]

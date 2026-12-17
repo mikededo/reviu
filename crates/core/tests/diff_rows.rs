@@ -590,3 +590,107 @@ diff --git a/m.rs b/m.rs
     assert_eq!(rows.next_file(headers[0]), Some(headers[1]));
     assert_eq!(rows.prev_file(headers[2]), Some(headers[1]));
 }
+
+#[test]
+fn restoring_a_rebuilt_projection_keeps_the_row_or_collapses_to_its_header() {
+    use reviu_core::app::diff_rows::RowRestore;
+
+    let diff = diff(TWO_FILES);
+    let before = DiffRows::build(&diff, DiffLayout::Unified, &BTreeSet::new());
+    let collapsed = DiffRows::build(
+        &diff,
+        DiffLayout::Unified,
+        &BTreeSet::from([RepoPath::new("a.txt")]),
+    );
+    let line = before
+        .rows
+        .iter()
+        .position(|row| matches!(row, Row::Line { file: 1, .. }))
+        .expect("second file line");
+    let restored = collapsed
+        .restore_after_rebuild(&before, &diff, line)
+        .expect("second file line stays");
+    assert_eq!(
+        restored,
+        RowRestore {
+            row: collapsed
+                .rows
+                .iter()
+                .position(|row| matches!(row, Row::Line { file: 1, .. }))
+                .expect("same line"),
+            keep_inset: true,
+        }
+    );
+
+    let inside = before
+        .rows
+        .iter()
+        .position(|row| matches!(row, Row::Line { file: 0, .. }))
+        .expect("first file line");
+    assert_eq!(
+        collapsed.restore_after_rebuild(&before, &diff, inside),
+        Some(RowRestore {
+            row: collapsed.row_of_file(0).expect("header"),
+            keep_inset: false,
+        })
+    );
+
+    let header = before.row_of_file(0).expect("header");
+    assert_eq!(
+        collapsed.restore_after_rebuild(&before, &diff, header),
+        Some(RowRestore {
+            row: collapsed.row_of_file(0).expect("header"),
+            keep_inset: true,
+        })
+    );
+    assert_eq!(
+        before.restore_after_rebuild(&collapsed, &diff, collapsed.row_of_file(1).expect("header")),
+        Some(RowRestore {
+            row: before.row_of_file(1).expect("header"),
+            keep_inset: true,
+        })
+    );
+}
+
+#[test]
+fn switching_layouts_keeps_the_reader_inside_the_same_line() {
+    use reviu_core::app::diff_rows::RowRestore;
+
+    let diff = diff(UNEVEN_BLOCKS);
+    let unified = DiffRows::build(&diff, DiffLayout::Unified, &BTreeSet::new());
+    let split = DiffRows::build(&diff, DiffLayout::Split, &BTreeSet::new());
+    for (row, old) in unified.rows.iter().enumerate() {
+        let Row::Line { hunk, line, .. } = old else {
+            continue;
+        };
+        let restored = split
+            .restore_after_rebuild(&unified, &diff, row)
+            .expect("line survives the switch");
+        assert!(restored.keep_inset, "inset kept for unified row {row}");
+        assert!(
+            matches!(
+                split.rows.get(restored.row),
+                Some(Row::SplitLine { hunk: h, left, right, .. })
+                    if h == hunk && (left == Some(line) || right == Some(line))
+            ),
+            "unified row {row} maps to the split row showing line {line}"
+        );
+    }
+    for (row, old) in split.rows.iter().enumerate() {
+        let Row::SplitLine {
+            hunk, left, right, ..
+        } = old
+        else {
+            continue;
+        };
+        let restored = unified.restore_after_rebuild(&split, &diff, row);
+        assert!(
+            matches!(
+                restored.and_then(|RowRestore { row, keep_inset }| keep_inset.then(|| unified.rows.get(row)).flatten()),
+                Some(Row::Line { hunk: h, line, .. })
+                    if h == hunk && (left == Some(line) || right == Some(line))
+            ),
+            "split row {row} maps to a unified row of one of its lines"
+        );
+    }
+}

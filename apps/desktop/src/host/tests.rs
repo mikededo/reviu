@@ -18,8 +18,8 @@ use reviu_core::ports::{
     GuideStore, PortError, ReviewStore, SettingsStore, Snapshot, Threads, Vcs,
 };
 use zgx::scene::{Insets, NodeKind, Rect};
-use zgx_script::ScriptHost;
 use zgx_script::testing::TestApp;
+use zgx_script::{ScriptHost, Value};
 
 use super::{Desktop, NoThreads, install};
 
@@ -2639,6 +2639,389 @@ fn expanding_a_visible_gap_keeps_the_preceding_lines_in_place() {
 }
 
 #[test]
+fn toggling_a_seen_header_updates_the_diff_in_place_without_a_jump() {
+    let mut fixture = harness();
+    Arc::get_mut(&mut fixture.vcs).expect("unique vcs").diff =
+        Box::new(|_, _| Ok(tall_diff("a", 40)));
+    let (desktop, mut app) = mount_shell_at(&fixture, Some((1000., 420.)));
+    app.ui.scene.borrow_mut().resize(1000., 420.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| {
+        app.error().is_none()
+            && app.find("diff-list").is_some()
+            && app.find(r#"#diff-list >> "f00.rs""#).is_some()
+    }));
+    app.scroll("diff-list", 620.);
+    app.frames(3);
+
+    let viewport = app.bounds("diff-list");
+    let sticky_bottom = bottom_edge(app.bounds("diff-sticky"));
+    let mut chosen = None;
+    for file in 1..40 {
+        let selector = format!(r#"#diff-list >> "f{file:02}.rs""#);
+        if app.find(&selector).is_some() {
+            let bounds = app.bounds(&selector);
+            if bounds.y >= sticky_bottom && bottom_edge(bounds) <= bottom_edge(viewport) {
+                chosen = Some((file, bounds));
+                break;
+            }
+        }
+    }
+    let (file, header_before) = chosen.expect("a file header in view");
+    let header_selector = format!(r#"#diff-list >> "f{file:02}.rs""#);
+    let above_selector = format!(r#"#diff-list >> "a{}""#, file - 1);
+    let above_before = app
+        .find(&above_selector)
+        .map(|_| app.bounds(&above_selector));
+    let top_before = app.text("diff-sticky");
+    let list = app.find("diff-list").expect("diff list");
+    let checkbox = format!(
+        r#"#diff-list row {} >> role:checkbox "Marcar como visto""#,
+        desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .expect("open")
+            .rows
+            .row_of_file(file)
+            .expect("file row")
+            + 1
+    );
+    app.click(&checkbox);
+    let path = reviu_core::domain::workspace::RepoPath::new(format!("f{file:02}.rs"));
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .is_some_and(|open| open.collapsed.contains(&path))
+    }));
+    app.frames(4);
+
+    assert_eq!(app.find("diff-list"), Some(list), "the diff list remounted");
+    assert_eq!(app.text("diff-sticky"), top_before);
+    let header_after = app.bounds(&header_selector);
+    assert!(
+        (header_after.y - header_before.y).abs() < 0.01,
+        "the toggled header moved: {header_before:?} -> {header_after:?}"
+    );
+    if let Some(before) = above_before {
+        let after = app.bounds(&above_selector);
+        assert!(
+            (after.y - before.y).abs() < 0.01,
+            "a row above the toggled header moved: {before:?} -> {after:?}"
+        );
+    }
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn collapsing_the_pinned_file_leaves_its_header_at_the_top_in_place() {
+    let mut patch = String::new();
+    for file in 0..12 {
+        let path = format!("f{file:02}.rs");
+        patch.push_str(&format!(
+            "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,20 @@\n"
+        ));
+        for line in 1..=20 {
+            patch.push_str(&format!("+f{file}-line{line}\n"));
+        }
+    }
+    let diff = Diff {
+        range: DiffRange {
+            base: CommitId::new("aaaaaaaaaaaa1111"),
+            head: CommitId::new("bbbbbbbbbbbb2222"),
+        },
+        files: parse_git_patch(&patch).expect("fixture patch parses"),
+    };
+    let mut fixture = harness();
+    Arc::get_mut(&mut fixture.vcs).expect("unique vcs").diff =
+        Box::new(move |_, _| Ok(diff.clone()));
+    let (desktop, mut app) = mount_shell_at(&fixture, Some((1000., 420.)));
+    app.ui.scene.borrow_mut().resize(1000., 420.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.shown("diff-list")));
+    desktop.apply(Msg::ClickFile {
+        file: 5,
+        shift: false,
+        toggle: false,
+    });
+    app.frames(5);
+    app.scroll("diff-list", 140.);
+    app.frames(4);
+    assert_eq!(app.text("diff-sticky"), "f05.rs");
+    let list = app.find("diff-list").expect("diff list");
+    let list_bounds = app.bounds("diff-list");
+    app.click(r#"#diff-sticky >> role:checkbox "Marcar como visto""#);
+    let path = reviu_core::domain::workspace::RepoPath::new("f05.rs");
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .is_some_and(|open| open.collapsed.contains(&path))
+    }));
+    let selector = r#"#diff-list >> "f05.rs""#;
+    let at_top = |app: &mut TestApp| {
+        if app.find(selector).is_none() {
+            return false;
+        }
+        let bounds = app.bounds(selector);
+        let sticky = app.bounds("diff-sticky");
+        bounds.y >= list_bounds.y - 0.75 && bottom_edge(bounds) <= bottom_edge(sticky) + 0.75
+    };
+    assert!(
+        app.wait_until(|app| at_top(app)),
+        "pinned header was not left at the top: {:?}",
+        app.find(selector).map(|_| app.bounds(selector))
+    );
+    app.frames(3);
+    assert!(at_top(&mut app), "pinned header moved after settling");
+    assert_eq!(app.find("diff-list"), Some(list), "the diff list remounted");
+    assert_eq!(app.text("diff-sticky"), "f05.rs");
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_new_patch_updates_the_diff_in_place_and_keeps_the_reading_position() {
+    let mut fixture = harness();
+    let diff = tall_diff("a", 40);
+    Arc::get_mut(&mut fixture.vcs).expect("unique vcs").diff =
+        Box::new(move |_, _| Ok(diff.clone()));
+    let (desktop, mut app) = mount_shell_at(&fixture, Some((1000., 420.)));
+    app.ui.scene.borrow_mut().resize(1000., 420.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| {
+        app.error().is_none()
+            && app.find("diff-list").is_some()
+            && app.find(r#"#diff-list >> "f00.rs""#).is_some()
+    }));
+    app.scroll("diff-list", 620.);
+    app.frames(3);
+    let sticky_before = app.text("diff-sticky");
+    let marker = format!(r#"#diff-list >> "{sticky_before}""#);
+    let marker_before = app.bounds(&marker);
+    let list = app.find("diff-list").expect("diff list");
+    let request = desktop.state.borrow().open.as_ref().expect("open").request;
+
+    let mut next = tall_diff("a", 40);
+    next.files[0].hunks[0].lines[0].text = "edited earlier file".into();
+    desktop.apply(Msg::DiffLoaded {
+        request,
+        result: Ok(next),
+    });
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .and_then(|open| open.diff.ready())
+            .is_some_and(|diff| diff.files[0].hunks[0].lines[0].text == "edited earlier file")
+    }));
+    app.frames(4);
+    assert_eq!(app.find("diff-list"), Some(list), "the diff list remounted");
+    assert_eq!(app.text("diff-sticky"), sticky_before);
+    let marker_after = app.bounds(&marker);
+    assert!(
+        (marker_after.y - marker_before.y).abs() < 0.01,
+        "the reading position moved: {marker_before:?} -> {marker_after:?}"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_refresh_that_moves_the_read_line_keeps_it_at_the_same_y_every_frame() {
+    let make_diff = |first_lines: usize, last_lines: usize| -> Diff {
+        let mut patch = String::new();
+        for file in 0..12 {
+            let path = format!("f{file:02}.rs");
+            let lines = if file == 0 {
+                first_lines
+            } else if file == 11 {
+                last_lines
+            } else {
+                30
+            };
+            patch.push_str(&format!(
+                "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{lines} @@\n"
+            ));
+            for line in 1..=lines {
+                patch.push_str(&format!("+f{file:02}-line{line}\n"));
+            }
+        }
+        Diff {
+            range: DiffRange {
+                base: CommitId::new("aaaaaaaaaaaa1111"),
+                head: CommitId::new("bbbbbbbbbbbb2222"),
+            },
+            files: parse_git_patch(&patch).expect("fixture patch parses"),
+        }
+    };
+    let initial = make_diff(30, 30);
+    let updated = make_diff(50, 10);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let mut fixture = harness();
+    Arc::get_mut(&mut fixture.vcs).expect("unique vcs").diff = Box::new(move |_, snapshot| {
+        if snapshot == Snapshot::Refresh && count.fetch_add(1, Ordering::SeqCst) > 0 {
+            Ok(updated.clone())
+        } else {
+            Ok(initial.clone())
+        }
+    });
+    let (desktop, mut app) = mount_shell_at(&fixture, Some((1000., 620.)));
+    app.ui.scene.borrow_mut().resize(1000., 620.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| {
+        app.error().is_none()
+            && app.find("diff-list").is_some()
+            && app.find(r#"#diff-list >> "f00-line1""#).is_some()
+    }));
+    desktop.apply(Msg::ClickFile {
+        file: 5,
+        shift: false,
+        toggle: false,
+    });
+    app.frames(4);
+    app.scroll("diff-list", 120.);
+    app.frames(3);
+    let marker = r#"#diff-list >> "f05-line15""#;
+    let before_y = app.bounds(marker).y;
+    let key = crate::model::reading_key(&desktop.state.borrow());
+    let old_row = desktop
+        .reading_rows
+        .get()
+        .field(&key)
+        .and_then(crate::host::one_based_index)
+        .expect("reading row");
+    let worker = desktop.clone();
+    let done = Rc::new(std::cell::Cell::new(false));
+    let finished = done.clone();
+    let referee = desktop.clone();
+    app.executor.borrow_mut().spawn(async move {
+        worker.refresh_once(0).await;
+        finished.set(true);
+    });
+    let ok = app.wait_until(|app| {
+        if let Some(node) = app.find(marker) {
+            let y = app.ui.scene.borrow().bounds(node).y;
+            assert!(
+                (y - before_y).abs() < 0.01,
+                "the read line moved while refreshing: {before_y} -> {y}"
+            );
+        }
+        let changed = referee
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .and_then(|open| open.diff.ready())
+            .is_some_and(|diff| diff.files[0].hunks[0].lines.len() == 50);
+        changed && done.get()
+    });
+    assert!(ok, "background refresh did not apply");
+    for _ in 0..4 {
+        app.frame();
+        let node = app.find(marker).expect("marker remains mounted");
+        let y = app.ui.scene.borrow().bounds(node).y;
+        assert!(
+            (y - before_y).abs() < 0.01,
+            "the read line moved after the refresh: {before_y} -> {y}"
+        );
+    }
+    let new_row = desktop
+        .reading_rows
+        .get()
+        .field(&key)
+        .and_then(crate::host::one_based_index)
+        .expect("remapped reading row");
+    assert_eq!(new_row, old_row + 20, "the reading row was not remapped");
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn unrelated_model_updates_do_not_republish_row_keys() {
+    let harness = harness();
+    let (desktop, mut app) = mount_shell_at(&harness, Some((1000., 500.)));
+    app.ui.scene.borrow_mut().resize(1000., 500.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.shown("diff-list")));
+    let before = desktop.row_projection.version();
+    desktop.apply(Msg::ClickFile {
+        file: 0,
+        shift: false,
+        toggle: true,
+    });
+    app.frames(2);
+    assert_eq!(
+        desktop.row_projection.version(),
+        before,
+        "selection republished the row keys"
+    );
+    desktop.apply(Msg::Palette(reviu_core::app::palette::PaletteMsg::Open));
+    app.frames(2);
+    assert_eq!(
+        desktop.row_projection.version(),
+        before,
+        "opening the palette republished the row keys"
+    );
+    desktop.apply(Msg::ToggleSeen(0));
+    assert_ne!(
+        desktop.row_projection.version(),
+        before,
+        "a rows change did not republish the row keys"
+    );
+}
+
+#[test]
+fn a_mode_only_note_follows_the_layout_indent_in_place() {
+    let diff = Diff {
+        range: DiffRange {
+            base: CommitId::new("aaaaaaaaaaaa1111"),
+            head: CommitId::new("bbbbbbbbbbbb2222"),
+        },
+        files: parse_git_patch(
+            "diff --git a/script.sh b/script.sh\nold mode 100644\nnew mode 100755\n",
+        )
+        .expect("mode patch parses"),
+    };
+    let mut fixture = harness();
+    Arc::get_mut(&mut fixture.vcs).expect("unique vcs").diff =
+        Box::new(move |_, _| Ok(diff.clone()));
+    let (_, mut app) = mount_shell_at(&fixture, Some((1000., 500.)));
+    app.ui.scene.borrow_mut().resize(1000., 500.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    let note = r#"#diff-list >> "Solo cambian los permisos""#;
+    assert!(app.wait_until(|app| app.shown(note)));
+    let list = app.find("diff-list").expect("diff list");
+    let unified_x = app.bounds(note).x;
+    app.click("view-split");
+    assert!(app.wait_until(|app| app.find("diff-list") == Some(list)));
+    let split_x = app.bounds(note).x;
+    assert!(
+        split_x < unified_x - 10.,
+        "mode-only note kept the unified indent: {unified_x} -> {split_x}"
+    );
+    app.click("view-unified");
+    assert!(app.wait_until(|app| app.find("diff-list") == Some(list)));
+    assert!(
+        (app.bounds(note).x - unified_x).abs() < 0.01,
+        "mode-only note did not return to the unified indent"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn going_home_and_reopening_a_workspace_keeps_the_visible_diff_row() {
     let mut harness = harness();
     let diff = tall_diff("a", 40);
@@ -2670,6 +3053,369 @@ fn going_home_and_reopening_a_workspace_keeps_the_visible_diff_row() {
     }));
     app.frames(3);
     assert_eq!(app.bounds(marker).y, before.y);
+    assert_eq!(app.error(), None);
+}
+
+fn row_projection_keys(desktop: &Desktop) -> Vec<u64> {
+    let key = crate::model::reading_key(&desktop.state.borrow());
+    let value = desktop.row_projection.get();
+    let Some(entry) = value.field(&key) else {
+        panic!("row projection has no entry for {key}");
+    };
+    let Some(Value::List(keys)) = entry.field("keys") else {
+        panic!("row projection has no keys");
+    };
+    keys.iter()
+        .map(|key| key.as_f64().expect("numeric row key").to_bits())
+        .collect()
+}
+
+#[test]
+fn shipped_row_keys_are_unique_and_follow_rows_across_rebuilds() {
+    use std::collections::HashSet;
+
+    let mut harness = harness();
+    Arc::get_mut(&mut harness.vcs).expect("vcs").diff = Box::new(|_, _| Ok(code_diff()));
+    let (desktop, mut app) = mount_shell_at(&harness, Some((1000., 500.)));
+    app.ui.scene.borrow_mut().resize(1000., 500.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.shown("diff-list")));
+    let before = row_projection_keys(&desktop);
+    let count = desktop
+        .state
+        .borrow()
+        .open
+        .as_ref()
+        .expect("open")
+        .rows
+        .rows
+        .len();
+    assert_eq!(before.len(), count);
+    assert_eq!(before.iter().collect::<HashSet<_>>().len(), count);
+
+    let second_header = desktop
+        .state
+        .borrow()
+        .open
+        .as_ref()
+        .and_then(|open| open.rows.row_of_file(1))
+        .expect("second file header");
+    let first_header = desktop
+        .state
+        .borrow()
+        .open
+        .as_ref()
+        .and_then(|open| open.rows.row_of_file(0))
+        .expect("first file header");
+    desktop.apply(Msg::ToggleSeen(0));
+    app.frames(2);
+    let after = row_projection_keys(&desktop);
+    assert_eq!(
+        after[desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .and_then(|open| open.rows.row_of_file(0))
+            .expect("first header")],
+        before[first_header]
+    );
+    assert_eq!(
+        after[desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .and_then(|open| open.rows.row_of_file(1))
+            .expect("second header")],
+        before[second_header]
+    );
+    assert_eq!(
+        after.iter().collect::<HashSet<_>>().len(),
+        after.len(),
+        "keys were not unique after collapsing a file"
+    );
+}
+
+#[test]
+fn a_warm_workspace_switch_reuses_prepared_row_keys() {
+    let harness = {
+        let mut harness = harness();
+        Arc::get_mut(&mut harness.vcs).expect("vcs").workspaces = Ok(vec![
+            workspace("a", "bbbbbbbbbbbb2222"),
+            workspace("b", "bbbbbbbbbbbb2222"),
+        ]);
+        let diff = Box::new(|ws: &Workspace, _: Snapshot| {
+            Ok(tall_diff(if ws.name == "a" { "a" } else { "b" }, 12))
+        });
+        Arc::get_mut(&mut harness.vcs).expect("vcs").diff = diff;
+        harness
+    };
+    let (desktop, mut app) = mount_shell_at(&harness, Some((1000., 500.)));
+    app.ui.scene.borrow_mut().resize(1000., 500.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| {
+        app.find("diff-list").is_some() && app.find(r#"#diff-list >> "a0""#).is_some()
+    }));
+    let keyed_a = desktop.rows_keyed.get();
+    app.click("workspace-b");
+    assert!(app.wait_until(|app| {
+        app.find("diff-list").is_some() && app.find(r#"#diff-list >> "b0""#).is_some()
+    }));
+    let keyed_b = desktop.rows_keyed.get();
+    assert!(keyed_b > keyed_a);
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| {
+        app.find("diff-list").is_some() && app.find(r#"#diff-list >> "a0""#).is_some()
+    }));
+    app.frames(2);
+    assert_eq!(
+        desktop.rows_keyed.get(),
+        keyed_b,
+        "the warm switch rebuilt row keys"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn warm_row_keys_are_released_when_a_background_read_replaces_the_cached_patch() {
+    let shrunk = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let harness = {
+        let mut harness = harness();
+        Arc::get_mut(&mut harness.vcs).expect("vcs").workspaces = Ok(vec![
+            workspace("a", "bbbbbbbbbbbb2222"),
+            workspace("b", "bbbbbbbbbbbb2222"),
+        ]);
+        let shrunk = shrunk.clone();
+        let diff = Box::new(move |ws: &Workspace, _: Snapshot| {
+            Ok(match ws.name.as_str() {
+                "a" if shrunk.load(Ordering::SeqCst) => tall_diff("a", 1),
+                "a" => tall_diff("a", 12),
+                _ => tall_diff("b", 12),
+            })
+        });
+        Arc::get_mut(&mut harness.vcs).expect("vcs").diff = diff;
+        harness
+    };
+    let (desktop, mut app) = mount_shell_at(&harness, Some((1000., 500.)));
+    app.ui.scene.borrow_mut().resize(1000., 500.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.find(r#"#diff-list >> "a0""#).is_some()));
+    let key_a = crate::model::reading_key(&desktop.state.borrow());
+    app.click("workspace-b");
+    assert!(app.wait_until(|app| app.find(r#"#diff-list >> "b0""#).is_some()));
+    assert!(desktop.warm_row_keys.borrow().contains_key(&key_a));
+    assert!(desktop.row_projection.get().field(&key_a).is_some());
+
+    shrunk.store(true, Ordering::SeqCst);
+    let a_shrunk = |desktop: &Desktop| {
+        desktop.state.borrow().workspaces.iter().any(|entry| {
+            entry.workspace.name == "a"
+                && entry
+                    .stats
+                    .ready()
+                    .is_some_and(|stats| stats.additions == 1)
+        })
+    };
+    // A pass skips its reads while another load is still in flight.
+    for _ in 0..5 {
+        if a_shrunk(&desktop) {
+            break;
+        }
+        let worker = desktop.clone();
+        let done = Rc::new(std::cell::Cell::new(false));
+        let finished = done.clone();
+        app.executor.borrow_mut().spawn(async move {
+            worker.refresh_once(0).await;
+            finished.set(true);
+        });
+        assert!(app.wait_until(|_| done.get()));
+        app.frames(2);
+    }
+    assert!(
+        a_shrunk(&desktop),
+        "the background read never replaced a's patch"
+    );
+    // Highlight workers may still hold the old patch; the next publish after
+    // they let go releases its keys.
+    assert!(
+        app.wait_until(|_| {
+            desktop.publish();
+            !desktop.warm_row_keys.borrow().contains_key(&key_a)
+        }),
+        "the replaced patch's row keys stayed warm"
+    );
+    assert!(desktop.row_projection.get().field(&key_a).is_none());
+    assert!(app.find(r#"#diff-list >> "b0""#).is_some());
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn row_key_storage_is_dropped_on_home_and_bounded_when_projection_shrinks() {
+    let make_diff = |lines: usize| -> Diff {
+        let mut patch = String::new();
+        for file in 0..4 {
+            let path = format!("f{file:02}.rs");
+            patch.push_str(&format!(
+                "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{lines} @@\n"
+            ));
+            for line in 1..=lines {
+                patch.push_str(&format!("+f{file}-line{line}\n"));
+            }
+        }
+        Diff {
+            range: DiffRange {
+                base: CommitId::new("aaaaaaaaaaaa1111"),
+                head: CommitId::new("bbbbbbbbbbbb2222"),
+            },
+            files: parse_git_patch(&patch).expect("fixture patch"),
+        }
+    };
+    let large = make_diff(400);
+    let small = make_diff(1);
+    let mut harness = harness();
+    Arc::get_mut(&mut harness.vcs).expect("vcs").diff = Box::new(move |_, _| Ok(large.clone()));
+    let (desktop, mut app) = mount_shell_at(&harness, Some((1000., 500.)));
+    app.ui.scene.borrow_mut().resize(1000., 500.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.find("diff-list").is_some()));
+    let large_rows = desktop
+        .state
+        .borrow()
+        .open
+        .as_ref()
+        .expect("open")
+        .rows
+        .rows
+        .len();
+    assert!(
+        desktop
+            .row_keys
+            .borrow()
+            .as_ref()
+            .expect("prepared keys")
+            .ids
+            .capacity()
+            >= large_rows
+    );
+    let request = desktop.state.borrow().open.as_ref().expect("open").request;
+    desktop.apply(Msg::DiffLoaded {
+        request,
+        result: Ok(small),
+    });
+    app.frames(2);
+    let small_rows = desktop
+        .state
+        .borrow()
+        .open
+        .as_ref()
+        .expect("open")
+        .rows
+        .rows
+        .len();
+    assert!(small_rows < 20);
+    let active = desktop.row_keys.borrow();
+    let keys = active.as_ref().expect("prepared keys");
+    assert_eq!(keys.ids.len(), small_rows);
+    assert!(
+        keys.ids.capacity() < 64,
+        "row key map kept its large allocation: {}",
+        keys.ids.capacity()
+    );
+    drop(active);
+    let key = crate::model::reading_key(&desktop.state.borrow());
+    desktop.apply(Msg::GoHome);
+    app.frames(2);
+    assert!(desktop.row_keys.borrow().is_none());
+    assert!(desktop.warm_row_keys.borrow().is_empty());
+    assert!(desktop.row_projection.get().field(&key).is_none());
+}
+
+#[test]
+fn returning_to_the_full_task_restores_the_reading_position_after_hiding_a_file() {
+    use reviu_core::app::state::Comparison;
+
+    let mut patch = String::new();
+    for file in 0..12 {
+        let path = format!("f{file:02}.rs");
+        patch.push_str(&format!(
+            "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,20 @@\n"
+        ));
+        for line in 1..=20 {
+            patch.push_str(&format!("+f{file}-line{line}\n"));
+        }
+    }
+    patch.push_str(&added_patch("Cargo.lock"));
+    let diff = Diff {
+        range: DiffRange {
+            base: CommitId::new("aaaaaaaaaaaa1111"),
+            head: CommitId::new("bbbbbbbbbbbb2222"),
+        },
+        files: parse_git_patch(&patch).expect("fixture patch"),
+    };
+    let base = CommitId::new("e".repeat(40));
+    let mut harness = harness();
+    Arc::get_mut(&mut harness.vcs).expect("vcs").diff = Box::new(move |_, _| Ok(diff.clone()));
+    Arc::get_mut(&mut harness.reviews).expect("reviews").load = Ok(WorkspaceReview {
+        reviewed_at: Some(base.clone()),
+        ..WorkspaceReview::default()
+    });
+    let (desktop, mut app) = mount_shell_at(&harness, Some((1000., 620.)));
+    app.ui.scene.borrow_mut().resize(1000., 620.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.find("diff-list").is_some()));
+    desktop.apply(Msg::ClickFile {
+        file: 5,
+        shift: false,
+        toggle: false,
+    });
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .is_some_and(|open| open.scroll_to.is_none())
+    }));
+    app.frames(3);
+    app.scroll("diff-list", 140.);
+    app.frames(4);
+    let marker = r#"#diff-list >> "f5-line15""#;
+    assert!(app.find(marker).is_some(), "{}", app.tree());
+    let before = app.bounds(marker).y;
+    desktop.apply(Msg::SelectComparison(Comparison::SinceReview {
+        base: base.clone(),
+    }));
+    assert!(app.wait_until(|_| {
+        let state = desktop.state.borrow();
+        state.open.as_ref().is_some_and(|open| {
+            open.comparison == Comparison::SinceReview { base: base.clone() }
+                && open.pending_comparison.is_none()
+                && open.diff.ready().is_some()
+        })
+    }));
+    desktop.apply(Msg::SetHideLockfiles(true));
+    app.frames(2);
+    desktop.apply(Msg::SelectComparison(Comparison::Task));
+    assert!(app.wait_until(|_| {
+        let state = desktop.state.borrow();
+        state.open.as_ref().is_some_and(|open| {
+            open.comparison == Comparison::Task
+                && open.pending_comparison.is_none()
+                && open.diff.ready().is_some()
+        })
+    }));
+    app.frames(4);
+    assert_eq!(
+        app.bounds(marker).y,
+        before,
+        "the reading position was lost returning to the task"
+    );
     assert_eq!(app.error(), None);
 }
 

@@ -2,7 +2,6 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use reviu_core::app::state::{AppState, Effect, Msg};
-use reviu_core::domain::diff::Diff;
 use zgx_script::{PathKey, Value};
 
 use super::{Comparison, Desktop, RepoPath, Route, one_based_index};
@@ -135,7 +134,6 @@ impl Desktop {
                             })
                     });
                 }
-                let key = previous.as_ref().map(|_| model::reading_key(&state));
                 let route = state.route.clone();
                 let Some(effects) = state.accept_background(msg) else {
                     return true;
@@ -146,9 +144,6 @@ impl Desktop {
                 }
                 if active {
                     self.performance.record_diff(elapsed);
-                    if let (Some(key), Some(diff)) = (key, previous) {
-                        self.remap_refresh(&state, &key, &diff);
-                    }
                 }
                 effects
             };
@@ -199,36 +194,6 @@ impl Desktop {
             .reading_rows
             .get()
             .set_path(&[PathKey::Key(key.into())], value)
-        {
-            self.reading_rows.set(updated);
-        }
-    }
-
-    fn remap_refresh(&self, state: &AppState, key: &str, previous: &Diff) {
-        let presentation = self.code_presentation.borrow();
-        let (Some(before), Some(open)) = (presentation.as_ref(), state.open.as_ref()) else {
-            return;
-        };
-        let positions = self.reading_rows.get();
-        let Some(row) = positions.field(key).and_then(one_based_index) else {
-            return;
-        };
-        let Some(diff) = open.diff.ready() else {
-            return;
-        };
-        let next = open
-            .rows
-            .row_after_refresh(&before.rows, previous, diff, row);
-        let new_key = model::reading_key(state);
-        let value = next.map_or(Value::Nil, |index| Value::Num((index + 1) as f64));
-        if let Ok(updated) = positions.set_path(&[PathKey::Key(new_key.as_str().into())], value) {
-            self.reading_rows.set(updated);
-        }
-        if new_key != key
-            && let Ok(updated) = self
-                .reading_rows
-                .get()
-                .set_path(&[PathKey::Key(key.into())], Value::Nil)
         {
             self.reading_rows.set(updated);
         }

@@ -3,13 +3,13 @@ use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::mpsc;
-use std::sync::{Arc, Mutex, MutexGuard};
+use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::{Poll, Waker};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
 use reviu_core::app::context::ExpandedFile;
-use reviu_core::app::diff_rows::{DiffRows, Row};
+use reviu_core::app::diff_rows::{DiffRows, Row, RowIndex};
 use reviu_core::app::palette::PaletteMsg;
 use reviu_core::app::state::{
     AppState, Comparison, DiffLayout, Effect, Msg, Ports, Route, Tab, ThemeChoice, run_effect,
@@ -62,6 +62,25 @@ pub(crate) fn install(
             "diff.row_by_workspace_key",
             Value::record(std::iter::empty::<(&str, Value)>()),
         ),
+        row_projection: host.shared(
+            "diff.rows",
+            Value::record(std::iter::empty::<(&str, Value)>()),
+        ),
+        rows_active: host.shared("diff.rows_active", Value::from("")),
+        row_keys: RefCell::new(None),
+        warm_row_keys: RefCell::new(HashMap::new()),
+        next_row_key_id: Cell::new(0),
+        #[cfg(test)]
+        rows_keyed: Cell::new(0),
+        restore: host.shared(
+            "diff.restore",
+            Value::record([
+                ("token", Value::Num(0.)),
+                ("key", Value::from("")),
+                ("row", Value::Num(0.)),
+                ("keep_inset", Value::Bool(true)),
+            ]),
+        ),
         cwd,
         system_dark: Box::new(system_dark),
         results: Queue::new(),
@@ -74,6 +93,7 @@ pub(crate) fn install(
         started: Cell::new(false),
         code_version: Cell::new(0),
         rows_version: Cell::new(0),
+        restore_token: Cell::new(0),
         code_presentation: RefCell::new(None),
         syntax: RefCell::new(SyntaxCache::default()),
         syntax_in_flight: RefCell::new(HashMap::new()),
@@ -104,8 +124,17 @@ pub(crate) struct Desktop {
     model: Shared,
     model_publisher: RefCell<model::Publisher>,
     composing: Shared,
-    reading_rows: Shared,
     reading_anchors: RefCell<HashMap<String, (RepoPath, usize)>>,
+    reading_rows: Shared,
+    row_projection: Shared,
+    rows_active: Shared,
+    row_keys: RefCell<Option<RowKeys>>,
+    warm_row_keys: RefCell<HashMap<String, RowKeys>>,
+    next_row_key_id: Cell<u64>,
+    #[cfg(test)]
+    rows_keyed: Cell<u64>,
+    restore: Shared,
+    restore_token: Cell<u64>,
     cwd: PathBuf,
     system_dark: Box<dyn Fn() -> bool>,
     results: Arc<Queue<Reply>>,
@@ -128,10 +157,90 @@ pub(crate) struct Desktop {
     syntax_signal: Shared,
 }
 
+#[derive(Default)]
+struct RowIdsHasher(u64);
+
+impl RowIdsHasher {
+    fn mix(&mut self, value: u64) {
+        let mut hash = if self.0 == 0 {
+            0xcbf2_9ce4_8422_2325
+        } else {
+            self.0
+        };
+        hash ^= value;
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+        self.0 = hash;
+    }
+}
+
+impl std::hash::Hasher for RowIdsHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for chunk in bytes.chunks(8) {
+            let mut word = [0u8; 8];
+            word[..chunk.len()].copy_from_slice(chunk);
+            self.mix(u64::from_le_bytes(word));
+        }
+    }
+
+    fn write_u8(&mut self, value: u8) {
+        self.mix(u64::from(value));
+    }
+
+    fn write_u32(&mut self, value: u32) {
+        self.mix(u64::from(value));
+    }
+
+    fn write_u64(&mut self, value: u64) {
+        self.mix(value);
+    }
+
+    fn write_usize(&mut self, value: usize) {
+        self.mix(value as u64);
+    }
+}
+
+type RowKeyIds =
+    HashMap<(u64, Row, u64, u64), (u64, u64), std::hash::BuildHasherDefault<RowIdsHasher>>;
+
 struct CodePresentation {
     workspace: String,
+    reading_key: String,
+    comparison: Comparison,
     rows: Arc<DiffRows>,
+    diff: Option<Arc<Diff>>,
     selected: BTreeSet<usize>,
+}
+
+struct RowKeys {
+    reading_key: String,
+    token: u64,
+    diff: Weak<Diff>,
+    rows: RowIndex,
+    expansions: Vec<(usize, u64)>,
+    entry: Value,
+    ids: RowKeyIds,
+}
+
+impl RowKeys {
+    fn matches(
+        &self,
+        open: &reviu_core::app::state::OpenWorkspace,
+        token: u64,
+        expansions: &[(usize, u64)],
+    ) -> bool {
+        self.token == token
+            && self.rows == open.rows.rows
+            && self.expansions == expansions
+            && self.diff.upgrade().is_some_and(|diff| {
+                open.diff
+                    .ready()
+                    .is_some_and(|current| Arc::ptr_eq(&diff, current))
+            })
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -454,12 +563,225 @@ impl Desktop {
         let _ = self.syntax_signal.set(Value::Num(version as f64));
     }
 
+    fn row_token(state: &AppState, reading_key: &str) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut hash = DefaultHasher::new();
+        reading_key.hash(&mut hash);
+        if let Some(open) = state.open.as_ref() {
+            let layout = match state.settings.layout {
+                DiffLayout::Unified => "unified",
+                DiffLayout::Split => "split",
+            };
+            layout.hash(&mut hash);
+            if let Some(diff) = open.diff.ready() {
+                diff.range.base.hash(&mut hash);
+                diff.range.head.hash(&mut hash);
+            }
+            match &open.comparison {
+                Comparison::Task => 0u8.hash(&mut hash),
+                Comparison::SinceReview { base } => {
+                    1u8.hash(&mut hash);
+                    base.hash(&mut hash);
+                }
+                Comparison::Range { base, head } => {
+                    2u8.hash(&mut hash);
+                    base.hash(&mut hash);
+                    head.as_ref().map(|id| id.as_str()).hash(&mut hash);
+                }
+            }
+        }
+        hash.finish()
+    }
+
+    fn row_expansions(open: &reviu_core::app::state::OpenWorkspace) -> Vec<(usize, u64)> {
+        open.rows
+            .expanded
+            .iter()
+            .map(|(&file, expanded)| (file, expanded.syntax_key))
+            .collect()
+    }
+
+    fn build_row_keys(
+        &self,
+        state: &AppState,
+        reading_key: &str,
+        token: u64,
+        previous: Option<RowKeyIds>,
+    ) -> RowKeys {
+        let open = state.open.as_ref().expect("open workspace");
+        let diff = open.diff.ready();
+        let files = diff.map_or(0, |diff| diff.files.len());
+        let mut fingerprints = vec![0u64; files];
+        if let Some(diff) = diff {
+            for (index, file) in diff.files.iter().enumerate() {
+                fingerprints[index] = file.fingerprint;
+            }
+        }
+        let expansions = Self::row_expansions(open);
+        let mut expansion_by_file = vec![0u64; files];
+        for &(file, syntax_key) in &expansions {
+            if let Some(slot) = expansion_by_file.get_mut(file) {
+                *slot = syntax_key;
+            }
+        }
+        let generation = self.code_version.get();
+        let mut ids = previous.unwrap_or_default();
+        let mut next_id = self.next_row_key_id.get();
+        let rows_len = open.rows.rows.len();
+        let mut keys = Vec::with_capacity(rows_len);
+        for row in &open.rows.rows {
+            let file = row_file(&row);
+            let fingerprint = fingerprints.get(file).copied().unwrap_or(0);
+            let expansion = if matches!(row, Row::FileHeader { .. }) {
+                0
+            } else {
+                expansion_by_file.get(file).copied().unwrap_or(0)
+            };
+            let entry = (token, row, fingerprint, expansion);
+            let id = if let Some((id, used)) = ids.get_mut(&entry) {
+                *used = generation;
+                *id
+            } else {
+                next_id = next_id.saturating_add(1);
+                ids.insert(entry, (next_id, generation));
+                next_id
+            };
+            keys.push(Value::Num(id as f64));
+        }
+        ids.retain(|_, (_, used)| *used == generation);
+        if ids.capacity() > ids.len().saturating_mul(2).max(64) {
+            ids.shrink_to_fit();
+        }
+        self.next_row_key_id.set(next_id);
+        #[cfg(test)]
+        self.rows_keyed
+            .set(self.rows_keyed.get().saturating_add(rows_len as u64));
+        let entry = Value::record([
+            ("count", Value::Num(keys.len() as f64)),
+            ("keys", Value::List(keys.into())),
+        ]);
+        RowKeys {
+            reading_key: reading_key.to_string(),
+            token,
+            diff: diff.map_or_else(Weak::new, Arc::downgrade),
+            rows: open.rows.rows.clone(),
+            expansions,
+            entry,
+            ids,
+        }
+    }
+
+    fn refresh_row_projection(&self, state: &AppState) {
+        let open = state
+            .open
+            .as_ref()
+            .filter(|_| matches!(state.route, Route::Workspace { .. }));
+        let Some(open) = open else {
+            *self.row_keys.borrow_mut() = None;
+            self.warm_row_keys.borrow_mut().clear();
+            let _ = self
+                .row_projection
+                .set(Value::record(std::iter::empty::<(&str, Value)>()));
+            let _ = self.rows_active.set(Value::from(""));
+            return;
+        };
+        let reading_key = model::reading_key(state);
+        let _ = self.rows_active.set(Value::from(reading_key.as_str()));
+        let token = Self::row_token(state, &reading_key);
+        let expansions = Self::row_expansions(open);
+        let active_old = self.row_keys.borrow_mut().take();
+        let mut removed_keys = self.prune_dead_row_keys();
+        let mut warm = self.warm_row_keys.borrow_mut();
+        let cached = warm
+            .remove(&reading_key)
+            .filter(|entry| entry.matches(open, token, &expansions));
+        let mut changed_entry = false;
+        let next = if let Some(entry) = cached {
+            if let Some(old) = active_old {
+                if old.reading_key != reading_key && old.diff.upgrade().is_some() {
+                    warm.insert(old.reading_key.clone(), old);
+                } else if old.reading_key != reading_key {
+                    removed_keys.push(old.reading_key);
+                }
+            }
+            entry
+        } else {
+            let reuse = match active_old {
+                Some(old) if old.reading_key == reading_key && old.token == token => Some(old.ids),
+                Some(old) => {
+                    if old.reading_key != reading_key {
+                        if old.diff.upgrade().is_some() {
+                            warm.insert(old.reading_key.clone(), old);
+                        } else {
+                            removed_keys.push(old.reading_key);
+                        }
+                    }
+                    None
+                }
+                None => None,
+            };
+            changed_entry = true;
+            self.build_row_keys(state, &reading_key, token, reuse)
+        };
+        drop(warm);
+        let entry = next.entry.clone();
+        *self.row_keys.borrow_mut() = Some(next);
+        if changed_entry || !removed_keys.is_empty() {
+            let mut map = self.row_projection.get();
+            for key in removed_keys {
+                if let Ok(next) = map.set_path(&[PathKey::Key(key.into())], Value::Nil) {
+                    map = next;
+                }
+            }
+            if changed_entry
+                && let Ok(next) = map.set_path(&[PathKey::Key(reading_key.as_str().into())], entry)
+            {
+                map = next;
+            }
+            let _ = self.row_projection.set(map);
+        }
+    }
+
+    /// Forget warm keys whose diff the core cache no longer holds. A
+    /// background read can replace an inactive workspace's patch while the
+    /// open rows stay the same, so this runs on every publish.
+    fn prune_dead_row_keys(&self) -> Vec<String> {
+        let mut removed = Vec::new();
+        self.warm_row_keys.borrow_mut().retain(|key, entry| {
+            let live = entry.diff.upgrade().is_some();
+            if !live {
+                removed.push(key.clone());
+            }
+            live
+        });
+        removed
+    }
+
+    fn release_dead_row_keys(&self) {
+        let removed = self.prune_dead_row_keys();
+        if removed.is_empty() {
+            return;
+        }
+        let mut map = self.row_projection.get();
+        for key in removed {
+            if let Ok(next) = map.set_path(&[PathKey::Key(key.into())], Value::Nil) {
+                map = next;
+            }
+        }
+        let _ = self.row_projection.set(map);
+    }
+
     fn sync_code_version(&self, state: &AppState) {
+        self.release_dead_row_keys();
         let mut previous = self.code_presentation.borrow_mut();
-        let rows_changed = match (previous.as_ref(), state.open.as_ref()) {
+        let open = state.open.as_ref();
+        let reading_key = model::reading_key(state);
+        let rows_changed = match (previous.as_ref(), open) {
             (None, None) => return,
             (Some(last), Some(open))
-                if last.workspace == open.name && Arc::ptr_eq(&last.rows, &open.rows) =>
+                if last.workspace == open.name
+                    && last.reading_key == reading_key
+                    && Arc::ptr_eq(&last.rows, &open.rows) =>
             {
                 if last.selected == open.selected {
                     return;
@@ -471,13 +793,82 @@ impl Desktop {
         let version = self.code_version.get().saturating_add(1);
         self.code_version.set(version);
         if rows_changed {
+            self.remap_reading_position(previous.as_ref(), state, &reading_key);
+            self.refresh_row_projection(state);
             self.rows_version.set(version);
         }
-        *previous = state.open.as_ref().map(|open| CodePresentation {
+        *previous = open.map(|open| CodePresentation {
             workspace: open.name.clone(),
+            reading_key: reading_key.clone(),
+            comparison: open.comparison.clone(),
             rows: open.rows.clone(),
+            diff: open.diff.ready().cloned(),
             selected: open.selected.clone(),
         });
+    }
+
+    fn remap_reading_position(
+        &self,
+        previous: Option<&CodePresentation>,
+        state: &AppState,
+        reading_key: &str,
+    ) {
+        let (Some(before), Some(open)) = (previous, state.open.as_ref()) else {
+            return;
+        };
+        if before.workspace != open.name {
+            return;
+        }
+        let (Some(before_diff), Some(diff)) = (before.diff.as_ref(), open.diff.ready()) else {
+            return;
+        };
+        let old_key = before.reading_key.as_str();
+        if old_key.is_empty() || reading_key.is_empty() {
+            return;
+        }
+        let same_view = old_key == reading_key;
+        if !same_view && before.comparison != open.comparison {
+            return;
+        }
+        let positions = self.reading_rows.get();
+        let Some(old_row) = positions.field(old_key).and_then(one_based_index) else {
+            return;
+        };
+        let restored = if !Arc::ptr_eq(before_diff, diff) {
+            open.rows
+                .restore_after_refresh(&before.rows, before_diff, diff, old_row)
+        } else if before.rows.expanded != open.rows.expanded {
+            open.rows.restore_after_context(&before.rows, diff, old_row)
+        } else {
+            open.rows.restore_after_rebuild(&before.rows, diff, old_row)
+        };
+        let mut updated = positions;
+        if old_key != reading_key
+            && let Ok(next) = updated.set_path(&[PathKey::Key(old_key.into())], Value::Nil)
+        {
+            updated = next;
+        }
+        let value = restored
+            .as_ref()
+            .map_or(Value::Nil, |restored| Value::Num((restored.row + 1) as f64));
+        let Ok(next) = updated.set_path(&[PathKey::Key(reading_key.into())], value) else {
+            return;
+        };
+        self.reading_rows.set(next);
+        if !same_view {
+            return;
+        }
+        let Some(restored) = restored else {
+            return;
+        };
+        let token = self.restore_token.get().saturating_add(1);
+        self.restore_token.set(token);
+        let _ = self.restore.set(Value::record([
+            ("token", Value::Num(token as f64)),
+            ("key", Value::from(reading_key)),
+            ("row", Value::Num((restored.row + 1) as f64)),
+            ("keep_inset", Value::Bool(restored.keep_inset)),
+        ]));
     }
 
     fn apply(&self, msg: Msg) {
@@ -502,7 +893,6 @@ impl Desktop {
                 self.performance.record_diff(started.elapsed());
             }
         }
-        let expanding = matches!(msg, Msg::ContextLoaded { result: Ok(_), .. });
         let feedback_edit = matches!(
             msg,
             Msg::AddDraft { .. }
@@ -528,11 +918,9 @@ impl Desktop {
             } else {
                 None
             };
-            let refreshed = matches!(&msg, Msg::DiffLoaded {request,result:Ok(_)}
-                if state.open.as_ref().is_some_and(|open| open.request == *request && open.pending_comparison.is_none()));
             let effects = update(&mut state, msg);
             if let Some((key, anchor)) = task
-                && (refreshed || key != model::reading_key(&state))
+                && key != model::reading_key(&state)
             {
                 self.reading_anchors.borrow_mut().insert(key, anchor);
             }
@@ -560,40 +948,10 @@ impl Desktop {
                 self.performance.reset();
                 self.diff_started.set(None);
             }
-            if expanding {
-                self.remap_reading_row(&state);
-            }
             effects
         };
         self.publish();
         self.spawn_effects(effects, feedback_edit);
-    }
-
-    fn remap_reading_row(&self, state: &AppState) {
-        let previous = self.code_presentation.borrow();
-        let (Some(before), Some(open)) = (previous.as_ref(), state.open.as_ref()) else {
-            return;
-        };
-        if before.workspace != open.name || Arc::ptr_eq(&before.rows, &open.rows) {
-            return;
-        }
-        let key = model::reading_key(state);
-        let positions = self.reading_rows.get();
-        let Some(row) = positions.field(&key).and_then(one_based_index) else {
-            return;
-        };
-        let Some(diff) = open.diff.ready() else {
-            return;
-        };
-        if let Some(next) = open.rows.row_after_context(&before.rows, diff, row)
-            && next != row
-            && let Ok(updated) = positions.set_path(
-                &[PathKey::Key(key.as_str().into())],
-                Value::Num((next + 1) as f64),
-            )
-        {
-            self.reading_rows.set(updated);
-        }
     }
 
     fn sync_syntax_generation(&self, state: &AppState) {
@@ -623,8 +981,8 @@ impl Desktop {
         let system_dark = (self.system_dark)();
         let value = {
             let state = self.state.borrow();
-            self.sync_code_version(&state);
             self.sync_syntax_generation(&state);
+            self.sync_code_version(&state);
             self.model_publisher.borrow_mut().publish(
                 &state,
                 system_dark,
@@ -870,6 +1228,17 @@ enum Reply {
 
 fn is_save(effect: &Effect) -> bool {
     matches!(effect, Effect::SaveSettings(_) | Effect::SaveReview { .. })
+}
+
+fn row_file(row: &Row) -> usize {
+    match row {
+        Row::FileHeader { file }
+        | Row::Tail { file }
+        | Row::HunkHeader { file, .. }
+        | Row::Line { file, .. }
+        | Row::SplitLine { file, .. }
+        | Row::Note { file, .. } => *file,
+    }
 }
 
 fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {

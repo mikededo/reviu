@@ -1,7 +1,7 @@
 --!strict
 require("./theme")
 
-local function view(label: string): Node
+local function view(label: string | (() -> string)): Node
 	return ui.column {
 		max_w = 320,
 		px = "$space.3",

@@ -2255,6 +2255,56 @@ fn marking_a_file_seen_draws_the_check_and_unmarking_draws_it_back() {
 }
 
 #[test]
+fn marking_a_file_seen_draws_the_header_check_without_remounting() {
+    let harness = code_harness(Settings::default());
+    let (_, mut app) = open_shell(&harness);
+    let header = r#"#diff-sticky >> role:checkbox "Marcar como visto""#;
+    settle_motion(&mut app);
+    let node = app.find(header).expect("header checkbox");
+    let rest = box_fill(&mut app, header);
+    assert_eq!(check_drawn(&mut app, header), 0.);
+
+    app.click(header);
+    app.frames(4);
+    let (part, tint) = (check_drawn(&mut app, header), box_fill(&mut app, header));
+    assert!(
+        part > 0. && part < 1.,
+        "header check did not draw on: {part}"
+    );
+    assert_eq!(
+        app.find(header),
+        Some(node),
+        "the header remounted while marking seen"
+    );
+    settle_motion(&mut app);
+    let marked = box_fill(&mut app, header);
+    assert_eq!(check_drawn(&mut app, header), 1.);
+    assert!(
+        rest.3 < tint.3 && tint.3 < marked.3,
+        "{rest:?} {tint:?} {marked:?}"
+    );
+    assert_eq!(app.find(header), Some(node));
+
+    app.click(header);
+    app.frames(2);
+    let part = check_drawn(&mut app, header);
+    assert!(
+        part > 0. && part < 1.,
+        "header check did not draw back: {part}"
+    );
+    assert_eq!(
+        app.find(header),
+        Some(node),
+        "the header remounted while unmarking seen"
+    );
+    settle_motion(&mut app);
+    assert_eq!(check_drawn(&mut app, header), 0.);
+    assert_eq!(box_fill(&mut app, header), rest);
+    assert_eq!(app.find(header), Some(node));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn an_unreadable_review_blocks_both_seen_checkboxes() {
     let mut harness = code_harness(Settings::default());
     Arc::get_mut(&mut harness.reviews)
@@ -2313,6 +2363,43 @@ fn refresh_keeps_unsubmitted_text_accessible_after_workspace_removal_until_cance
         desktop.state.borrow().route,
         reviu_core::app::state::Route::Home
     );
+}
+
+#[test]
+fn a_refreshed_head_revalidates_the_selected_gutter_highlight() {
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let harness = base_harness(Settings::default(), move |_, snapshot| {
+        let mut diff = super::code_diff();
+        if snapshot == Snapshot::Refresh && count.fetch_add(1, Ordering::SeqCst) > 0 {
+            diff.range.head = CommitId::new("cccccccccccc3333");
+        }
+        Ok(diff)
+    });
+    let (desktop, mut app) = open_shell(&harness);
+    assert!(app.wait_until(
+        |app| app.find("line-gutter-new-5").is_some() && desktop.diff_started.get().is_none()
+    ));
+    app.click("line-gutter-new-5");
+    wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2");
+    assert_eq!(app.opacity("range-unified-5"), 1.);
+    app.click("comment-composer-cancel");
+    wait_composer_closed(&mut app);
+    refresh_tick(&desktop, &mut app);
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .and_then(|open| open.diff.ready())
+            .is_some_and(|diff| diff.range.head == CommitId::new("cccccccccccc3333"))
+    }));
+    assert!(app.wait_until(|app| app.find("line-gutter-new-5").is_some()));
+    app.click("line-gutter-new-5");
+    wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2");
+    assert_eq!(app.opacity("range-unified-5"), 1.);
+    assert_eq!(app.error(), None);
 }
 
 #[test]

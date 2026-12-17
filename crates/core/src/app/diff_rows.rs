@@ -9,7 +9,7 @@ use crate::domain::diff::{Diff, FileDiff, FileStatus, Line, LineKind};
 use crate::domain::settings::DiffLayout;
 use crate::domain::workspace::RepoPath;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Row {
     FileHeader {
         file: usize,
@@ -38,7 +38,7 @@ pub enum Row {
     },
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum FileNote {
     Binary,
@@ -330,6 +330,12 @@ impl Iterator for RowIndexRevIter<'_> {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RowRestore {
+    pub row: usize,
+    pub keep_inset: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffRows {
     pub rows: RowIndex,
@@ -457,6 +463,68 @@ impl DiffRows {
         self.file_indices.iter().position(|&index| index == file)
     }
 
+    /// Keep the reader on the same row when the same patch is projected
+    /// again (collapse, expand, layout or visibility changes). A row that is
+    /// gone falls back to its file's header without the old row's inset.
+    pub fn restore_after_rebuild(
+        &self,
+        before: &Self,
+        diff: &Diff,
+        row: usize,
+    ) -> Option<RowRestore> {
+        let old = before.rows.get(row)?;
+        let same = self
+            .rows
+            .iter()
+            .position(|candidate| candidate == old)
+            // A layout switch pairs lines differently, but the reader is
+            // still inside the same source line and keeps its inset into it.
+            .or_else(|| {
+                self.rows
+                    .iter()
+                    .position(|candidate| shares_line(candidate, old))
+            });
+        if let Some(index) = same {
+            return Some(RowRestore {
+                row: index,
+                keep_inset: true,
+            });
+        }
+        let (path, local) = before.reading_anchor(diff, row)?;
+        let mapped = self.row_for_anchor(diff, &path, local)?;
+        Some(RowRestore {
+            row: mapped,
+            keep_inset: matches!(old, Row::FileHeader { .. }),
+        })
+    }
+
+    pub fn restore_after_refresh(
+        &self,
+        before: &Self,
+        previous: &Diff,
+        current: &Diff,
+        row: usize,
+    ) -> Option<RowRestore> {
+        self.row_after_refresh(before, previous, current, row)
+            .map(|row| RowRestore {
+                row,
+                keep_inset: true,
+            })
+    }
+
+    pub fn restore_after_context(
+        &self,
+        before: &Self,
+        diff: &Diff,
+        row: usize,
+    ) -> Option<RowRestore> {
+        self.row_after_context(before, diff, row)
+            .map(|row| RowRestore {
+                row,
+                keep_inset: true,
+            })
+    }
+
     /// Keep a reader in the same file when a working-copy edit adds or
     /// removes earlier files. A shorter file must not spill into its neighbor.
     pub fn row_after_refresh(
@@ -582,6 +650,27 @@ fn file_note(file: &FileDiff) -> FileNote {
         FileStatus::Added | FileStatus::Deleted => FileNote::Empty,
         FileStatus::Modified => FileNote::ModeOnly,
     }
+}
+
+/// Whether two rows show a common source line of the same hunk, as the
+/// unified and split projections of one patch do.
+fn shares_line(a: Row, b: Row) -> bool {
+    fn lines(row: Row) -> Option<(usize, usize, [Option<usize>; 2])> {
+        match row {
+            Row::Line { file, hunk, line } => Some((file, hunk, [Some(line), None])),
+            Row::SplitLine {
+                file,
+                hunk,
+                left,
+                right,
+            } => Some((file, hunk, [left, right])),
+            _ => None,
+        }
+    }
+    let (Some((file_a, hunk_a, a)), Some((file_b, hunk_b, b))) = (lines(a), lines(b)) else {
+        return false;
+    };
+    file_a == file_b && hunk_a == hunk_b && a.iter().flatten().any(|line| b.contains(&Some(*line)))
 }
 
 fn push_split_rows(rows: &mut RowIndex, file: usize, hunk: usize, lines: &[Line]) {

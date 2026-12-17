@@ -15,7 +15,8 @@ type Note = rv.Note
 type Layout = "split" | "unified"
 
 export type Env = {
-	generation: number,
+	generation: () -> number,
+	row_index: () -> number,
 	layout: Layout,
 	attach_top: boolean,
 	on_expand: (() -> ())?,
@@ -143,11 +144,15 @@ local function code_text(
 	spans: { rv.SyntaxSpan }?,
 	pl: number?,
 	row: rv.RowView?,
-	side: string?
+	side: string?,
+	row_index: () -> number
 ): Node
 	local row_number = if row then row.row else nil
 	if row_number == nil or spans ~= nil or text == "" then
 		return render_code(text, spans, pl)
+	end
+	local function current_row_number(): number
+		return row_index()
 	end
 	local built_version = syntax_version:peek()
 	local near = ui.use_state(false)
@@ -168,7 +173,7 @@ local function code_text(
 	local resolved: { rv.SyntaxSpan }? = nil
 	return ui.presence(function(): string
 		if resolved == nil and near:get() and syntax_version:get() ~= built_version then
-			resolved = spans_of(ui.call_sync("diff.row", row_number))
+			resolved = spans_of(ui.call_sync("diff.row", current_row_number()))
 		end
 		return if resolved ~= nil and #resolved > 0 then "colored" else "plain"
 	end, function(mode: string): Node
@@ -359,11 +364,11 @@ local function gutter(
 		hover = { bg = "$reviu.mine.bg", color = "$reviu.mine.text" },
 		active = { bg = "$reviu.mine.line", color = "$reviu.mine.text" },
 		focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2 },
-		on_drag = function() return Comments.drag_start(row, side, env.generation) end,
+		on_drag = function() return Comments.drag_start(env.row_index(), side, env.generation()) end,
 		on_drag_end = Comments.clear_preview,
 		on_click = function(e: ClickEvent)
 			if env.on_gutter and row then
-				env.on_gutter(row, side, e.shift == true)
+				env.on_gutter(env.row_index(), side, e.shift == true)
 			end
 		end,
 		cells,
@@ -402,13 +407,13 @@ local function line(row: Line, env: Env): Node
 		min_h = LINE_H,
 		items = "stretch",
 		bg = bg,
-		on_drag_over = function(payload) Comments.range_end(payload, row.row, env.generation, false) end,
-		on_drag_leave = function() Comments.leave_row(row.row, env.generation) end,
-		on_drop = function(payload) Comments.range_end(payload, row.row, env.generation, true) end,
+		on_drag_over = function(payload) Comments.range_end(payload, env.row_index(), env.generation(), false) end,
+		on_drag_leave = function() Comments.leave_row(env.row_index(), env.generation()) end,
+		on_drop = function(payload) Comments.range_end(payload, env.row_index(), env.generation(), true) end,
 		on_visible = env.on_visible,
 		ref = env.line_ref,
 		margin,
-		code_text(row.text, row.spans, Metrics.icon_gap, row, nil),
+		code_text(row.text, row.spans, Metrics.icon_gap, row, nil, env.row_index),
 		selection_overlay(`range-unified-{row.row}`, function(): boolean
 			return (old ~= nil and old()) or (new ~= nil and new())
 		end),
@@ -439,7 +444,7 @@ local function side_code(side: SideLine?, row: SplitLine, side_name: string, env
 		}
 	end
 	local bg = kind_colors(side.kind)
-	local code = code_text(side.text, side.spans, Metrics.compact, row, side_name)
+	local code = code_text(side.text, side.spans, Metrics.compact, row, side_name, env.row_index)
 	local selected = if side_name == "left" then env.old_selected else env.new_selected
 	return ui.row {
 		bg = bg,
@@ -460,9 +465,9 @@ local function split(row: SplitLine, env: Env): Node
 		w_full = true,
 		min_h = LINE_H,
 		items = "stretch",
-		on_drag_over = function(payload) Comments.range_end(payload, row.row, env.generation, false) end,
-		on_drag_leave = function() Comments.leave_row(row.row, env.generation) end,
-		on_drop = function(payload) Comments.range_end(payload, row.row, env.generation, true) end,
+		on_drag_over = function(payload) Comments.range_end(payload, env.row_index(), env.generation(), false) end,
+		on_drag_leave = function() Comments.leave_row(env.row_index(), env.generation()) end,
+		on_drop = function(payload) Comments.range_end(payload, env.row_index(), env.generation(), true) end,
 		on_visible = env.on_visible,
 		ref = env.line_ref,
 		side_gutter(row.left, row.row, "old", env),
