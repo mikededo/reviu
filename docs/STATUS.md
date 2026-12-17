@@ -81,6 +81,8 @@ At 760, 1100 and 1490 pt, software renders covered the Home backdrop, unreviewed
 
 Release executables include the UI from the same build. The previous installation could load new views from disk while running an older Rust host. Check the executable returned by `command -v reviu` when the installed app differs from development. Reopen Reviu after replacing the executable.
 
+`scripts/install-app.sh` installs `Reviu.app` and a launcher at `~/.cargo/bin/reviu`. A Swift probe bundle confirmed the launcher's approach: run through a script that execs the bundled binary, AppKit finds the bundle, its identifier and icon, and the terminal's directory is kept; through a symlink it finds none. The installed bundle passed `codesign -v --strict` and `plutil -lint`. The Dock icon with the real app running is not yet checked by eye.
+
 ## Comment selection (CO-01)
 
 A temporary headless test dragged through 30 lines and back three times in a 2,500-line Rust diff at 1800 × 1000 points. With a frame after each of 180 pointer moves, zgx recorded 66,107 calls into scripts before the change and 11,759 after. The starting line stayed highlighted on reversal. A separate 180-step scroll in the same debug test used 7,006 calls before and 7,724 after. Keep trackpad smoothness open.

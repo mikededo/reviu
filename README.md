@@ -16,4 +16,6 @@ Use **Expandir contexto** above a change to reveal unchanged lines before it. **
 
 To comment, click a line number or drag within the same diff hunk and side. On added or removed lines in unified view, you can start anywhere in the margin, including the empty number column and the sign. Shift-click also extends a selection. Saving keeps a local draft.
 
-Use `cargo run -p reviu-desktop` for live UI reloads. Release builds embed the matching UI. After changing Rust or Luau, rebuild and reinstall the release executable before testing the installed command.
+Use `cargo run -p reviu-desktop` for live UI reloads. Release builds embed the matching UI. After changing Rust or Luau, rebuild and reinstall before testing the installed command.
+
+Install with `./scripts/install-app.sh`. It builds the release, installs `Reviu.app` with its icon in `/Applications`, and replaces `~/.cargo/bin/reviu` with a small launcher that runs the app's binary from the current directory. The Dock shows the icon only for an app bundle, so `cargo install` no longer gives the full install. Opened from Spotlight or the Dock, Reviu starts on Home with the project picker.
