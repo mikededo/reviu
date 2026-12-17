@@ -209,7 +209,7 @@ const fn choice() -> TokenKind {
     TokenKind::Choice(EASINGS)
 }
 
-static CATALOG: [TokenSpec; 129] = [
+static CATALOG: [TokenSpec; 131] = [
     TokenSpec {
         name: "reviu.window",
         label: "Fondo de ventana",
@@ -961,6 +961,12 @@ static CATALOG: [TokenSpec; 129] = [
         kind: number(DURATION_MIN, DURATION_MAX, 10.0),
     },
     TokenSpec {
+        name: "motion.duration.fold",
+        label: "Duración de plegado",
+        group: TokenGroup::Motion,
+        kind: number(DURATION_MIN, DURATION_MAX, 10.0),
+    },
+    TokenSpec {
         name: "motion.ease.dialog",
         label: "Curva de diálogo",
         group: TokenGroup::Motion,
@@ -981,6 +987,12 @@ static CATALOG: [TokenSpec; 129] = [
     TokenSpec {
         name: "motion.ease.exit",
         label: "Curva de salida",
+        group: TokenGroup::Motion,
+        kind: choice(),
+    },
+    TokenSpec {
+        name: "motion.ease.fold",
+        label: "Curva de plegado",
         group: TokenGroup::Motion,
         kind: choice(),
     },

@@ -3046,7 +3046,7 @@ fn marking_two_visible_files_seen_folds_both_bodies() {
 }
 
 #[test]
-fn collapsing_the_pinned_file_keeps_its_header_in_place() {
+fn collapsing_the_pinned_file_starts_from_where_it_was() {
     // In the middle, with the next header pushing the pinned one, and last in
     // the list, where it can't reach the top once collapsed.
     for (case, lines, file, scroll) in [
@@ -3062,18 +3062,40 @@ fn collapsing_the_pinned_file_keeps_its_header_in_place() {
         desktop.apply(Msg::ToggleSeen(file));
         app.settle();
         app.ui.prepare_frame();
-        let header = |texts: Vec<(String, i32)>| {
-            texts
-                .into_iter()
+        // Where the header's name shows, once whether pinned or in the list.
+        let header = |texts: &[(String, i32)]| {
+            let mut ys: Vec<i32> = texts
+                .iter()
                 .filter(|(text, _)| *text == name)
-                .collect::<Vec<_>>()
+                .map(|(_, y)| *y)
+                .collect();
+            ys.dedup();
+            ys
         };
-        let first = header(painted_diff(&app));
+        let first = painted_diff(&app);
+        // The pinned one: a row behind it may snap into its place unseen.
+        let pinned = *header(&before).last().expect("a pinned header");
+        assert!(
+            header(&first).contains(&pinned),
+            "{case}: the header jumped"
+        );
+        app.frames(4);
+        let moving = header(&painted_diff(&app));
         assert!(app.wait_until(|app| app.find("diff-collapsing-body").is_none()));
         let settled = painted_diff(&app);
         assert_ne!(before, settled, "{case}: nothing collapsed");
-        // The files after it ride up, but the header is in place at once.
-        assert_eq!(first, header(settled.clone()), "{case}");
+        if case == "last file" {
+            // The end of the diff comes into view: the header slides down to
+            // where the list can hold it.
+            let (from, to) = (header(&first)[0], *header(&settled).last().unwrap());
+            assert!(from < to, "{case}");
+            assert!(
+                moving.iter().any(|y| from < *y && *y < to),
+                "{case}: {moving:?}"
+            );
+        } else {
+            assert_eq!(header(&first), header(&settled), "{case}");
+        }
         app.frames(6);
         assert_eq!(settled, painted_diff(&app), "{case}");
         assert_eq!(app.error(), None);

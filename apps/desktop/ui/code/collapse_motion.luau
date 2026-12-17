@@ -11,7 +11,8 @@ export type Piece = {
 	drafts: { any },
 	syntax: Rows.SyntaxPaint?,
 }
-export type Body = { first: number, last: number, pieces: { Piece } }
+-- `header` is where its header row sat in the list, when it was laid out.
+export type Body = { first: number, last: number, header: number?, pieces: { Piece } }
 -- A body in the order it folds: `start` is where its visible part begins in
 -- the old viewport, `height` how much the rows after `after` (its header's row
 -- in the new list) rise once it is gone, and `above` the sum of the heights of
@@ -22,22 +23,24 @@ local function zero(): number
 	return 0
 end
 
--- How far the row at `index` still sits from its final place while `remaining`
--- of every fold above it is left.
-local function shift(folds: { Fold }, index: number, remaining: number): number
-	local total = 0
+-- How far the row at `index` sat from its final place when the fold began:
+-- the bodies above it, less `drift`, how far the list moved everything down
+-- when it could no longer scroll that far.
+local function shift(folds: { Fold }, index: number, drift: number): number
+	local total = -drift
 	for _, fold in folds do
 		if fold.after < index then
 			total += fold.height
 		end
 	end
-	return total * remaining
+	return total
 end
 
 local function view(
 	folds: { Fold },
 	layout: "split" | "unified",
 	remaining: State<number>,
+	drift: State<number>,
 	scope: string,
 	done: () -> (),
 	on_wheel: (WheelEvent) -> boolean
@@ -45,8 +48,8 @@ local function view(
 	ui.effect(function()
 		local clip = anime.animate(remaining, {
 			value = 0,
-			duration = ui.theme.get("motion.duration.normal") :: number,
-			ease = ui.theme.get("motion.ease.standard") :: string,
+			duration = ui.theme.get("motion.duration.fold") :: number,
+			ease = ui.theme.get("motion.ease.fold") :: string,
 			onComplete = function(_)
 				done()
 			end,
@@ -81,19 +84,16 @@ local function view(
 		end
 		-- The body closes toward its header while the files after it rise with
 		-- its bottom edge, as an accordion does. Its header moves with the
-		-- folds above it.
+		-- folds above it and with the list's drift.
 		table.insert(panels, ui.div {
 			absolute = true,
 			left = 0,
 			right = 0,
 			top = function(): number
-				return fold.start - fold.above * (1 - remaining:get())
+				return fold.start + (drift:get() - fold.above) * (1 - remaining:get())
 			end,
 			h = function(): number
 				return fold.height * remaining:get()
-			end,
-			opacity = function(): number
-				return remaining:get()
 			end,
 			bg = "$reviu.surface",
 			overflow = "hidden",

@@ -154,6 +154,10 @@ local function theme_tokens(overrides: { [string]: any }?): { [string]: any }
 		["motion.ease.standard"] = "out(3)",
 		["motion.ease.enter"] = "out(3)",
 		["motion.ease.exit"] = "out(3)",
+		-- A fold moves a whole viewport of code: slower than a state change,
+		-- and eased at both ends so the travel can be followed.
+		["motion.duration.fold"] = 240,
+		["motion.ease.fold"] = "inOut(2)",
 	}
 	if overrides then
 		for name, value in overrides do

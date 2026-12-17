@@ -978,6 +978,12 @@ local function view(
 	local folding_now: { CollapseMotion.Fold } = {}
 	local folding: { CollapseMotion.Fold } = {}
 	local fold_remaining = ui.use_state(0)
+	-- How far the list moved the folded header down, when it could no longer
+	-- keep its scroll: the end of the diff came into view.
+	local fold_drift = ui.use_state(0)
+	-- The first folded header's row and where it sat before, until the new
+	-- layout says where it went.
+	local drift_probe: { row: number, y: number }? = nil
 	local outgoing: { [number]: CollapseMotion.Body } = {}
 	local old_keys: any = {}
 	local previous = initial
@@ -987,6 +993,13 @@ local function view(
 		local list = list_ref:peek()
 		if not list or not list.y or not list.height then
 			return bodies
+		end
+		local headers: { [number]: number } = {}
+		for _, entry in visible_rows do
+			local el = entry.element
+			if entry.header and el and el.y then
+				headers[math.floor(entry.index:peek())] = el.y - list.y
+			end
 		end
 		for _, entry in visible_rows do
 			local el, payload = entry.element, entry.payload
@@ -1003,7 +1016,7 @@ local function view(
 			end
 			local body = bodies[slot]
 			if not body then
-				body = { first = first, last = last, pieces = {} }
+				body = { first = first, last = last, header = headers[before] :: number?, pieces = {} }
 				bodies[slot] = body
 			end
 			body.first = math.min(body.first, first)
@@ -1085,8 +1098,39 @@ local function view(
 			folding = folds
 			folding_now = folds
 			fold_remaining:set(1)
+			fold_drift:set(0)
+			-- A header scrolled under the pinned one sat at the top.
+			drift_probe = { row = folds[1].after, y = math.max(0, folds[1].body.header or 0) }
+			layout_pass:set(layout_pass:peek() + 1)
 			fold_scroll_id = if request then request.id else nil
 			fold:set(model.version)
+		end
+	end)
+
+	-- Runs between the fold's first layout and its paint, like the landing
+	-- above: the rows above the fold start where they were.
+	ui.effect(function()
+		local _ = layout_ref.height
+		local probe = drift_probe
+		if not probe or fold:peek() == nil then
+			return
+		end
+		local list = list_ref:peek()
+		if not list or not list.y then
+			return
+		end
+		for entry in built_rows do
+			local el = entry.ref:peek()
+			if entry.header and el and el.y and entry.index:peek() == probe.row then
+				drift_probe = nil
+				local drift = el.y - list.y - probe.y
+				-- The first layout can sit a point off while the measured list
+				-- re-anchors; the end of the diff moves rows much further.
+				if drift >= 4 then
+					fold_drift:set(drift)
+				end
+				return
+			end
 		end
 	end)
 
@@ -1224,7 +1268,8 @@ local function view(
 					if fold:get() == nil then
 						return 0
 					end
-					return CollapseMotion.shift(folding_now, math.floor(index:get()), fold_remaining:get())
+					local shift = CollapseMotion.shift(folding_now, math.floor(index:get()), fold_drift:get())
+					return shift * fold_remaining:get()
 				end,
 				build_row(key, index),
 			}
@@ -1242,6 +1287,14 @@ local function view(
 		z = 5,
 		selectable = false,
 		overflow = "hidden",
+		-- While the list drifts, the folded header still sits at the top, below
+		-- the header the new scroll pins: it fades in as the rows settle.
+		opacity = function(): number
+			if fold:get() == nil or fold_drift:get() < 0.5 then
+				return 1
+			end
+			return 1 - fold_remaining:get()
+		end,
 		ui.div {
 			w_full = true,
 			y = function(): number
@@ -1304,7 +1357,7 @@ local function view(
 		end, function(version: number): Node
 			local folds = folding
 			folding = {}
-			return CollapseMotion.view(folds, current_layout(), fold_remaining, workspace_key, function()
+			return CollapseMotion.view(folds, current_layout(), fold_remaining, fold_drift, workspace_key, function()
 				if fold:peek() == version then
 					fold:set(nil)
 				end
