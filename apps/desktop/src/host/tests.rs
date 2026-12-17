@@ -2805,8 +2805,10 @@ fn painted_texts(app: &TestApp, root: &str) -> Vec<String> {
     let mut nodes = vec![app.handle.find(root).expect("painted root")];
     let mut texts = Vec::new();
     while let Some(node) = nodes.pop() {
-        if let NodeKind::Text { text, .. } = scene.kind(node) {
-            texts.push(text.to_string());
+        match scene.kind(node) {
+            NodeKind::Text { text, .. } => texts.push(text.to_string()),
+            NodeKind::RichText { text } => texts.push(text.text().to_string()),
+            _ => {}
         }
         nodes.extend(scene.children(node).iter().rev());
     }
@@ -2873,6 +2875,151 @@ fn reading_files(lines: &[usize], file: usize, scroll: f32) -> (Harness, Rc<Desk
     app.scroll("diff-list", scroll);
     app.frames(4);
     (fixture, desktop, app)
+}
+
+#[test]
+fn a_visible_file_body_folds_away_without_moving_the_pinned_header() {
+    let (_fixture, _desktop, mut app) = reading_files(&[20; 12], 5, 90.);
+    let name = r#"#diff-sticky >> "f05.rs""#;
+    let header = app.bounds(name);
+    let fold = "diff-collapsing-body";
+    click_to_first_paint(&mut app, r#"#diff-sticky >> role:checkbox"#);
+    assert_eq!(app.error(), None);
+    let overlay = app.handle.find(fold).expect("the outgoing diff body");
+    assert!(
+        painted_texts(&app, fold)
+            .iter()
+            .any(|text| text.starts_with("f05-line"))
+    );
+    assert!(
+        !painted_diff(&app)
+            .iter()
+            .any(|(text, _)| text.starts_with("f05-line"))
+    );
+    let clipped_height = |app: &TestApp| {
+        let scene = app.ui.scene.borrow();
+        let body = scene.children(overlay)[0];
+        let bounds = scene.bounds(body);
+        let clipped = scene.clip_inset(body).expect("body clip").apply(bounds);
+        assert_eq!(clipped.y, bounds.y);
+        clipped.height
+    };
+    let start = clipped_height(&app);
+    app.frames(3);
+    assert!(
+        clipped_height(&app) < start,
+        "the fold should shrink towards its header"
+    );
+    assert_eq!(app.bounds(name), header);
+    assert!(app.wait_until(|app| app.find(fold).is_none()));
+
+    let (_fixture, _desktop, mut app) = reading_files(&[20; 12], 5, 90.);
+    click_to_first_paint(
+        &mut app,
+        r#"#diff-sticky >> role:button "Colapsar archivo""#,
+    );
+    assert!(
+        app.handle.find(fold).is_some(),
+        "manual collapse also folds"
+    );
+    app.ui
+        .theme()
+        .set_system_preferences(zgx::theme::SystemPreferences {
+            reduced_motion: true,
+            ..Default::default()
+        });
+    app.frames(1);
+    assert!(
+        app.find(fold).is_none(),
+        "reduced motion stops an active fold"
+    );
+    let (_fixture, _desktop, mut app) = reading_files(&[20; 12], 5, 90.);
+    app.ui
+        .theme()
+        .set_system_preferences(zgx::theme::SystemPreferences {
+            reduced_motion: true,
+            ..Default::default()
+        });
+    click_to_first_paint(&mut app, r#"#diff-sticky >> role:checkbox"#);
+    assert!(app.find(fold).is_none(), "reduced motion skips new folds");
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn clicking_outgoing_code_does_not_mark_the_header_behind_it_seen() {
+    let (_fixture, desktop, mut app) = reading_files(&[20; 12], 5, 90.);
+    let checkbox = app.bounds(r#"#diff-sticky >> role:checkbox"#);
+    click_to_first_paint(&mut app, r#"#diff-sticky >> role:checkbox"#);
+    let next = painted_diff(&app)
+        .into_iter()
+        .find(|(text, _)| text == "f06.rs")
+        .expect("header packed behind the outgoing body");
+    let x = checkbox.x + checkbox.width / 2.;
+    let y = next.1 as f32 + checkbox.height / 2.;
+    let click = |app: &mut TestApp| {
+        let button = zgx::input::PointerButton::Primary;
+        app.ui
+            .dispatch(zgx::input::InputEvent::PointerMove { x, y });
+        app.ui
+            .dispatch(zgx::input::InputEvent::PointerDown { x, y, button });
+        app.ui
+            .dispatch(zgx::input::InputEvent::PointerUp { x, y, button });
+        app.settle();
+    };
+    let seen = || desktop.state.borrow().workspaces[0].review.seen.len();
+    assert_eq!(seen(), 1);
+    click(&mut app);
+    assert_eq!(seen(), 1, "an occluded checkbox must not receive the click");
+    assert!(app.wait_until(|app| app.find("diff-collapsing-body").is_none()));
+    click(&mut app);
+    assert_eq!(seen(), 2, "the same point now hits the revealed checkbox");
+}
+
+#[test]
+fn collapsing_while_a_file_jump_is_pending_does_not_animate_the_old_viewport() {
+    let (_fixture, desktop, app) = reading_files(&[20; 12], 5, 90.);
+    desktop.apply(Msg::ClickFile {
+        file: 2,
+        shift: false,
+        toggle: false,
+    });
+    let scroll = || {
+        desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .and_then(|open| open.scroll_to)
+    };
+    let pending = scroll().expect("file jump requested");
+    desktop.apply(Msg::ToggleCollapsed(5));
+    assert_eq!(scroll(), Some(pending));
+    app.settle();
+    app.ui.prepare_frame();
+    assert!(app.handle.find("diff-collapsing-body").is_none());
+}
+
+#[test]
+fn marking_two_visible_files_seen_folds_both_bodies() {
+    let (_fixture, desktop, app) = reading_files(&[3; 12], 5, 0.);
+    desktop.apply(Msg::ClickFile {
+        file: 6,
+        shift: true,
+        toggle: false,
+    });
+    app.frames(1);
+    desktop.apply(Msg::MarkSelectedSeen);
+    app.settle();
+    app.ui.prepare_frame();
+    let bodies = painted_texts(&app, "diff-collapsing-body");
+    for file in ["f05-line", "f06-line"] {
+        assert!(
+            bodies.iter().any(|text| text.starts_with(file)),
+            "{file}: {bodies:?}"
+        );
+    }
+    assert!(!bodies.iter().any(|text| text.starts_with("f07-line")));
+    assert_eq!(app.error(), None);
 }
 
 #[test]
@@ -4279,7 +4426,8 @@ fn collapse_all_folds_every_file_keeps_the_read_file_and_expands_back() {
     app.frames(3);
     let reading = app.text("diff-sticky");
 
-    app.click(r#"role:button "Colapsar todo""#);
+    click_to_first_paint(&mut app, r#"role:button "Colapsar todo""#);
+    assert!(app.handle.find("diff-collapsing-body").is_some());
     let collapsed = |desktop: &Desktop| {
         desktop
             .state

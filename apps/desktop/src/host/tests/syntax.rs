@@ -280,8 +280,17 @@ fn bundled_home_opens_a_diff_with_visible_syntax_colors_in_both_layouts() {
 }
 
 fn mounted_line(app: &mut TestApp, line: &str) -> Option<(zgx::scene::NodeId, bool)> {
+    let list = app.find("diff-list")?;
+    painted_line(app, list, line)
+}
+
+fn painted_line(
+    app: &TestApp,
+    root: zgx::scene::NodeId,
+    line: &str,
+) -> Option<(zgx::scene::NodeId, bool)> {
     use zgx::scene::NodeKind;
-    let mut nodes = vec![app.find("diff-list")?];
+    let mut nodes = vec![root];
     let scene = app.ui.scene.borrow();
     while let Some(node) = nodes.pop() {
         match scene.kind(node) {
@@ -389,6 +398,13 @@ fn pending_highlights_follow_the_viewport_and_keep_resolved_text_mounted() {
         .set(Value::Num((desktop.syntax_version.get() + 1) as f64));
     app.frames(3);
     assert_eq!(mounted_line(&mut app, later), Some(mounted));
+
+    super::click_to_first_paint(&mut app, r#"#diff-sticky >> role:checkbox"#);
+    let fold = app
+        .handle
+        .find("diff-collapsing-body")
+        .expect("visible fold");
+    assert!(matches!(painted_line(&app, fold, later), Some((_, true))));
 }
 
 fn refresh_tick(desktop: &Rc<Desktop>, app: &mut TestApp) {

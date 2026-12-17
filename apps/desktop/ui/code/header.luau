@@ -17,7 +17,6 @@ type Dispatch = (string, any) -> ()
 
 export type Env = {
 	compact: () -> boolean,
-	scope: (() -> string)?,
 	dispatch: Dispatch,
 	comment_file: (string) -> (),
 	comment_disabled: () -> boolean,
@@ -119,7 +118,6 @@ end
 local function seen_button(
 	payload: FileHeader,
 	live: () -> FileHeader,
-	scope: (() -> string)?,
 	dispatch: Dispatch,
 	disabled: (() -> boolean)?,
 	on_focus: (() -> ())?,
@@ -129,7 +127,6 @@ local function seen_button(
 		seen = function(): boolean
 			return live().seen == true
 		end,
-		scope = scope,
 		tooltip = function(): string
 			return if live().seen then "Marcar como no visto" else "Marcar como visto"
 		end,
@@ -346,7 +343,7 @@ local Header = ui.component(function(props: { payload: FileHeader, current: (() 
 				x = actions_slide,
 				compact_collapse_button(payload, live, dispatch, focus_on, focus_off),
 				comment_button(),
-				seen_button(payload, live, env.scope, dispatch, env.comment_disabled, focus_on, focus_off),
+				seen_button(payload, live, dispatch, env.comment_disabled, focus_on, focus_off),
 			},
 			Button {
 				w = 20,
@@ -448,7 +445,7 @@ local Header = ui.component(function(props: { payload: FileHeader, current: (() 
 			items = "center",
 			gap = "$space.3",
 			comment_button(),
-			seen_button(payload, live, env.scope, dispatch, env.comment_disabled),
+			seen_button(payload, live, dispatch, env.comment_disabled),
 		}
 	end))
 	return ui.row(row_props)

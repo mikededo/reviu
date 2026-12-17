@@ -424,13 +424,30 @@ end
 local Ready = ui.component(function(props: { read: () -> Snapshot, dispatch: Dispatch, leading: (() -> Node)? }): Node
 	local read = props.read
 	local dispatch = props.dispatch
+	local bulk_scroll_id: number? = nil
+	local function scroll_id(): number?
+		local request = read().scroll_to
+		return if request then request.id else nil
+	end
+	local function dispatch_tree(kind: string, value: any)
+		if kind ~= "set_all_collapsed" then
+			dispatch(kind, value)
+			return
+		end
+		-- Only the reading-position request created by this action can land
+		-- during the fold. A previously pending jump belongs to another action.
+		local before = scroll_id()
+		dispatch(kind, value)
+		local after = scroll_id()
+		bulk_scroll_id = if after ~= before then after else nil
+	end
 	local projection = ui.computed(function(): string
 		local snapshot = read()
 		return snapshot.reading_key or snapshot.workspace_key
 	end)
 	local pinned = ui.use_state(nil :: { key: string, file: number }?)
 	local leading = props.leading
-	local tree = Tree.view(read, dispatch, function(): number?
+	local tree = Tree.view(read, dispatch_tree, function(): number?
 		local current = pinned:get()
 		return if current and current.key == projection:get() then current.file else nil
 	end, leading)
@@ -442,6 +459,8 @@ local Ready = ui.component(function(props: { read: () -> Snapshot, dispatch: Dis
 	end, function(key: string): Node
 		return Diff.view(read_diff, dispatch, function(file: number)
 			pinned:set({ key = key, file = file })
+		end, function(): number?
+			return bulk_scroll_id
 		end)
 	end)
 	return ui.row {

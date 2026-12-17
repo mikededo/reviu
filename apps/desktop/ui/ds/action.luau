@@ -8,14 +8,14 @@ local Button = require("./button")
 export type Tone = "raised" | "ghost" | "inline" | "primary"
 
 export type Props = {
-	id: string,
+	id: string?,
 	text: string | (() -> string),
 	tone: Tone?,
 	label: string?,
 	color: string?,
 	disabled: (() -> boolean)?,
 	on_key: ((e: KeyEvent) -> boolean)?,
-	on_click: () -> (),
+	on_click: (() -> ())?,
 }
 
 local FOCUS: Styles = {
@@ -45,7 +45,7 @@ return function(props: Props): Node
 		hover.color = "$text.primary"
 		active.color = "$text.primary"
 	end
-	return Button {
+	local control: ContainerProps = {
 		id = props.id,
 		label = props.label,
 		h = "$control.height",
@@ -59,12 +59,12 @@ return function(props: Props): Node
 		border_color = if raised then "$border.strong" elseif primary then "$reviu.mine.line" else "transparent",
 		bg = if raised then "$surface.raised" elseif primary then "$reviu.mine.bg" else "transparent",
 		color = color,
-		cursor = "pointer",
+		cursor = if props.on_click then "pointer" else nil,
 		disabled = props.disabled,
 		on_key = props.on_key,
-		hover = hover,
-		active = active,
-		focus = FOCUS,
+		hover = if props.on_click then hover else nil,
+		active = if props.on_click then active else nil,
+		focus = if props.on_click then FOCUS else nil,
 		on_click = props.on_click,
 		ui.text {
 			props.text,
@@ -74,4 +74,5 @@ return function(props: Props): Node
 			color = if inline then color else nil,
 		},
 	}
+	return if props.on_click then Button(control) else ui.row(control)
 end

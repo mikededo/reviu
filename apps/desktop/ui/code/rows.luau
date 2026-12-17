@@ -15,11 +15,15 @@ type Note = rv.Note
 type Layout = "split" | "unified"
 type Inset = string | number | (() -> number)
 
+export type SyntaxPaint = { [string]: { rv.SyntaxSpan } }
+
 export type Env = {
 	generation: () -> number,
 	row_index: () -> number,
 	layout: Layout,
 	attach_top: boolean,
+	preview: boolean?,
+	syntax: SyntaxPaint?,
 	on_expand: (() -> ())?,
 	on_visible: ((boolean, Element) -> ())?,
 	on_gutter: ((row: number?, side: string, shift: boolean) -> ())?,
@@ -151,14 +155,19 @@ local function code_text(
 	pl: Inset?,
 	row: rv.RowView?,
 	side: string?,
-	row_index: () -> number
+	env: Env
 ): Node
+	local slot = side or "unified"
+	local paint = env.syntax
+	if env.preview then
+		return render_code(text, spans or (paint and paint[slot]), pl)
+	end
 	local row_number = if row then row.row else nil
 	if row_number == nil or spans ~= nil or text == "" then
 		return render_code(text, spans, pl)
 	end
 	local function current_row_number(): number
-		return row_index()
+		return env.row_index()
 	end
 	local built_version = syntax_version:peek()
 	local near = ui.use_state(false)
@@ -180,6 +189,9 @@ local function code_text(
 	return ui.presence(function(): string
 		if resolved == nil and near:get() and syntax_version:get() ~= built_version then
 			resolved = spans_of(ui.call_sync("diff.row", current_row_number()))
+			if resolved and paint then
+				paint[slot] = resolved
+			end
 		end
 		return if resolved ~= nil and #resolved > 0 then "colored" else `plain:{line_code:get()}`
 	end, function(mode: string): Node
@@ -225,10 +237,10 @@ local function hunk(row: HunkHeader | rv.Tail, env: Env): Node
 		local label = if tail then "Expandir contexto hasta el final" else "Expandir contexto"
 		local count = row.omitted
 		local detail = if count == nil then "" elseif count == 1 then "1 línea sin cambios" else `{count} líneas sin cambios`
-		table.insert(props, Button {
-			id = `expand-context-{row.row}`,
-			label = label,
-			description = if count then detail else nil,
+		local control: ContainerProps = {
+			id = if env.preview then nil else `expand-context-{row.row}`,
+			label = if env.preview then nil else label,
+			description = if not env.preview and count then detail else nil,
 			h_full = true,
 			rounded = 0,
 			gap = "$space.3",
@@ -241,10 +253,10 @@ local function hunk(row: HunkHeader | rv.Tail, env: Env): Node
 			border_color = "$reviu.line",
 			bg = "transparent",
 			color = "$reviu.accent.ink",
-			hover = { bg = "$reviu.accent.soft" },
-			active = { bg = "$pressed" },
-			focus = { outline = 2, outline_offset = -2, outline_color = "$focus.ring" },
-			cursor = "pointer",
+			hover = if env.preview then nil else { bg = "$reviu.accent.soft" },
+			active = if env.preview then nil else { bg = "$pressed" },
+			focus = if env.preview then nil else { outline = 2, outline_offset = -2, outline_color = "$focus.ring" },
+			cursor = if env.preview then nil else "pointer",
 			on_click = env.on_expand,
 			Icon.view("unfold", 14),
 			ui.rich {
@@ -266,7 +278,8 @@ local function hunk(row: HunkHeader | rv.Tail, env: Env): Node
 					color = "$text.tertiary",
 				},
 			},
-		})
+		}
+		table.insert(props, if env.preview then ui.row(control) else Button(control))
 	end
 	if row.type == "tail" then
 		return ui.row(props)
@@ -347,9 +360,7 @@ local function gutter(
 	local _, bg, ink = kind_colors(kind)
 	local selected = if side == "old" then env.old_selected else env.new_selected
 	local divider = env.layout == "split" and side == "new"
-	return ui.button {
-		id = if row ~= nil then `line-gutter-{side}-{row}` else nil,
-		label = `Comentar línea {no} ({if side == "old" then "anterior" else "nueva"})`,
+	local props: { [any]: any } = {
 		w = if env.layout == "split" then GUTTER_W else nil,
 		min_h = LINE_H,
 		shrink = 0,
@@ -366,19 +377,25 @@ local function gutter(
 		color = function(): string
 			return if selected and selected() then "$reviu.mine.text" else ink
 		end,
-		cursor = "pointer",
-		hover = { bg = "$reviu.mine.bg", color = "$reviu.mine.text" },
-		active = { bg = "$reviu.mine.line", color = "$reviu.mine.text" },
-		focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2 },
-		on_drag = function() return Comments.drag_start(env.row_index(), side, env.generation()) end,
-		on_drag_end = Comments.clear_preview,
-		on_click = function(e: ClickEvent)
-			if env.on_gutter and row then
-				env.on_gutter(env.row_index(), side, e.shift == true)
-			end
-		end,
 		cells,
 	}
+	if env.preview then
+		return ui.row(props)
+	end
+	props.id = if row ~= nil then `line-gutter-{side}-{row}` else nil
+	props.label = `Comentar línea {no} ({if side == "old" then "anterior" else "nueva"})`
+	props.cursor = "pointer"
+	props.hover = { bg = "$reviu.mine.bg", color = "$reviu.mine.text" }
+	props.active = { bg = "$reviu.mine.line", color = "$reviu.mine.text" }
+	props.focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2 }
+	props.on_drag = function() return Comments.drag_start(env.row_index(), side, env.generation()) end
+	props.on_drag_end = Comments.clear_preview
+	props.on_click = function(e: ClickEvent)
+		if env.on_gutter and row then
+			env.on_gutter(env.row_index(), side, e.shift == true)
+		end
+	end
+	return ui.button(props)
 end
 
 local function line(row: Line, env: Env): Node
@@ -413,13 +430,13 @@ local function line(row: Line, env: Env): Node
 		min_h = LINE_H,
 		items = "stretch",
 		bg = bg,
-		on_drag_over = function(payload) Comments.range_end(payload, env.row_index(), env.generation(), false) end,
-		on_drag_leave = function() Comments.leave_row(env.row_index(), env.generation()) end,
-		on_drop = function(payload) Comments.range_end(payload, env.row_index(), env.generation(), true) end,
+		on_drag_over = if env.preview then nil else function(payload) Comments.range_end(payload, env.row_index(), env.generation(), false) end,
+		on_drag_leave = if env.preview then nil else function() Comments.leave_row(env.row_index(), env.generation()) end,
+		on_drop = if env.preview then nil else function(payload) Comments.range_end(payload, env.row_index(), env.generation(), true) end,
 		on_visible = env.on_visible,
 		margin,
-		code_text(row.text, row.spans, "$reviu.space.3", row, nil, env.row_index),
-		selection_overlay(`range-unified-{row.row}`, function(): boolean
+		code_text(row.text, row.spans, "$reviu.space.3", row, nil, env),
+		if env.preview then nil else selection_overlay(`range-unified-{row.row}`, function(): boolean
 			return (old ~= nil and old()) or (new ~= nil and new())
 		end),
 	}
@@ -449,12 +466,12 @@ local function side_code(side: SideLine?, row: SplitLine, side_name: string, env
 		}
 	end
 	local bg = kind_colors(side.kind)
-	local code = code_text(side.text, side.spans, "$reviu.space.compact", row, side_name, env.row_index)
+	local code = code_text(side.text, side.spans, "$reviu.space.compact", row, side_name, env)
 	local selected = if side_name == "left" then env.old_selected else env.new_selected
 	return ui.row {
 		bg = bg,
 		relative = true,
-		id = `split-{side_name}-{row.row}`,
+		id = if env.preview then nil else `split-{side_name}-{row.row}`,
 		grow = 1,
 		shrink = 1,
 		basis = 0,
@@ -470,9 +487,9 @@ local function split(row: SplitLine, env: Env): Node
 		w_full = true,
 		min_h = LINE_H,
 		items = "stretch",
-		on_drag_over = function(payload) Comments.range_end(payload, env.row_index(), env.generation(), false) end,
-		on_drag_leave = function() Comments.leave_row(env.row_index(), env.generation()) end,
-		on_drop = function(payload) Comments.range_end(payload, env.row_index(), env.generation(), true) end,
+		on_drag_over = if env.preview then nil else function(payload) Comments.range_end(payload, env.row_index(), env.generation(), false) end,
+		on_drag_leave = if env.preview then nil else function() Comments.leave_row(env.row_index(), env.generation()) end,
+		on_drop = if env.preview then nil else function(payload) Comments.range_end(payload, env.row_index(), env.generation(), true) end,
 		on_visible = env.on_visible,
 		side_gutter(row.left, row.row, "old", env),
 		side_code(row.left, row, "left", env),

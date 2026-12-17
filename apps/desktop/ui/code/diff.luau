@@ -7,6 +7,7 @@ local header = require("./header")
 local rows = require("./rows")
 local rv = require("./row_view")
 local Comments = require("./comments")
+local CollapseMotion = require("./collapse_motion")
 
 type Layout = "split" | "unified"
 type Dispatch = (string, any) -> ()
@@ -78,22 +79,29 @@ local function fetch_row(index: number): rv.RowView?
 	return value :: rv.RowView
 end
 
-local function sticky_before(rows_sorted: { number }, row: number): number?
+local function sticky_position(rows_sorted: { number }, row: number): number
 	local lo, hi = 1, #rows_sorted
-	local found: number? = nil
 	while lo <= hi do
 		local mid = (lo + hi) // 2
 		if rows_sorted[mid] <= row then
-			found = rows_sorted[mid]
 			lo = mid + 1
 		else
 			hi = mid - 1
 		end
 	end
-	return found
+	return hi
 end
 
-local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> ()): Node
+local function sticky_before(rows_sorted: { number }, row: number): number?
+	return rows_sorted[sticky_position(rows_sorted, row)]
+end
+
+local function view(
+	read: () -> Model,
+	dispatch: Dispatch,
+	on_file: (number) -> (),
+	bulk_scroll_id: () -> number?
+): Node
 	local initial = read()
 	view_generation += 1
 	local generation = view_generation
@@ -114,10 +122,6 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 	end
 
 	local workspace_key = initial.reading_key or initial.workspace_key
-	local file_scope = if initial.workspace_key ~= "" then initial.workspace_key else workspace_key
-	local function scope_key(): string
-		return file_scope
-	end
 	local function projection_entry_peek(): any
 		local map = row_projection:peek()
 		if type(map) == "table" then
@@ -131,11 +135,6 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 		return if type(value) == "number" and value > 0 then math.floor(value) else 0
 	end
 	local current_keys: any = {}
-	ui.effect(function()
-		local map = row_projection:get()
-		local entry = if type(map) == "table" then map[workspace_key] else nil
-		current_keys = if type(entry) == "table" and type(entry.keys) == "table" then entry.keys else {}
-	end)
 	local function row_key_at(index: number): number?
 		local entry = projection_entry_peek()
 		local keys = if type(entry) == "table" then entry.keys else nil
@@ -577,6 +576,9 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 			ref = ui.ref(),
 			laid_y = nil :: number?,
 			laid_height = nil :: number?,
+			payload = payload,
+			inline_drafts = nil :: (() -> { any })?,
+			syntax = nil :: rows.SyntaxPaint?,
 		}
 		built_rows[entry] = true
 		-- zgx can deliver a queued visibility change after recycling the row.
@@ -652,7 +654,6 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 			entry.header = true
 			return header.view(payload, {
 				compact = current_compact,
-				scope = scope_key,
 				comment_file = comment_file,
 				comment_disabled = comment_disabled,
 				dispatch = dispatch,
@@ -671,7 +672,10 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 					new = if current_payload.right then current_payload.right.no else nil
 				end
 				local line_ref = ui.ref()
+				local syntax: rows.SyntaxPaint = {}
+				entry.syntax = syntax
 				local node = rows.render(current_payload, {
+					syntax = syntax,
 					generation = function(): number
 						return rows_generation
 					end,
@@ -690,7 +694,8 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 					new_selected = Comments.selected_reader(row_now, "new", new),
 				})
 				if node then
-					local inline = Comments.inline(read, drafts, row_now, old, new, layout, dispatch)
+					local inline, shown_drafts = Comments.inline(read, drafts, row_now, old, new, layout, dispatch)
+					entry.inline_drafts = shown_drafts
 					local composer = Comments.composer_slot(read, dispatch, row_now, old, new, layout, list_ref)
 					return ui.column {
 						w_full = true,
@@ -729,6 +734,7 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 				local current_at = tonumber(at_key) or row_now_peek()
 				current_at = math.floor(current_at)
 				local current_payload = fetch_row(current_at) or payload
+				entry.payload = current_payload
 				return render_content(current_payload, current_at)
 			end),
 		}
@@ -783,7 +789,6 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 			end
 			return header.view(payload, {
 				compact = current_compact,
-				scope = scope_key,
 				dispatch = dispatch,
 				comment_file = comment_file,
 				comment_disabled = comment_disabled,
@@ -965,6 +970,109 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 		end)
 	end)
 
+	local fold = ui.use_state(nil :: number?)
+	local fold_scroll_id: number? = nil
+	local folding: { [number]: CollapseMotion.Body } = {}
+	local outgoing: { [number]: CollapseMotion.Body } = {}
+	local old_keys: any = {}
+	local previous = initial
+
+	local function capture_bodies(model: Model): { [number]: CollapseMotion.Body }
+		local bodies: { [number]: CollapseMotion.Body } = {}
+		local list = list_ref:peek()
+		if not list or not list.y or not list.height then
+			return bodies
+		end
+		for _, entry in visible_rows do
+			local el, payload = entry.element, entry.payload
+			if not el or not el.y or not el.height or not payload or entry.header then
+				continue
+			end
+			local index = entry.index:peek()
+			local slot = sticky_position(model.sticky, index)
+			local before = model.sticky[slot]
+			local y = el.y - list.y
+			local first, last = math.max(0, y), math.min(list.height, y + el.height)
+			if not before or first >= last then
+				continue
+			end
+			local body = bodies[slot]
+			if not body then
+				body = { first = first, last = last, pieces = {} }
+				bodies[slot] = body
+			end
+			body.first = math.min(body.first, first)
+			body.last = math.max(body.last, last)
+			local inline_drafts = entry.inline_drafts :: (() -> { any })?
+			table.insert(body.pieces, {
+				y = y,
+				height = el.height,
+				payload = payload,
+				attach_top = index == before + 1,
+				drafts = if inline_drafts then inline_drafts() else {},
+				syntax = if entry.syntax then table.clone(entry.syntax) else nil,
+			})
+		end
+		return bodies
+	end
+
+	ui.effect(function()
+		local map = row_projection:get()
+		local entry = if type(map) == "table" then map[workspace_key] else nil
+		local keys = if type(entry) == "table" and type(entry.keys) == "table" then entry.keys else {}
+		-- Capture before updating the list keys: surviving rows can be recycled
+		-- into indices vacated by a fold before the new model reaches this pane.
+		if #keys < #current_keys and not ui.prefers.reduced_motion:peek() then
+			outgoing = capture_bodies(previous)
+			old_keys = current_keys
+		else
+			outgoing = {}
+			old_keys = {}
+		end
+		current_keys = keys
+	end)
+
+	ui.effect(function()
+		local model = read()
+		local reduced = ui.prefers.reduced_motion:get()
+		if reduced then
+			fold:set(nil)
+		end
+		if model.version == previous.version then
+			return
+		end
+		local old, candidates, keys = previous, outgoing, old_keys
+		previous, outgoing, old_keys = model, {}, {}
+		fold:set(nil)
+
+		if reduced or old.workspace_key ~= model.workspace_key
+			or old.head ~= model.head or old.base ~= model.base
+			or old.layout ~= model.layout or #old.sticky ~= #model.sticky
+		then
+			return
+		end
+		local request = model.scroll_to
+		if request and request.id ~= bulk_scroll_id() then
+			return
+		end
+		local bodies: { [number]: CollapseMotion.Body } = {}
+		for slot, body in candidates do
+			local before, after = old.sticky[slot], model.sticky[slot]
+			local key = keys[before]
+			if key ~= nil and key == row_key_at(after) then
+				local file = fetch_row(after)
+				if file and file.type == "file_header" and file.collapsed then
+					bodies[slot] = body
+				end
+			end
+		end
+		if next(bodies) ~= nil then
+			folding = bodies
+			fold_scroll_id = if request then request.id else nil
+			fold:set(model.version)
+		end
+	end)
+
 	local scroll_request = ui.computed(function(): any
 		return read().scroll_to
 	end)
@@ -975,6 +1083,9 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 			return
 		end
 		restore_row = nil
+		if request.id ~= fold_scroll_id then
+			fold:set(nil)
+		end
 		if not rows_ready:get() then
 			return
 		end
@@ -1079,6 +1190,7 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 		height = line_height(),
 		offset = scroll_offset,
 		on_wheel = function(): boolean?
+			fold:set(nil)
 			restore_row = nil
 			return nil
 		end,
@@ -1148,6 +1260,7 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 		focus = { outline = 0 },
 		on_key = on_key,
 		on_resize = function()
+			fold:set(nil)
 			-- The measured list adjusts its offset after the resize callback
 			-- when earlier rows rewrap, even if the top row stays the same.
 			ui.after(0, function()
@@ -1157,6 +1270,22 @@ local function view(read: () -> Model, dispatch: Dispatch, on_file: (number) -> 
 			end)
 		end,
 		list,
+		ui.presence(function(): number?
+			return fold:get()
+		end, function(version: number): Node
+			local bodies = folding
+			folding = {}
+			return CollapseMotion.view(bodies, current_layout(), function()
+				if fold:peek() == version then
+					fold:set(nil)
+				end
+			end, function(e: WheelEvent): boolean
+				fold:set(nil)
+				restore_row = nil
+				scroll_offset:set(math.max(0, scroll_offset:peek() + e.dy))
+				return true
+			end)
+		end),
 		overlay,
 		ui.div {
 			ref = layout_ref,

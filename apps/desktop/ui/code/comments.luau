@@ -774,8 +774,10 @@ local function restore_panel_focus()
 	end
 end
 
-local function inline_card(draft: any, indent: number | (() -> number), read: () -> any, dispatch: Dispatch): Node
-	local id = draft.id
+type InlineActions = { read: () -> any, dispatch: Dispatch }
+
+local function inline_card(draft: any, indent: () -> number, actions: InlineActions?): Node
+	local id = if actions then draft.id else nil
 	local body = draft_body(draft)
 	return ui.column {
 		w_full = true,
@@ -783,9 +785,9 @@ local function inline_card(draft: any, indent: number | (() -> number), read: ()
 		pr = "$space.6",
 		py = "$space.2",
 		ui.column {
-			id = `comment-card-{id}`,
-			role = "article",
-			label = draft_label(draft, false),
+			id = if id then `comment-card-{id}` else nil,
+			role = if actions then "article" else nil,
+			label = if actions then draft_label(draft, false) else nil,
 			w_full = true,
 			bg = "$reviu.mine.bg",
 			rounded = "$radius.md",
@@ -809,23 +811,23 @@ local function inline_card(draft: any, indent: number | (() -> number), read: ()
 				ui.div { grow = 1, min_w = 0 },
 				Action {
 					tone = "inline",
-					id = `comment-edit-{id}`,
-					label = "Editar comentario",
+					id = if id then `comment-edit-{id}` else nil,
+					label = if actions then "Editar comentario" else nil,
 					text = "Editar",
 					color = "$reviu.mine.text",
-					on_click = function()
-						edit_draft(draft, read, dispatch)
-					end,
+					on_click = if actions then function()
+						edit_draft(draft, actions.read, actions.dispatch)
+					end else nil,
 				},
 				Action {
 					tone = "inline",
-					id = `comment-delete-{id}`,
-					label = "Eliminar comentario",
+					id = if id then `comment-delete-{id}` else nil,
+					label = if actions then "Eliminar comentario" else nil,
 					text = "Eliminar",
 					color = "$text.tertiary",
-					on_click = function()
-						delete_draft(draft, read, dispatch)
-					end,
+					on_click = if actions then function()
+						delete_draft(draft, actions.read, actions.dispatch)
+					end else nil,
 				},
 			},
 			ui.text {
@@ -1618,6 +1620,19 @@ function M.composer_slot(
 	end)
 end
 
+local function inline_indent(layout: string): () -> number
+	return if layout == "split" then Metrics.split_start else Metrics.unified_start
+end
+
+function M.inline_preview(drafts: { any }, layout: string): { Node }
+	local indent = inline_indent(layout)
+	local cards: { Node } = {}
+	for _, draft in drafts do
+		table.insert(cards, inline_card(draft, indent, nil))
+	end
+	return cards
+end
+
 function M.inline(
 	read: () -> any,
 	drafts: State<{ any }>,
@@ -1626,8 +1641,8 @@ function M.inline(
 	new: number?,
 	layout: string,
 	dispatch: Dispatch
-): Node
-	local indent = if layout == "split" then Metrics.split_start else Metrics.unified_start
+): (Node, () -> { any })
+	local indent = inline_indent(layout)
 	local function row_now(): number
 		if type(row) == "function" then
 			return math.floor((row :: () -> number)())
@@ -1648,11 +1663,14 @@ function M.inline(
 		end
 		return out
 	end)
+	local actions = { read = read, dispatch = dispatch }
 	return ui.each(cards, function(draft: any): Node
-		return inline_card(draft, indent, read, dispatch)
+		return inline_card(draft, indent, actions)
 	end, {
 		key = draft_key,
-	})
+	}), function(): { any }
+		return cards:peek()
+	end
 end
 
 function M.compose_file(snapshot: any, path: string)

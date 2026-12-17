@@ -2697,174 +2697,83 @@ fn tree_and_header_share_the_seen_checkbox_and_toggle_once() {
     }
 }
 
-/// How much of a seen checkbox's check is drawn, 0 to 1 from its left.
-fn check_drawn(app: &mut TestApp, checkbox: &str) -> f32 {
-    let node = app
-        .find(checkbox)
-        .unwrap_or_else(|| panic!("no node `{checkbox}`"));
-    app.ui.prepare_frame();
-    let scene = app.ui.scene.borrow();
-    let mark = scene.children(node)[0];
-    scene
-        .clip_inset(mark)
-        .map_or(1., |inset| inset.apply(Rect::new(0., 0., 1., 1.)).width)
-}
-
 #[test]
-fn marking_a_file_seen_draws_the_check_and_unmarking_draws_it_back() {
-    let mut harness = code_harness(Settings::default());
-    Arc::get_mut(&mut harness.vcs)
-        .expect("unique vcs")
-        .workspaces = Ok(vec![
-        super::workspace("a", "bbbbbbbbbbbb2222"),
-        super::workspace("b", "bbbbbbbbbbbb2222"),
-    ]);
-    let (_, mut app) = open_shell(&harness);
-    let tree = r#"role:treeitem "a.rs" >> role:checkbox"#;
-    settle_motion(&mut app);
-    let place = app.bounds(tree);
-    let rest = box_fill(&mut app, tree);
-    assert_eq!(check_drawn(&mut app, tree), 0.);
-
-    app.click(tree);
-    app.frames(4);
-    let (part, tint) = (check_drawn(&mut app, tree), box_fill(&mut app, tree));
-    assert!(part > 0. && part < 1., "check did not draw on: {part}");
-    assert_eq!(app.bounds(tree), place);
-    settle_motion(&mut app);
-    let marked = box_fill(&mut app, tree);
-    assert_eq!(check_drawn(&mut app, tree), 1.);
-    assert!(
-        rest.3 < tint.3 && tint.3 < marked.3,
-        "{rest:?} {tint:?} {marked:?}"
-    );
-
-    app.click(tree);
-    app.frames(2);
-    let part = check_drawn(&mut app, tree);
-    assert!(part > 0. && part < 1., "check did not draw back: {part}");
-    // Marked again midway, it goes on from where it was.
-    app.click(tree);
-    assert!((check_drawn(&mut app, tree) - part).abs() < 0.3);
-    settle_motion(&mut app);
-    assert_eq!(check_drawn(&mut app, tree), 1.);
-
-    // The same path in another workspace is another file: no motion, not even
-    // the rest of this one's.
-    app.click(tree);
-    settle_motion(&mut app);
-    app.click(tree);
-    app.frames(2);
-    app.click("workspace-b");
-    assert!(app.wait_until(|app| { app.find(tree).is_some() && check_drawn(app, tree) < 1. }));
-    assert_eq!(check_drawn(&mut app, tree), 0.);
-    assert_eq!(box_fill(&mut app, tree), rest);
-
-    // Reduced motion ends a run under way at its final look.
-    settle_motion(&mut app);
-    app.click(tree);
-    app.frames(2);
-    assert!(check_drawn(&mut app, tree) < 1.);
-    app.ui.theme().set_system_preferences(SystemPreferences {
-        reduced_motion: true,
-        increased_contrast: false,
-        reduced_transparency: false,
-    });
-    app.frames(1);
-    assert_eq!(check_drawn(&mut app, tree), 1.);
-    assert_eq!(box_fill(&mut app, tree), marked);
-    app.click(tree);
-    app.frames(1);
-    assert_eq!(check_drawn(&mut app, tree), 0.);
-    assert_eq!(box_fill(&mut app, tree), rest);
-    assert_eq!(app.error(), None);
-}
-
-#[test]
-fn marking_a_file_seen_draws_the_header_check_without_remounting() {
+fn the_seen_checkbox_updates_without_motion_or_remounting() {
     let harness = code_harness(Settings::default());
     let (_, mut app) = open_shell(&harness);
     let header = r#"#diff-sticky >> role:checkbox "Marcar como visto""#;
-    settle_motion(&mut app);
+    let tree = r#"role:treeitem "a.rs" >> role:checkbox"#;
     let node = app.find(header).expect("header checkbox");
-    let rest = box_fill(&mut app, header);
-    assert_eq!(check_drawn(&mut app, header), 0.);
+    let place = app.bounds(tree);
+    let rest = (box_fill(&mut app, header), box_fill(&mut app, tree));
 
-    app.click(header);
-    app.frames(4);
-    let (part, tint) = (check_drawn(&mut app, header), box_fill(&mut app, header));
-    assert!(
-        part > 0. && part < 1.,
-        "header check did not draw on: {part}"
-    );
-    assert_eq!(
-        app.find(header),
-        Some(node),
-        "the header remounted while marking seen"
-    );
-    settle_motion(&mut app);
-    let marked = box_fill(&mut app, header);
-    assert_eq!(check_drawn(&mut app, header), 1.);
-    assert!(
-        rest.3 < tint.3 && tint.3 < marked.3,
-        "{rest:?} {tint:?} {marked:?}"
-    );
-    assert_eq!(app.find(header), Some(node));
-
-    app.click(header);
-    app.frames(2);
-    let part = check_drawn(&mut app, header);
-    assert!(
-        part > 0. && part < 1.,
-        "header check did not draw back: {part}"
-    );
-    assert_eq!(
-        app.find(header),
-        Some(node),
-        "the header remounted while unmarking seen"
-    );
-    settle_motion(&mut app);
-    assert_eq!(check_drawn(&mut app, header), 0.);
-    assert_eq!(box_fill(&mut app, header), rest);
-    assert_eq!(app.find(header), Some(node));
-    assert_eq!(app.error(), None);
-}
-
-#[test]
-fn the_header_check_follows_every_way_of_marking() {
-    let harness = code_harness(Settings::default());
-    let (_, mut app) = open_shell(&harness);
-    let header = r#"#diff-sticky >> role:checkbox "Marcar como visto""#;
-    let tree = r#"role:treeitem "a.rs" >> role:checkbox"#;
-    for (from, how) in [(0., "click"), (1., "key"), (0., "tree")] {
-        settle_motion(&mut app);
-        assert_eq!(check_drawn(&mut app, header), from, "{how}");
+    for (how, marked) in [("click", true), ("key", false), ("tree", true)] {
         match how {
-            "click" => app.click(header),
-            // The click left the keyboard in the diff.
+            "click" => super::click_to_first_paint(&mut app, header),
             "key" => app.keys("v"),
-            _ => app.click(tree),
+            _ => super::click_to_first_paint(&mut app, tree),
+        }
+        for checkbox in [header, tree] {
+            let root = app
+                .find(checkbox)
+                .unwrap_or_else(|| panic!("{how}: {checkbox}"));
+            let scene = app.ui.scene.borrow();
+            let mut nodes = vec![root];
+            let mut has_glyph = false;
+            while let Some(node) = nodes.pop() {
+                assert!(
+                    scene.clip_inset(node).is_none(),
+                    "{how}: animated check clip"
+                );
+                has_glyph |= matches!(scene.kind(node), NodeKind::Svg(_));
+                nodes.extend_from_slice(scene.children(node));
+            }
+            assert_eq!(has_glyph, marked, "{how}: wrong glyph on first paint");
+        }
+        let fill = (box_fill(&mut app, header), box_fill(&mut app, tree));
+        if how == "key" {
+            assert_eq!(fill, rest);
+        } else {
+            assert_ne!(fill, rest);
         }
         app.frames(5);
-        let part = check_drawn(&mut app, header);
-        assert!(part > 0. && part < 1., "{how} did not animate: {part}");
-        settle_motion(&mut app);
-        assert_eq!(check_drawn(&mut app, header), 1. - from, "{how}");
+        assert_eq!((box_fill(&mut app, header), box_fill(&mut app, tree)), fill);
+        assert_eq!(app.find(header), Some(node));
+        assert_eq!(app.bounds(tree), place);
     }
-    // Unmarked and marked again midway, it goes on from where it was.
-    app.click(header);
-    app.frames(7);
-    let (part, tint) = (check_drawn(&mut app, header), box_fill(&mut app, header));
-    assert!(part > 0. && part < 0.5, "{part}");
-    app.click(header);
-    app.frames(1);
-    let (next, next_tint) = (check_drawn(&mut app, header), box_fill(&mut app, header));
-    assert!((next - part).abs() < 0.2, "jumped from {part} to {next}");
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_fold_keeps_inline_draft_paint_but_not_its_actions() {
+    let mut harness = code_harness(Settings::default());
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(WorkspaceReview {
+        drafts: vec![Comment {
+            id: "fold-draft".to_string(),
+            target: Target::Lines(Anchor {
+                path: RepoPath::new("src/a.rs"),
+                side: Side::New,
+                start: 2,
+                end: 3,
+                excerpt: "new".to_string(),
+            }),
+            body: "Borrador en el diff".to_string(),
+            made_at: CommitId::new("bbbbbbbbbbbb2222"),
+        }],
+        ..Default::default()
+    });
+    let (_, mut app) = open_shell(&harness);
+    assert!(app.wait_until(|app| app.shown("comment-card-fold-draft")));
+    super::click_to_first_paint(&mut app, r#"#diff-sticky >> role:checkbox"#);
+    let fold = "diff-collapsing-body";
     assert!(
-        (tint.0, tint.1, tint.2) == (next_tint.0, next_tint.1, next_tint.2)
-            && tint.3.abs_diff(next_tint.3) < 16,
-        "jumped from {tint:?} to {next_tint:?}"
+        super::painted_texts(&app, fold)
+            .iter()
+            .any(|text| text == "Borrador en el diff")
     );
+    assert!(app.handle.find("comment-edit-fold-draft").is_none());
     assert_eq!(app.error(), None);
 }
 
