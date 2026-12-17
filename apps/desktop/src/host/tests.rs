@@ -2622,6 +2622,8 @@ fn going_home_and_reopening_a_workspace_keeps_the_visible_diff_row() {
 
 #[path = "tests/comments.rs"]
 mod comments;
+#[path = "tests/model.rs"]
+mod model;
 #[path = "tests/settings.rs"]
 mod settings;
 #[path = "tests/syntax.rs"]

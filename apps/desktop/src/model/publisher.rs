@@ -1,0 +1,763 @@
+use super::*;
+use reviu_core::app::file_tree::TreeRow;
+use reviu_core::app::palette::PaletteState;
+use reviu_core::app::stack::Stack;
+use reviu_core::app::state::OpenWorkspace;
+use reviu_core::app::state::{Comparison, ScrollRequest, WorkspaceEntry};
+use reviu_core::domain::diff::Diff;
+use reviu_core::domain::review::WorkspaceReview;
+use reviu_core::domain::workspace::{CommitId, Revision};
+use reviu_core::ports::ThreadInfo;
+use std::path::PathBuf;
+use std::sync::Arc;
+#[cfg(test)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Section {
+    Scalars,
+    Sidebar,
+    Home,
+    Header,
+    Comparison,
+    Code,
+    Palette,
+}
+
+// A section's inputs are captured only on a miss. In particular, comparing a
+// palette action with the last projection must not clone reviews or diff data.
+struct Cached<K> {
+    input: K,
+    value: Value,
+    #[cfg(test)]
+    builds: u64,
+}
+
+impl<K> Cached<K> {
+    fn new(input: K, value: Value) -> Self {
+        Self {
+            input,
+            value,
+            #[cfg(test)]
+            builds: 1,
+        }
+    }
+
+    fn replace(&mut self, input: K, value: Value) {
+        self.input = input;
+        self.value = value;
+        #[cfg(test)]
+        {
+            self.builds += 1;
+        }
+    }
+}
+
+#[derive(Default)]
+pub(crate) struct Publisher {
+    cached: Option<CachedModel>,
+}
+
+struct CachedModel {
+    scalars: ScalarInput,
+    #[cfg(test)]
+    scalar_builds: u64,
+    sidebar: Cached<SidebarInput>,
+    home: Cached<HomeInput>,
+    header: Cached<HeaderInput>,
+    comparison: Cached<ComparisonInput>,
+    code: Cached<CodeInput>,
+    palette: Cached<Option<PaletteState>>,
+}
+
+fn sidebar_projection(state: &AppState) -> Value {
+    let items: Vec<Value> = view::sidebar(state).iter().map(sidebar_value).collect();
+    Value::List(items.into())
+}
+
+impl Publisher {
+    pub(crate) fn publish(
+        &mut self,
+        state: &AppState,
+        system_dark: bool,
+        code_version: u64,
+        rows_version: u64,
+    ) -> Option<Value> {
+        let Some(model) = self.cached.as_mut() else {
+            let model = CachedModel {
+                scalars: ScalarInput::capture(state, system_dark),
+                #[cfg(test)]
+                scalar_builds: 1,
+                sidebar: Cached::new(SidebarInput::capture(state), sidebar_projection(state)),
+                home: Cached::new(HomeInput::capture(state), home_value(state)),
+                header: Cached::new(HeaderInput::capture(state), header_value(state)),
+                comparison: Cached::new(ComparisonInput::capture(state), comparison_value(state)),
+                code: Cached::new(
+                    CodeInput::capture(state, code_version, rows_version),
+                    code_value(state, code_version, rows_version),
+                ),
+                palette: Cached::new(state.palette.clone(), palette_value(state)),
+            };
+            let value = model.record();
+            self.cached = Some(model);
+            return Some(value);
+        };
+
+        let mut changed = false;
+        if !model.scalars.matches(state, system_dark) {
+            model.scalars = ScalarInput::capture(state, system_dark);
+            #[cfg(test)]
+            {
+                model.scalar_builds += 1;
+            }
+            changed = true;
+        }
+        if !model.sidebar.input.matches(state) {
+            model
+                .sidebar
+                .replace(SidebarInput::capture(state), sidebar_projection(state));
+            changed = true;
+        }
+        if !model.home.input.matches(state) {
+            model
+                .home
+                .replace(HomeInput::capture(state), home_value(state));
+            changed = true;
+        }
+        if !model.header.input.matches(state) {
+            model
+                .header
+                .replace(HeaderInput::capture(state), header_value(state));
+            changed = true;
+        }
+        if !model.comparison.input.matches(state) {
+            model
+                .comparison
+                .replace(ComparisonInput::capture(state), comparison_value(state));
+            changed = true;
+        }
+        if !model.code.input.matches(state, code_version, rows_version) {
+            model.code.input.update(state, code_version, rows_version);
+            model.code.value = code_value(state, code_version, rows_version);
+            #[cfg(test)]
+            {
+                model.code.builds += 1;
+            }
+            changed = true;
+        }
+        if model.palette.input != state.palette {
+            model
+                .palette
+                .replace(state.palette.clone(), palette_value(state));
+            changed = true;
+        }
+        changed.then(|| model.record())
+    }
+
+    // Shared::set may reuse old subtrees. Keep those exact handles so the
+    // next unrelated publish can skip comparison of the entire section.
+    pub(crate) fn adopt(&mut self, published: &Value) {
+        let Some(model) = self.cached.as_mut() else {
+            return;
+        };
+        for (key, slot) in [
+            ("sidebar", &mut model.sidebar.value),
+            ("home", &mut model.home.value),
+            ("header", &mut model.header.value),
+            ("comparison", &mut model.comparison.value),
+            ("code", &mut model.code.value),
+            ("palette", &mut model.palette.value),
+        ] {
+            if let Some(value) = published.field(key) {
+                *slot = value.clone();
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn cached_code(&self) -> Option<&Value> {
+        self.cached.as_ref().map(|model| &model.code.value)
+    }
+
+    #[cfg(test)]
+    pub(crate) fn build_count(&self, section: Section) -> u64 {
+        let Some(model) = self.cached.as_ref() else {
+            return 0;
+        };
+        match section {
+            Section::Scalars => model.scalar_builds,
+            Section::Sidebar => model.sidebar.builds,
+            Section::Home => model.home.builds,
+            Section::Header => model.header.builds,
+            Section::Comparison => model.comparison.builds,
+            Section::Code => model.code.builds,
+            Section::Palette => model.palette.builds,
+        }
+    }
+}
+
+impl CachedModel {
+    fn record(&self) -> Value {
+        let input = &self.scalars;
+        Value::record([
+            ("theme", Value::from(input.theme)),
+            ("theme_choice", Value::from(input.theme_choice)),
+            ("route", Value::from(input.route)),
+            ("tab", Value::from(input.tab)),
+            ("repo_state", Value::from(input.repo_state)),
+            ("needs_project", Value::Bool(input.needs_project)),
+            ("error", optional_text(input.error.as_deref())),
+            ("notice", optional_text(input.notice.as_deref())),
+            ("show_hidden", Value::Bool(input.show_hidden)),
+            ("hide_generated", Value::Bool(input.hide_generated)),
+            ("hide_lockfiles", Value::Bool(input.hide_lockfiles)),
+            ("hide_empty", Value::Bool(input.hide_empty)),
+            ("sidebar", self.sidebar.value.clone()),
+            ("home", self.home.value.clone()),
+            ("header", self.header.value.clone()),
+            ("comparison", self.comparison.value.clone()),
+            ("code", self.code.value.clone()),
+            ("palette", self.palette.value.clone()),
+        ])
+    }
+}
+
+struct ScalarInput {
+    theme: &'static str,
+    theme_choice: &'static str,
+    route: &'static str,
+    tab: &'static str,
+    repo_state: &'static str,
+    needs_project: bool,
+    error: Option<String>,
+    notice: Option<String>,
+    show_hidden: bool,
+    hide_generated: bool,
+    hide_lockfiles: bool,
+    hide_empty: bool,
+}
+
+impl ScalarInput {
+    fn capture(state: &AppState, system_dark: bool) -> Self {
+        let (repo_state, error, needs_project) = repo_projection(state);
+        Self {
+            theme: theme_name(state.settings.theme, system_dark),
+            theme_choice: theme_choice_name(state.settings.theme),
+            route: route_name(state),
+            tab: tab_name(state),
+            repo_state,
+            needs_project,
+            error: error.map(str::to_string),
+            notice: state.notice.as_ref().map(|notice| notice.text.clone()),
+            show_hidden: state.show_hidden,
+            hide_generated: state.settings.hide_generated,
+            hide_lockfiles: state.settings.hide_lockfiles,
+            hide_empty: state.settings.hide_empty,
+        }
+    }
+
+    fn matches(&self, state: &AppState, system_dark: bool) -> bool {
+        let (repo_state, error, needs_project) = repo_projection(state);
+        self.theme == theme_name(state.settings.theme, system_dark)
+            && self.theme_choice == theme_choice_name(state.settings.theme)
+            && self.route == route_name(state)
+            && self.tab == tab_name(state)
+            && self.repo_state == repo_state
+            && self.needs_project == needs_project
+            && self.error.as_deref() == error
+            && self.notice.as_deref() == state.notice.as_ref().map(|notice| notice.text.as_str())
+            && self.show_hidden == state.show_hidden
+            && self.hide_generated == state.settings.hide_generated
+            && self.hide_lockfiles == state.settings.hide_lockfiles
+            && self.hide_empty == state.settings.hide_empty
+    }
+}
+
+struct SidebarInput {
+    active: Option<String>,
+    show_hidden: bool,
+    hide_empty: bool,
+    entries: Vec<SidebarEntryInput>,
+}
+
+impl SidebarInput {
+    fn capture(state: &AppState) -> Self {
+        Self {
+            active: active_workspace(state).map(str::to_string),
+            show_hidden: state.show_hidden,
+            hide_empty: state.settings.hide_empty,
+            entries: state
+                .workspaces
+                .iter()
+                .map(|entry| SidebarEntryInput {
+                    name: entry.workspace.name.clone(),
+                    head: entry.workspace.head.commit.clone(),
+                    reviewed_at: entry.review.reviewed_at.clone(),
+                    feedback_sent_at: entry.review.feedback_sent_at.clone(),
+                    hidden: entry.review.hidden,
+                    working: threads_working(&entry.threads),
+                    empty: stats_empty(&entry.stats),
+                })
+                .collect(),
+        }
+    }
+
+    fn matches(&self, state: &AppState) -> bool {
+        if self.active.as_deref() != active_workspace(state)
+            || self.show_hidden != state.show_hidden
+            || self.hide_empty != state.settings.hide_empty
+            || self.entries.len() != state.workspaces.len()
+        {
+            return false;
+        }
+        self.entries
+            .iter()
+            .zip(&state.workspaces)
+            .all(|(stored, entry)| stored.matches(entry, self.hide_empty))
+    }
+}
+
+struct SidebarEntryInput {
+    name: String,
+    head: CommitId,
+    reviewed_at: Option<CommitId>,
+    feedback_sent_at: Option<CommitId>,
+    hidden: bool,
+    working: bool,
+    empty: bool,
+}
+
+impl SidebarEntryInput {
+    fn matches(&self, entry: &reviu_core::app::state::WorkspaceEntry, hide_empty: bool) -> bool {
+        self.name == entry.workspace.name
+            && self.head == entry.workspace.head.commit
+            && self.reviewed_at == entry.review.reviewed_at
+            && self.feedback_sent_at == entry.review.feedback_sent_at
+            && self.hidden == entry.review.hidden
+            && self.working == threads_working(&entry.threads)
+            && (!hide_empty || self.empty == stats_empty(&entry.stats))
+    }
+}
+
+struct HomeInput {
+    repo_name: Option<String>,
+    active: Option<String>,
+    show_hidden: bool,
+    hide_empty: bool,
+    entries: Vec<HomeEntryInput>,
+}
+
+impl HomeInput {
+    fn capture(state: &AppState) -> Self {
+        Self {
+            repo_name: state.repo.ready().map(|repo| repo.name.clone()),
+            active: active_workspace(state).map(str::to_string),
+            show_hidden: state.show_hidden,
+            hide_empty: state.settings.hide_empty,
+            entries: state
+                .workspaces
+                .iter()
+                .map(|entry| HomeEntryInput {
+                    name: entry.workspace.name.clone(),
+                    head: entry.workspace.head.commit.clone(),
+                    description: entry.workspace.head.description.clone(),
+                    reviewed_at: entry.review.reviewed_at.clone(),
+                    feedback_sent_at: entry.review.feedback_sent_at.clone(),
+                    hidden: entry.review.hidden,
+                    drafts: entry.review.drafts.len(),
+                    working: threads_working(&entry.threads),
+                    stats: entry.stats.clone(),
+                })
+                .collect(),
+        }
+    }
+
+    fn matches(&self, state: &AppState) -> bool {
+        if self.repo_name.as_deref() != state.repo.ready().map(|repo| repo.name.as_str())
+            || self.active.as_deref() != active_workspace(state)
+            || self.show_hidden != state.show_hidden
+            || self.hide_empty != state.settings.hide_empty
+            || self.entries.len() != state.workspaces.len()
+        {
+            return false;
+        }
+        self.entries
+            .iter()
+            .zip(&state.workspaces)
+            .all(|(stored, entry)| {
+                stored.name == entry.workspace.name
+                    && stored.head == entry.workspace.head.commit
+                    && stored.description == entry.workspace.head.description
+                    && stored.reviewed_at == entry.review.reviewed_at
+                    && stored.feedback_sent_at == entry.review.feedback_sent_at
+                    && stored.hidden == entry.review.hidden
+                    && stored.drafts == entry.review.drafts.len()
+                    && stored.working == threads_working(&entry.threads)
+                    && stored.stats == entry.stats
+            })
+    }
+}
+
+struct HomeEntryInput {
+    name: String,
+    head: CommitId,
+    description: String,
+    reviewed_at: Option<CommitId>,
+    feedback_sent_at: Option<CommitId>,
+    hidden: bool,
+    drafts: usize,
+    working: bool,
+    stats: Load<DiffStats>,
+}
+
+struct HeaderInput {
+    route_name: Option<String>,
+    repo_name: Option<String>,
+    matched_diff: Option<Arc<Diff>>,
+    entry: Option<HeaderEntryInput>,
+}
+
+impl HeaderInput {
+    fn capture(state: &AppState) -> Self {
+        let route_name = active_workspace(state);
+        let matched_diff = route_name
+            .and_then(|name| state.open.as_ref().filter(|open| open.name == name))
+            .and_then(|open| open.diff.ready().cloned());
+        let entry = route_name
+            .and_then(|name| {
+                state
+                    .workspaces
+                    .iter()
+                    .find(|entry| entry.workspace.name == name)
+            })
+            .map(HeaderEntryInput::capture);
+        Self {
+            route_name: route_name.map(str::to_string),
+            repo_name: state.repo.ready().map(|repo| repo.name.clone()),
+            matched_diff,
+            entry,
+        }
+    }
+
+    fn matches(&self, state: &AppState) -> bool {
+        let route_name = active_workspace(state);
+        if self.route_name.as_deref() != route_name
+            || self.repo_name.as_deref() != state.repo.ready().map(|repo| repo.name.as_str())
+        {
+            return false;
+        }
+        let matched_diff = route_name
+            .and_then(|name| state.open.as_ref().filter(|open| open.name == name))
+            .and_then(|open| open.diff.ready());
+        let same_diff = match (&self.matched_diff, matched_diff) {
+            (None, None) => true,
+            (Some(stored), Some(current)) => Arc::ptr_eq(stored, current),
+            _ => false,
+        };
+        if !same_diff {
+            return false;
+        }
+        let entry = route_name.and_then(|name| {
+            state
+                .workspaces
+                .iter()
+                .find(|entry| entry.workspace.name == name)
+        });
+        match (&self.entry, entry) {
+            (None, None) => true,
+            (Some(stored), Some(current)) => stored.matches(current),
+            _ => false,
+        }
+    }
+}
+
+struct HeaderEntryInput {
+    head: CommitId,
+    reviewed_at: Option<CommitId>,
+    feedback_sent_at: Option<CommitId>,
+    drafts: usize,
+    working: bool,
+    review_error: Option<String>,
+}
+
+impl HeaderEntryInput {
+    fn capture(entry: &reviu_core::app::state::WorkspaceEntry) -> Self {
+        Self {
+            head: entry.workspace.head.commit.clone(),
+            reviewed_at: entry.review.reviewed_at.clone(),
+            feedback_sent_at: entry.review.feedback_sent_at.clone(),
+            drafts: entry.review.drafts.len(),
+            working: threads_working(&entry.threads),
+            review_error: entry.review_error.clone(),
+        }
+    }
+
+    fn matches(&self, entry: &reviu_core::app::state::WorkspaceEntry) -> bool {
+        self.head == entry.workspace.head.commit
+            && self.reviewed_at == entry.review.reviewed_at
+            && self.feedback_sent_at == entry.review.feedback_sent_at
+            && self.drafts == entry.review.drafts.len()
+            && self.working == threads_working(&entry.threads)
+            && self.review_error == entry.review_error
+    }
+}
+
+struct ComparisonInput {
+    workspace_route: bool,
+    open: Option<ComparisonOpenInput>,
+    reviewed_at: Option<CommitId>,
+}
+
+impl ComparisonInput {
+    fn capture(state: &AppState) -> Self {
+        Self {
+            workspace_route: matches!(state.route, Route::Workspace { .. }),
+            open: state.open.as_ref().map(ComparisonOpenInput::capture),
+            reviewed_at: state
+                .open
+                .as_ref()
+                .and_then(|open| {
+                    state
+                        .workspaces
+                        .iter()
+                        .find(|entry| entry.workspace.name == open.name)
+                })
+                .and_then(|entry| entry.review.reviewed_at.clone()),
+        }
+    }
+
+    fn matches(&self, state: &AppState) -> bool {
+        let workspace_route = matches!(state.route, Route::Workspace { .. });
+        if self.workspace_route != workspace_route {
+            return false;
+        }
+        if !workspace_route {
+            return true;
+        }
+        let same_open = match (&self.open, state.open.as_ref()) {
+            (None, None) => true,
+            (Some(stored), Some(current)) => stored.matches(current),
+            _ => false,
+        };
+        if !same_open {
+            return false;
+        }
+        let reviewed_at = state
+            .open
+            .as_ref()
+            .and_then(|open| {
+                state
+                    .workspaces
+                    .iter()
+                    .find(|entry| entry.workspace.name == open.name)
+            })
+            .and_then(|entry| entry.review.reviewed_at.as_ref());
+        self.reviewed_at.as_ref() == reviewed_at
+    }
+}
+
+struct ComparisonOpenInput {
+    name: String,
+    comparison: Comparison,
+    pending: Option<Comparison>,
+    revisions: Load<Vec<Revision>>,
+    stack: Option<Stack>,
+}
+
+impl ComparisonOpenInput {
+    fn capture(open: &reviu_core::app::state::OpenWorkspace) -> Self {
+        Self {
+            name: open.name.clone(),
+            comparison: open.comparison.clone(),
+            pending: open.pending_comparison.clone(),
+            revisions: open.revisions.clone(),
+            stack: open.stack.clone(),
+        }
+    }
+
+    fn matches(&self, open: &reviu_core::app::state::OpenWorkspace) -> bool {
+        self.name == open.name
+            && self.comparison == open.comparison
+            && self.pending == open.pending_comparison
+            && self.revisions == open.revisions
+            && self.stack == open.stack
+    }
+}
+
+struct CodeInput {
+    layout: DiffLayout,
+    compact_headers: bool,
+    hide_generated: bool,
+    hide_lockfiles: bool,
+    code_version: u64,
+    rows_version: u64,
+    route_workspace: Option<String>,
+    repo_root: Option<PathBuf>,
+    open: Option<CodeOpenInput>,
+    reviews: Vec<OpenEntryInput>,
+}
+
+// Home retains the last open task. The preview follows the route, but the
+// tree still reads the retained task. Never copy a review twice.
+fn code_reviews(state: &AppState) -> impl Iterator<Item = &WorkspaceEntry> {
+    let active = active_workspace(state);
+    let open = state.open.as_ref().map(|open| open.name.as_str());
+    state.workspaces.iter().filter(move |entry| {
+        let name = Some(entry.workspace.name.as_str());
+        name == active || name == open
+    })
+}
+
+impl CodeInput {
+    fn capture(state: &AppState, code_version: u64, rows_version: u64) -> Self {
+        Self {
+            layout: state.settings.layout,
+            compact_headers: state.settings.compact_headers,
+            hide_generated: state.settings.hide_generated,
+            hide_lockfiles: state.settings.hide_lockfiles,
+            code_version,
+            rows_version,
+            route_workspace: active_workspace(state).map(str::to_owned),
+            repo_root: state.repo.ready().map(|repo| repo.root.clone()),
+            open: state.open.as_ref().map(CodeOpenInput::capture),
+            reviews: code_reviews(state).map(OpenEntryInput::capture).collect(),
+        }
+    }
+
+    fn update(&mut self, state: &AppState, code_version: u64, rows_version: u64) {
+        self.layout = state.settings.layout;
+        self.compact_headers = state.settings.compact_headers;
+        self.hide_generated = state.settings.hide_generated;
+        self.hide_lockfiles = state.settings.hide_lockfiles;
+        self.code_version = code_version;
+        self.rows_version = rows_version;
+        self.route_workspace = active_workspace(state).map(str::to_owned);
+        self.repo_root = state.repo.ready().map(|repo| repo.root.clone());
+        self.open = state.open.as_ref().map(CodeOpenInput::capture);
+        let mut current = code_reviews(state);
+        self.reviews.retain_mut(|stored| {
+            let Some(entry) = current.next() else {
+                return false;
+            };
+            stored.update(entry);
+            true
+        });
+        self.reviews.extend(current.map(OpenEntryInput::capture));
+    }
+
+    fn matches(&self, state: &AppState, code_version: u64, rows_version: u64) -> bool {
+        if self.layout != state.settings.layout
+            || self.compact_headers != state.settings.compact_headers
+            || self.hide_generated != state.settings.hide_generated
+            || self.hide_lockfiles != state.settings.hide_lockfiles
+            || self.code_version != code_version
+            || self.rows_version != rows_version
+            || self.route_workspace.as_deref() != active_workspace(state)
+            || self.repo_root.as_deref() != state.repo.ready().map(|repo| repo.root.as_path())
+        {
+            return false;
+        }
+        let same_open = match (&self.open, state.open.as_ref()) {
+            (None, None) => true,
+            (Some(stored), Some(current)) => stored.matches(current),
+            _ => false,
+        };
+        let mut current = code_reviews(state);
+        same_open
+            && self
+                .reviews
+                .iter()
+                .all(|stored| current.next().is_some_and(|entry| stored.matches(entry)))
+            && current.next().is_none()
+    }
+}
+
+// sync_code_version already tracks row identity, workspace and selection.
+struct CodeOpenInput {
+    comparison: Comparison,
+    diff: Load<Arc<Diff>>,
+    tree: Arc<Vec<TreeRow>>,
+    filter: String,
+    scroll_to: Option<ScrollRequest>,
+}
+
+impl CodeOpenInput {
+    fn capture(open: &OpenWorkspace) -> Self {
+        Self {
+            comparison: open.comparison.clone(),
+            diff: open.diff.clone(),
+            tree: Arc::clone(&open.tree),
+            filter: open.filter.clone(),
+            scroll_to: open.scroll_to,
+        }
+    }
+
+    fn matches(&self, open: &OpenWorkspace) -> bool {
+        let same_diff = match (&self.diff, &open.diff) {
+            (Load::Ready(stored), Load::Ready(current)) => Arc::ptr_eq(stored, current),
+            _ => self.diff == open.diff,
+        };
+        same_diff
+            && self.comparison == open.comparison
+            && Arc::ptr_eq(&self.tree, &open.tree)
+            && self.filter == open.filter
+            && self.scroll_to == open.scroll_to
+    }
+}
+
+struct OpenEntryInput {
+    name: String,
+    head: CommitId,
+    review: WorkspaceReview,
+    review_error: Option<String>,
+}
+
+impl OpenEntryInput {
+    fn capture(entry: &WorkspaceEntry) -> Self {
+        Self {
+            name: entry.workspace.name.clone(),
+            head: entry.workspace.head.commit.clone(),
+            review: entry.review.clone(),
+            review_error: entry.review_error.clone(),
+        }
+    }
+
+    fn matches(&self, entry: &WorkspaceEntry) -> bool {
+        self.name == entry.workspace.name
+            && self.head == entry.workspace.head.commit
+            && self.same_code_review(&entry.review)
+            && self.review_error == entry.review_error
+    }
+
+    fn same_code_review(&self, review: &WorkspaceReview) -> bool {
+        self.review.seen == review.seen
+            && self.review.drafts == review.drafts
+            && self.review.guide_responses == review.guide_responses
+            && self.review.note == review.note
+    }
+
+    fn update(&mut self, entry: &WorkspaceEntry) {
+        self.name.clone_from(&entry.workspace.name);
+        if self.head != entry.workspace.head.commit {
+            self.head.clone_from(&entry.workspace.head.commit);
+        }
+        if !self.same_code_review(&entry.review) {
+            self.review.clone_from(&entry.review);
+        }
+        if self.review_error != entry.review_error {
+            self.review_error.clone_from(&entry.review_error);
+        }
+    }
+}
+fn active_workspace(state: &AppState) -> Option<&str> {
+    match &state.route {
+        Route::Workspace { name, .. } => Some(name.as_str()),
+        Route::Home => None,
+    }
+}
+
+fn threads_working(threads: &[ThreadInfo]) -> bool {
+    threads.iter().any(|thread| thread.working)
+}
+
+fn stats_empty(stats: &Load<DiffStats>) -> bool {
+    stats.ready().is_some_and(|stats| stats.files == 0)
+}

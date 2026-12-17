@@ -53,6 +53,7 @@ pub(crate) fn install(
         diff_started: Cell::new(None),
         ports: RefCell::new(Arc::new(ports)),
         model: host.shared(model::MODEL_KEY, Value::Nil),
+        model_publisher: RefCell::new(model::Publisher::default()),
         composing: host.shared(
             "comments.composing",
             Value::record(std::iter::empty::<(&str, Value)>()),
@@ -102,6 +103,7 @@ pub(crate) struct Desktop {
     state: RefCell<AppState>,
     ports: RefCell<Arc<Ports>>,
     model: Shared,
+    model_publisher: RefCell<model::Publisher>,
     composing: Shared,
     reading_rows: Shared,
     reading_anchors: RefCell<HashMap<String, (RepoPath, usize)>>,
@@ -608,14 +610,18 @@ impl Desktop {
             let state = self.state.borrow();
             self.sync_code_version(&state);
             self.sync_syntax_generation(&state);
-            model::value(
+            self.model_publisher.borrow_mut().publish(
                 &state,
                 system_dark,
                 self.code_version.get(),
                 self.rows_version.get(),
             )
         };
-        let _ = self.model.set(value);
+        if let Some(value) = value {
+            let _ = self.model.set(value);
+            self.model
+                .with_untracked(|published| self.model_publisher.borrow_mut().adopt(published));
+        }
     }
 
     fn spawn_effects(&self, effects: Vec<Effect>, draft_edit: bool) {

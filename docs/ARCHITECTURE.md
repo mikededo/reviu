@@ -23,6 +23,8 @@ Dependency rule, checked by the crate graph:
 
 The desktop adapter hosts [Luau views on zgx](adr/0005-luau-views-on-zgx.md). Rust publishes view models through `ScriptHost`, serves individual diff rows on demand, and dispatches user actions to `update`. Luau modules under `apps/desktop/ui` draw those models and own local interaction state such as focus and scroll. They never call a port or load code from the reviewed workspace.
 
+Publish one coherent `app.model` record. The desktop reuses immutable sidebar, Home, header, comparison, code and palette values independently. It skips publication if no section or scalar input changed. Keep each projection's input checks in sync with its builder and compare the result against the full projection in mounted tests. Use identity for shared diffs, row indexes and trees, not a deep comparison on the UI thread.
+
 Inside `reviu-core`:
 
 ```

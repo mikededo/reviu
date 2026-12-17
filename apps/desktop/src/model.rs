@@ -1,3 +1,8 @@
+mod publisher;
+
+pub(crate) use publisher::Publisher;
+#[cfg(test)]
+pub(crate) use publisher::Section;
 use reviu_core::app::diff_rows::FileNote;
 use reviu_core::app::palette::{Command, PaletteGroup, PaletteItem};
 use reviu_core::app::state::{AppState, DiffLayout, DiffStats, Load, Route, Tab, ThemeChoice};
@@ -10,29 +15,17 @@ use zgx_script::Value;
 
 pub(crate) const MODEL_KEY: &str = "app.model";
 
-pub(crate) fn value(
+#[cfg(test)]
+pub(crate) fn full_value(
     state: &AppState,
     system_dark: bool,
     code_version: u64,
     rows_version: u64,
 ) -> Value {
-    let route = match &state.route {
-        Route::Home => "home",
-        Route::Workspace { .. } => "workspace",
-    };
-    let (repo_state, error) = match &state.repo {
-        Load::Idle => ("idle", None),
-        Load::Loading => ("loading", None),
-        Load::Ready(_) => ("ready", None),
-        Load::Failed(text) => ("failed", Some(text.as_str())),
-    };
+    let route = route_name(state);
+    let (repo_state, error, needs_project) = repo_projection(state);
     let notice = state.notice.as_ref().map(|notice| notice.text.as_str());
-    let tab = match &state.route {
-        Route::Workspace {
-            tab: Tab::Guide, ..
-        } => "guide",
-        Route::Home | Route::Workspace { tab: Tab::Code, .. } => "code",
-    };
+    let tab = tab_name(state);
     let sidebar: Vec<Value> = view::sidebar(state).iter().map(sidebar_value).collect();
     Value::record([
         (
@@ -46,7 +39,7 @@ pub(crate) fn value(
         ("route", Value::from(route)),
         ("tab", Value::from(tab)),
         ("repo_state", Value::from(repo_state)),
-        ("needs_project", Value::Bool(view::needs_project(state))),
+        ("needs_project", Value::Bool(needs_project)),
         ("error", optional_text(error)),
         ("notice", optional_text(notice)),
         ("show_hidden", Value::Bool(state.show_hidden)),
@@ -60,6 +53,31 @@ pub(crate) fn value(
         ("code", code_value(state, code_version, rows_version)),
         ("palette", palette_value(state)),
     ])
+}
+
+fn route_name(state: &AppState) -> &'static str {
+    match &state.route {
+        Route::Home => "home",
+        Route::Workspace { .. } => "workspace",
+    }
+}
+
+fn tab_name(state: &AppState) -> &'static str {
+    match &state.route {
+        Route::Workspace {
+            tab: Tab::Guide, ..
+        } => "guide",
+        Route::Home | Route::Workspace { tab: Tab::Code, .. } => "code",
+    }
+}
+
+fn repo_projection(state: &AppState) -> (&'static str, Option<&str>, bool) {
+    match &state.repo {
+        Load::Idle => ("idle", None, false),
+        Load::Loading => ("loading", None, false),
+        Load::Ready(_) => ("ready", None, false),
+        Load::Failed(text) => ("failed", Some(text.as_str()), view::needs_project(state)),
+    }
 }
 
 fn comparison_value(state: &AppState) -> Value {
