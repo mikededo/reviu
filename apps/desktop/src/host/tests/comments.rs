@@ -2305,6 +2305,44 @@ fn marking_a_file_seen_draws_the_header_check_without_remounting() {
 }
 
 #[test]
+fn the_header_check_follows_every_way_of_marking() {
+    let harness = code_harness(Settings::default());
+    let (_, mut app) = open_shell(&harness);
+    let header = r#"#diff-sticky >> role:checkbox "Marcar como visto""#;
+    let tree = r#"role:treeitem "a.rs" >> role:checkbox"#;
+    for (from, how) in [(0., "click"), (1., "key"), (0., "tree")] {
+        settle_motion(&mut app);
+        assert_eq!(check_drawn(&mut app, header), from, "{how}");
+        match how {
+            "click" => app.click(header),
+            // The click left the keyboard in the diff.
+            "key" => app.keys("v"),
+            _ => app.click(tree),
+        }
+        app.frames(5);
+        let part = check_drawn(&mut app, header);
+        assert!(part > 0. && part < 1., "{how} did not animate: {part}");
+        settle_motion(&mut app);
+        assert_eq!(check_drawn(&mut app, header), 1. - from, "{how}");
+    }
+    // Unmarked and marked again midway, it goes on from where it was.
+    app.click(header);
+    app.frames(7);
+    let (part, tint) = (check_drawn(&mut app, header), box_fill(&mut app, header));
+    assert!(part > 0. && part < 0.5, "{part}");
+    app.click(header);
+    app.frames(1);
+    let (next, next_tint) = (check_drawn(&mut app, header), box_fill(&mut app, header));
+    assert!((next - part).abs() < 0.2, "jumped from {part} to {next}");
+    assert!(
+        (tint.0, tint.1, tint.2) == (next_tint.0, next_tint.1, next_tint.2)
+            && tint.3.abs_diff(next_tint.3) < 16,
+        "jumped from {tint:?} to {next_tint:?}"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn an_unreadable_review_blocks_both_seen_checkboxes() {
     let mut harness = code_harness(Settings::default());
     Arc::get_mut(&mut harness.reviews)
