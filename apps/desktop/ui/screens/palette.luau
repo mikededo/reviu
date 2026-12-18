@@ -390,7 +390,7 @@ local Body = ui.component(function(props: BodyProps): Node
 			local palette = read().palette
 			return palette ~= nil and palette.selected == index
 		end
-		local background, on_hover = Hover.row(ref, selected)
+		local background, on_hover = Hover.row(selected)
 		local text_props: { [any]: any } = {
 			grow = 1,
 			shrink = 1,

@@ -118,6 +118,7 @@ local function view(read: () -> Model?, dispatch: Dispatch): Node
 	local function row(level: Level, open: State<boolean>): Node
 		return Button {
 			id = `stack-level-{level.index}`,
+			row = true,
 			label = `Nivel {level.index}, {level.title}`,
 			description = if level.active then "Workspace actual" else nil,
 			tooltip = level.title,

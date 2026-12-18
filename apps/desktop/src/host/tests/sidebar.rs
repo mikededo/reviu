@@ -483,6 +483,33 @@ fn workspace_menu_is_a_titled_panel_whose_rows_hover_like_ghost_buttons() {
 }
 
 #[test]
+fn a_workspace_row_takes_its_hover_fill_on_the_pointers_first_frame() {
+    let mut app = mount(&menu_snapshot(false, false), "dark", true);
+    app.frames(2);
+    let row = app.bounds("workspace-alpha");
+    app.ui.dispatch(InputEvent::PointerMove {
+        x: row.x + row.width / 2.,
+        y: row.y + row.height / 2.,
+    });
+    app.frames(1);
+    assert_eq!(
+        box_fill(&mut app, "workspace-alpha"),
+        Color(255, 255, 255, 0x0d),
+        "no fade: a row the pointer crosses is filled at once"
+    );
+    app.ui.dispatch(InputEvent::PointerMove {
+        x: row.x + row.width / 2.,
+        y: row.y + row.height * 4.,
+    });
+    app.frames(1);
+    assert_eq!(
+        box_fill(&mut app, "workspace-alpha").3,
+        0,
+        "and cleared at once when it leaves"
+    );
+}
+
+#[test]
 fn workspace_menu_copies_the_name_and_the_workspace_path() {
     let mut app = mount(&menu_snapshot(false, false), "dark", true);
     right_click(&mut app, "workspace-alpha");

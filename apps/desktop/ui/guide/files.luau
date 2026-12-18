@@ -60,6 +60,7 @@ local function path_cell(file: any, props: Props): Node
 	if file_index ~= nil then
 		return Button {
 			id = `guide-file-open-{path}`,
+			row = true,
 			w_full = true,
 			min_w = 0,
 			min_h = 24,

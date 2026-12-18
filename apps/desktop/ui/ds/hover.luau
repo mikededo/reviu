@@ -21,7 +21,7 @@ local function resolve(value: any): any
 	return value
 end
 
-local function motion(ref: Ref, transitions: Transitions, selected: (() -> boolean)?): (boolean) -> ()
+local function motion(ref: Ref, transitions: Transitions): (boolean) -> ()
 	local clip: any = nil
 	-- The node's own style already holds the final look.
 	local function stop()
@@ -34,13 +34,13 @@ local function motion(ref: Ref, transitions: Transitions, selected: (() -> boole
 	ui.on_cleanup(stop)
 	ui.effect(function()
 		local reduced = ui.prefers.reduced_motion:get()
-		if reduced or (selected and selected()) then
+		if reduced then
 			stop()
 		end
 	end)
 	local function play(inside: boolean)
 		local el = ref:get()
-		if not el or ui.prefers.reduced_motion:peek() or (selected and selected()) then
+		if not el or ui.prefers.reduced_motion:peek() then
 			return
 		end
 		if clip then
@@ -72,9 +72,9 @@ local function motion(ref: Ref, transitions: Transitions, selected: (() -> boole
 	return play
 end
 
-local function row(ref: Ref, selected: () -> boolean): (() -> string, (boolean) -> ())
+-- A list row's fill: no fade, as `ds/button`'s rows.
+local function row(selected: () -> boolean): (() -> string, (boolean) -> ())
 	local over = ui.use_state(false)
-	local animate = motion(ref, { bg = { "transparent", "$hover" } }, selected)
 	local function background(): string
 		if selected() then
 			return "$selection.item"
@@ -82,10 +82,7 @@ local function row(ref: Ref, selected: () -> boolean): (() -> string, (boolean) 
 		return if over:get() then "$hover" else "transparent"
 	end
 	return background, function(inside: boolean)
-		if inside ~= over:peek() then
-			over:set(inside)
-			animate(inside)
-		end
+		over:set(inside)
 	end
 end
 

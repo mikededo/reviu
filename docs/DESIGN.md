@@ -218,7 +218,7 @@ Small radii for surfaces, full radius for actions.
 
 ### Buttons
 Quiet until touched. `ds/action` for text commands (raised, ghost, inline, primary), `ds/icon_action` for icon-only ones, `ds/pill` for the guide's round commands; screens supply content and command, the component owns radius, hover, pressed, focus and disabled. `ds/button` directly only for composed surfaces such as cards and tabs.
-- **Hover** shows on the same frame as the pointer and settles smoothly without moving the hit area. **Pressed** darkens one step and may scale to 97%. **Focus** is a 2 pt ring in the focus colour, offset 1 pt. **Disabled** dims the label and drops hover.
+- **Hover** shows on the same frame as the pointer without moving the hit area. A list row (sidebar, Home, palette, file trees, stack levels, comparison choices, settings navigation, the guide's rail and files) fills and clears at once, because the pointer crosses rows on its way elsewhere and a fade trails behind it; a standalone button settles smoothly. **Pressed** darkens one step and may scale to 97%. **Focus** is a 2 pt ring in the focus colour, offset 1 pt. **Disabled** dims the label and drops hover.
 
 ### View pills
 Cambios, Guía and Código: 26 pt pills with a full radius and only their label, regular weight, 10 pt each side. The selected one is filled with the primary colour; no underline.

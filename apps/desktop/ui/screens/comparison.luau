@@ -45,6 +45,7 @@ local function view(model: any, dispatch: Dispatch, open: State<boolean>, preset
 				end
 				return Button {
 					id = `comparison-{side}-{id or "working"}`,
+					row = true,
 					w_full = true,
 					h = "$control.height",
 					px = "$space.3",

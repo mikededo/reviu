@@ -69,6 +69,7 @@ local function nav_row(item: { value: string, label: string, icon: any }, props:
 	end
 	return Button {
 		id = `settings-nav-{item.value}`,
+		row = true,
 		ref = refs[item.value],
 		role = "tab",
 		label = item.label,
@@ -180,6 +181,7 @@ local function group_row(group: any, props: GroupsProps): Node
 	end
 	return Button {
 		id = `settings-group-nav-{id}`,
+		row = true,
 		role = "tab",
 		label = group.title,
 		selected = selected,

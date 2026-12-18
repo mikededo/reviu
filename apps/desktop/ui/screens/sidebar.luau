@@ -486,6 +486,7 @@ local function workspace_row(
 		end
 	end
 	local button = Button {
+		row = true,
 		id = id,
 		w_full = true,
 		h = "$reviu.size.sidebarRow",
@@ -660,6 +661,7 @@ local function project_row(
 	end)
 	return Button {
 		id = `project-{project.path}`,
+		row = true,
 		w_full = true,
 		h = "$reviu.size.sidebarRow",
 		px = "$space.4",
@@ -748,6 +750,7 @@ local function empty_group_row(
 	end
 	local button = Button {
 		id = `empty-{project.path}`,
+		row = true,
 		w_full = true,
 		h = Metrics.empty_row(),
 		pl = "$space.4",
@@ -882,6 +885,7 @@ local function rail_button(project: SidebarProject, item: Item, launch: () -> La
 	end
 	return Button {
 		id = if project.live then `rail-workspace-{item.name}` else `rail-workspace-{project.path}/{item.name}`,
+		row = true,
 		w = "$reviu.size.sidebarRow",
 		h = "$reviu.size.sidebarRow",
 		p = 0,
@@ -1203,6 +1207,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 
 	local inicio = Button {
 		id = "inicio",
+		row = true,
 		ref = inicio_ref,
 		grow = 1,
 		shrink = 1,

@@ -378,6 +378,7 @@ local function list_row(props: {
 	context_menu: () -> { Node },
 }): Node
 	return Button {
+		row = true,
 		id = props.id,
 		w_full = true,
 		h = ROW_HEIGHT,

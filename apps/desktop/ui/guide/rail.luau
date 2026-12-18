@@ -72,6 +72,7 @@ local function row(
 	end
 	return Button {
 		id = `guide-rail-{id}`,
+		row = true,
 		w_full = true,
 		h = ROW_H,
 		px = ROW_PAD,

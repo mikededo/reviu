@@ -1064,7 +1064,9 @@ fn comments_panel_reveals_over_the_diff_without_reflowing_content() {
         app.bounds("diff-list"),
     );
 
-    app.frame();
+    // From an idle engine the first frame only starts anime's clock (zgx's
+    // `engine.rs` gives it no time); the second is the first to move.
+    app.frames(2);
     let opening_slot = app.bounds("comments-panel-slot");
     let opening_opacity = app.opacity("comments-panel");
     let open_x = body.x + body.width - PANEL_WIDTH;
@@ -1222,7 +1224,9 @@ fn comments_panel_reverses_from_the_presented_frame() {
     let open_x = body.x + body.width - PANEL_WIDTH;
 
     app.click("comments-toggle");
-    app.frame();
+    // From an idle engine the first frame only starts anime's clock (zgx's
+    // `engine.rs` gives it no time); the second is the first to move.
+    app.frames(2);
     let opening = app.bounds("comments-panel-slot");
     let opening_opacity = app.opacity("comments-panel");
     assert!(opening.x > open_x && opening_opacity > 0. && opening_opacity < 1.);
@@ -1555,7 +1559,9 @@ fn composer_opens_and_closes_coherently_and_restores_focus() {
     app.click("line-gutter-new-5");
     assert!(!app.shown("comment-composer"));
     assert!(app.clock.wants_frame());
-    app.frame();
+    // From an idle engine the first frame only starts anime's clock (zgx's
+    // `engine.rs` gives it no time); the second is the first to move.
+    app.frames(2);
     let opening_opacity = app.opacity("comment-composer");
     let opening_bounds = app.bounds("comment-composer");
     assert!(opening_opacity > 0. && opening_opacity < 1.);

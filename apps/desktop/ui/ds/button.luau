@@ -1,7 +1,9 @@
 --!strict
 require("./theme")
 
-type Props = Merge<ContainerProps, { [number]: Child }>
+-- `row`: a list row, whose hover fill shows and clears on the pointer's frame.
+-- A row is crossed by the pointer on its way elsewhere; a fade trails behind it.
+type Props = Merge<ContainerProps, { [number]: Child, row: boolean? }>
 
 type StyleBase = string | number | (() -> string | number) | nil
 
@@ -10,6 +12,8 @@ local Tooltip = require("./tooltip")
 
 local Control = ui.component(function(props: { control: Props }): Node
 	local p = table.clone(props.control) :: any
+	local row = p.row == true
+	p.row = nil
 	p.rounded = p.rounded or "$radius.full"
 	if type(p.tooltip) == "string" then
 		p.description = p.description or p.tooltip
@@ -18,7 +22,7 @@ local Control = ui.component(function(props: { control: Props }): Node
 	if p.tooltip ~= nil then
 		p.tooltip_delay = p.tooltip_delay or Tooltip.delay
 	end
-	if not p.hover then
+	if not p.hover or row then
 		return ui.button(p)
 	end
 	-- A raised surface fades into a translucent wash. The native tween mixes
@@ -81,7 +85,7 @@ local Control = ui.component(function(props: { control: Props }): Node
 	bind("border_color", p.border_color, hover.border_color)
 	p.hover = hover
 	if transitions.bg or transitions.opacity or transitions.border_color then
-		local animate = Hover.motion(ref, transitions, nil)
+		local animate = Hover.motion(ref, transitions)
 		p.on_hover = function(inside: boolean)
 			if inside ~= over:peek() then
 				over:set(inside)

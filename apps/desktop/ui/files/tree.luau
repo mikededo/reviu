@@ -554,7 +554,7 @@ local Tree = ui.component(function(props: { read: () -> any, dispatch: Dispatch,
 			end
 			return active_path:get() == path
 		end
-		local background, on_hover = Hover.row(focus_ref, selected)
+		local background, on_hover = Hover.row(selected)
 		if item.dir then
 			return CodeTree.dir_row(row_state, focus_ref, background, on_hover, on_focus, on_blur, function()
 				dispatch("files_toggle_dir", path)

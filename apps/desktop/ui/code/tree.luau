@@ -655,7 +655,7 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 			local row = row_state:get()
 			return row.file ~= nil and row.file == current_file()
 		end
-		local background, on_hover = Hover.row(focus_ref, current)
+		local background, on_hover = Hover.row(current)
 
 		if item.dir then
 			return dir_row(row_state, focus_ref, background, on_hover, on_focus, on_blur, function()
