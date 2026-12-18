@@ -319,14 +319,20 @@ local function resolve_defaults(raw: { [string]: any }): { [string]: any }
 	return out
 end
 
-local function stack_connector(border: string, sidebar: string): string
-	local alpha = (tonumber(string.sub(border, 8, 9), 16) or 255) / 255
+local function blend(ink: string, ground: string): string
+	local alpha = (tonumber(string.sub(ink, 8, 9), 16) or 255) / 255
 	local function channel(offset: number): number
-		local ink = assert(tonumber(string.sub(border, offset, offset + 1), 16))
-		local ground = assert(tonumber(string.sub(sidebar, offset, offset + 1), 16))
-		return math.round(ink * alpha + ground * (1 - alpha))
+		local top = assert(tonumber(string.sub(ink, offset, offset + 1), 16))
+		local under = assert(tonumber(string.sub(ground, offset, offset + 1), 16))
+		return math.round(top * alpha + under * (1 - alpha))
 	end
 	return string.format("#%02x%02x%02x", channel(2), channel(4), channel(6))
+end
+
+-- The connector must read as one opaque stroke, so a translucent sidebar is
+-- first laid over the window background it actually sits on.
+local function stack_connector(border: string, sidebar: string, background: string): string
+	return blend(border, blend(sidebar, background))
 end
 
 local function defaults_for_mode(mode: Mode): { [string]: any }
@@ -338,7 +344,11 @@ local function defaults_for_mode(mode: Mode): { [string]: any }
 		end
 	end
 	local resolved = resolve_defaults(raw)
-	resolved["reviu.stack.connector"] = stack_connector(resolved["border.strong"], resolved["reviu.sidebar"])
+	resolved["reviu.stack.connector"] = stack_connector(
+		resolved["border.strong"],
+		resolved["reviu.sidebar"],
+		resolved["background"]
+	)
 	return resolved
 end
 
@@ -433,7 +443,8 @@ return {
 		tokens["reviu.size.unifiedGutter"] = gutter * 2 + sign
 		tokens["reviu.stack.connector"] = stack_connector(
 			tokens["border.strong"] or tokens["reviu.line.strong"] or base["border.strong"],
-			tokens["reviu.sidebar"] or base["reviu.sidebar"]
+			tokens["reviu.sidebar"] or base["reviu.sidebar"],
+			tokens["background"] or tokens["reviu.window"] or base["background"]
 		)
 		local name = "reviu-custom-" .. key
 		ui.theme.register {

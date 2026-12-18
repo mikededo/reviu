@@ -1799,7 +1799,7 @@ pub fn workspace_visible(state: &AppState, entry: &WorkspaceEntry) -> bool {
 }
 
 fn start_repo_load(state: &mut AppState, cwd: PathBuf) -> Vec<Effect> {
-    state.parent_reads.pending_open = None;
+    state.parent_reads.supersede_open();
     state.record_repo_load_path(cwd.clone());
     state.review_load_mark = Some(state.next_review_edit);
     state.review_edits.clear();

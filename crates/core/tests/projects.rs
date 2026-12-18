@@ -601,6 +601,30 @@ fn a_slow_poll_applies_before_issuing_one_follow_up_for_the_latest_heads() {
 }
 
 #[test]
+fn heads_that_return_to_the_read_in_flight_drop_the_queued_follow_up() {
+    let mut state = AppState::new();
+    let mut listing = vec![entry("live", "parent"), entry("live", "child")];
+    let initial = live(&mut state, "live", listing.clone());
+    update(
+        &mut state,
+        parents("live", parent_request(&initial, "live").unwrap(), &[]),
+    );
+
+    listing[1].workspace.head.commit = CommitId::new("a");
+    let slow = parent_request(&poll(&mut state, "live", &listing), "live").unwrap();
+    for head in ["b", "a"] {
+        listing[1].workspace.head.commit = CommitId::new(head);
+        assert!(parent_request(&poll(&mut state, "live", &listing), "live").is_none());
+    }
+    let done = update(
+        &mut state,
+        parents("live", slow, &[("child", "parent", "a-tip")]),
+    );
+    assert_eq!(state.parents["child"].tip.as_str(), "a-tip");
+    assert!(parent_request(&done, "live").is_none());
+}
+
+#[test]
 fn refresh_rereads_stacked_row_stats_even_with_the_same_listed_head() {
     let mut state = AppState::new();
     let list = vec![entry("live", "parent"), entry("live", "child")];
@@ -1356,7 +1380,7 @@ fn reload_during_pending_open_uses_the_replacement_listing_without_waiting_for_t
 
 #[test]
 fn feedback_failure_cancels_the_reload_and_pending_open_with_a_notice() {
-    let (mut state, _, pending) = pending_child_open();
+    let (mut state, listing, pending) = pending_child_open();
     update(&mut state, Msg::Reload);
     state.cancel_reload_for_pending_feedback();
     assert!(state.pending_open.is_none());
@@ -1377,6 +1401,7 @@ fn feedback_failure_cancels_the_reload_and_pending_open_with_a_notice() {
         .is_empty()
     );
     assert_eq!(state.route, Route::Home);
+    assert!(parent_request(&poll(&mut state, "other", &listing), "other").is_some());
 }
 
 #[test]
@@ -1416,18 +1441,17 @@ fn reload_during_pending_open_reports_a_removed_workspace() {
 }
 
 #[test]
-fn opening_a_live_workspace_replaces_a_pending_cross_project_open() {
-    let (mut state, _, pending) = pending_child_open();
+fn opening_a_live_workspace_replaces_a_pending_open_but_keeps_its_parent_graph() {
+    let (mut state, listing, pending) = pending_child_open();
     update(&mut state, open("other", "new"));
     assert!(state.pending_open.is_none());
-    assert!(
-        update(
-            &mut state,
-            parents("other", pending, &[("child", "old", "old-tip")])
-        )
-        .is_empty()
+    update(
+        &mut state,
+        parents("other", pending, &[("child", "old", "old-tip")]),
     );
     assert!(matches!(state.route, Route::Workspace { ref name, .. } if name == "new"));
+    assert_eq!(state.parents["child"].tip.as_str(), "old-tip");
+    assert!(parent_request(&poll(&mut state, "other", &listing), "other").is_none());
 }
 
 #[test]

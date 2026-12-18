@@ -19,6 +19,7 @@ type ListedHeads = BTreeMap<String, (PathBuf, CommitId)>;
 pub(super) struct ParentReads {
     next_request: u64,
     pub(super) pending_open: Option<u64>,
+    open_graph: Option<u64>,
     live: LiveParentReads,
     live_in_flight: BTreeMap<PathBuf, u64>,
     overview_in_flight: BTreeMap<PathBuf, u64>,
@@ -30,6 +31,7 @@ pub(super) struct ParentReads {
 struct LiveParentReads {
     requested: Option<ListedHeads>,
     queued: Option<ListedHeads>,
+    forced: bool,
     applied_poll: u64,
 }
 
@@ -54,6 +56,7 @@ impl ParentReads {
     fn request_pending_open(&mut self, repo: &Repo, heads: ListedHeads) -> Effect {
         let (request, effect) = self.new_request(repo);
         self.pending_open = Some(request);
+        self.open_graph = Some(request);
         if self.live_in_flight.contains_key(&repo.root) {
             self.live.queued = Some(heads);
         } else {
@@ -65,6 +68,7 @@ impl ParentReads {
 
     fn force_live(&mut self, repo: &Repo, heads: ListedHeads) -> Option<Effect> {
         self.live.queued = Some(heads);
+        self.live.forced = true;
         self.request_live(repo)
     }
 
@@ -73,9 +77,20 @@ impl ParentReads {
             return None;
         }
         self.live.requested = Some(self.live.queued.take()?);
+        self.live.forced = false;
         let (request, effect) = self.new_request(repo);
         self.live_in_flight.insert(repo.root.clone(), request);
         Some(effect)
+    }
+
+    /// A reload replaces the open's read with one for the new listing. If the
+    /// reload never lists, the next poll must read again, so the open's heads
+    /// stop counting as requested.
+    pub(super) fn supersede_open(&mut self) {
+        self.pending_open = None;
+        if self.open_graph.take().is_some() {
+            self.live.requested = None;
+        }
     }
 
     pub(super) fn restart(&mut self) {
@@ -849,8 +864,10 @@ pub(super) fn refresh_parent_graph(
             .filter(|entry| !state.recovery.contains(&entry.workspace.name)),
     );
     let reads = &mut state.parent_reads;
-    if reads.live.queued.is_some() || reads.live.requested.as_ref() != Some(&heads) {
+    if reads.live.requested.as_ref() != Some(&heads) || reads.live.forced {
         reads.live.queued = Some(heads);
+    } else {
+        reads.live.queued = None;
     }
     reads.request_live(repo)
 }
@@ -972,6 +989,7 @@ fn parents_loaded(
         && is_live(state, root)
     {
         let name = name.clone();
+        state.parent_reads.open_graph = None;
         let mut effects = Vec::new();
         let comparison = match result {
             Ok(parents) => {
@@ -986,6 +1004,19 @@ fn parents_loaded(
         };
         effects.extend(finish_pending_open(state, name, comparison));
         return effects;
+    }
+    // A cancelled open no longer navigates, but its reply is still the
+    // current graph of the live project; polling will not ask again while
+    // heads stay the same.
+    if state.parent_reads.open_graph == Some(request) && is_live(state, root) {
+        state.parent_reads.open_graph = None;
+        if let Ok(parents) = result
+            && request > state.parent_reads.live.applied_poll
+        {
+            let parents = listed_live_parents(state, parents);
+            return apply_live_parents(state, parents);
+        }
+        return Vec::new();
     }
     if state.parent_reads.live_in_flight.get(root) == Some(&request) {
         state.parent_reads.live_in_flight.remove(root);
