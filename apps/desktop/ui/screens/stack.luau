@@ -1,6 +1,8 @@
 --!strict
 local Button = require("../ds/button")
+local Elbow = require("../ds/elbow")
 local Icon = require("../ds/icon")
+local Menu = require("../ds/menu")
 local Metrics = require("../ds/metrics")
 
 type Level = {
@@ -58,8 +60,11 @@ local function marker(level: Level, trunk: boolean): Node
 	local spine = level.spine
 	if spine then
 		if level.branch then
-			-- The marker sits off the spine: the spine runs on to meet the elbow at the centre.
-			local top = if spine.starts_at_marker then row / 2 else 0
+			-- The marker sits off the spine: the spine runs on to meet the elbow, and where it
+			-- starts there it starts below the elbow's arc.
+			local top = if not spine.starts_at_marker then 0
+				elseif level.elbow then row / 2 - line / 2 + Metrics.connector_radius() * 2
+				else row / 2
 			local bottom = if spine.ends_at_marker then row / 2 else row
 			segment(`stack-spine-{level.index}`, circle / 2, top, bottom)
 		else
@@ -80,15 +85,14 @@ local function marker(level: Level, trunk: boolean): Node
 			level.branch_rows * row + ring_top
 		)
 	elseif level.elbow then
-		table.insert(parts, ui.div {
-			id = `stack-connector-{level.index}`,
-			absolute = true,
-			left = circle / 2 + line / 2,
-			top = row / 2 - line / 2,
-			w = indent() - circle / 2 - line / 2,
-			h = line,
-			bg = "$reviu.stack.connector",
-		})
+		-- The parent sits below on the spine: its line comes up and turns right into this ring.
+		table.insert(parts, Elbow(`stack-connector-{level.index}`, "below", function(): number
+			return circle / 2 - line / 2
+		end, function(): number
+			return row / 2 - line / 2
+		end, function(): number
+			return indent() - (circle / 2 - line / 2)
+		end))
 	end
 	table.insert(parts, ui.div {
 		id = `stack-marker-{level.index}`,
@@ -125,11 +129,13 @@ local function view(read: () -> Model?, dispatch: Dispatch): Node
 			h = row_height(),
 			w_full = true,
 			shrink = 0,
-			px = "$space.4",
+			px = "$reviu.space.compact",
 			py = 0,
 			items = "center",
 			justify = "start",
 			gap = "$space.4",
+			-- Concentric with the panel, as a context menu's rows.
+			rounded = "$radius.md",
 			bg = "transparent",
 			cursor = "pointer",
 			hover = { bg = "$hover" },
@@ -164,7 +170,7 @@ local function view(read: () -> Model?, dispatch: Dispatch): Node
 			h = row_height(),
 			w_full = true,
 			shrink = 0,
-			px = "$space.4",
+			px = "$reviu.space.compact",
 			py = 0,
 			items = "center",
 			justify = "start",
@@ -214,12 +220,14 @@ local function view(read: () -> Model?, dispatch: Dispatch): Node
 				Icon.view("branch", 14),
 			},
 			placement = { side = "bottom", align = "start", offset = 6 },
-			w = Metrics.stack_width(),
-			p = "$space.2",
-			bg = "$surface.overlay",
-			border = 1,
-			border_color = "$border",
-			rounded = Metrics.stack_radius(),
+			-- The context menu's panel: the same width, padding, corner and shadow.
+			w = Menu.STYLE.w,
+			p = Menu.STYLE.p,
+			bg = Menu.STYLE.bg,
+			border = Menu.STYLE.border,
+			border_color = Menu.STYLE.border_color,
+			rounded = Menu.STYLE.rounded,
+			shadow = Menu.STYLE.shadow,
 			build = function(): Node
 				local data = read()
 				local rows: { Node } = {}

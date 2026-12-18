@@ -211,7 +211,7 @@ Small radii for surfaces, full radius for actions.
 - **Actions are round.** Every design-system action, icon actions included, uses `rounded.full`, as do the tracks and options of segmented controls. List rows, cards, fields, tabs of open files and checkboxes keep their own small radius.
 - **Concentric corners.** A rounded thing inside a rounded thing shares its centre: the outer radius is the inner radius plus the inset plus the border. The main panel's 18.5 pt corner comes from the 26 pt view pill, its 4.5 pt inset and the 1 pt border (`Metrics.panel_radius`).
 - **Highlighted rows** never touch or cross the panel's rounded corner.
-- **Tree lines** are 1 pt strokes in `reviu.stack.connector`, an opaque colour so crossings stay even. Where a line ends it turns in a 3 pt quarter circle; where it continues the junction is square.
+- **Tree lines** are 1 pt strokes in `reviu.stack.connector`, an opaque colour so crossings stay even. Where a line ends it turns in a 3 pt quarter circle; where it continues the junction is square. The stack popover's tree is the sidebar's upside down (parents below): a branch leaves the spine through the same quarter circle (`ds/elbow`), even where the spine continues past it, which makes a rounded fork rather than a square junction; the popover takes the context menu's panel and 28 pt rows.
 - **Icons** are Phosphor, as SVG drawn in the current text colour; files carry a language icon tinted from the theme.
 
 ## Components
@@ -236,7 +236,7 @@ One number column (two in unified diffs) plus the sign, the same type, line heig
 Fields are inset with a 1 pt line and keep their text inset. `ds/switch` is a 32×18 track with a 14 pt knob inset 2 pt at either end, border included. `ds/seen` is a 14 pt checkbox that shows or hides its check instantly, without drawing or scaling.
 
 ### Menus, tooltips, dialogs
-- **Context menus** (`ds/menu`): a 264 pt panel on the overlay surface with a 1 pt line, 5 pt padding and `rounded.xl` corners, concentric with its `rounded.md` rows. It opens with what it acts on, in tertiary mono 11 pt; rows are 28 pt with 10 pt sides and only their label; separators are a 1 pt line 6 pt in from each side with 5 pt above and below. Rows hover, press and take keyboard focus like ghost buttons (`$hover`, `$pressed`), never with a ring or an accent fill. Menus show no shortcut hints, and offer nothing that changes the repository. The thread picker's rows hover the same way.
+- **Context menus** (`ds/menu`): a 264 pt panel on the overlay surface with a 1 pt line, 5 pt padding and 11 pt corners, concentric with its `rounded.md` rows (5 + 5 + the border). It opens with what it acts on, in tertiary mono 11 pt; rows are 28 pt with 10 pt sides and only their label; separators are a 1 pt line 6 pt in from each side with 5 pt above and below. Rows hover, press and take keyboard focus like ghost buttons (`$hover`, `$pressed`), never with a ring or an accent fill. Menus show no shortcut hints, and offer nothing that changes the repository. The thread picker's rows hover the same way.
 - **Tooltips** (`ds/tooltip`): near-black with centred off-white text in both themes, 6×4 pt padding, up to 320 pt wide, after 1 s on first hover and native timing between neighbours. Never repeat the visible label.
 - **Dialogs** (`ds/dialog`): settings, the palette and the comparison share one, after the reference app's `dialog.tsx`.
 

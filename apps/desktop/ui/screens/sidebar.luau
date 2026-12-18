@@ -1,6 +1,7 @@
 --!strict
 local Metrics = require("../ds/metrics")
 local Button = require("../ds/button")
+local Elbow = require("../ds/elbow")
 local Icon = require("../ds/icon")
 local IconAction = require("../ds/icon_action")
 local Menu = require("../ds/menu")
@@ -261,37 +262,6 @@ local function stack_indent(): number
 	return Metrics.status() + Metrics.group()
 end
 
--- Where a line ends in its last tick, the corner is a quarter circle in the
--- same opaque stroke. It is a box with one border width and one radius all
--- round, clipped so only its left side, bottom side and bottom-left corner
--- show: zgx c968d019 gives a box corners of its own for a per-corner radius or
--- for a rounded box with borders per side, and once any box has them, every
--- later `ui.svg` draws at its intrinsic size.
-local function elbow(id: string, left: () -> number, top: () -> number, width: () -> number): Node
-	local radius = Metrics.connector_radius()
-	local line = Metrics.connector()
-	return ui.div {
-		id = id,
-		absolute = true,
-		left = left,
-		top = top,
-		w = width,
-		h = radius * 2,
-		overflow = "hidden",
-		ui.div {
-			id = `{id}-arc`,
-			absolute = true,
-			left = 0,
-			top = -radius * 2,
-			w = function(): number return width() + radius * 4 end,
-			h = radius * 4,
-			border = line,
-			border_color = "$reviu.stack.connector",
-			rounded = radius,
-		},
-	}
-end
-
 local function connector_row(suffix: string, connector: State<Connector>): Node
 	local geometry = ui.computed(function()
 		local edge = connector:get()
@@ -332,7 +302,7 @@ local function connector_row(suffix: string, connector: State<Connector>): Node
 			bg = "$reviu.stack.connector",
 		},
 		ui.show(function(): boolean return connector:get().last end, function(): Node
-			return elbow(`stack-tick-{suffix}`, function(): number return 0 end, function(): number
+			return Elbow(`stack-tick-{suffix}`, "above", function(): number return 0 end, function(): number
 				return geometry:get().h - Metrics.connector_radius() * 2
 			end, function(): number
 				return geometry:get().w
@@ -445,7 +415,7 @@ local function project_tree(project: SidebarProject, current: State<SidebarProje
 					}
 				end),
 				ui.show(is_last, function(): Node
-					return elbow(`project-tick-{project.path}-{index}`, line_x, function(): number
+					return Elbow(`project-tick-{project.path}-{index}`, "above", line_x, function(): number
 						return tick_top() + Metrics.connector() - Metrics.connector_radius() * 2
 					end, function(): number
 						return stack_indent() - line_x()

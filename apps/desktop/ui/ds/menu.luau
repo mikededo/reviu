@@ -15,8 +15,9 @@ M.STYLE = {
 	border_color = "$border",
 	p = PANEL_PADDING,
 	w = ui.raw(264, "menu panel width"),
-	-- Concentric with the rows: their 5 pt corners plus the 5 pt padding.
-	rounded = "$radius.xl",
+	-- Concentric with the rows: their 5 pt corners, the 5 pt padding and the
+	-- 1 pt border.
+	rounded = ui.raw(11, "menu panel radius"),
 	shadow = "$shadow.md",
 }
 

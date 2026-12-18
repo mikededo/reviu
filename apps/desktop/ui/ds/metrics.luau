@@ -86,20 +86,16 @@ return {
 	hairline = function(): number
 		return 1
 	end,
+	-- The stack popover reads as a context menu: its rows and its rings are
+	-- a menu row's height and the sidebar's status ring.
 	stack_row = function(): number
-		return measure("reviu.size.bar")
+		return 28
 	end,
 	stack_marker = function(): number
-		return 16
+		return 14
 	end,
 	stack_marker_dot = function(): number
-		return 5
-	end,
-	stack_width = function(): number
-		return 338
-	end,
-	stack_radius = function(): number
-		return 12
+		return 4
 	end,
 	-- Feedback notices scroll past this, so the send row stays on screen at
 	-- the minimum window height.

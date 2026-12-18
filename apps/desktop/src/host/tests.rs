@@ -4772,11 +4772,28 @@ fn stack_branch_child_connector_hangs_from_its_branch_marker() {
         app.find("stack-spine-4").is_none(),
         "the topmost row has only a branch-to-branch edge"
     );
+    // The context menu's panel and rows: 28 pt rows 6 pt inside a 264 pt panel.
+    let panel = app.bounds("stack-timeline");
+    let branch_row = app.bounds("stack-level-3");
+    assert!(near(branch_row.height, 28.), "row {branch_row:?}");
+    assert!(near(panel.width, 264. - 12.), "panel content {panel:?}");
+    // The parent's line comes up the spine and turns right into the branch ring through a
+    // quarter circle: the arc's box starts at the spine's left edge and the horizontal
+    // line's top edge, and the spine starts where the arc ends.
     let top_spine = app.bounds("stack-spine-3");
-    assert!(near(
-        top_spine.y,
-        branch_marker.y + branch_marker.height / 2.
-    ));
+    let elbow = app.bounds("stack-connector-3");
+    let center = branch_marker.y + branch_marker.height / 2.;
+    assert!(near(elbow.x, top_spine.x), "{elbow:?} {top_spine:?}");
+    assert!(near(elbow.y, center - 0.5), "{elbow:?} at {center}");
+    assert!(
+        near(elbow.x + elbow.width, branch_marker.x),
+        "{elbow:?} {branch_marker:?}"
+    );
+    assert!(
+        near(top_spine.y, elbow.y + elbow.height),
+        "{top_spine:?} {elbow:?}"
+    );
+    assert!(app.find("stack-connector-3-arc").is_some());
     // Down the spine, every piece starts where the one above ends or, on a row whose
     // marker sits on the spine, at that ring's bottom: lines never cross a ring.
     let mut bottom = top_spine.y + top_spine.height;

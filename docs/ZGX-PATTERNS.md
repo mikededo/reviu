@@ -31,7 +31,7 @@ How Reviu uses zgx, and the traps of the pinned revision. zgx is pinned in `apps
 
 - **Headless host tests** (`apps/desktop/src/host/tests*`) mount either the real bundled shell (`ScriptHost::bundled(runtime, &crate::UI, "app.luau")`) or a small inline fixture (`ScriptHost::inline`) inside `zgx_script::testing::TestApp`, with fake ports. They drive frames, clicks and keys and assert on scene bounds, state and text. Geometry rules from `DESIGN.md` are checked here.
 - **Lint** with `zgx lint apps/desktop/ui`; `zgx check` needs `luau-lsp` on `PATH`.
-- **Offscreen native runs.** For what headless tests cannot show (rasterised pixels, motion frames), run a temporary debug build with the `inspect` feature of `zgx-script`, `ZGX_INSPECT_SOCKET=1` and `ZGX_OFFSCREEN=1`, and drive it with `zgx inspect` (`.refs/zgx/docs/agents/inspect.md`). The window never takes focus. Delete the build and the devtools files afterwards.
+- **Offscreen native runs.** For what headless tests cannot show (rasterised pixels, motion frames), run a temporary debug build with the `inspect` feature of `zgx-script`, `ZGX_INSPECT_SOCKET=1` and `ZGX_OFFSCREEN=1`, and drive it with `zgx inspect` (`.refs/zgx/docs/agents/inspect.md`). The window never takes focus. Delete the build and the devtools files afterwards. Reviu's host does not call `zgx_script::inspect::serve` yet, so no socket opens until it does; give such a run its own `HOME`, or it forwards to the running Reviu (one instance per data folder).
 
 ## Zeron files closest to Reviu
 
