@@ -574,12 +574,15 @@ pub(super) fn retain_live(state: &mut AppState, next_root: Option<&Path>) -> Vec
         workspaces: state.workspaces.clone(),
         parents: state.parents.clone(),
     };
-    for thread in overview
-        .workspaces
-        .iter_mut()
-        .flat_map(|entry| &mut entry.threads)
-    {
-        thread.working = false;
+    for entry in &mut overview.workspaces {
+        for thread in &mut entry.threads {
+            thread.working = false;
+        }
+        // A pending read means the listed head moved past these stats; the
+        // overview reads them again rather than showing the old count.
+        if state.stats_requests.contains_key(&entry.workspace.name) {
+            entry.stats = Load::Idle;
+        }
     }
     let mut effects = request_overview_stats(&mut overview);
     let stats = state.parent_reads.stats.entry(root).or_default();
@@ -729,6 +732,7 @@ fn overview_loaded(
         return finish_config_resolution(state);
     }
 
+    state.last_stats.resolve(&root, &workspaces);
     let parents = state
         .parent_reads
         .previous
@@ -1195,21 +1199,137 @@ fn overview_stats_loaded(
     if is_live(state, path) {
         return;
     }
-    let Some(entry) = overview_mut(state, path).and_then(|overview| {
-        overview
-            .workspaces
-            .iter_mut()
-            .find(|entry| entry.workspace.name == workspace && entry.stats.is_loading())
-    }) else {
+    let Some(index) = slot_index(state, path) else {
         return;
     };
+    let Load::Ready(overview) = &mut state.projects[index].overview else {
+        return;
+    };
+    if overview.repo.root != path {
+        return;
+    }
+    let Some(entry) = overview
+        .workspaces
+        .iter_mut()
+        .find(|entry| entry.workspace.name == workspace && entry.stats.is_loading())
+    else {
+        return;
+    };
+    let seen = &mut state.last_stats;
     entry.stats = match result {
         Ok(diff) => {
+            let stats = DiffStats::of(&diff);
+            seen.record(path, &entry.workspace, &diff.range.head, stats);
             entry.workspace.head.commit = diff.range.head.clone();
-            Load::Ready(DiffStats::of(&diff))
+            Load::Ready(stats)
         }
-        Err(error) => Load::Failed(error),
+        Err(error) => {
+            seen.forget_workspace(path, &entry.workspace);
+            Load::Failed(error)
+        }
     };
+}
+
+/// The stats each project last read, by resolved root, keyed by workspace
+/// name and path and by the head of the diff that produced them. Each listing
+/// resolves, against its listed heads, which idle or loading entries may fall
+/// back to them in `AppState::known_stats`, so a reload, a switch or an
+/// overview read does not show a known-empty workspace as a row for the
+/// length of the read. A workspace whose head moved gets no fallback: its old
+/// stats could hide new changes. Neither side uses an entry's head, which the
+/// open diff or a background refresh can leave out of step with its stats.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct LastStats {
+    seen: BTreeMap<PathBuf, Vec<SeenStats>>,
+    fallback: BTreeMap<PathBuf, BTreeMap<String, (PathBuf, DiffStats)>>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SeenStats {
+    name: String,
+    path: PathBuf,
+    head: String,
+    stats: DiffStats,
+}
+
+impl LastStats {
+    pub(super) fn record(
+        &mut self,
+        root: &Path,
+        workspace: &Workspace,
+        head: &CommitId,
+        stats: DiffStats,
+    ) {
+        self.forget_workspace(root, workspace);
+        self.seen
+            .entry(root.to_owned())
+            .or_default()
+            .push(SeenStats {
+                name: workspace.name.clone(),
+                path: workspace.path.clone(),
+                head: head.checkout_id().to_owned(),
+                stats,
+            });
+    }
+
+    /// A failed read leaves the workspace discoverable on later listings too.
+    pub(super) fn forget_workspace(&mut self, root: &Path, workspace: &Workspace) {
+        if let Some(seen) = self.seen.get_mut(root) {
+            seen.retain(|seen| seen.name != workspace.name || seen.path != workspace.path);
+        }
+    }
+
+    fn resolve(&mut self, root: &Path, listing: &[WorkspaceEntry]) {
+        let seen = self.seen.get(root).map(Vec::as_slice).unwrap_or_default();
+        let fallback = listing
+            .iter()
+            .filter_map(|entry| {
+                let workspace = &entry.workspace;
+                let known = seen.iter().find(|seen| {
+                    seen.name == workspace.name
+                        && seen.path == workspace.path
+                        && seen.head == workspace.head.commit.checkout_id()
+                })?;
+                Some((
+                    workspace.name.clone(),
+                    (workspace.path.clone(), known.stats),
+                ))
+            })
+            .collect();
+        self.fallback.insert(root.to_owned(), fallback);
+    }
+
+    fn fallback(&self, root: &Path, workspace: &Workspace) -> Option<DiffStats> {
+        let (path, stats) = self.fallback.get(root)?.get(&workspace.name)?;
+        (*path == workspace.path).then_some(*stats)
+    }
+
+    fn forget(&mut self, root: &Path) {
+        self.seen.remove(root);
+        self.fallback.remove(root);
+    }
+}
+
+pub(super) fn resolve_known_stats(state: &mut AppState, root: &Path, listing: &[WorkspaceEntry]) {
+    state.last_stats.resolve(root, listing);
+}
+
+impl AppState {
+    /// A failed read shows no stats, so the workspace stays discoverable. A
+    /// live recovery entry gets no fallback: its reads are suppressed, so
+    /// nothing would correct it.
+    pub fn known_stats(&self, root: &Path, entry: &WorkspaceEntry) -> Option<DiffStats> {
+        match &entry.stats {
+            Load::Ready(stats) => Some(*stats),
+            Load::Idle | Load::Loading
+                if is_live(self, root) && self.recovery.contains(&entry.workspace.name) =>
+            {
+                None
+            }
+            Load::Idle | Load::Loading => self.last_stats.fallback(root, &entry.workspace),
+            Load::Failed(_) => None,
+        }
+    }
 }
 
 fn is_live(state: &AppState, path: &Path) -> bool {
@@ -1257,6 +1377,7 @@ fn forget(state: &mut AppState, root: &Path) -> Vec<Effect> {
     state.parent_reads.overview_in_flight.remove(root);
     state.parent_reads.stats.remove(root);
     state.parent_reads.previous.remove(root);
+    state.last_stats.forget(root);
 
     let mut effects = Vec::new();
     if let Load::Ready(config) = &mut state.config {

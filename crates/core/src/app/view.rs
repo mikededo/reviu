@@ -200,7 +200,7 @@ pub fn sidebar_stats(
     if parents.contains_key(&entry.workspace.name) {
         state.parent_stats(root, &entry.workspace.name)
     } else {
-        entry.stats.ready().copied()
+        state.known_stats(root, entry)
     }
 }
 

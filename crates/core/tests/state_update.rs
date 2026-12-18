@@ -5325,3 +5325,165 @@ fn folded_files_start_collapsed_expand_once_and_refresh_keeps_them_open() {
     assert!(workspace.collapsed.contains(&new_folded));
     assert_eq!(hidden_files(&state), 0);
 }
+
+fn loaded_with_stats(workspaces: &[(&str, &[&str])]) -> AppState {
+    let mut state = AppState::new();
+    update(&mut state, Msg::SettingsLoaded(Ok(Settings::default())));
+    let entries = workspaces.iter().map(|(name, _)| entry(name)).collect();
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
+    for (name, request) in stats_requests(&effects) {
+        let (_, files) = workspaces
+            .iter()
+            .find(|(listed, _)| *listed == name)
+            .expect("a listed workspace");
+        let head = format!("{name}-head");
+        update(
+            &mut state,
+            Msg::StatsLoaded {
+                workspace: name,
+                request,
+                result: Ok(diff_of(files, &head)),
+            },
+        );
+    }
+    state.settings.hide_empty = true;
+    state
+}
+
+fn moved(name: &str) -> WorkspaceEntry {
+    WorkspaceEntry {
+        workspace: ws(name, &format!("{name}-moved")),
+        ..entry(name)
+    }
+}
+
+fn shown(state: &AppState) -> Vec<String> {
+    reviu_core::app::view::sidebar(state)
+        .into_iter()
+        .find(|project| project.live)
+        .expect("a live project")
+        .rows
+        .into_iter()
+        .map(|item| item.name)
+        .collect()
+}
+
+#[test]
+fn a_recovery_workspace_never_hides_behind_remembered_empty_stats() {
+    let mut state = loaded_with_stats(&[("a", &[]), ("b", &["b.rs"])]);
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((repo(), vec![entry("a"), entry("b")]))),
+    );
+    let mut entries = vec![entry("b")];
+    state.retain_compositions(&mut entries, |name| name == "a");
+
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
+
+    assert_eq!(shown(&state), ["b", "a"]);
+}
+
+#[test]
+fn an_open_workspace_whose_checkout_moved_gets_no_fallback() {
+    let mut state = loaded_with_stats(&[("a", &[]), ("b", &["b.rs"])]);
+    open_diff(&mut state, "a", diff_of(&[], "a-head"));
+
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((repo(), vec![moved("a"), entry("b")]))),
+    );
+
+    let open_entry = &state.workspaces[0];
+    assert_eq!(open_entry.workspace.head.commit, CommitId::new("a-head"));
+    assert_eq!(state.known_stats(&repo().root, open_entry), None);
+}
+
+#[test]
+fn a_head_moved_by_a_poll_gets_no_fallback_on_the_next_reload() {
+    let mut state = loaded_with_stats(&[("a", &[]), ("b", &["b.rs"])]);
+    refresh_workspaces(&mut state, &repo(), vec![moved("a"), entry("b")]);
+
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((repo(), vec![moved("a"), entry("b")]))),
+    );
+
+    assert_eq!(shown(&state), ["a", "b"]);
+}
+
+#[test]
+fn a_read_that_lands_before_the_open_diff_refreshes_is_remembered_under_its_own_head() {
+    use reviu_core::app::state::Comparison;
+    let mut state = loaded_with_stats(&[("a", &["a.rs"]), ("b", &["b.rs"])]);
+    open_diff(&mut state, "a", diff_of(&["a.rs"], "a-head"));
+    // A historical view lets the poll read the moved head's stats; back on
+    // the task, the open diff still shows the old head when the read lands.
+    state.open.as_mut().expect("open").comparison = Comparison::Range {
+        base: CommitId::new("base"),
+        head: Some(CommitId::new("a-head")),
+    };
+    let effects = refresh_workspaces(&mut state, &repo(), vec![moved("a"), entry("b")])
+        .expect("a refresh of the live repository");
+    let (workspace, request) = stats_requests(&effects)
+        .into_iter()
+        .find(|(name, _)| name == "a")
+        .expect("a stats read for the moved workspace");
+    state.open.as_mut().expect("open").comparison = Comparison::Task;
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace,
+            request,
+            result: Ok(diff_of(&[], "a-moved")),
+        },
+    );
+
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((repo(), vec![entry("a"), entry("b")]))),
+    );
+
+    let listed = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == "a")
+        .expect("a listed workspace");
+    assert_eq!(state.known_stats(&repo().root, listed), None);
+}
+
+#[test]
+fn reopening_a_cached_diff_does_not_undo_a_failed_read() {
+    let mut state = loaded_with_stats(&[("a", &[]), ("b", &["b.rs"])]);
+    open_diff(&mut state, "a", diff_of(&[], "a-head"));
+    update(&mut state, Msg::GoHome);
+    let effects = update(
+        &mut state,
+        Msg::RepoLoaded(Ok((repo(), vec![entry("a"), entry("b")]))),
+    );
+    let (workspace, request) = stats_requests(&effects)
+        .into_iter()
+        .find(|(name, _)| name == "a")
+        .expect("a stats read for the retained task");
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace,
+            request,
+            result: Err("jj failed".into()),
+        },
+    );
+    update(&mut state, Msg::OpenWorkspace("a".into()));
+    update(&mut state, Msg::GoHome);
+
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((repo(), vec![entry("a"), entry("b")]))),
+    );
+
+    let listed = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == "a")
+        .expect("a listed workspace");
+    assert_eq!(state.known_stats(&repo().root, listed), None);
+}

@@ -3,7 +3,8 @@ use std::path::{Path, PathBuf};
 use reviu_core::app::palette::{Command, PaletteGroup, PaletteMsg};
 use reviu_core::app::projects::project_paths;
 use reviu_core::app::state::{
-    AppState, Comparison, DiffStats, Effect, Load, Msg, Route, Settings, WorkspaceEntry, update,
+    AppState, Comparison, DiffStats, Effect, Load, Msg, Route, Settings, WorkspaceEntry,
+    refresh_workspaces, update,
 };
 use reviu_core::app::view::{ProjectState, SidebarProject, sidebar};
 use reviu_core::domain::config::{Config, LaunchApp};
@@ -1210,13 +1211,12 @@ fn demotion_finishes_pending_stats_as_an_overview_without_working_flags() {
         updated_at: String::new(),
         here: true,
     });
-    let mut ready = entry("a", "ready");
-    ready.stats = Load::Ready(DiffStats {
-        files: 1,
-        additions: 1,
-        deletions: 0,
-    });
-    let effects = live(&mut state, "a", vec![working, entry("a", "idle"), ready]);
+    let effects = live(
+        &mut state,
+        "a",
+        vec![working, entry("a", "idle"), entry("a", "ready")],
+    );
+    answer_stats(&mut state, &effects, &[("ready", 1)]);
     let request = effects
         .iter()
         .find_map(|effect| match effect {
@@ -1916,5 +1916,300 @@ fn home_shows_five_workspaces_with_this_sessions_opens_first() {
             (path("live"), "c".to_string()),
             (path("live"), "f".to_string())
         ]
+    );
+}
+
+fn groups(project: SidebarProject) -> (Vec<String>, Vec<String>) {
+    let names = |items: Vec<reviu_core::app::view::SidebarItem>| {
+        items.into_iter().map(|item| item.name).collect()
+    };
+    (names(project.rows), names(project.empty))
+}
+
+fn live_groups(state: &AppState) -> (Vec<String>, Vec<String>) {
+    groups(
+        sidebar(state)
+            .into_iter()
+            .find(|project| project.live)
+            .expect("a live project"),
+    )
+}
+
+fn project_groups(state: &AppState, project: &str) -> (Vec<String>, Vec<String>) {
+    groups(
+        sidebar(state)
+            .into_iter()
+            .find(|slot| slot.path == path(project))
+            .expect("a listed project"),
+    )
+}
+
+fn overview_stats_reads<'a>(effects: &'a [Effect], project: &str) -> Vec<&'a str> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::LoadOverviewStats {
+                path: key,
+                workspace,
+                ..
+            } if *key == path(project) => Some(workspace.name.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+fn switched_to_known_project() -> AppState {
+    let mut state = AppState::new();
+    update(&mut state, loaded_projects(&["a", "b"], &[]));
+    live(&mut state, "a", vec![entry("a", "kept")]);
+    overview_with_stats(&mut state, "b", &[("feature", 1), ("default", 0)]);
+    state
+}
+
+fn known_split() -> (Vec<String>, Vec<String>) {
+    (vec!["feature".into()], vec!["default".into()])
+}
+
+fn stats_reads(effects: &[Effect]) -> Vec<&str> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::LoadStats { workspace, .. } => Some(workspace.name.as_str()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn a_project_that_becomes_live_keeps_its_known_empty_workspaces_out_of_the_rows() {
+    let mut state = switched_to_known_project();
+
+    let effects = live(
+        &mut state,
+        "b",
+        vec![entry("b", "feature"), entry("b", "default")],
+    );
+
+    assert_eq!(live_groups(&state), known_split());
+    assert_eq!(stats_reads(&effects), ["feature", "default"]);
+}
+
+#[test]
+fn a_project_left_before_its_stats_arrive_rereads_them_and_keeps_the_known_ones() {
+    let mut state = switched_to_known_project();
+    live(
+        &mut state,
+        "b",
+        vec![entry("b", "feature"), entry("b", "default")],
+    );
+
+    let effects = live(&mut state, "a", vec![entry("a", "kept")]);
+
+    assert_eq!(overview_stats_reads(&effects, "b"), ["feature", "default"]);
+    assert_eq!(project_groups(&state, "b"), known_split());
+}
+
+#[test]
+fn a_switch_during_an_overview_reload_keeps_known_empty_workspaces_out_of_the_rows() {
+    let mut state = switched_to_known_project();
+    update(&mut state, Msg::Reload);
+
+    live(
+        &mut state,
+        "b",
+        vec![entry("b", "feature"), entry("b", "default")],
+    );
+
+    assert_eq!(live_groups(&state), known_split());
+}
+
+fn stats_diff(head: &CommitId, count: u32) -> Diff {
+    let patch: String = (0..count)
+        .map(|file| {
+            format!(
+                "diff --git a/{file} b/{file}\n--- a/{file}\n+++ b/{file}\n@@ -1 +1 @@\n-x\n+y\n"
+            )
+        })
+        .collect();
+    Diff {
+        range: DiffRange {
+            base: CommitId::new("trunk"),
+            head: head.clone(),
+        },
+        files: parse_git_patch(&patch).unwrap(),
+    }
+}
+
+fn answer_stats(state: &mut AppState, effects: &[Effect], files: &[(&str, u32)]) {
+    for effect in effects {
+        let Effect::LoadStats {
+            workspace, request, ..
+        } = effect
+        else {
+            continue;
+        };
+        let Some((_, count)) = files.iter().find(|(name, _)| *name == workspace.name) else {
+            continue;
+        };
+        update(
+            state,
+            Msg::StatsLoaded {
+                workspace: workspace.name.clone(),
+                request: *request,
+                result: Ok(stats_diff(&workspace.head.commit, *count)),
+            },
+        );
+    }
+}
+
+fn answer_overview_stats(state: &mut AppState, effects: &[Effect], files: &[(&str, u32)]) {
+    for effect in effects {
+        let Effect::LoadOverviewStats {
+            path, workspace, ..
+        } = effect
+        else {
+            continue;
+        };
+        let Some((_, count)) = files.iter().find(|(name, _)| *name == workspace.name) else {
+            continue;
+        };
+        update(
+            state,
+            Msg::OverviewStatsLoaded {
+                path: path.clone(),
+                workspace: workspace.name.clone(),
+                result: Ok(stats_diff(&workspace.head.commit, *count)),
+            },
+        );
+    }
+}
+
+fn overview_with_stats(state: &mut AppState, project: &str, files: &[(&str, u32)]) {
+    let listing = files.iter().map(|(name, _)| entry(project, name)).collect();
+    let effects = overview(state, project, listing);
+    answer_overview_stats(state, &effects, files);
+}
+
+fn live_with_stats(state: &mut AppState, project: &str, files: &[(&str, u32)]) {
+    let listing = files.iter().map(|(name, _)| entry(project, name)).collect();
+    let effects = live(state, project, listing);
+    answer_stats(state, &effects, files);
+}
+
+#[test]
+fn a_reload_keeps_a_known_empty_workspace_out_of_the_rows() {
+    let mut state = AppState::new();
+    update(&mut state, loaded_projects(&["a"], &[]));
+    live_with_stats(&mut state, "a", &[("feature", 1), ("default", 0)]);
+
+    live(
+        &mut state,
+        "a",
+        vec![entry("a", "feature"), entry("a", "default")],
+    );
+
+    assert_eq!(
+        live_groups(&state),
+        (vec!["feature".into()], vec!["default".into()])
+    );
+}
+
+#[test]
+fn a_workspace_whose_head_moved_stays_a_row_until_its_stats_arrive() {
+    let mut state = AppState::new();
+    update(&mut state, loaded_projects(&["a", "b"], &[]));
+    live(&mut state, "a", vec![entry("a", "kept")]);
+    overview_with_stats(&mut state, "b", &[("default", 0)]);
+    let mut moved = entry("b", "default");
+    moved.workspace.head.commit = CommitId::new("b-moved");
+
+    live(&mut state, "b", vec![moved]);
+
+    assert_eq!(live_groups(&state), (vec!["default".into()], Vec::new()));
+}
+
+#[test]
+fn a_failed_read_keeps_the_workspace_a_row_after_the_next_reload() {
+    let mut state = AppState::new();
+    update(&mut state, loaded_projects(&["a"], &[]));
+    live_with_stats(&mut state, "a", &[("feature", 1), ("default", 0)]);
+    let effects = live(
+        &mut state,
+        "a",
+        vec![entry("a", "feature"), entry("a", "default")],
+    );
+    let request = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::LoadStats {
+                workspace, request, ..
+            } if workspace.name == "default" => Some(*request),
+            _ => None,
+        })
+        .expect("a stats read for default");
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace: "default".into(),
+            request,
+            result: Err("jj failed".into()),
+        },
+    );
+
+    live(
+        &mut state,
+        "a",
+        vec![entry("a", "feature"), entry("a", "default")],
+    );
+
+    assert_eq!(
+        live_groups(&state),
+        (vec!["feature".into(), "default".into()], Vec::new())
+    );
+}
+
+#[test]
+fn a_head_moved_by_a_poll_is_reread_after_switching_away_and_back() {
+    let mut state = AppState::new();
+    update(&mut state, loaded_projects(&["a", "b"], &[]));
+    live_with_stats(&mut state, "a", &[("feature", 1), ("default", 0)]);
+    let mut moved = entry("a", "default");
+    moved.workspace.head.commit = CommitId::new("a-moved");
+    let listing = || vec![entry("a", "feature"), moved.clone()];
+    refresh_workspaces(&mut state, &repo("a"), listing());
+
+    let effects = live(&mut state, "b", vec![entry("b", "kept")]);
+
+    assert_eq!(overview_stats_reads(&effects, "a"), ["default"]);
+    let moved_row = (vec!["feature".into(), "default".into()], Vec::new());
+    assert_eq!(project_groups(&state, "a"), moved_row);
+    live(&mut state, "a", listing());
+    assert_eq!(live_groups(&state), moved_row);
+}
+
+#[test]
+fn a_discarded_alias_listing_keeps_the_live_fallback() {
+    let mut state = AppState::new();
+    update(&mut state, loaded_projects(&["alias", "root"], &[]));
+    live_with_stats(&mut state, "root", &[("feature", 1), ("default", 0)]);
+    live(
+        &mut state,
+        "root",
+        vec![entry("root", "feature"), entry("root", "default")],
+    );
+    let mut moved = entry("root", "default");
+    moved.workspace.head.commit = CommitId::new("root-moved");
+
+    update(
+        &mut state,
+        Msg::OverviewLoaded {
+            path: path("alias"),
+            result: Ok((repo("root"), vec![entry("root", "feature"), moved])),
+        },
+    );
+
+    assert_eq!(
+        live_groups(&state),
+        (vec!["feature".into()], vec!["default".into()])
     );
 }

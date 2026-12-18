@@ -5,7 +5,9 @@ use reviu_core::app::projects::{ProjectOverview, ProjectSlot};
 use reviu_core::app::stack::Stack;
 use reviu_core::app::state::OpenWorkspace;
 use reviu_core::app::state::guide::{GuideLoad, ResolvedGuide};
-use reviu_core::app::state::{Comparison, ScrollRequest, ThemeDraft, WorkspaceEntry};
+use reviu_core::app::state::{
+    Comparison, ScrollRequest, ThemeDraft, WorkspaceEntry, workspace_visible,
+};
 use reviu_core::domain::diff::Diff;
 use reviu_core::domain::review::WorkspaceReview;
 use reviu_core::domain::settings::FileRules;
@@ -777,6 +779,7 @@ impl HomeInput {
                     drafts: entry.review.drafts.len(),
                     working: threads_working(&entry.threads),
                     stats: entry.stats.clone(),
+                    visible: workspace_visible(state, entry),
                 })
                 .collect(),
             projects: state
@@ -817,6 +820,7 @@ impl HomeInput {
                     && stored.drafts == entry.review.drafts.len()
                     && stored.working == threads_working(&entry.threads)
                     && stored.stats == entry.stats
+                    && stored.visible == workspace_visible(state, entry)
             })
     }
 }
@@ -831,6 +835,8 @@ struct HomeEntryInput {
     drafts: usize,
     working: bool,
     stats: Load<DiffStats>,
+    // Visibility can follow stats remembered outside the entry.
+    visible: bool,
 }
 
 struct HeaderInput {

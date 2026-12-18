@@ -507,6 +507,7 @@ pub struct AppState {
     pub parents: BTreeMap<String, WorkspaceParent>,
     pub open_stacks: BTreeSet<(PathBuf, String)>,
     parent_reads: projects::ParentReads,
+    last_stats: projects::LastStats,
     project_seed: Load<()>,
     verify_legacy_seed: bool,
     deferred_project_adds: Vec<PathBuf>,
@@ -567,6 +568,7 @@ impl AppState {
             parents: BTreeMap::new(),
             open_stacks: BTreeSet::new(),
             parent_reads: projects::ParentReads::default(),
+            last_stats: projects::LastStats::default(),
             project_seed: Load::Idle,
             verify_legacy_seed: false,
             deferred_project_adds: Vec::new(),
@@ -1439,6 +1441,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             effects
         }
         Msg::RepoLoaded(Ok((repo, mut workspaces))) => {
+            projects::resolve_known_stats(state, &repo.root, &workspaces);
             let demoted = projects::retain_live(state, Some(&repo.root));
             let parents = projects::prepare_live_parents(state, &repo, &workspaces);
             let mut effects = repo_loaded(state, repo.clone(), &mut workspaces);
@@ -1834,7 +1837,11 @@ pub fn workspace_active(state: &AppState, name: &str) -> bool {
 pub fn workspace_visible(state: &AppState, entry: &WorkspaceEntry) -> bool {
     let hidden_by_review = !state.show_hidden && entry.review.hidden;
     let hidden_empty = state.settings.hide_empty
-        && entry.stats.ready().is_some_and(|stats| stats.files == 0)
+        && state
+            .repo
+            .ready()
+            .and_then(|repo| state.known_stats(&repo.root, entry))
+            .is_some_and(|stats| stats.files == 0)
         && !workspace_active(state, &entry.workspace.name);
     !hidden_by_review && !hidden_empty
 }
@@ -2159,6 +2166,7 @@ pub fn refresh_workspaces(
     {
         return None;
     }
+    projects::resolve_known_stats(state, &repo.root, &listed);
     if let Some(index) = listed
         .iter()
         .position(|entry| entry.workspace.name == "default")
@@ -2535,6 +2543,45 @@ fn sync_open_displayed_head(state: &mut AppState) {
     }
 }
 
+/// Every completed read that sets a live entry's stats goes through here, so
+/// the remembered stats carry the head of the diff that produced them, not
+/// the head shown for the open diff.
+fn set_read_stats(state: &mut AppState, name: &str, shown_head: CommitId, diff: &Diff) -> bool {
+    if !show_diff_stats(state, name, shown_head, diff) {
+        return false;
+    }
+    let root = state.repo.ready().map(|repo| repo.root.clone());
+    if let Some((root, entry)) = root.zip(
+        state
+            .workspaces
+            .iter()
+            .find(|entry| entry.workspace.name == name),
+    ) {
+        state.last_stats.record(
+            &root,
+            &entry.workspace,
+            &diff.range.head,
+            DiffStats::of(diff),
+        );
+    }
+    true
+}
+
+/// Restoring a cached diff shows its stats without remembering them: it is
+/// not a new read, so it must not undo a failed read's invalidation.
+fn show_diff_stats(state: &mut AppState, name: &str, shown_head: CommitId, diff: &Diff) -> bool {
+    let Some(entry) = state
+        .workspaces
+        .iter_mut()
+        .find(|entry| entry.workspace.name == name)
+    else {
+        return false;
+    };
+    entry.workspace.head.commit = shown_head;
+    entry.stats = Load::Ready(DiffStats::of(diff));
+    true
+}
+
 fn stats_loaded(
     state: &mut AppState,
     workspace: String,
@@ -2548,18 +2595,11 @@ fn stats_loaded(
     let loaded = result.is_ok();
     match result {
         Ok(diff) => {
-            let displayed_head = displayed_open_head(state, &workspace);
-            let Some(entry) = state
-                .workspaces
-                .iter_mut()
-                .find(|entry| entry.workspace.name == workspace)
-            else {
+            let shown_head =
+                displayed_open_head(state, &workspace).unwrap_or_else(|| diff.range.head.clone());
+            if !set_read_stats(state, &workspace, shown_head, &diff) {
                 return Vec::new();
-            };
-            entry.workspace.head.commit = displayed_head
-                .clone()
-                .unwrap_or_else(|| diff.range.head.clone());
-            entry.stats = Load::Ready(DiffStats::of(&diff));
+            }
             if let Some(cached) = state
                 .ready_cache
                 .iter_mut()
@@ -2587,12 +2627,16 @@ fn stats_loaded(
             trim_cache(state);
         }
         Err(text) => {
+            let root = state.repo.ready().map(|repo| repo.root.clone());
             if let Some(entry) = state
                 .workspaces
                 .iter_mut()
                 .find(|entry| entry.workspace.name == workspace)
             {
                 entry.stats = Load::Failed(text);
+                if let Some(root) = root {
+                    state.last_stats.forget_workspace(&root, &entry.workspace);
+                }
             }
         }
     }
@@ -2887,14 +2931,7 @@ fn accept_task_diff(state: &mut AppState, diff: Diff) -> Vec<Effect> {
         open.comparison = Comparison::Task;
         open.pending_comparison = None;
     }
-    if let Some(entry) = state
-        .workspaces
-        .iter_mut()
-        .find(|entry| entry.workspace.name == name)
-    {
-        entry.workspace.head.commit = diff.range.head.clone();
-        entry.stats = Load::Ready(DiffStats::of(&diff));
-    }
+    set_read_stats(state, &name, diff.range.head.clone(), &diff);
     install_open_diff(state, diff, palette_selection);
     let mut effects = Vec::new();
     effects.extend(guide::settle_effect(state, &name));
@@ -3099,14 +3136,7 @@ fn remember_open(state: &mut AppState) {
         }
         _ => (diff, view, measured_diff, measured_expanded),
     };
-    if let Some(entry) = state
-        .workspaces
-        .iter_mut()
-        .find(|entry| entry.workspace.name == name)
-    {
-        entry.workspace.head.commit = diff.range.head.clone();
-        entry.stats = Load::Ready(DiffStats::of(&diff));
-    }
+    show_diff_stats(state, &name, diff.range.head.clone(), &diff);
     state.ready_cache.push_back(CachedWorkspace {
         name,
         diff,
@@ -3171,14 +3201,7 @@ fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64
             open.expanded_bytes = 0;
         }
     }
-    if let Some(entry) = state
-        .workspaces
-        .iter_mut()
-        .find(|entry| entry.workspace.name == name)
-    {
-        entry.workspace.head.commit = diff.range.head.clone();
-        entry.stats = Load::Ready(DiffStats::of(&diff));
-    }
+    show_diff_stats(state, &name, diff.range.head.clone(), &diff);
     prune_hidden_selection(state);
     rebuild_rows(state);
     rebuild_tree(state);
