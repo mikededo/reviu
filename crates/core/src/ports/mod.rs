@@ -40,6 +40,9 @@ pub enum PortError {
 
 pub trait Vcs: Send + Sync {
     fn repo(&self, cwd: &Path) -> Result<Repo, PortError>;
+    fn checkout_root(&self, cwd: &Path) -> Result<PathBuf, PortError> {
+        Err(PortError::NotARepo(cwd.to_path_buf()))
+    }
     fn workspaces(&self, repo: &Repo) -> Result<Vec<Workspace>, PortError>;
     fn workspace_parents(
         &self,
@@ -103,6 +106,9 @@ pub trait Vcs: Send + Sync {
 }
 
 pub trait ReviewStore: Send + Sync {
+    fn handoff_thread(&self, _repo: &Repo, _checkout: &Path) -> Result<Option<String>, PortError> {
+        Ok(None)
+    }
     fn load(&self, repo: &Repo, workspace: &str) -> Result<WorkspaceReview, PortError>;
     fn save(&self, repo: &Repo, workspace: &str, review: &WorkspaceReview)
     -> Result<(), PortError>;
@@ -170,6 +176,11 @@ pub struct ThreadMessage {
     pub turn: Option<String>,
 }
 
+#[derive(Debug, Default, Clone, PartialEq, Eq)]
+pub struct ThreadCandidates {
+    pub available: Vec<ThreadInfo>,
+    pub settled: Vec<String>,
+}
 pub trait Threads: Send + Sync {
     fn for_workspace(&self, workspace_path: &Path) -> Result<Vec<ThreadInfo>, PortError>;
     /// Threads of the repository a reader can write to, never another agent's helpers:
@@ -178,6 +189,16 @@ pub trait Threads: Send + Sync {
     /// The thread's latest messages, oldest first. A turn in progress has the ones said so far.
     fn messages(&self, _thread_id: &str) -> Result<Vec<ThreadMessage>, PortError> {
         Ok(Vec::new())
+    }
+    fn feedback_candidates(
+        &self,
+        repo: &Repo,
+        workspace_path: &Path,
+    ) -> Result<ThreadCandidates, PortError> {
+        Ok(ThreadCandidates {
+            available: self.candidates(repo, workspace_path)?,
+            settled: Vec::new(),
+        })
     }
     /// Send without interrupting work. Check for pending user input
     /// immediately before sending; if detected, return `ThreadAwaitingUser` without sending.

@@ -64,7 +64,7 @@ fn read_lines(path: &Path) -> Vec<String> {
 }
 
 #[test]
-fn candidates_sort_here_first_then_newest_and_drop_settled() {
+fn candidates_sort_here_first_then_newest_and_report_settlements_separately() {
     let temp = tempfile::tempdir().expect("temp dir");
     let repo_root = temp.path().join("project");
     let workspace = temp.path().join("workspace");
@@ -169,9 +169,11 @@ fn candidates_sort_here_first_then_newest_and_drop_settled() {
     let threads = T3Threads::with_binaries(&t3, Some(lim));
     let repo = repo_at(repo_root.clone());
 
-    let found = threads
-        .candidates(&repo, &workspace)
+    let candidates = threads
+        .feedback_candidates(&repo, &workspace)
         .expect("list candidates");
+    assert_eq!(candidates.settled, ["own-settled"]);
+    let found = candidates.available;
 
     let ids: Vec<&str> = found.iter().map(|thread| thread.id.as_str()).collect();
     assert_eq!(

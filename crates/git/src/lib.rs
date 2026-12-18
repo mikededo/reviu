@@ -926,6 +926,11 @@ impl GitCli {
 }
 
 impl Vcs for GitCli {
+    fn checkout_root(&self, cwd: &Path) -> Result<PathBuf, PortError> {
+        let root = self.run(cwd, &["rev-parse", "--show-toplevel"])?;
+        Ok(fs::canonicalize(root.trim_end_matches('\n'))?)
+    }
+
     fn repo(&self, cwd: &Path) -> Result<Repo, PortError> {
         let entries = match self.worktree_entries(cwd) {
             Err(error @ PortError::CommandFailed { .. }) => {

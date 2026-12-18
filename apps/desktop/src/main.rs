@@ -1,10 +1,10 @@
 use std::ffi::OsString;
-use std::path::Path;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 #[cfg(debug_assertions)]
 use std::time::Duration;
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use reviu_core::app::state::{Msg, Ports};
 use reviu_core::ports::{GuideStore, ReviewStore, SettingsStore, Threads};
@@ -38,6 +38,13 @@ fn entry() -> std::path::PathBuf {
 }
 
 fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let launched_at_ms = u64::try_from(
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_millis(),
+    )
+    .unwrap_or(u64::MAX);
     #[cfg(target_os = "macos")]
     login_path::adopt();
     let cwd = std::env::current_dir()?;
@@ -52,26 +59,20 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         reviews: store.clone() as Arc<dyn ReviewStore>,
         guides: store.clone() as Arc<dyn GuideStore>,
         threads: Arc::new(T3Threads::new()) as Arc<dyn Threads>,
-        settings: store as Arc<dyn SettingsStore>,
+        settings: store.clone() as Arc<dyn SettingsStore>,
         config: Arc::new(config),
         launcher: Arc::new(project::MacLauncher),
         vcs_for: Arc::new(repository::PathVcs),
     };
 
+    let thread = reviu_t3::current_thread();
     if args.get(1).is_some_and(|arg| arg == "guide") {
         let mut out = std::io::stdout();
         let mut err = std::io::stderr();
-        return Ok(cli::run(
-            args,
-            &ports,
-            &cwd,
-            reviu_t3::current_thread(),
-            &mut out,
-            &mut err,
-        ));
+        return Ok(cli::run(args, &ports, &cwd, thread, &mut out, &mut err));
     }
     if args.get(1).is_some_and(|arg| arg == "open") {
-        return Ok(open(&args[2..], &cwd, &data_dir));
+        return Ok(open(&args[2..], &cwd, &data_dir, thread, launched_at_ms));
     }
 
     let (_lock, listener) = match instance::claim(&data_dir) {
@@ -82,10 +83,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
             (Some(lock), listener.ok())
         }
         Ok(Claim::Running) => {
-            let request = Request {
-                path: cwd,
-                target: Target::Project,
-            };
+            let request = launch_request(cwd, Target::Project, thread, launched_at_ms);
             return Ok(report(instance::forward(&data_dir, &request, false)));
         }
         Err(error) => {
@@ -128,13 +126,26 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
             cx.tasks.spawn(desktop.clone().watch_guide());
             if let Some(listener) = listener {
                 let (sender, mut receiver) = zgx::task::latest::<Incoming>();
-                instance::serve(listener, sender);
+                let recorded = desktop.handoff_reporter();
+                instance::serve(listener, sender, move |checkout, thread, launched_at_ms| {
+                    match store.save_handoff(
+                        &checkout.repo_root,
+                        &checkout.checkout_path,
+                        thread,
+                        launched_at_ms,
+                    ) {
+                        Ok(true) => recorded(Ok(checkout.repo_root.clone())),
+                        Ok(false) => {}
+                        Err(error) => recorded(Err(error)),
+                    }
+                });
                 let opening = desktop.clone();
                 let window = cx.window.clone();
                 cx.tasks.spawn(async move {
                     while let Some(incoming) = receiver.recv().await {
-                        let outcome =
-                            project::open_requested(&opening, &window, incoming.request).await;
+                        window.set_minimized(false);
+                        window.request_focus();
+                        let outcome = project::open_requested(&opening, incoming.request).await;
                         let _ = incoming.reply.send(outcome);
                     }
                 });
@@ -154,7 +165,13 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     Ok(ExitCode::SUCCESS)
 }
 
-fn open(args: &[OsString], cwd: &Path, data_dir: &Path) -> ExitCode {
+fn open(
+    args: &[OsString],
+    cwd: &Path,
+    data_dir: &Path,
+    thread: Option<String>,
+    launched_at_ms: u64,
+) -> ExitCode {
     let (workspace, tab) = match cli::parse_open(args, cwd) {
         OpenInvocation::Open { workspace, tab } => (workspace, tab),
         OpenInvocation::Help => {
@@ -171,11 +188,26 @@ fn open(args: &[OsString], cwd: &Path, data_dir: &Path) -> ExitCode {
         eprintln!("reviu: cannot start Reviu: {error}");
         return ExitCode::FAILURE;
     }
-    let request = Request {
-        path: workspace,
-        target: Target::Workspace(tab),
-    };
+    let request = launch_request(workspace, Target::Workspace(tab), thread, launched_at_ms);
     report(instance::forward(data_dir, &request, started))
+}
+
+fn launch_request(
+    path: PathBuf,
+    target: Target,
+    thread: Option<String>,
+    launched_at_ms: u64,
+) -> Request {
+    let checkout = thread
+        .as_ref()
+        .and_then(|_| repository::checkout_location(&path).ok());
+    Request {
+        path,
+        target,
+        launched_at_ms: thread.as_ref().map(|_| launched_at_ms),
+        thread,
+        checkout,
+    }
 }
 
 // The window outlives the command, which agents run and wait for, so it runs
@@ -185,6 +217,7 @@ fn start_window(cwd: &Path) -> std::io::Result<()> {
     use std::process::{Command, Stdio};
     Command::new(std::env::current_exe()?)
         .current_dir(cwd)
+        .env_remove("T3CODE_THREAD_ID")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())

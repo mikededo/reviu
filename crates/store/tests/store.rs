@@ -11,7 +11,7 @@ use reviu_core::domain::review::{Anchor, Comment, FeedbackThread, Side, Target, 
 use reviu_core::domain::settings::{DiffLayout, FileRule, FileRules, Settings, ThemeChoice};
 use reviu_core::domain::theme::{Appearance, CustomTheme, ThemeId};
 use reviu_core::domain::workspace::{CommitId, Repo, RepoPath};
-use reviu_core::ports::{GuideStore, PortError, ReviewStore, SettingsStore};
+use reviu_core::ports::{GuideStore, PortError, ReviewStore, SettingsStore, ThreadCandidates};
 use reviu_store::FsStore;
 use tempfile::tempdir;
 use time::OffsetDateTime;
@@ -204,15 +204,19 @@ fn a_replacement_inherits_the_disk_review_but_not_its_feedback_destination() {
         &mut state,
         Msg::Feedback(FeedbackMsg::CandidatesLoaded {
             request: *request,
-            result: Ok(vec![ThreadInfo {
-                id: receipt.id,
-                title: receipt.title,
-                url: receipt.url,
-                working: false,
-                awaiting_user: false,
-                here: false,
-                updated_at: String::new(),
-            }]),
+            handoff: None,
+            result: Ok(ThreadCandidates {
+                available: vec![ThreadInfo {
+                    id: receipt.id,
+                    title: receipt.title,
+                    url: receipt.url,
+                    working: false,
+                    awaiting_user: false,
+                    here: false,
+                    updated_at: String::new(),
+                }],
+                settled: Vec::new(),
+            }),
         }),
     );
     let shown = panel(&state).unwrap();
@@ -222,6 +226,140 @@ fn a_replacement_inherits_the_disk_review_but_not_its_feedback_destination() {
         state.workspaces[0].review, review,
         "the inherited review remains intact"
     );
+}
+
+#[test]
+fn a_handoff_replaces_only_the_same_repo_and_checkout_without_touching_reviews() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap().join("primary");
+    let nested = root.join("nested");
+    let replacement = root.join("replacement");
+    fs::create_dir_all(&nested).unwrap();
+    fs::create_dir_all(&replacement).unwrap();
+    let repo = repo("primary", root.to_str().unwrap());
+    let store = FsStore::new(dir.path().join("data"));
+    let review_path =
+        workspace_dir(store.base(), &repo.name, root.to_str().unwrap(), "task").join("review.json");
+    let old_review = r#"{ "note": "Still here" }"#;
+    fs::create_dir_all(review_path.parent().unwrap()).unwrap();
+    fs::write(&review_path, old_review).unwrap();
+
+    let alias = root.join("alias");
+    std::os::unix::fs::symlink(&nested, &alias).unwrap();
+    assert_eq!(store.handoff_thread(&repo, &nested).unwrap(), None);
+    store
+        .save_handoff(&root, &nested, "first", Some(100))
+        .unwrap();
+    assert_eq!(
+        store.handoff_thread(&repo, &alias).unwrap().as_deref(),
+        Some("first")
+    );
+    store
+        .save_handoff(&root, &nested, "newer", Some(200))
+        .unwrap();
+    assert_eq!(
+        store.handoff_thread(&repo, &nested).unwrap().as_deref(),
+        Some("newer")
+    );
+
+    assert_eq!(store.handoff_thread(&repo, &root).unwrap(), None);
+    assert_eq!(store.handoff_thread(&repo, &replacement).unwrap(), None);
+    let another_repo = Repo {
+        root: root.join("other-repo"),
+        name: "other-repo".into(),
+    };
+    assert_eq!(store.handoff_thread(&another_repo, &nested).unwrap(), None);
+    assert_eq!(fs::read_to_string(review_path).unwrap(), old_review);
+    assert_eq!(load_review(&store, &repo, "task").note, "Still here");
+}
+
+#[test]
+fn a_timed_handoff_replaces_legacy_data_and_ties_go_to_the_later_write() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap().join("primary");
+    fs::create_dir(&root).unwrap();
+    let repo = repo("primary", root.to_str().unwrap());
+    let store = FsStore::new(dir.path().join("data"));
+    let workspace = workspace_dir(store.base(), &repo.name, root.to_str().unwrap(), "task");
+    let repo_dir = workspace.parent().unwrap();
+    fs::create_dir_all(repo_dir).unwrap();
+    let legacy = serde_json::json!({root.to_str().unwrap(): "legacy"});
+    fs::write(repo_dir.join("handoffs.json"), legacy.to_string()).unwrap();
+
+    assert_eq!(
+        store.handoff_thread(&repo, &root).unwrap().as_deref(),
+        Some("legacy")
+    );
+    assert!(store.save_handoff(&root, &root, "first", Some(0)).unwrap());
+
+    let reopened = FsStore::new(store.base().to_path_buf());
+    assert!(
+        !reopened
+            .save_handoff(&root, &root, "untimed", None)
+            .unwrap()
+    );
+    assert_eq!(
+        reopened.handoff_thread(&repo, &root).unwrap().as_deref(),
+        Some("first")
+    );
+    assert!(reopened.save_handoff(&root, &root, "tie", Some(0)).unwrap());
+    assert_eq!(
+        reopened.handoff_thread(&repo, &root).unwrap().as_deref(),
+        Some("tie")
+    );
+}
+
+#[test]
+fn a_handoff_recovers_a_corrupt_map_without_touching_the_review() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().canonicalize().unwrap().join("primary");
+    fs::create_dir(&root).unwrap();
+    let repo = repo("primary", root.to_str().unwrap());
+    let clock = clock_at("2026-12-18T12:00:00Z");
+    let store = store_with_clock(dir.path().join("data"), clock.clone());
+    let workspace = workspace_dir(store.base(), &repo.name, root.to_str().unwrap(), "task");
+    fs::create_dir_all(&workspace).unwrap();
+    let review_path = workspace.join("review.json");
+    let review = r#"{ "note": "Still here" }"#;
+    fs::write(&review_path, review).unwrap();
+    let repo_dir = workspace.parent().unwrap();
+    let handoff_path = repo_dir.join("handoffs.json");
+    let broken = b"{broken";
+    fs::write(&handoff_path, broken).unwrap();
+
+    let read = store.handoff_thread(&repo, &root);
+    assert_eq!(fs::read(&handoff_path).unwrap(), broken);
+    assert!(
+        store
+            .save_handoff(&root, &root, "recovered", Some(100))
+            .unwrap()
+    );
+    assert_eq!(read.unwrap(), None);
+    assert_eq!(
+        store.handoff_thread(&repo, &root).unwrap().as_deref(),
+        Some("recovered")
+    );
+    let timestamp = clock.lock().unwrap().unix_timestamp_nanos();
+    assert_eq!(
+        fs::read(repo_dir.join(format!("handoffs.json.corrupt-{timestamp}"))).unwrap(),
+        broken
+    );
+    // A second corruption in the same instant keeps the first backup.
+    fs::write(&handoff_path, b"{again").unwrap();
+    assert!(
+        store
+            .save_handoff(&root, &root, "again", Some(200))
+            .unwrap()
+    );
+    assert_eq!(
+        fs::read(repo_dir.join(format!("handoffs.json.corrupt-{timestamp}"))).unwrap(),
+        broken
+    );
+    assert_eq!(
+        fs::read(repo_dir.join(format!("handoffs.json.corrupt-{timestamp}-1"))).unwrap(),
+        b"{again"
+    );
+    assert_eq!(fs::read_to_string(review_path).unwrap(), review);
 }
 
 #[test]

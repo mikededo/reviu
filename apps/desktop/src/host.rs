@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 use reviu_core::app::context::ExpandedFile;
 use reviu_core::app::diff_rows::{DiffRows, Row, RowIndex};
 use reviu_core::app::palette::PaletteMsg;
-use reviu_core::app::state::feedback::FeedbackEffect;
+use reviu_core::app::state::feedback::{FeedbackEffect, FeedbackMsg};
 use reviu_core::app::state::{
     AppState, CheckoutOutcome, CheckoutRequest, Comparison, DiffLayout, Effect, FilesMsg, Load,
     Msg, Ports, Route, Tab, ThemeChoice, ThemeMsg, ThemeSource, run_effect, update,
@@ -23,9 +23,9 @@ use reviu_core::domain::files::{FileContent, relative_time};
 use reviu_core::domain::settings::{FileKind, FileRule};
 use reviu_core::domain::theme::{Appearance, ThemeId};
 use reviu_core::domain::workspace::{CommitId, RepoPath};
+use reviu_core::ports::{PortError, Vcs, VcsFor};
 #[cfg(test)]
-use reviu_core::ports::{PortError, ThreadInfo, Threads};
-use reviu_core::ports::{Vcs, VcsFor};
+use reviu_core::ports::{ThreadInfo, Threads};
 use zgx::reactive::Runtime;
 use zgx::task::{LatestReceiver, LatestSender};
 use zgx_script::{PathKey, ScriptHost, Shared, Value};
@@ -437,6 +437,19 @@ impl Desktop {
         Some(guard)
     }
 
+    pub(crate) fn handoff_reporter(&self) -> impl Fn(Result<PathBuf, PortError>) + Send + use<> {
+        let results = self.results.clone();
+        move |result| {
+            let msg = match result {
+                Ok(repo_root) => Msg::Feedback(FeedbackMsg::HandoffRecorded(repo_root)),
+                Err(error) => {
+                    eprintln!("reviu: cannot save handoff: {error}");
+                    Msg::Saved(Err(error.to_string()))
+                }
+            };
+            results.push(Reply::Msg(msg));
+        }
+    }
     pub(crate) fn switch_project(&self, cwd: PathBuf) -> LatestReceiver<Result<bool, String>> {
         let vcs = self.project_vcs(&cwd);
         self.begin_project_switch(cwd, vcs, None)

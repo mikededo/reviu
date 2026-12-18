@@ -4,7 +4,7 @@ mod config;
 
 pub use config::FileConfigStore;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
@@ -18,6 +18,7 @@ use reviu_core::domain::review::WorkspaceReview;
 use reviu_core::domain::settings::Settings;
 use reviu_core::domain::workspace::{CommitId, Repo};
 use reviu_core::ports::{GuideStore, PortError, ReviewStore, SettingsStore};
+use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -74,6 +75,56 @@ impl FsStore {
         self.base.join("repos").join(repo_dir_name(repo))
     }
 
+    fn handoffs_path(&self, root: &Path) -> PathBuf {
+        let name = root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .unwrap_or_default();
+        self.base
+            .join("repos")
+            .join(key_name(name, &path_bytes(root)))
+            .join("handoffs.json")
+    }
+
+    pub fn save_handoff(
+        &self,
+        root: &Path,
+        checkout: &Path,
+        thread: &str,
+        launched_at_ms: Option<u64>,
+    ) -> Result<bool, PortError> {
+        let path = self.handoffs_path(root);
+        let mut handoffs = match read_handoffs(&path) {
+            Ok(handoffs) => handoffs,
+            Err(PortError::InvalidData(_)) => {
+                set_aside(&path, (self.clock)().unix_timestamp_nanos())?;
+                BTreeMap::new()
+            }
+            Err(error) => return Err(error),
+        };
+        if handoffs
+            .get(checkout)
+            .is_some_and(|entry| entry.launched_at_ms > launched_at_ms)
+        {
+            return Ok(false);
+        }
+        handoffs.insert(
+            checkout.to_path_buf(),
+            StoredHandoff {
+                thread: thread.to_string(),
+                launched_at_ms,
+            },
+        );
+        let entries: BTreeMap<_, _> = handoffs
+            .into_iter()
+            .map(|(checkout, entry)| (checkout, entry.into_json()))
+            .collect();
+        let json = serde_json::to_string_pretty(&entries)
+            .map_err(|error| PortError::InvalidData(format!("{}: {error}", path.display())))?;
+        write_atomic(&path, &json)?;
+        Ok(true)
+    }
+
     fn workspace_dir(&self, repo: &Repo, workspace: &str) -> PathBuf {
         self.repo_dir(repo).join(workspace_dir_name(workspace))
     }
@@ -104,7 +155,94 @@ impl FsStore {
     }
 }
 
+struct StoredHandoff {
+    thread: String,
+    launched_at_ms: Option<u64>,
+}
+
+impl StoredHandoff {
+    fn from_json(entry: Value) -> Option<Self> {
+        if let Value::String(thread) = entry {
+            return Some(Self {
+                thread,
+                launched_at_ms: None,
+            });
+        }
+        Some(Self {
+            thread: entry.get("thread")?.as_str()?.to_owned(),
+            launched_at_ms: match entry.get("launched_at_ms") {
+                None | Some(Value::Null) => None,
+                Some(stamp) => Some(stamp.as_u64()?),
+            },
+        })
+    }
+
+    fn into_json(self) -> Value {
+        json!({ "thread": self.thread, "launched_at_ms": self.launched_at_ms })
+    }
+}
+
+fn read_handoffs(path: &Path) -> Result<BTreeMap<PathBuf, StoredHandoff>, PortError> {
+    let content = match fs::read(path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(error) => return Err(PortError::Io(error)),
+    };
+    let entries: BTreeMap<PathBuf, Value> = serde_json::from_slice(&content)
+        .map_err(|error| PortError::InvalidData(format!("{}: {error}", path.display())))?;
+    entries
+        .into_iter()
+        .map(|(checkout, value)| {
+            StoredHandoff::from_json(value)
+                .map(|entry| (checkout, entry))
+                .ok_or_else(|| {
+                    PortError::InvalidData(format!("{}: invalid handoff", path.display()))
+                })
+        })
+        .collect()
+}
+
+/// Keeps a malformed file under the first free `<name>.corrupt-<stamp>[-n]`
+/// name. A hard link fails on an existing name, where a rename would
+/// replace an earlier backup made in the same instant.
+fn set_aside(path: &Path, stamp: i128) -> Result<(), PortError> {
+    let name = path
+        .file_name()
+        .and_then(|name| name.to_str())
+        .unwrap_or_default();
+    for attempt in 0.. {
+        let suffix = if attempt == 0 {
+            String::new()
+        } else {
+            format!("-{attempt}")
+        };
+        let backup = path.with_file_name(format!("{name}.corrupt-{stamp}{suffix}"));
+        match fs::hard_link(path, &backup) {
+            Ok(()) => break,
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
+            Err(error) => return Err(PortError::Io(error)),
+        }
+    }
+    match fs::remove_file(path) {
+        Err(error) if error.kind() != ErrorKind::NotFound => Err(PortError::Io(error)),
+        _ => Ok(()),
+    }
+}
+
 impl ReviewStore for FsStore {
+    fn handoff_thread(&self, repo: &Repo, checkout: &Path) -> Result<Option<String>, PortError> {
+        let checkout = match fs::canonicalize(checkout) {
+            Ok(path) => path,
+            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(PortError::Io(error)),
+        };
+        match read_handoffs(&self.handoffs_path(&repo.root)) {
+            Ok(mut handoffs) => Ok(handoffs.remove(&checkout).map(|entry| entry.thread)),
+            Err(PortError::InvalidData(_)) => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     fn load(&self, repo: &Repo, workspace: &str) -> Result<WorkspaceReview, PortError> {
         let path = self.review_path(repo, workspace);
         let content = match fs::read_to_string(&path) {

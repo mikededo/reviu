@@ -8,6 +8,23 @@ use reviu_core::ports::{PortError, Snapshot, Vcs, VcsFor};
 use reviu_git::GitCli;
 use reviu_jj::JjCli;
 
+use crate::instance::CheckoutLocation;
+
+pub(crate) fn checkout_location(path: &Path) -> Result<CheckoutLocation, PortError> {
+    let path = fs::canonicalize(path)?;
+    let cwd = if path.is_file() {
+        path.parent()
+            .ok_or_else(|| PortError::NotARepo(path.clone()))?
+    } else {
+        &path
+    };
+    let vcs = vcs(cwd);
+    Ok(CheckoutLocation {
+        checkout_path: vcs.checkout_root(cwd)?,
+        repo_root: vcs.repo(cwd)?.root,
+    })
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Selection {
     Jj,
@@ -118,6 +135,67 @@ mod tests {
             make_dir(parent);
         }
         fs::write(path, content).expect("write file");
+    }
+
+    fn run(binary: &str, cwd: &Path, args: &[&str]) {
+        let output = std::process::Command::new(binary)
+            .current_dir(cwd)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+    }
+
+    fn assert_nested_checkout(root: &Path, checkout: &Path) {
+        let from = checkout.join("src/deep/file");
+        make_file(&from, "not part of the checkout's committed state");
+        assert_eq!(
+            checkout_location(&from).unwrap(),
+            CheckoutLocation {
+                repo_root: root.canonicalize().unwrap(),
+                checkout_path: checkout.canonicalize().unwrap(),
+            }
+        );
+    }
+
+    #[test]
+    fn jj_resolves_the_nested_workspace_root_and_the_shared_repo() {
+        let temp = TempDir::new();
+        run("jj", temp.path(), &["git", "init", "--no-colocate", "."]);
+        run("jj", temp.path(), &["workspace", "add", "nested"]);
+        assert_nested_checkout(temp.path(), &temp.path().join("nested"));
+    }
+
+    #[test]
+    fn git_resolves_the_nested_worktree_root_and_the_shared_repo() {
+        let temp = TempDir::new();
+        run("git", temp.path(), &["init", "-q"]);
+        run(
+            "git",
+            temp.path(),
+            &[
+                "-c",
+                "user.name=Reviu Test",
+                "-c",
+                "user.email=reviu@example.test",
+                "-c",
+                "commit.gpgsign=false",
+                "commit",
+                "--allow-empty",
+                "-qm",
+                "seed",
+            ],
+        );
+        run(
+            "git",
+            temp.path(),
+            &["worktree", "add", "-qb", "nested-task", "nested"],
+        );
+        assert_nested_checkout(temp.path(), &temp.path().join("nested"));
     }
 
     #[test]

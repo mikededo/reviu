@@ -5,6 +5,7 @@ use reviu_core::app::state::{AppState, Route, update};
 use reviu_core::app::view::review_preview;
 use reviu_core::domain::review::{Comment, FeedbackThread, Target};
 use reviu_core::domain::workspace::RepoPath;
+use reviu_core::ports::ThreadCandidates;
 
 use super::*;
 
@@ -77,6 +78,15 @@ fn fixture(
     let load = only(update(&mut state, Msg::OpenWorkspace("a".into())));
     update(&mut state, run_effect(&ports, load));
     (state, ports, threads)
+}
+
+fn with_handoff(ports: &mut Ports, path: &str, id: &str) {
+    let mut harness = new_harness();
+    Arc::get_mut(&mut harness.reviews)
+        .unwrap()
+        .handoffs
+        .insert(path.into(), id.into());
+    ports.reviews = harness.reviews;
 }
 
 fn entry(name: &str, review: WorkspaceReview) -> WorkspaceEntry {
@@ -176,6 +186,80 @@ fn defaults_only_to_the_checkouts_last_candidate_or_its_unique_here_thread() {
         assert_eq!(panel.choices.last().unwrap().label, "Nuevo hilo");
         assert!(!panel.can_send, "the review is empty");
     }
+}
+
+#[test]
+fn the_handoff_wins_only_while_listed_for_this_checkout() {
+    for (path, candidates, expected) in [
+        (
+            "/repo/a",
+            vec![thread("agent"), thread("saved"), here("own")],
+            Some("agent"),
+        ),
+        ("/repo/a", vec![thread("saved"), here("own")], Some("saved")),
+        ("/repo/a", vec![thread("recent"), here("own")], Some("own")),
+        ("/repo/a", vec![thread("recent")], None),
+        (
+            "/repo/replaced-a",
+            vec![thread("agent"), thread("saved")],
+            Some("saved"),
+        ),
+    ] {
+        let (mut state, mut ports, _) = fixture(
+            candidates,
+            WorkspaceReview {
+                feedback_thread: Some(receipt("saved", "/repo/a")),
+                ..WorkspaceReview::default()
+            },
+        );
+        with_handoff(&mut ports, path, "agent");
+        assert_eq!(open(&mut state, &ports).target.id.as_deref(), expected);
+    }
+}
+
+#[test]
+fn a_handoff_follows_the_path_when_the_workspace_name_is_reused() {
+    let (mut state, mut ports, _) = fixture(vec![thread("agent")], WorkspaceReview::default());
+    with_handoff(&mut ports, "/repo/a", "agent");
+    assert_eq!(open(&mut state, &ports).target.id.as_deref(), Some("agent"));
+
+    let mut renamed = entry("renamed", WorkspaceReview::default());
+    renamed.workspace.path = "/repo/a".into();
+    let mut replacement = entry("a", WorkspaceReview::default());
+    replacement.workspace.path = "/repo/new-a".into();
+    update(&mut state, Msg::Feedback(FeedbackMsg::Close));
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((repo(), vec![renamed, replacement]))),
+    );
+    update(&mut state, Msg::OpenWorkspace("a".into()));
+    assert_eq!(open(&mut state, &ports).target.id, None);
+    update(&mut state, Msg::OpenWorkspace("renamed".into()));
+    assert_eq!(open(&mut state, &ports).target.id.as_deref(), Some("agent"));
+}
+
+#[test]
+fn a_manual_choice_overrides_the_handoff_on_reopen_and_send() {
+    let (mut state, mut ports, threads) = fixture(
+        vec![thread("agent"), thread("manual")],
+        WorkspaceReview {
+            note: "Review note".into(),
+            ..WorkspaceReview::default()
+        },
+    );
+    with_handoff(&mut ports, "/repo/a", "agent");
+    assert_eq!(open(&mut state, &ports).target.id.as_deref(), Some("agent"));
+    choose(&mut state, Choice::Existing("manual".into()));
+    assert_eq!(
+        open(&mut state, &ports).target.id.as_deref(),
+        Some("manual")
+    );
+    let preview = review_preview(&state).message;
+    run_effect(&ports, only(send(&mut state)));
+    assert_eq!(
+        threads.calls.lock().unwrap().last(),
+        Some(&Call::Send("manual".into(), preview))
+    );
 }
 
 #[test]
@@ -366,14 +450,19 @@ fn a_new_thread_uses_the_same_preview_with_the_checkout_path_and_receives_a_rece
 
 #[test]
 fn a_candidates_list_started_before_delivery_cannot_redirect_the_next_send() {
-    let (mut state, ports, threads) = fixture(
-        vec![here("own")],
+    let candidates = vec![here("own"), thread("handoff")];
+    let (mut state, mut ports, threads) = fixture(
+        candidates,
         WorkspaceReview {
             note: "First message".into(),
             ..WorkspaceReview::default()
         },
     );
-    open(&mut state, &ports);
+    with_handoff(&mut ports, "/repo/a", "handoff");
+    assert_eq!(
+        open(&mut state, &ports).target.id.as_deref(),
+        Some("handoff")
+    );
     choose(&mut state, Choice::New);
     let delivery = only(send(&mut state));
     let pending_lookup = only(update(&mut state, Msg::Feedback(FeedbackMsg::Open)));
@@ -388,7 +477,6 @@ fn a_candidates_list_started_before_delivery_cannot_redirect_the_next_send() {
             note: "Second message".into(),
         },
     );
-    assert_ne!(panel(&state).unwrap().target.id.as_deref(), Some("own"));
     assert!(send(&mut state).is_empty());
 
     let mut effects = effects.into_iter();
@@ -398,9 +486,71 @@ fn a_candidates_list_started_before_delivery_cannot_redirect_the_next_send() {
         lookup,
         Effect::Feedback(FeedbackEffect::Candidates { .. })
     ));
-    *threads.candidates.lock().unwrap() = Ok(vec![here("own"), thread("started")]);
     update(&mut state, run_effect(&ports, lookup));
     assert_eq!(panel(&state).unwrap().target.id.as_deref(), Some("started"));
+    let preview = review_preview(&state).message;
+    let next = only(send(&mut state));
+    run_effect(&ports, next);
+    assert_eq!(
+        threads.calls.lock().unwrap().last(),
+        Some(&Call::Send("started".into(), preview))
+    );
+}
+
+#[test]
+fn a_newer_list_with_an_explicit_settlement_releases_the_created_target() {
+    let (mut state, ports, _) = fixture(
+        vec![here("own")],
+        WorkspaceReview {
+            note: "First message".into(),
+            ..Default::default()
+        },
+    );
+    open(&mut state, &ports);
+    choose(&mut state, Choice::New);
+    let delivery = only(send(&mut state));
+    let finished = run_effect(&ports, delivery);
+    update(&mut state, finished);
+    assert_eq!(panel(&state).unwrap().target.id.as_deref(), Some("started"));
+
+    let Effect::Feedback(FeedbackEffect::Candidates { request, .. }) =
+        only(update(&mut state, Msg::Feedback(FeedbackMsg::Open)))
+    else {
+        panic!("expected a candidates lookup");
+    };
+    update(
+        &mut state,
+        Msg::Feedback(FeedbackMsg::CandidatesLoaded {
+            request,
+            handoff: None,
+            result: Ok(ThreadCandidates {
+                available: vec![here("own")],
+                settled: vec!["started".into()],
+            }),
+        }),
+    );
+    assert_eq!(panel(&state).unwrap().target.id.as_deref(), Some("own"));
+}
+
+#[test]
+fn recording_a_handoff_updates_an_open_panel_without_accepting_its_older_lookup() {
+    let (mut state, mut ports, _) = fixture(
+        vec![thread("first"), thread("newer")],
+        WorkspaceReview::default(),
+    );
+    with_handoff(&mut ports, "/repo/a", "first");
+    let older = run_effect(
+        &ports,
+        only(update(&mut state, Msg::Feedback(FeedbackMsg::Open))),
+    );
+    with_handoff(&mut ports, "/repo/a", "newer");
+    let lookup = only(update(
+        &mut state,
+        Msg::Feedback(FeedbackMsg::HandoffRecorded(repo().root)),
+    ));
+    update(&mut state, run_effect(&ports, lookup));
+    update(&mut state, older);
+    assert_eq!(panel(&state).unwrap().target.id.as_deref(), Some("newer"));
 }
 
 #[test]
@@ -567,7 +717,11 @@ fn pending_send_holds_a_closed_and_hidden_checkout_until_the_original_can_be_sav
         &mut state,
         Msg::Feedback(FeedbackMsg::CandidatesLoaded {
             request,
-            result: Ok(vec![thread("own")]),
+            handoff: None,
+            result: Ok(ThreadCandidates {
+                available: vec![thread("own")],
+                settled: Vec::new(),
+            }),
         }),
     );
     assert!(panel(&state).unwrap().sent.is_none());

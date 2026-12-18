@@ -10,7 +10,7 @@ Updated 2026-12-16. This page records what each check established, where it ran 
 
 ## Opening from the CLI
 
-[Core checkout tests](../crates/core/tests/checkout.rs) cover path selection, relisting, cancellation and opening a stacked workspace on the requested tab after the dedicated parents reply. Socket tests exercise single-instance forwarding without a window. Native window activation and an installed CLI round trip remain unchecked.
+[Core checkout tests](../crates/core/tests/checkout.rs) cover path selection, relisting, cancellation and opening a stacked workspace on the requested tab after the dedicated parents reply. Socket tests exercise single-instance forwarding, handoff timestamps and legacy fallback without a window. Store and core tests cover checkout-scoped thread selection; no real handoff thread was used. Native window activation and an installed CLI round trip remain unchecked.
 
 ## Automatic refresh (IT-06)
 

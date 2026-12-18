@@ -6,7 +6,7 @@ use std::fs::{self, File, TryLockError};
 use std::io::{BufRead, BufReader, Write};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
-use std::sync::mpsc;
+use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use reviu_core::app::state::Tab;
@@ -15,6 +15,8 @@ use zgx::task::LatestSender;
 
 const LOCK: &str = "instance.lock";
 const SOCKET: &str = "instance.sock";
+const HANDOFF_FRAME: &str = "handoff\t";
+const UNREADABLE_REQUEST: &str = "unreadable request";
 // A project switch first waits for pending review writes, and those can wait
 // for a T3 delivery to time out.
 const REPLY_TIMEOUT: Duration = Duration::from_secs(90);
@@ -30,9 +32,18 @@ pub enum Target {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CheckoutLocation {
+    pub repo_root: PathBuf,
+    pub checkout_path: PathBuf,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Request {
     pub path: PathBuf,
     pub target: Target,
+    pub thread: Option<String>,
+    pub checkout: Option<CheckoutLocation>,
+    pub launched_at_ms: Option<u64>,
 }
 
 pub struct Incoming {
@@ -80,16 +91,26 @@ pub fn running(dir: &Path) -> bool {
         .is_ok_and(|lock| matches!(lock.try_lock(), Err(TryLockError::WouldBlock)))
 }
 
-pub fn serve(listener: UnixListener, incoming: LatestSender<Incoming>) {
+pub fn serve(
+    listener: UnixListener,
+    incoming: LatestSender<Incoming>,
+    record: impl FnMut(&CheckoutLocation, &str, Option<u64>) + Send + 'static,
+) {
+    let record = Arc::new(Mutex::new(record));
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let incoming = incoming.clone();
-            std::thread::spawn(move || answer(stream, &incoming));
+            let record = record.clone();
+            std::thread::spawn(move || answer(stream, &incoming, &record));
         }
     });
 }
 
-fn answer(stream: UnixStream, incoming: &LatestSender<Incoming>) {
+fn answer(
+    stream: UnixStream,
+    incoming: &LatestSender<Incoming>,
+    record: &Mutex<impl FnMut(&CheckoutLocation, &str, Option<u64>)>,
+) {
     let _ = stream.set_read_timeout(Some(REPLY_TIMEOUT));
     let mut line = String::new();
     let Ok(mut writer) = stream.try_clone() else {
@@ -98,11 +119,24 @@ fn answer(stream: UnixStream, incoming: &LatestSender<Incoming>) {
     if BufReader::new(stream).read_line(&mut line).is_err() {
         return;
     }
-    let outcome = match decode_request(&line) {
-        Some(request) => deliver(request, incoming),
-        None => Err("unreadable request".to_string()),
+    let reply = match decode_request(&line) {
+        Some(request) => {
+            if let (Some(checkout), Some(thread)) = (&request.checkout, &request.thread) {
+                let mut record = record
+                    .lock()
+                    .unwrap_or_else(std::sync::PoisonError::into_inner);
+                record(checkout, thread, request.launched_at_ms);
+            }
+            let prefix = if request.thread.is_some() {
+                HANDOFF_FRAME
+            } else {
+                ""
+            };
+            format!("{prefix}{}", encode_reply(&deliver(request, incoming)))
+        }
+        None => encode_reply(&Err(UNREADABLE_REQUEST.to_string())),
     };
-    let _ = writer.write_all(encode_reply(&outcome).as_bytes());
+    let _ = writer.write_all(reply.as_bytes());
 }
 
 fn deliver(request: Request, incoming: &LatestSender<Incoming>) -> Result<String, String> {
@@ -122,8 +156,23 @@ fn deliver(request: Request, incoming: &LatestSender<Incoming>) -> Result<String
 /// Hands `request` to the running window. `started` is true when this
 /// launch has just started that window, which needs a moment to listen.
 pub fn forward(dir: &Path, request: &Request, started: bool) -> Result<String, String> {
+    let socket = socket_path(dir);
     let line = encode_request(request)?;
-    let mut stream = connect(&socket_path(dir), started)?;
+    let reply = exchange(&socket, &line, started)?;
+    if line.starts_with(HANDOFF_FRAME)
+        && reply
+            .strip_prefix("error\t")
+            .and_then(|line| line.strip_suffix('\n'))
+            == Some(UNREADABLE_REQUEST)
+    {
+        // A legacy window rejects the new verb before opening anything.
+        return decode_reply(&exchange(&socket, &encode_open(request)?, false)?);
+    }
+    decode_reply(reply.strip_prefix(HANDOFF_FRAME).unwrap_or(&reply))
+}
+
+fn exchange(socket: &Path, line: &str, started: bool) -> Result<String, String> {
+    let mut stream = connect(socket, started)?;
     stream
         .write_all(line.as_bytes())
         .map_err(|error| error.to_string())?;
@@ -132,7 +181,7 @@ pub fn forward(dir: &Path, request: &Request, started: bool) -> Result<String, S
     BufReader::new(stream)
         .read_line(&mut reply)
         .map_err(|error| error.to_string())?;
-    decode_reply(&reply)
+    Ok(reply)
 }
 
 fn connect(socket: &Path, started: bool) -> Result<UnixStream, String> {
@@ -153,11 +202,12 @@ fn connect(socket: &Path, started: bool) -> Result<UnixStream, String> {
     }
 }
 
-fn encode_request(request: &Request) -> Result<String, String> {
-    let path = request
-        .path
-        .to_str()
-        .filter(|path| !path.contains(['\n', '\t']))
+fn wire_path(path: &Path) -> Option<&str> {
+    path.to_str().filter(|path| !path.contains(['\n', '\t']))
+}
+
+fn encode_open(request: &Request) -> Result<String, String> {
+    let path = wire_path(&request.path)
         .ok_or_else(|| format!("unsupported path: {}", request.path.display()))?;
     let target = match request.target {
         Target::Project => "project",
@@ -168,8 +218,58 @@ fn encode_request(request: &Request) -> Result<String, String> {
     Ok(format!("{target}\t{path}\n"))
 }
 
+fn encode_request(request: &Request) -> Result<String, String> {
+    let frame = encode_open(request)?;
+    let Some(id) = request.thread.as_deref().filter(|id| valid_thread(id)) else {
+        return Ok(frame);
+    };
+    let timestamp = request
+        .launched_at_ms
+        .map(|ms| format!("{ms}\t"))
+        .unwrap_or_default();
+    if let Some(checkout) = &request.checkout
+        && let Some(root) = wire_path(&checkout.repo_root)
+        && let Some(path) = wire_path(&checkout.checkout_path)
+    {
+        return Ok(format!(
+            "{HANDOFF_FRAME}{id}\t{timestamp}{root}\t{path}\t{frame}"
+        ));
+    }
+    Ok(format!("{HANDOFF_FRAME}{id}\t{timestamp}{frame}"))
+}
+
+fn valid_thread(id: &str) -> bool {
+    !id.is_empty() && !id.contains(['\n', '\t'])
+}
+
 fn decode_request(line: &str) -> Option<Request> {
-    let (target, path) = line.strip_suffix('\n')?.split_once('\t')?;
+    let frame = line.strip_suffix('\n')?;
+    let (thread, checkout, launched_at_ms, frame) =
+        if let Some(extended) = frame.strip_prefix(HANDOFF_FRAME) {
+            let (id, frame) = extended.split_once('\t')?;
+            let id = Some(id).filter(|id| valid_thread(id))?;
+            let (launched_at_ms, frame) = frame
+                .split_once('\t')
+                .and_then(|(stamp, rest)| Some((Some(stamp.parse().ok()?), rest)))
+                .unwrap_or((None, frame));
+            if frame.starts_with('/') {
+                let (root, rest) = frame.split_once('\t')?;
+                let (path, frame) = rest.split_once('\t')?;
+                let checkout = CheckoutLocation {
+                    repo_root: root.into(),
+                    checkout_path: path.into(),
+                };
+                if !checkout.checkout_path.is_absolute() {
+                    return None;
+                }
+                (Some(id.to_string()), Some(checkout), launched_at_ms, frame)
+            } else {
+                (Some(id.to_string()), None, launched_at_ms, frame)
+            }
+        } else {
+            (None, None, None, frame)
+        };
+    let (target, path) = frame.split_once('\t')?;
     let target = match target {
         "project" => Target::Project,
         "code" => Target::Workspace(Tab::Code),
@@ -177,7 +277,13 @@ fn decode_request(line: &str) -> Option<Request> {
         _ => return None,
     };
     let path = PathBuf::from(path);
-    path.is_absolute().then_some(Request { path, target })
+    path.is_absolute().then_some(Request {
+        path,
+        target,
+        thread,
+        checkout,
+        launched_at_ms,
+    })
 }
 
 fn encode_reply(outcome: &Result<String, String>) -> String {
@@ -214,10 +320,13 @@ mod tests {
         }
     }
 
-    fn request(path: &str, target: Target) -> Request {
+    fn request(path: &str, target: Target, thread: Option<&str>) -> Request {
         Request {
             path: PathBuf::from(path),
             target,
+            thread: thread.map(str::to_string),
+            checkout: None,
+            launched_at_ms: thread.map(|_| 100),
         }
     }
 
@@ -235,19 +344,140 @@ mod tests {
         assert!(matches!(claim(&dir), Ok(Claim::Running)));
 
         let (sender, mut receiver) = zgx::task::latest::<Incoming>();
-        serve(listener, sender);
+        let (recorded, record) = mpsc::channel();
+        serve(listener, sender, move |checkout, thread, launched_at_ms| {
+            recorded
+                .send((checkout.clone(), thread.to_string(), launched_at_ms))
+                .unwrap();
+        });
         let handler = std::thread::spawn(move || {
             let incoming = block_on(receiver.recv()).expect("a request arrives");
-            let _ = incoming.reply.send(Err("busy".to_string()));
+            assert_eq!(
+                record.try_recv().unwrap(),
+                (
+                    incoming.request.checkout.clone().unwrap(),
+                    "thread-1".into(),
+                    Some(100),
+                )
+            );
+            let _ = incoming.reply.send(Err(UNREADABLE_REQUEST.to_string()));
             incoming.request
         });
 
-        let sent = request("/work/repo", Target::Workspace(Tab::Guide));
-        assert_eq!(forward(&dir, &sent, false), Err("busy".to_string()));
+        let mut sent = request(
+            "/work/repo/nested/src",
+            Target::Workspace(Tab::Guide),
+            Some("thread-1"),
+        );
+        sent.checkout = Some(CheckoutLocation {
+            repo_root: "/work/repo".into(),
+            checkout_path: "/work/repo/nested".into(),
+        });
+        assert_eq!(
+            forward(&dir, &sent, false),
+            Err(UNREADABLE_REQUEST.to_string())
+        );
         assert_eq!(handler.join().expect("handler"), sent);
 
         drop(lock);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_old_window_still_opens_the_workspace_without_the_thread() {
+        let dir = std::env::temp_dir().join(format!("reviu-legacy-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let listener = UnixListener::bind(socket_path(&dir)).unwrap();
+        let handler = std::thread::spawn(move || {
+            for (line, reply) in [
+                (
+                    "handoff\tthread-1\t100\t/work/repo\t/work/repo/nested\tguide\t/work/repo/nested/src\n",
+                    "error\tunreadable request\n",
+                ),
+                (
+                    "guide\t/work/repo/nested/src\n",
+                    "ok\topened workspace repo\n",
+                ),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut received = String::new();
+                BufReader::new(&stream).read_line(&mut received).unwrap();
+                assert_eq!(received, line);
+                stream.write_all(reply.as_bytes()).unwrap();
+            }
+        });
+        let mut sent = request(
+            "/work/repo/nested/src",
+            Target::Workspace(Tab::Guide),
+            Some("thread-1"),
+        );
+        sent.checkout = Some(CheckoutLocation {
+            repo_root: "/work/repo".into(),
+            checkout_path: "/work/repo/nested".into(),
+        });
+        assert_eq!(
+            forward(&dir, &sent, false),
+            Ok("opened workspace repo".into())
+        );
+        handler.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn an_older_launch_cannot_overwrite_a_newer_handoff_after_a_pre_connect_delay() {
+        use reviu_core::domain::workspace::Repo;
+        use reviu_core::ports::ReviewStore;
+        use reviu_store::FsStore;
+
+        let dir = std::env::temp_dir().join(format!("reviu-order-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let root = dir.join("repo");
+        fs::create_dir_all(&root).unwrap();
+        let root = root.canonicalize().unwrap();
+        let repo = Repo {
+            root: root.clone(),
+            name: "repo".into(),
+        };
+        let listener = UnixListener::bind(socket_path(&dir)).unwrap();
+        let (sender, mut receiver) = zgx::task::latest::<Incoming>();
+        let store = FsStore::new(dir.clone());
+        let writer = store.clone();
+        serve(listener, sender, move |checkout, thread, stamp| {
+            writer
+                .save_handoff(&checkout.repo_root, &checkout.checkout_path, thread, stamp)
+                .unwrap();
+        });
+        let handler = std::thread::spawn(move || {
+            for _ in 0..2 {
+                let incoming = block_on(receiver.recv()).unwrap();
+                incoming.reply.send(Ok(String::new())).unwrap();
+            }
+        });
+        let older = Request {
+            path: root.clone(),
+            target: Target::Project,
+            thread: Some("older".into()),
+            checkout: Some(CheckoutLocation {
+                repo_root: root.clone(),
+                checkout_path: root.clone(),
+            }),
+            launched_at_ms: Some(100),
+        };
+        let newer = Request {
+            thread: Some("newer".into()),
+            launched_at_ms: Some(200),
+            ..older.clone()
+        };
+
+        assert!(forward(&dir, &newer, false).is_ok());
+        assert!(forward(&dir, &older, false).is_ok());
+        handler.join().unwrap();
+        assert_eq!(
+            store.handoff_thread(&repo, &root).unwrap().as_deref(),
+            Some("newer")
+        );
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -257,11 +487,28 @@ mod tests {
             Target::Workspace(Tab::Code),
             Target::Workspace(Tab::Guide),
         ] {
-            let sent = request("/a b/c", target);
-            let line = encode_request(&sent).expect("encodes");
-            assert_eq!(decode_request(&line), Some(sent));
+            for thread in [None, Some("thread-1")] {
+                let sent = request("/a b/c", target.clone(), thread);
+                let line = encode_request(&sent).expect("encodes");
+                assert_eq!(decode_request(&line), Some(sent));
+            }
         }
-        assert!(encode_request(&request("/a\nb", Target::Project)).is_err());
+        assert_eq!(
+            decode_request("guide\t/a b/c\n"),
+            Some(request("/a b/c", Target::Workspace(Tab::Guide), None))
+        );
+        assert_eq!(
+            decode_request("handoff\tthread-1\t/a\t/a/b\tproject\t/a/b/c\n"),
+            Some(Request {
+                checkout: Some(CheckoutLocation {
+                    repo_root: "/a".into(),
+                    checkout_path: "/a/b".into(),
+                }),
+                launched_at_ms: None,
+                ..request("/a/b/c", Target::Project, Some("thread-1"))
+            })
+        );
+        assert!(encode_request(&request("/a\nb", Target::Project, None)).is_err());
         assert_eq!(decode_request("guide\trelative\n"), None);
         assert_eq!(
             decode_reply(&encode_reply(&Ok("opened feature".to_string()))),

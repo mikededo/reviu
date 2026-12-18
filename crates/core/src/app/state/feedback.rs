@@ -4,9 +4,9 @@ use std::path::{Path, PathBuf};
 use crate::app::view::review_preview;
 use crate::domain::review::{Comment, FeedbackThread, WorkspaceReview};
 use crate::domain::workspace::{CommitId, Repo, Workspace};
-use crate::ports::{PortError, ThreadInfo, Threads};
+use crate::ports::{PortError, ThreadCandidates, ThreadInfo};
 
-use super::{AppState, Effect, Msg, ReviewEdit, Route, WorkspaceEntry, record_review_edit};
+use super::{AppState, Effect, Msg, Ports, ReviewEdit, Route, WorkspaceEntry, record_review_edit};
 
 const WAITING: &str = "El hilo espera una respuesta tuya. Contéstale antes de enviar: tu mensaje contaría como la respuesta.";
 const ANSWERED: &str = "Tu mensaje ha llegado como respuesta a una pregunta del hilo. Míralo antes de volver a enviarlo.";
@@ -63,8 +63,10 @@ pub enum FeedbackMsg {
     Send(u64),
     CandidatesLoaded {
         request: u64,
-        result: Result<Vec<ThreadInfo>, String>,
+        handoff: Option<String>,
+        result: Result<ThreadCandidates, String>,
     },
+    HandoffRecorded(PathBuf),
     Delivered {
         request: u64,
         result: Result<ThreadInfo, DeliveryFailure>,
@@ -86,7 +88,8 @@ pub enum FeedbackEffect {
     },
 }
 
-pub(super) fn run(threads: &dyn Threads, effect: FeedbackEffect) -> Msg {
+pub(super) fn run(ports: &Ports, effect: FeedbackEffect) -> Msg {
+    let threads = ports.threads.as_ref();
     let result = match effect {
         FeedbackEffect::Candidates {
             request,
@@ -94,8 +97,12 @@ pub(super) fn run(threads: &dyn Threads, effect: FeedbackEffect) -> Msg {
             workspace_path,
         } => FeedbackMsg::CandidatesLoaded {
             request,
+            handoff: ports
+                .reviews
+                .handoff_thread(&repo, &workspace_path)
+                .unwrap_or_default(),
             result: threads
-                .candidates(&repo, &workspace_path)
+                .feedback_candidates(&repo, &workspace_path)
                 .map_err(error_text),
         },
         FeedbackEffect::Send {
@@ -158,7 +165,9 @@ struct Session {
     loading: bool,
     lookup_error: Option<String>,
     candidates: Vec<ThreadInfo>,
+    handoff: Option<String>,
     manual: Option<Choice>,
+    unlisted_start: Option<ThreadInfo>,
     failure: Option<Failure>,
     waiting: Option<(String, u64)>,
     sent: Option<FeedbackThread>,
@@ -322,7 +331,12 @@ fn open_panel(state: &mut AppState) -> Vec<Effect> {
     })]
 }
 
-fn candidates_loaded(state: &mut AppState, request: u64, result: Result<Vec<ThreadInfo>, String>) {
+fn candidates_loaded(
+    state: &mut AppState,
+    request: u64,
+    handoff: Option<String>,
+    result: Result<ThreadCandidates, String>,
+) {
     let Some(checkout) =
         active_checkout(state).filter(|key| Some(key) == state.feedback.open.as_ref())
     else {
@@ -337,8 +351,19 @@ fn candidates_loaded(state: &mut AppState, request: u64, result: Result<Vec<Thre
         return;
     };
     session.loading = false;
+    session.handoff = handoff;
     match result {
-        Ok(mut candidates) => {
+        Ok(ThreadCandidates {
+            available: mut candidates,
+            settled,
+        }) => {
+            if let Some(thread) = session.unlisted_start.take()
+                && !settled.contains(&thread.id)
+                && !candidates.iter().any(|listed| listed.id == thread.id)
+            {
+                candidates.insert(0, thread.clone());
+                session.unlisted_start = Some(thread);
+            }
             if let Some((id, cutoff)) = &session.waiting {
                 if request <= *cutoff {
                     if let Some(thread) = candidates.iter_mut().find(|thread| &thread.id == id) {
@@ -381,12 +406,16 @@ fn selected_thread<'a>(session: &'a Session, entry: &WorkspaceEntry) -> Option<&
         .feedback_thread
         .as_ref()
         .filter(|thread| thread.workspace_path == entry.workspace.path)
-        .and_then(|previous| candidates.iter().find(|thread| thread.id == previous.id));
-    previous.or_else(|| {
-        let mut here = candidates.iter().filter(|thread| thread.here);
-        let only = here.next()?;
-        here.next().is_none().then_some(only)
-    })
+        .map(|thread| thread.id.as_str());
+    [session.handoff.as_deref(), previous]
+        .into_iter()
+        .flatten()
+        .find_map(|id| candidates.iter().find(|thread| thread.id == id))
+        .or_else(|| {
+            let mut here = candidates.iter().filter(|thread| thread.here);
+            let only = here.next()?;
+            here.next().is_none().then_some(only)
+        })
 }
 
 fn open_session(state: &AppState) -> Option<(&Session, &WorkspaceEntry, &Checkout)> {
@@ -415,9 +444,20 @@ pub(super) fn update(state: &mut AppState, msg: FeedbackMsg) -> Vec<Effect> {
             Vec::new()
         }
         FeedbackMsg::Send(ticket) => send(state, ticket),
-        FeedbackMsg::CandidatesLoaded { request, result } => {
-            candidates_loaded(state, request, result);
+        FeedbackMsg::CandidatesLoaded {
+            request,
+            handoff,
+            result,
+        } => {
+            candidates_loaded(state, request, handoff, result);
             Vec::new()
+        }
+        FeedbackMsg::HandoffRecorded(root) => {
+            if open_session(state).is_some_and(|(_, _, checkout)| checkout.root == root) {
+                open_panel(state)
+            } else {
+                Vec::new()
+            }
         }
         FeedbackMsg::Delivered { request, result } => {
             delivered(state, request, result).unwrap_or_default()
@@ -439,6 +479,9 @@ fn choose(state: &mut AppState, ticket: u64, choice: Choice) {
     }
     let checkout = checkout.clone();
     if let Some(session) = state.feedback.sessions.get_mut(&checkout) {
+        if session.manual.as_ref() != Some(&choice) {
+            session.unlisted_start = None;
+        }
         session.manual = Some(choice);
         if session
             .failure
@@ -566,7 +609,8 @@ fn delivered(
         session.candidates.insert(0, thread.clone());
     }
     if started {
-        session.manual = None;
+        session.manual = Some(Choice::Existing(thread.id.clone()));
+        session.unlisted_start = Some(thread.clone());
     }
     let title = thread_title(&thread.title).to_owned();
     let receipt = FeedbackThread {

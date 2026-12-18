@@ -5,7 +5,7 @@ use std::rc::{Rc, Weak};
 
 use reviu_core::app::state::CheckoutOutcome;
 use reviu_core::ports::{Launcher, PortError};
-use zgx_desktop::{FileDialogOptions, FileDialogs, WindowHandle};
+use zgx_desktop::{FileDialogOptions, FileDialogs};
 use zgx_script::{ScriptHost, Value};
 
 use crate::host::{Desktop, UNSAVED_FEEDBACK};
@@ -161,13 +161,7 @@ async fn switch_result(
     }
 }
 
-pub(crate) async fn open_requested(
-    desktop: &Desktop,
-    window: &WindowHandle,
-    request: Request,
-) -> Result<String, String> {
-    window.set_minimized(false);
-    window.request_focus();
+pub(crate) async fn open_requested(desktop: &Desktop, request: Request) -> Result<String, String> {
     let guard = desktop
         .begin_interactive_open()
         .ok_or("another project switch is in progress")?;

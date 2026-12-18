@@ -10,7 +10,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use reviu_core::domain::workspace::Repo;
-use reviu_core::ports::{PortError, ThreadInfo, ThreadMessage, Threads};
+use reviu_core::ports::{PortError, ThreadCandidates, ThreadInfo, ThreadMessage, Threads};
 use serde::Deserialize;
 use serde_json::Value;
 use tempfile::NamedTempFile;
@@ -151,6 +151,14 @@ impl Threads for T3Threads {
     }
 
     fn candidates(&self, repo: &Repo, workspace_path: &Path) -> Result<Vec<ThreadInfo>, PortError> {
+        Ok(self.feedback_candidates(repo, workspace_path)?.available)
+    }
+
+    fn feedback_candidates(
+        &self,
+        repo: &Repo,
+        workspace_path: &Path,
+    ) -> Result<ThreadCandidates, PortError> {
         let args = vec![
             OsString::from("thread"),
             OsString::from("list"),
@@ -163,7 +171,7 @@ impl Threads for T3Threads {
         if !output.status.success() {
             let stderr = stderr_text(&output);
             if is_project_missing(&stderr) {
-                return Ok(Vec::new());
+                return Ok(ThreadCandidates::default());
             }
             return Err(t3_failure(command, stderr));
         }
@@ -178,13 +186,12 @@ impl Threads for T3Threads {
             ))
         })?;
         let here = self.here_ids(workspace_path);
-        let mut threads: Vec<ThreadInfo> = rows
+        let (settled, active): (Vec<_>, Vec<_>) = rows
             .into_iter()
-            .filter(|row| {
-                !row.settled
-                    && row.settled_at.is_none()
-                    && row.relationship_to_parent.as_deref() != Some("subagent")
-            })
+            .filter(|row| row.relationship_to_parent.as_deref() != Some("subagent"))
+            .partition(|row| row.settled || row.settled_at.is_some());
+        let mut threads: Vec<ThreadInfo> = active
+            .into_iter()
             .map(|row| ThreadInfo {
                 here: here.contains(&row.thread_id),
                 id: row.thread_id,
@@ -206,7 +213,10 @@ impl Threads for T3Threads {
                 .cmp(&left.here)
                 .then_with(|| right.updated_at.cmp(&left.updated_at))
         });
-        Ok(threads)
+        Ok(ThreadCandidates {
+            available: threads,
+            settled: settled.into_iter().map(|row| row.thread_id).collect(),
+        })
     }
 
     fn messages(&self, thread_id: &str) -> Result<Vec<ThreadMessage>, PortError> {

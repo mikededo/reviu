@@ -1481,6 +1481,67 @@ fn home_outside_a_repository_lists_known_projects_and_reports_one_that_is_gone()
 }
 
 #[test]
+fn a_bare_relaunch_returns_home_with_or_without_a_thread() {
+    let dir = std::env::temp_dir().join(format!("reviu-relaunch-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let _cleanup = RemoveDir(&dir);
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&dir)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let path = dir.canonicalize().unwrap();
+    let (desktop, mut app) = mount_real_shell_with_desktop(&harness());
+
+    for thread in [None, Some("launching-thread")] {
+        let opening = desktop.clone();
+        let path = path.clone();
+        let completed = Rc::new(RefCell::new(None));
+        let result = completed.clone();
+        app.executor.borrow_mut().spawn(async move {
+            use crate::instance::{CheckoutLocation, Request, Target};
+            let checkout = thread.map(|_| CheckoutLocation {
+                repo_root: path.clone(),
+                checkout_path: path.clone(),
+            });
+            let request = Request {
+                path,
+                target: Target::Project,
+                thread: thread.map(str::to_string),
+                checkout,
+                launched_at_ms: thread.map(|_| 100),
+            };
+            result.replace(Some(
+                crate::project::open_requested(&opening, request).await,
+            ));
+        });
+        assert!(app.wait_until(|_| completed.borrow().is_some()));
+        assert_eq!(completed.borrow_mut().take().unwrap(), Ok(String::new()));
+        let state = desktop.state.borrow();
+        assert_eq!(state.route, reviu_core::app::state::Route::Home);
+        assert_eq!(state.workspaces.len(), 1);
+        assert_eq!(
+            state.workspaces[0].workspace.path,
+            dir.canonicalize().unwrap()
+        );
+        let name = state.workspaces[0].workspace.name.clone();
+        drop(state);
+        desktop.apply(Msg::OpenWorkspace(name));
+    }
+}
+
+struct RemoveDir<'a>(&'a Path);
+
+impl Drop for RemoveDir<'_> {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(self.0);
+    }
+}
+
+#[test]
 fn home_backdrop_covers_the_viewport_even_when_the_list_scrolls() {
     let mut fixture = harness();
     Arc::get_mut(&mut fixture.vcs)

@@ -1182,7 +1182,7 @@ pub struct Ports {
 
 pub fn run_effect(ports: &Ports, effect: Effect) -> Msg {
     match effect {
-        Effect::Feedback(effect) => feedback::run(ports.threads.as_ref(), effect),
+        Effect::Feedback(effect) => feedback::run(ports, effect),
         Effect::LoadSettings => {
             Msg::SettingsLoaded(ports.settings.load().map_err(|error| error.to_string()))
         }

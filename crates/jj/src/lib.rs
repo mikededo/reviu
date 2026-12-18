@@ -417,6 +417,10 @@ impl JjCli {
 }
 
 impl Vcs for JjCli {
+    fn checkout_root(&self, cwd: &Path) -> Result<PathBuf, PortError> {
+        self.workspace_root(cwd)
+    }
+
     fn repo(&self, cwd: &Path) -> Result<Repo, PortError> {
         let workspace_root = self.workspace_root(cwd)?;
         let root = Self::main_repo_root(&workspace_root)?;

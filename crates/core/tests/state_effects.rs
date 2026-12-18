@@ -3,6 +3,7 @@ mod project_ports;
 
 use project_ports::{NoConfig, NoLauncher, SameVcs};
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
@@ -120,12 +121,17 @@ impl Vcs for IncrementalVcs {
 }
 
 struct FakeReviewStore {
+    handoffs: BTreeMap<PathBuf, String>,
     load: Result<WorkspaceReview, String>,
     save: Result<(), String>,
     log: CallLog,
 }
 
 impl ReviewStore for FakeReviewStore {
+    fn handoff_thread(&self, _: &Repo, checkout: &Path) -> Result<Option<String>, PortError> {
+        Ok(self.handoffs.get(checkout).cloned())
+    }
+
     fn load(&self, repo: &Repo, workspace: &str) -> Result<WorkspaceReview, PortError> {
         self.log
             .push(format!("review.load:{}:{}", repo.name, workspace));
@@ -338,6 +344,7 @@ fn new_harness() -> Harness {
             log: log.clone(),
         }),
         reviews: Arc::new(FakeReviewStore {
+            handoffs: BTreeMap::new(),
             load: Ok(WorkspaceReview::default()),
             save: Ok(()),
             log: log.clone(),
