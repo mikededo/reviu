@@ -34,7 +34,6 @@ See [status](STATUS.md) for verification and known limits.
 ## Next
 
 - Custom themes as files in `~/.reviu/themes/`, next to the config.
-- Home and the palette across every project; today they cover the live one.
 - Thread state in the header: whether the agent is working, links to the issue and the pull request.
 
 ## Out

@@ -1,110 +1,266 @@
-# Design
+---
+name: Reviu
+description: A quiet desk for reading what an agent wrote and answering it.
+colors:
+  window: "#0e0e10"
+  sidebar: "#19191b"
+  surface: "#161617"
+  raised: "#1c1c1e"
+  inset: "#0b0b0c"
+  menu: "#1c1c1f"
+  line: "#ffffff12"
+  line-strong: "#ffffff2e"
+  ink: "#ededef"
+  ink-secondary: "#ededef99"
+  ink-tertiary: "#ededef6b"
+  ink-disabled: "#ededef47"
+  primary-fill: "#ececee"
+  accent: "#9277b0"
+  accent-ink: "#c6bbfe"
+  added: "#5dc496"
+  removed: "#f9837b"
+  warning: "#f5c283"
+  guide-amber: "#e9a64b"
+  mine-blue: "#60a5fa"
+typography:
+  body:
+    fontFamily: "Inter Variable"
+    fontSize: "13pt"
+    fontWeight: 400
+    lineHeight: "18.2pt"
+  label:
+    fontFamily: "Inter Variable"
+    fontSize: "11pt"
+    fontWeight: 400
+    lineHeight: "15.4pt"
+  title:
+    fontFamily: "Inter Variable"
+    fontSize: "15pt"
+    fontWeight: 600
+    lineHeight: "21pt"
+  doc:
+    fontFamily: "Inter Variable"
+    fontSize: "15pt"
+    fontWeight: 400
+    lineHeight: "21.87pt"
+  code:
+    fontFamily: "JetBrainsMono Nerd Font Mono"
+    fontSize: "13pt"
+    fontWeight: 300
+    lineHeight: "19pt"
+rounded:
+  sm: "3pt"
+  md: "5pt"
+  lg: "7pt"
+  xl: "10pt"
+  full: "999pt"
+spacing:
+  "1": "2pt"
+  "2": "4pt"
+  "3": "6pt"
+  "4": "8pt"
+  compact: "10pt"
+  "5": "12pt"
+  content-inset: "14pt"
+  "6": "16pt"
+  "7": "20pt"
+  "8": "24pt"
+  section: "32pt"
+  page: "48pt"
+components:
+  action:
+    backgroundColor: "{colors.raised}"
+    textColor: "{colors.ink}"
+    rounded: "{rounded.full}"
+    padding: "0 10pt"
+    height: "28pt"
+  action-primary:
+    backgroundColor: "{colors.primary-fill}"
+    textColor: "{colors.window}"
+    rounded: "{rounded.full}"
+    padding: "0 16pt"
+    height: "32pt"
+  icon-action:
+    textColor: "{colors.ink-secondary}"
+    rounded: "{rounded.full}"
+    size: "24pt"
+  view-pill:
+    textColor: "{colors.ink}"
+    rounded: "{rounded.full}"
+    padding: "0 10pt"
+    height: "26pt"
+  sidebar-row:
+    textColor: "{colors.ink}"
+    rounded: "{rounded.md}"
+    height: "30pt"
+  list-row:
+    textColor: "{colors.ink}"
+    height: "26pt"
+  tooltip:
+    textColor: "{colors.ink}"
+    rounded: "{rounded.md}"
+    padding: "4pt 6pt"
+    typography: "{typography.label}"
+  seen-checkbox:
+    rounded: "{rounded.sm}"
+    size: "14pt"
+  status-circle:
+    size: "14pt"
+---
 
-How Reviu looks and behaves. The mockup (`mockups/reviu-mockup.html`) is the visual baseline. The corrections below take precedence. **Update this page on every design correction**, in the same change that applies it.
+# Design System: Reviu
 
-The bar: visually exact against the mockup, and small interactions at the level of Linear. A screen that works but is a few pixels off, flickers, or answers a click late is not done.
+The values above are Zeron Dark. The source of truth for every token, in both themes, is `apps/desktop/ui/ds/theme.luau`; layout arithmetic lives in `apps/desktop/ui/ds/metrics.luau`. This page says how to use them. How a particular screen behaves is in its code and its tests: read `apps/desktop/ui/screens/` and the state in `crates/core/src/app` before changing one.
 
-## Spacing
+**Update this page in the same change as any design correction that applies beyond one screen.**
 
-Start with zero spacing where surfaces meet. Keep separators, list edges and row fills flush. Apply spacing inside controls and between distinct groups. Use the same geometry in both appearances. Prefer the standard theme aliases in styles and the numeric measures in `ui/ds/metrics.luau` for arithmetic and extended tokens.
+## Overview
 
-| Space (pt) | Token | Use |
-| --- | --- | --- |
-| 2, 4 | `$space.1`, `$space.2` | Small marks, inset controls, a label and its value |
-| 6 | `$space.3` | Icon and label, adjacent actions, tightly related lines |
-| 8 | `$space.4` | Distinct metadata within one group |
-| 10 | `Metrics.compact` | Compact button padding and vertical workspace padding |
-| 12 | `$space.5` | Group boundaries and the card grid |
-| 14 | `$reviu.size.contentInset` | Common leading edge within each pane |
-| 16, 20, 24 | `$space.6` through `$space.8` | Card interiors, panels and empty states |
-| 32, 48 | `Metrics.section`, `Metrics.page` | Sections and page margins |
+**Creative North Star: "La mesa de revisión"**
 
-Use a 14 pt icon slot followed by 6 pt in file headers and context actions. Keep the path and counts 8 pt apart. Balance the context divider with 12 pt on each side. Below 340 pt of strip width, keep the expand action and line count, omit the adjacent range and shorten the count label. Keep the action inside its strip. Leave 6 pt of breathing room after a unified sign and 10 pt after a split line number. Align notes and inline cards to those code origins. In each 19 pt line box, shift JetBrains Mono code and line numbers down 1 pt to center the visible ink. Keep gutter targets, cell backgrounds and selection overlays at the original row edges. Preserve the 36 pt file bars and 28 pt context strips.
+Reviu is a review desk. The reader sits down with what an agent wrote, reads it in order, marks what they have seen and leaves notes in the margin, then hands the notes back. Everything on the desk serves that reading: the code and the guide are the paper, and the app is the furniture around them. The furniture is dark wood: quiet, flat, the same height everywhere, never asking for attention.
 
-## Look
+The bar is Linear. A screen that works but sits a point off, flickers, or answers a click one frame late is not done. Density is high and calm: small type, tight rows, no decoration that competes with text. Colour is rare and always means something.
 
-- **Shell.** The sidebar sits on the window background. The content is one rounded panel with a margin around it, as in Linear.
-- **Title bar.** On macOS the window uses the native inset title bar: the system traffic lights sit over the sidebar's single top row, which reserves their width before the theme button. Over the panel, the same 44 pt row is the title bar. In a workspace it always holds the first row of the workspace header (name, status, revision, layout switch and review actions), level with the sidebar's top row and with no border above or below; the rounded panel starts with the tabs, right under the title bar and level with the sidebar's search, so the header sits as far from the panel as from the window's top. Folding the sidebar never moves the header: only the reopen button slides in before it, clear of the controls, which float over the rail. Elsewhere the title bar exists only while the sidebar is folded, to hold the drag area and the reopen button. Never draw fake window controls. The whole row drags the window while its buttons keep their clicks. In full screen, when the native controls hide, the row closes up flush.
-- **Themes.** Zeron Dark and GitHub Light, with Zeron's exact values. The app follows the system appearance and can be switched.
-- **Type.** Inter Variable for the interface, with its default letterforms (no `cv11`, no `ss03`). Use JetBrainsMono Nerd Font Mono at weight 300 for code, project names, revision ids and signed change counts, including individual spans within an Inter sentence. Regular reads heavy at these sizes.
-- **Icons.** Phosphor, as SVG files drawn with the current text colour. Files carry a language icon tinted from the theme.
-- **Tokens.** Every colour, size, radius, space and duration comes from a named token. The token set is the mockup's `:root` block, whose colours map to Zeron's theme tokens. No literal value in a screen.
-- **Colour meaning.** Amber is what comes from the guide. Blue is the reviewer's own comments.
-- **Scrolling.** Keep mouse, trackpad and keyboard scrolling. Follow the native gesture and its momentum. As highlighting finishes, keep resolved lines mounted so scrolling and selection stay continuous. Never draw scrollbar tracks or thumbs. A panel divider has no shadow. A list of code or files keeps a trackpad gesture at its ends: nothing around it moves or stretches.
-- **One border per surface.** A bordered element never sits directly inside another bordered element. No double lines between a header and its content.
-- **Alignment.** Controls in a row share one height and one baseline. An icon sits to the left of its label. A highlighted row never touches or crosses the panel's rounded corner.
-- **Search hover.** Hover and pressed change the search row's border, background and icon, while *Buscar…* stays `$text.tertiary`. Recolouring that label desyncs zgx's incremental accessibility tree and panics on scroll; remove the fixed colour once pinned zgx updates label colour there.
+We reject dashboards (counts, charts and cards for their own sake), tutorials and explanatory copy, web-page chrome inside a native app (fake window controls, scrollbars, toasts for every success), and visual noise that only proves the UI is alive (spinners on idle windows, bouncing, staggered entrances).
 
-## Lean
+**Key Characteristics:**
+- One rounded panel on the window background, with the sidebar beside it, as in Linear.
+- Flat surfaces separated by tone and single hairlines, not by shadows.
+- Inter for the interface, JetBrains Mono at weight 300 for anything that is code or an identifier.
+- Two meaningful colours: amber for the guide, blue for the reviewer's own comments.
+- Every action answers on the same frame; nothing waits for IO.
+- The keyboard reaches everything.
 
-- No visible shortcut hints, except `⌘K` and `⌘↵` on *Enviar*.
-- No explanatory paragraphs, no tutorials, no filler sentences. A label or a number, not a sentence about it.
-- Lean does not mean empty: removing copy never removes content or function.
-- Use a small, quiet icon beside three faint diff lines above an empty state. Keep the title, relevant counts and any action left-aligned. Center empty results in the command palette and the empty Guide. Home keeps its diff backdrop.
-- Long names stay left-aligned and truncate; they never centre or wrap a row.
+## Colors
 
-## Screens
+A near-black, near-neutral palette (GitHub Light in the light appearance) where colour carries meaning, never decoration.
 
-- **CLI open.** Bring the existing window forward and select the requested workspace and tab in that window. Use the same live project, overviews and stack comparison as a sidebar open. If a fresh listing still does not contain the checkout, show a short notice rather than selecting another workspace.
+### Primary
+- **Primary Fill** (#ececee dark, #1f2328 light): the one dark (or light, in dark mode) action of a view: *Leída y siguiente*, *Enviar*, the selected view pill. One per view.
+- **Accent** (#9277b0, ink #c6bbfe): focus, selection and the current item. Not for actions.
 
-- **Sidebar.** A collapsible sidebar. Folded, it keeps a rail one row button wide (46 pt) with every way to navigate as icons: search, *Inicio*, each project's folder (a click folds or unfolds it, as its row does) with its workspaces as status circles while it is open, and the gear at the bottom. Every rail icon, a folded folder included, sits on the rail's centre axis. Each icon has a tooltip with its name. The rail fades in as the labels fade out. No brand label: the theme button sits beside the native controls and the collapse button at the other end. Keep a way to reopen it. Search spans the available width. The list groups the workspaces of every project, in the config's order, so rows never move when the reader switches. The search icon, the *Inicio* icon and the project chevrons share one vertical axis, and their labels start on one line; workspace rows sit one level in, under their project. *Inicio* is a row like the others, same radius. This departs from the mockup's flat list, where two workspaces of different projects can share a name.
-  - **Project row.** A 10 pt chevron that turns 90° over 120 ms, the project name in mono, and *N/M revisados* in tertiary at the end, both 12 pt, with its path as the tooltip. A click folds or unfolds its group; every project starts unfolded and folding lasts the session. A project still loading shows no count; a failed one says *No disponible* with the error as tooltip. Groups sit 10 pt apart.
-  - **Project tree.** A project's rows hang from it, one level in: a workspace's circle starts where the project name starts. A continuous 1 pt line in `$reviu.stack.connector` runs under the centre of the project chevron, from the bottom of the project row to the centre line of the last row that hangs from it. Each of those rows gets a short horizontal tick off the line at its centre line: the root workspaces, the *Sin cambios* row and, while it is unfolded, its rows. A tick stops where its row's hover and selection fill starts, so the circle keeps a gap and no fill ever covers the line; the fill of an indented row starts at its indent, not at the sidebar edge. Where a line ends, its last tick leaves it in a rounded 3 pt corner, a quarter circle in the same stroke; a tick the line runs past stays a square junction. Lines paint over the fills. A folded project shows no line.
-  - **Workspace row.** The status circle, the name, and the signed change counts at the end (`+N` in `$success`, `−N` in `$danger`, mono 300, tabular, 6 pt apart). No counts while stats load. The name truncates first. A reviewed row dims its name to `$text.secondary`.
-  - **Stacked rows.** A workspace built on another one sits right after it, indented one level only, whatever its depth: its circle starts where its parent's label starts. Connectors follow the project tree: a continuous 1 pt line in the opaque `$reviu.stack.connector` token, derived from `$border.strong` over the sidebar background, runs under the centre of the parent's ring from its ring bottom, with no gap, to the centre line of its last shown child, and a short tick off it reaches each child, stopping where the child's fill starts; the last child's tick takes the same rounded corner. An unfolded descendant whose parent sits at the same indent gets a straight vertical segment from the parent's ring bottom to its own ring top. A line that continues past a row to a later sibling runs through it unbroken, drawn as one stroke or as segments that never overlap, so the colour stays even, and keeps that colour over a selected or hovered row. Derive every connector from the row's actual parent, never from its indent alone. Direct children of a root always show. A child with more workspaces stacked on it shows `+N` in mono tertiary before its counts, N being all of them; clicking `+N` unfolds them flattened at the same indent, parent before child, and a second click folds them. Depth never adds indentation.
-  - **Sin cambios.** Workspaces with no changes leave the list and go under a 24 pt row at the end of their group, at the workspaces' indent, its chevron on their circles' axis: a chevron, *Sin cambios · N* in 11 pt tertiary, and a hairline that runs to the row's right edge with no inset. It starts folded. With *Ocultar workspaces › Sin cambios* on in settings, the row disappears.
-  - The circle fills up as the review advances, after Linear: agent working, a grey ring open at the top like a stopped spinner, on a dimmed row, never animated so an idle window stays idle; no changes, a dashed grey ring; unreviewed, an empty grey ring; new changes, amber and half full; feedback sent, blue and three quarters full; reviewed, a green disc with a check. The header chip, Home cards and the palette use the same `ds/status_circle`. The footer gear uses the same 30 pt height as those rows.
-  - **Right click on a workspace** opens the shared context menu (`MENU_STYLE`, `ui.menu_item`): *Abrir revisión*; *Marcar como revisado* or *Marcar como sin revisar*, disabled while the agent works; *Ocultar* or *Mostrar*; a separator; *Abrir en el editor* and *Abrir en la terminal*, only when the config names them; a separator; *Copiar nombre* and *Copiar ruta del workspace*. No shortcut hints. Nothing that changes the repository: no rebase, no leaving a stack, no forgetting a workspace. On a project: *Quitar de la lista*, disabled for the open one and for projects found through `roots`.
-- **Home.** A launcher, not a dashboard or a task bar: one 560 pt island, centred, with no headline, counts, pills or cards inside it. The island is the panel surface with a hairline border, the `$radius.xl` corners and the dialog shadow, so the decoration behind never runs under the text. At its top, *Abrir un workspace…* with its ⌘K hint and a search icon, a borderless field over a hairline that opens the palette; it is there inside and outside a repository. Under it, *Recientes*: at most five quiet rows, the workspaces opened this session first, latest first, then the visible workspaces of every listed project whose overview has loaded, the open project first; the name in the sans at left and its project in tertiary mono at right, no status, borders or dividers; a reviewed workspace dims its name, hover fills the row, a click opens it (switching project when it is another one) and right click offers the workspace menu. Outside a repository, *Proyectos* follows, the same rows with the path at right, the home folder written `~` there and in the sidebar tooltip; a click opens the project and right click offers *Quitar de la lista*. Last, over a hairline, *Abrir proyecto…* as a plain text action with its ⌘O hint. The palette lists the same workspaces: another project's adds ` · project` after its status. Behind the island, keep the glow and a faint diff at all window sizes, including maximized Retina windows. Match the mockup’s elliptical fade toward the edges. Decoration never competes with text. Size the backdrop to the panel at its widest and tallest: as wide as with the sidebar folded, as tall as with it open. Centre it on the visible panel, level with its top, and let the panel cut the rest, so folding the sidebar moves the backdrop without redrawing it. Keep it fixed while the list scrolls.
-- **Code.** A tree of the changed files only, as on GitHub, with a filter on top. The diff lists those files in the same order as the tree, not the patch order. All files in one scroll; the header of the file being read stays pinned and is replaced by the next one as it arrives. The diff surface keeps keyboard focus and does not draw an outline. Each line number takes 36 pt. The unified view adds a 16 pt sign column. Align notes and inline comments with the code. Long lines wrap, unless the reader turns *Ajustar las líneas largas* off: then a line takes one row, the lines of a file move sideways together and the numbers stay. The choice is kept and holds for the guide too, where each excerpt moves on its own. Use the same 14 pt seen checkbox in tree rows and both header layouts. Keep its label accessible and its footprint fixed. Show or hide the check instantly, without drawing or scaling it. When a file collapses, fold it like an accordion over 240 ms, ease-in-out (`inOut(2)`): its visible body closes toward its header without fading, and the files below ride up with its bottom edge. Every row starts where it was. The header holds its place; near the end of the diff, where the list can no longer keep the scroll, it slides down with the rows above instead, and the header the new scroll pins fades in. Rising rows do not take pointer input through the outgoing body. A scroll during the fold carries the outgoing body with the list and does not stop it: macOS keeps a trackpad scroll coasting for up to two seconds after the fingers lift, and the click that folds a file often lands in it. Skip the fold with reduced motion or when unrelated navigation is pending. When a file opens, its body unfolds from under its header over the same 240 ms: the files that were below start where they were and slide down to make room, as far as the window shows, so the body is never revealed by a jump. A click or a scroll on the sliding rows ends the opening at once. Skip it with *Expandir todo*, which moves the reader, with reduced motion or when navigation is pending. Below 380 pt of file header width, omit the status label and let long paths and counts truncate before clipping the actions. Show a focus ring, toggle once on click or Space and disable the checkbox for unreadable reviews. Shift-click selects a range of visible files in tree order. Marking a file seen, collapsing it, expanding context, switching layout or a background refresh updates the diff in place: never rebuild the pane, and keep the line being read at the same height. Collapsing the file whose header is pinned leaves that header at the top.
-- **File header.** The path is the fold toggle: clicking it collapses or expands the file, and hovering underlines it. No tooltip on the path and no status label (*Modificado*, *Archivo nuevo*): the counts and the diff already say it.
-- **Tree.** The file filter fills the entire 36 pt row, flush with the file header. Keep the text inset inside the input. A 20 pt round icon toggle at the end of the filter row collapses every visible file, *Colapsar todo*; once all are collapsed it becomes *Expandir todo*. It lives here, not in the title row, which has no room at compact widths. It keeps the file being read at the top and is disabled with no visible files. The list runs directly from the filter divider to the footer, including during loading. Use a single 1 pt bottom divider aligned with the file header divider, including during loading. Focus shows the caret without a background change or outline. Keep the divider below the tabs. Align folder icons and checkboxes to a consistent depth grid. Each deeper chevron starts on the parent folder icon: the step is the chevron plus the 6 pt gap, not 12 pt. Use square-cornered backgrounds for hover and the current file only. The current file follows the pinned diff header. Use the accent text color for batch-selected filenames, not a second current-row background. Do not add a selection stripe or a tooltip that repeats the label. Scroll only far enough to reveal its row, preserving keyboard focus and the explicit file selection. Defer the reveal while a tree row or its checkbox has keyboard focus so that scrolling cannot unmount the focused control. Respect filters and folded folders. Reveal the current row when it becomes available again. Keep the keyboard focus outline. Show file addition and deletion counts. When the seen ratio changes, ease the progress fill from its displayed width over 120 ms in either direction. Update the count immediately. Set the width immediately on workspace switches and with reduced motion.
-- **Código** (files of the checkout). The third tab, after Guía. The left column is the tree of every file in the checkout, with the geometry, rows and filter row of the changed-files tree but without checkboxes, counts or footer: a file icon sits on the same axis as the folder icons of its depth. Folders start closed. Typing in *Buscar archivo…* replaces the tree with a flat list, best match first: the name, then its folder in tertiary text, which truncates first. Enter in the field opens the first result; the arrows go down to the list. Clicking a file opens it in its own tab or returns to the tab it has, and the tree opens its folders and shows its row.
-  - Open files sit in a 36 pt strip beside Cambios, Guía and Código, over the code. The strip is the last bar before the code: there is no path row, because the tree and the tooltip of the tab already give the path. Each file is a 24 pt tab with the radius of a control, its language icon and its name; two files with the same name add their folder in tertiary text. The active one takes the selection background. An underline there would read as one more workspace tab. The close button keeps its place and shows on hover, on keyboard focus and on the active tab. Middle click closes too. With more tabs than room the strip scrolls sideways and keeps the active one in view.
-  - The code has one number column and the same type, colours, line height and wrapping choice as the diff. It has no change colours and no comment targets. Coming back to a file restores the line at the top.
-  - With no file open, the empty state says *Ningún archivo abierto*. A binary file, one that is too large, an empty one and one that no longer exists each say so in its place, in one line.
-- **Comments panel.** Use the comments prototype for this panel, without the preview tab. In the fixed header, put *Comentarios*, the comments-only count pill and close action above the monospaced workspace name and short revision. Keep the *Nota general* field in the header. Scroll the body: group comments by file, with the directory truncated before the filename and the full path in a tooltip. Use bordered cards with a sunken, clickable strip for the line range and excerpt, or the stop title under *Guía*. A strip whose file is no longer in the diff, or whose stop the loaded guide no longer has, stays a plain label: no pointer, hover or action. Keep the comment, its outdated status when applicable, and *Editar* and *Eliminar* below the strip. Use *Sin comentarios* for an empty list. The fixed footer shows listing errors, retry and send notices above the destination in a bounded area that scrolls when needed, keeping the destination and actions visible. Show *Enviar a*, the selected thread and its status (*trabajando* or *te espera*) with a *Cambiar* action, or a full-width picker when there is no selection. Preserve the menu's keyboard behavior and focus restore. Put the copy confirmation, *Copiar* and *Enviar* (`⌘↵`) on the last row. Copy uses the same message as Send and is unavailable when the message is empty. The send shortcut works when enabled, including in the note but in no other text field, only on the first keypress with no extra modifiers. In a comment composer, `⌘↵` saves the comment instead and never sends the review. While sending, keep drafts editable, show *Enviando…* and disable the picker and send action, even if the workspace is renamed. Keep the existing warnings and thread links; for an answer or uncertain delivery, keep the label *Enviar*, not *Reintentar*. *Enviado a «title»* and *Abrir hilo* replace empty drafts after success; new feedback restores the normal view. *Enviar feedback* in the palette opens the panel.
-- **Widths.** At window widths up to 1260 pt, use the mockup’s compact sidebar and file tree (232 and 264 pt, without file status letters). Above that, use 288 and 320 pt. Loading and loaded views reserve the same widths.
-- **Workspace header.** Two rows. The first is the workspace name, status, revision, layout switch and review actions; it lives in the title bar. The second is Cambios, Guía and Código, at the top of the panel, only as wide as the file tree and aligned with it. The diff starts on that second row, beside the tabs, so the code is not pushed down by them. Do not add a row for the repo folder, file totals or the ratio. A collapsible header can wait. The review and comments actions sit 2 pt apart. Put the global icon-only layout switch on the first row, never in every file. The wrap toggle sits in it after a hairline. At window widths up to 900 pt it goes away so the title keeps its room; settings and the palette still offer it. Sticky file headers push one another out of view. Compact controls reveal on hover and keyboard focus.
-- **Local stack.** Next to the workspace title, a round icon-only control, as wide as it is tall, with the branch icon, no position text; its tooltip and accessible label say *Stack*, and the tooltip sits to its right, since the title bar leaves no room above and below it would cover the open stack. Anchor a compact popover below it. Draw the levels as a tree, newest first, connected by a vertical line that meets each ring at its edge and never crosses it, so neither the soft markers nor the hollow trunk show a line inside; siblings share their parent's line and branch off it, indented one step only, like the sidebar; every connector comes from the level's actual parent, so a branch's own descendants hang from the branch, not from the main line. The main spine starts at the highest level that connects to it, not at a branch descendant above it. Show one literal line per level with the local name and commit subject, truncating with a tooltip. Emphasize the current level. End with a hollow marker and the trunk name. Use the shared button hover, pressed and focus treatments and native popover dismissal. Escape or cancellation preserves the current diff. Choosing a level applies its own diff at once, without the comparison dialog; the header's revision control still opens the dialog.
-- **Comparison.** The 22 pt revision control opens a shared dialog. Show full task and last review shortcuts above two scrollable columns for the starting and ending revisions. Allow the working copy as the end. Use literal commit subjects and compact IDs.
-- **Tabs and Guide.** Match the mockup: put Cambios (the diff), Guía and Código (every file of the checkout) in a separate 36 pt row below the metadata. Each is a 26 pt pill with a full radius holding only its label, in the regular weight, with no icon and 10 pt on both sides. The first pill is concentric with the panel's top-left corner: it sits as far from the panel's left edge as from its top (4.5 pt inside the border, the pill being centred above the bar's bottom border), and the main panel's radius is the pill's radius plus that inset and the border (18.5 pt), on every corner; the selected one is filled with the primary colour and has no underline, which replaces the mockup's underlined tabs. Keep the draft count at right and a single border above the content. The empty Guide replaces the mockup’s layout: the guide page itself, monochrome, tilted in perspective and fading into the panel with only *El código* lit, then the title and *Generar guía*, all centered. No counts, section list or other copy. One click on the button sends the request and replaces it with its status. Reviu chooses the thread and asks nothing. While the guide is written, the rows pass under the lit band, one every 2.6 s and back again, and become the real titles once the thread has decided its stops. The heading says *Preparando la guía* and then *Escribiendo N paradas*. Below the status, show the first line of the last thing the thread said, two lines at most; nothing else moves as it changes. Never show a percentage or mark a row as done: Reviu does not know. The finished guide rises into place over 640 ms. Reduced motion keeps the sheet still and skips the entrance.
-- **Guide.** It replaces the mockup's guide. One stop at a time over the full width of the panel, beside a 45 pt strip with the read circle of every stop. The strip opens as a 336 pt card with the titles, over the guide and without moving it, while the pointer or the keyboard is in it. A click closes it again once the pointer leaves. The icon under the circles pins it: the card fades into the panel and the guide makes room for it. Reviu keeps the choice. With less than 560 pt left for the guide, the strip comes back and the icon goes away.
-  - Titles are the strongest element and differ clearly from the text: 32 pt for the page, 20 pt for a block, 17 pt for the lead and 15 pt for the body. Text, tables and code take the whole page; images and diagrams stop at 1120 pt. Separate with space, not with lines or boxes: only code and diagrams have their own surface.
-  - Read from top to bottom: the explanation first and its figure below at full width, then the code, the decisions, the questions and the tests. A figure never goes beside its text. Code shows *Antes* and *Ahora* side by side from 760 pt, unified below, with each removed run before the lines that replace it. It removes the shared indentation. Decisions and questions are short notes, so they share the width: two columns from 880 pt, three from 1400 pt, stacked below. The overview may use a grid.
-  - The side of a comparison that has no code shows faint diagonal lines, unbroken from row to row, in the guide and in Código.
-  - A diagram turns vertical before it breaks a word or a date.
-  - Line numbers sit on the baseline of their code and are the control that comments on the line. Text takes comments from an action that appears on hover or focus. It sits in the right margin, in one column for every section; notes in columns keep it at the right of their own column. Saved cards stay beside what they comment, in blue.
-  - Tests and secondary code are folded rows with the file name and range. File names and paths use the monospaced font here and everywhere else. Their content aligns with the headings above.
-  - Connector labels in a diagram sit on their own connector and never cover another. Images open full size on click.
-  - *Leída y siguiente* is the one dark action of each stop. It sits with *Anterior* in a footer that stays in place while the page scrolls and from one stop to the next, aligned with the text. The last position adds *Marcar revisada*. Unexplained files are the last position, as a plain list.
-  - When the code has changed since the guide was written, show *El código ha cambiado* and *Actualizar guía* at the right of the row of tabs, so the page does not move. The card then omits the count of explained files. An *x* ignores the notice until there is another guide. It also drops a request that failed or stopped, but is not offered for one that may have arrived; the palette keeps *Actualizar guía*. A pending request takes that place, in one line with the full text in a tooltip, and says which thread has it, the last thing it said, and links to it. A failed one says why and offers *Reintentar*. One that may have arrived links to the thread and offers *Pedir otra vez*. A guide that cannot be read shows the error with *Volver a cargar* and the same request actions.
-- **Dialogs.** Match the reference app's `packages/ui/src/components/dialog.tsx` for settings and the command palette. Use 100 ms and CSS ease in both directions. Fade the backdrop and the entire panel together, scaling the panel around its center from 95% to 100% on entry and back to 95% on exit. Keep the closing contents and focus scope until the last frame. Reverse from the current frame on reopen. Reduced motion skips both transitions.
-- **Settings.** `⌘,` opens a modal laid out like T3's settings: a 200 pt navigation column on the sidebar colour, then a fixed header with a breadcrumb and the close button over one scrolling page. Sections are Apariencia, Código, Guías and Visibilidad. Guías holds how long a guide lasts and two multi-line editors for the reviewer's rules: one for every repository and one for the open repository. The panel is up to 960 × 680 pt and keeps 32 pt from the window edges. Group rows under a title in a single bordered card with 1 pt dividers; rows have a label at left and the control at right, without a description. Hiding generated files, lockfiles or unchanged workspaces is opt-in. Center switch knobs vertically with the same 2 px inset at either end, including the track border.
-- **Themes.** Apariencia holds the mode and one list of themes per appearance. Each row is a radio with a thumbnail painted from that theme's own values, its name, a check when assigned and its actions; choosing the row assigns it. Included themes can be duplicated, never edited. Deleting confirms inside the row.
-- **Theme editor.** It replaces the page inside the same modal. The navigation column becomes a back row, the token search and the token groups, each with the number of tokens it changes. The header holds the editable name and Cancelar and Guardar. A sample of the app stays fixed above the rows, except when the panel is under 520 pt tall. The page shows one group, or every match while searching, and opens at its top. A colour is one field with its swatch and hex; every number is a slider with a field. An overridden token shows a reset action that keeps its space when absent. The whole app wears the draft as it changes. Leaving with unsaved changes asks in the header. The native *Reviu* menu can always return to the included themes.
-- **Command palette.** `⌘K` from anywhere: workspaces, files, guide, actions.
+### Semantic
+- **Added** (#5dc496) and **Removed** (#f9837b): diff signs, change counts and their faint row tints. Nowhere else.
+- **Guide Amber** (#e9a64b): whatever comes from the guide: its notices, its stops, its marks in the diff.
+- **Mine Blue** (#60a5fa): the reviewer's own comments and drafts, and the *feedback sent* status.
+- **Warning** (#f5c283): a stale or degraded state that is not the guide.
 
-## Interaction
+### Neutral
+- **Window** (#0e0e10) under everything; **Sidebar** (#19191b); **Surface** (#161617) for the main panel; **Raised** (#1c1c1e) for raised controls and cards; **Inset** (#0b0b0c) for sunken strips and fields; **Menu** (#1c1c1f).
+- **Ink** at four strengths: primary (#ededef), secondary (60%), tertiary (42%), disabled (28%).
+- **Line** (#ffffff12) for hairlines, **Line Strong** (#ffffff2e) for controls and connectors.
 
-- **Shared controls.** Use `ds/action` for standard text actions and `ds/icon_action` for standalone icon actions. Screens supply the content and command. Keep radius, focus, hover, pressed and disabled styles in the component. Use `ds/button` directly for composed surfaces such as cards and tabs. Use `ds/dialog` for modal surfaces and `ds/empty` for empty-state decoration.
+### Named Rules
+**The Meaning Rule.** Amber is the guide; blue is the reviewer. A colour never borrows another one's meaning, and status colours never decorate.
 
-- **Navigation.** Workspace changes stay immediate without page transitions. End the initial palette viewport at a complete result row. Give the command palette a brief entrance and clear pointer hover, distinct from keyboard selection. Respect reduced motion.
-- **Buttons.** All design-system action buttons use the full radius, including icon buttons. Use the full radius for the track and every individual option of the layout and theme selectors, including hover, press and selection. List rows, cards, text fields, tabs and checkboxes keep their own shapes.
-- **Inline blame.** In Código, resting the pointer on a line for 300 ms shows who last changed it after the code, 24 pt past its end: `{author}, {when} · {summary}` in mono at the code size and tertiary colour, one line, truncated at the right edge, or *Sin confirmar* for a line without a commit. It never changes the row height, moves the code or wraps; it is left out on wrapped lines and where there is no room after the code. It leaves at once when the pointer leaves the line or the list scrolls on either axis, only one row shows it, it never shows while loading and it is neither selectable nor copied. A failed lookup shows nothing and can be retried on the next hover.
-- **Tooltips.** Use a near-black background with centered off-white text in both themes. Allow 6 pt on each side and 4 pt above and below. Wait 1 s on first hover: a tooltip that shows sooner gets in the way of the pointer. Keep the native timing when moving directly between tooltips.
-- **File context.** Keep the top visible row and its exact position when expanding context, including partway through a wrapped line. Reveal context below a hunk header or in place of the trailing control. Use the mockup's 28 pt hunk strip with the unfold icon and “Expandir contexto” before the range. Show the unchanged line count when known. Place “Expandir contexto hasta el final” below the last block. Keep the action flush with the strip and animate its hover background. Preserve line numbers and gutter actions on revealed lines.
-- **File comments.** Offer *Comentar archivo* in both regular and compact headers, including the pinned copy. Use the same composer with the path only. Show a blue comment icon in the tree for files with drafts and expose the count to assistive technology. Keep the name aligned.
-- **Comments.** In unified changes, both number columns and the sign form one click and drag target for the available side. Keep separate side targets on context lines and in split view. Leave code selectable for copying. In split view, a multiline selection within one column copies only that side, preserving partial first and last lines and skipping gaps. Preview a drag continuously. Clear the preview when the pointer leaves a valid range and cancel the drag if the rows change. On release over a valid line, open one borderless composer up to 720 pt wide inline right below the last selected line, unified and split, pushing the rows below it down without moving the selected lines. Keep its text outside the virtual row so scrolling the row away and back keeps the draft. While the comments panel is open, cap its width so it stays left of the panel; if that leaves less than 320 pt, use the docked fallback above and left of the panel instead, or at up to the body width minus padding when the panel leaves no 320 pt column. Keep the panel-open placement until the panel exit finishes. Keep it docked at the bottom when the anchor row is not in the current diff or the panel leaves too little room for a usable inline composer. Focus the composer without scrolling; when it does not fit below the anchor, reveal only the bottom needed while keeping the selected lines as low as possible, and do not refocus it when its row remounts. Editar on an inline card opens the editor in place without moving the diff first. Editar in the panel scrolls its anchor row into view before editing it inline in Code; in Guide it queues no Code scroll. Keep the editor's sunken background when it is focused. Keep an unfinished line comment in Code when visiting Guide. Allow edits to saved drafts from Guide and restore the pending comment on return once editing finishes. Keep Shift-click available. Slide the panel over the workspace body, never through the layout. Resize it by dragging its left border or focusing the divider and using the arrow keys. The width is at least 448 pt and at most 40% of the window (or the minimum when the window is too small). Remember the width on release; double-click resets it. Highlight the divider on hover and during the drag. The composer follows the live width. Keep the diff, tree and scroll position fixed. The panel and all its contents move and fade together in 180 ms. Keep the active composer and its text when the user clicks Editar on another draft. An inline editor opens and closes in place over 180 ms. Its visible height and opacity follow the same ease-out curve, and the rows below move with its bottom edge. Keep the saved card and anchor fixed unless the diff needs to scroll just enough, as the editor grows, to reveal it. Wheel input takes over from that reveal. Reverse from the current frame if reopened, and skip the motion with reduced motion. After Save or Cancel, preserve the text until the exit animation ends. A card's header reveals the first anchored line in Code, unfolding its file if needed, or reveals the file header for whole-file and outdated comments. A guide card opens its stop in Guide. *Eliminar* withdraws a draft before sending. Keep the note, anchors and remaining drafts when the reader closes the panel, changes tab or workspace, or a save fails.
-- **Interaction review.** Specify hover, press, keyboard focus, opening, closing and reversal before building each control. Check actual start, intermediate and end frames. A panel moves as one surface: width, border, background, child content and adjacent layout share one timeline with no stagger. Check reduced motion and both themes. A static screenshot or lint pass alone cannot verify this.
-- **Immediate.** Hover and pressed states show on the same frame as the pointer. Nothing waits for IO: a click changes the UI first, and the work follows off the UI thread.
-- **Motion is short and has a reason.** 120 ms (`--t-fast`) for state changes, 180 ms (`--t-med`) for panels that slide, 100 ms for dialogs, ease-out. A file fold moves a viewport of code, so it takes 240 ms and eases at both ends: ease-out alone made it read as a jump. Hover feedback starts immediately, then settles smoothly without shifting the hit area. Nothing bounces.
-- **No layout shift.** Content that loads later takes the space it was given. A scrollbar, a badge or a status never moves its neighbours.
-- **The keyboard does everything.** Vim-style movement (`j`/`k` rows, `n`/`p` changes), `1`/`2`/`3` for tabs, `⌘K`. `⌘P` goes to the file search of Código from anywhere in a workspace, `⌘W` closes the open file and `⌃⇥` and `⌃⇧⇥` move between them. Shortcuts of a single key are off while a text field has focus; those with ⌘ or ⌃ stay on. Focus is always visible and never lost after an action.
-- **Position is kept.** Reloading, switching tabs or coming back to a workspace restores the scroll position and the selection.
-- **Selection reads as one object.** Selecting a range of lines highlights the gutter and the lines together, with no gaps between rows.
-- **Feedback is quiet.** Success shows in place (a check, a changed status). Toasts are for what happened elsewhere or failed. A toast sits at the bottom right, 12 pt from both the panel's right and bottom edges, so it reads as balanced. It is at least 356 pt wide, as Sonner's, so short notices don't shrink to their text. The dismiss X sits 16 pt after the text and on its first line: a notice that wraps keeps the X at the top right.
+**The Token Rule.** Every colour, size, radius, space and duration in a screen comes from a named token or from `Metrics`. A literal number in a view needs `ui.raw(value, "why")`.
 
-## Open
+**The Two Themes Rule.** Zeron Dark and GitHub Light, with their exact values, following the system appearance; the reader can switch and can create their own themes. Geometry is identical in both.
 
-- The look of a comment in the diff. The mockup's version is not accepted.
+## Typography
+
+**Body Font:** Inter Variable, with its default letterforms (no `cv11`, no `ss03`).
+**Mono Font:** JetBrainsMono Nerd Font Mono at weight 300 for code, file names, paths, project names, revision ids and signed change counts, including single spans inside an Inter sentence. Regular weight reads heavy at these sizes.
+
+### Hierarchy
+- **Title** (600, 15pt, 21pt): the workspace name, dialog and empty-state titles.
+- **Doc** (400, 15pt, 21.87pt): guide body text. The guide has its own heading scale above it: 17 pt lead, 20 pt block, 32 pt page.
+- **Body** (400, 13pt, 18.2pt): the interface default.
+- **Label** (400, 11–12pt): secondary metadata, counts, tooltips.
+- **Code** (300, 13pt, 19pt): diff, files and excerpts. Code and line numbers shift down 1 pt inside their 19 pt box so the ink sits centred; targets and fills keep the row edges.
+
+**The Truncate Rule.** Names are left-aligned and truncate at the end. They never wrap a row or centre themselves.
+
+**The Label Rule.** A label or a number, never a sentence about it. No explanatory paragraphs, tutorials or filler. Lean never means empty: removing copy never removes content or function. UI copy is Spanish.
+
+## Layout
+
+The window is the sidebar plus one rounded panel. On macOS the native inset title bar is kept: the traffic lights sit over the sidebar's top row, and over the panel the same 44 pt row is the title bar. Never draw fake window controls.
+
+Widths are fixed steps, not fluid: sidebar 288 pt and file tree 320 pt, or 232 and 264 pt at window widths up to 1260 pt. The folded sidebar is a 46 pt rail. The comments panel is at least 448 pt and at most 40% of the window. Loading and loaded views reserve the same widths.
+
+Rows have three heights: 26 pt lists, 30 pt sidebar rows, 36 pt bars (tabs, file headers, filters). Controls are 28 pt. A line number takes 36 pt and a unified sign 16 pt.
+
+**The Flush Rule.** Start with zero spacing where surfaces meet: separators, list edges and row fills are flush. Spacing goes inside controls and between distinct groups.
+
+**The Rhythm Rule.** 2–4 pt between a mark and its label or a label and its value, 6 pt between an icon and its label or between adjacent actions, 8 pt between metadata in one group, 12 pt between groups, 14 pt as the common leading edge inside a pane, 16–24 pt inside cards and panels, 32–48 pt for sections and page margins.
+
+**The Baseline Rule.** Controls in a row share one height and one baseline. An icon sits left of its label. Things that line up in one place line up everywhere: tree depths, notes with the code they annotate, the sidebar's icons with its chevrons.
+
+**The No-Shift Rule.** Content that loads later takes the space it was given. A badge, a status or a count never moves its neighbours, and a background refresh never rebuilds a pane or moves the line being read.
+
+## Elevation & Depth
+
+Flat with tonal layering. Window, sidebar, surface, raised and inset are steps of the same near-black; a hairline separates what tone alone does not.
+
+### Shadow Vocabulary
+- **Dialog** (`0 24 64 0 #00000080` dark, `#00000029` light): dialogs and the Home island.
+- **Menu** (`0 20 56 0 #00000052` dark): menus and popovers.
+
+Nothing else casts a shadow, a panel divider included.
+
+**The One Border Rule.** A bordered element never sits directly inside another bordered element. No double line between a header and its content.
+
+**The No Scrollbar Rule.** Never draw scrollbar tracks or thumbs. Scrolling follows the native gesture and its momentum, and a list at its end keeps the trackpad gesture without moving or stretching anything around it.
+
+## Shapes
+
+Small radii for surfaces, full radius for actions.
+
+- **Actions are round.** Every design-system action, icon actions included, uses `rounded.full`, as do the tracks and options of segmented controls. List rows, cards, fields, tabs of open files and checkboxes keep their own small radius.
+- **Concentric corners.** A rounded thing inside a rounded thing shares its centre: the outer radius is the inner radius plus the inset plus the border. The main panel's 18.5 pt corner comes from the 26 pt view pill, its 4.5 pt inset and the 1 pt border (`Metrics.panel_radius`).
+- **Highlighted rows** never touch or cross the panel's rounded corner.
+- **Tree lines** are 1 pt strokes in `reviu.stack.connector`, an opaque colour so crossings stay even. Where a line ends it turns in a 3 pt quarter circle; where it continues the junction is square.
+- **Icons** are Phosphor, as SVG drawn in the current text colour; files carry a language icon tinted from the theme.
+
+## Components
+
+### Buttons
+Quiet until touched. `ds/action` for text commands (raised, ghost, inline, primary), `ds/icon_action` for icon-only ones, `ds/pill` for the guide's round commands; screens supply content and command, the component owns radius, hover, pressed, focus and disabled. `ds/button` directly only for composed surfaces such as cards and tabs.
+- **Hover** shows on the same frame as the pointer and settles smoothly without moving the hit area. **Pressed** darkens one step and may scale to 97%. **Focus** is a 2 pt ring in the focus colour, offset 1 pt. **Disabled** dims the label and drops hover.
+
+### View pills
+Cambios, Guía and Código: 26 pt pills with a full radius and only their label, regular weight, 10 pt each side. The selected one is filled with the primary colour; no underline.
+
+### Status circle
+`ds/status_circle`, 14 pt, fills up as the review advances, after Linear: working (a grey ring open at the top, never animated), no changes (dashed ring), unreviewed (empty ring), new changes (amber, half), feedback sent (blue, three quarters), reviewed (green disc with a check). The sidebar, the header, Home and the palette use the same one.
+
+### Rows and trees
+Sidebar rows, file trees and lists: hover and the current item fill the row; a batch selection colours the label with the accent, never a second fill. A row's hierarchy hangs from 1 pt tree lines (see Shapes); depth past one level never adds indentation.
+
+### Diff and code
+One number column (two in unified diffs) plus the sign, the same type, line height and wrapping in the diff, the guide and Código. Line numbers are the comment targets. A selected range highlights gutter and lines as one block with no gaps. The side of a comparison without code shows faint diagonal lines (`ds/hatch`), unbroken from row to row.
+
+### Fields and toggles
+Fields are inset with a 1 pt line and keep their text inset. `ds/switch` is a 32×18 track with a 14 pt knob inset 2 pt at either end, border included. `ds/seen` is a 14 pt checkbox that shows or hides its check instantly, without drawing or scaling.
+
+### Menus, tooltips, dialogs
+- **Menus** share `MENU_STYLE` and `ui.menu_item`, with no shortcut hints.
+- **Tooltips** (`ds/tooltip`): near-black with centred off-white text in both themes, 6×4 pt padding, up to 320 pt wide, after 1 s on first hover and native timing between neighbours. Never repeat the visible label.
+- **Dialogs** (`ds/dialog`): settings, the palette and the comparison share one, after the reference app's `dialog.tsx`.
+
+### Empty states
+`ds/empty`: a small quiet icon beside three faint diff lines, then the title, any counts and the action, left-aligned. The palette's empty results and the empty guide are centred.
+
+### Feedback
+Success shows in place: a check, a changed status. A toast is only for what happened elsewhere or failed: bottom right, 12 pt from the panel's edges, at least 356 pt wide, its dismiss X 16 pt after the text on its first line.
+
+## Do's and Don'ts
+
+### Do:
+- **Do** answer every click on the same frame: the UI changes first and the work follows off the UI thread.
+- **Do** keep motion short and purposeful: 120 ms (`motion.duration.fast`) for state changes, 180 ms (`motion.duration.normal`) for panels that slide, 100 ms with CSS `ease` for dialogs, 240 ms `inOut(2)` for folds that move a viewport of code, `out(3)` otherwise.
+- **Do** move a panel as one surface: width, border, background, content and the layout beside it share one timeline, with no stagger.
+- **Do** reverse an animation from its current frame when it is interrupted, keep closing content mounted until the last frame, and skip motion entirely with reduced motion.
+- **Do** keep the reader's place: reloading, switching tabs or returning to a workspace restores the scroll position and the selection.
+- **Do** let the keyboard reach everything: `j`/`k` for rows, `n`/`p` for changes, `1`/`2`/`3` for views, `⌘K` for the palette, `⌘P` for files. Single-key shortcuts are off while a text field has focus; ⌘ and ⌃ shortcuts stay on. Focus is always visible and never lost after an action.
+- **Do** specify hover, press, focus, opening, closing and reversal before building a control, and check real start, middle and end frames in both themes. A screenshot or a lint pass alone verifies neither.
+
+### Don't:
+- **Don't** show shortcut hints, except `⌘K`, `⌘↵` on *Enviar*, `⌘O` on *Abrir proyecto…* and `⌘P` in Código.
+- **Don't** add a page transition between workspaces, a bounce, a spinner on an idle window or a staggered entrance.
+- **Don't** nest a bordered element in another bordered element, or add a shadow outside dialogs, menus and the Home island.
+- **Don't** use a literal colour, size or duration in a screen.
+- **Don't** give a box its own per-corner radii or a rounded box per-side borders: on the pinned zgx it breaks every later SVG (see `docs/ZGX-PATTERNS.md`).
+- **Don't** add anything that changes the reviewed repository: no rebase, no leaving a stack, no forgetting a workspace. Reviu reads.

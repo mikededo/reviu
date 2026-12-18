@@ -4,4 +4,4 @@ zgx is young (0.x) and its API changes, so everything the UI decides (which rows
 
 ## Consequences
 
-A view that computes something from domain data is a defect, even when it is shorter that way.
+A view that computes something from domain data is a defect, even when it is shorter that way. A key press is input like a click: the view maps the key to an action and core decides what the action does.
