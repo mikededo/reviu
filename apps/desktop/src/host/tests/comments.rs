@@ -100,6 +100,11 @@ fn composer_target(app: &mut TestApp) -> String {
 }
 
 fn wait_composer(app: &mut TestApp, expected: &str) {
+    wait_composer_mount(app, expected);
+    settle_motion(app);
+}
+
+fn wait_composer_mount(app: &mut TestApp, expected: &str) {
     assert!(
         app.wait_until(|app| {
             app.error().is_none()
@@ -1438,9 +1443,10 @@ fn composer_opens_and_closes_coherently_and_restores_focus() {
         open_bounds.x >= line.x + line.width,
         "the composer covers the gutter: {open_bounds:?} vs {line:?}"
     );
-    assert!(
-        open_bounds.y < opening_bounds.y,
-        "composer did not rise into place: open {open_bounds:?}, mid {opening_bounds:?}"
+    assert_close(
+        "composer top moved on entry",
+        open_bounds.y,
+        opening_bounds.y,
     );
     let input = app.find("comment-composer-input").expect("composer input");
     assert_eq!(app.ui.input.focused(), Some(input));
@@ -1460,11 +1466,10 @@ fn composer_opens_and_closes_coherently_and_restores_focus() {
     assert_eq!(composer_target(&mut app), label);
     assert_eq!(first_value(&app.ui, input).as_deref(), Some("Comentario"));
     assert!(closing_opacity > 0. && closing_opacity < 1.);
-    assert!(
-        closing_bounds.y > open_bounds.y,
-        "composer did not move down while closing: {} vs {}",
+    assert_close(
+        "composer top moved on exit",
+        open_bounds.y,
         closing_bounds.y,
-        open_bounds.y
     );
     assert_rect_close(
         "content moved while composer closed",
@@ -3134,6 +3139,141 @@ fn editing_a_draft_below_viewport_content_reveals_the_composer_bottom() {
 }
 
 #[test]
+fn inline_edit_moves_the_rows_below_with_the_composer_in_both_directions() {
+    let (_desktop, mut app) = open_shell(&harness_with_draft());
+    let card = "comment-card-draft-loaded";
+    let next = "#diff-list row 7";
+    assert!(app.wait_until(|app| app.shown(card) && app.shown(next)));
+    let closed = app.bounds(next).y;
+    let anchor = app.bounds(card).y;
+
+    let sample = |app: &mut TestApp| {
+        let mut frames = Vec::new();
+        while app.clock.wants_frame() && frames.len() < 40 {
+            app.frame();
+            frames.push((app.bounds(next).y, app.opacity("comment-composer")));
+            assert_close("saved comment card moved", anchor, app.bounds(card).y);
+        }
+        assert!(!app.clock.wants_frame());
+        assert!(
+            frames
+                .iter()
+                .any(|&(_, opacity)| (0.1..0.9).contains(&opacity))
+        );
+        frames
+    };
+
+    app.click("comment-edit-draft-loaded");
+    let opening = sample(&mut app);
+    let opened = app.bounds(next).y;
+    assert!(opened - closed > 100.);
+    app.click("comment-composer-cancel");
+    let closing = sample(&mut app);
+    for (y, opacity) in opening.into_iter().chain(closing) {
+        assert_close(
+            "next row did not follow the editor",
+            closed + (opened - closed) * opacity,
+            y,
+        );
+    }
+    assert_close("closed row position", closed, app.bounds(next).y);
+
+    app.click("comment-edit-draft-loaded");
+    settle_motion(&mut app);
+    app.click("comment-composer-cancel");
+    app.frames(3);
+    let reversing = app.bounds(next).y;
+    assert!(reversing > closed && reversing < opened);
+    app.click("comment-edit-draft-loaded");
+    assert_close("reopening jumped", reversing, app.bounds(next).y);
+    settle_motion(&mut app);
+    assert_close("reopened row position", opened, app.bounds(next).y);
+
+    app.ui.theme().set_system_preferences(SystemPreferences {
+        reduced_motion: true,
+        ..Default::default()
+    });
+    app.click("comment-composer-cancel");
+    assert_close("reduced motion close", closed, app.bounds(next).y);
+    app.click("comment-edit-draft-loaded");
+    assert_close("reduced motion open", opened, app.bounds(next).y);
+    assert!(!app.clock.wants_frame());
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn wheeling_the_diff_discards_a_queued_composer_reveal() {
+    let harness = base_harness(Settings::default(), |_, _| Ok(super::tall_diff("a", 160)));
+    let (desktop, mut app) = open_shell(&harness);
+    assert!(app.wait_until(|app| app.shown("line-gutter-new-3")));
+    app.click("line-gutter-new-3");
+    wait_composer(&mut app, "Nuevo comentario · f00.rs · L1");
+    let diff = app.bounds("diff-list");
+    let row = "#diff-list row 10";
+    let before = app.bounds(row).y;
+    let session = 10;
+    desktop.apply(Msg::SetComposerSession {
+        session: Some(session),
+    });
+    desktop.apply(Msg::ScrollToComposer {
+        row: 2,
+        session,
+        delta: 75.,
+    });
+    app.ui.dispatch(InputEvent::Scroll {
+        x: diff.x + diff.width / 2.,
+        y: diff.y + diff.height - 30.,
+        delta_x: 0.,
+        delta_y: 40.,
+    });
+    app.frame();
+    assert_close(
+        "only wheel input should scroll",
+        before - 40.,
+        app.bounds(row).y,
+    );
+    assert!(
+        desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .is_some_and(|open| open.scroll_to.is_none())
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn guide_round_trip_does_not_restart_a_composer_reveal_cancelled_by_wheel() {
+    let harness = base_harness(Settings::default(), |_, _| Ok(super::tall_diff("a", 30)));
+    let (_desktop, mut app) = open_shell(&harness);
+    let anchor = "line-gutter-new-27";
+    assert!(app.wait_until(|app| app.shown(anchor)));
+    app.scroll("diff-list", 180.);
+    app.frames(2);
+    app.click(anchor);
+    app.frames(2);
+    assert!((0.1..0.9).contains(&app.opacity("comment-composer")));
+    app.scroll("diff-list", -20.);
+    wait_composer(&mut app, "Nuevo comentario · f08.rs · L1");
+    let before = app.bounds(anchor).y;
+    let composer = app.bounds("comment-composer");
+    let diff = app.bounds("diff-list");
+    assert!(composer.y + composer.height > diff.y + diff.height + 1.);
+
+    app.click("tab-guide");
+    assert!(app.wait_until(|app| app.shown("guide")));
+    app.click("tab-code");
+    wait_composer(&mut app, "Nuevo comentario · f08.rs · L1");
+    assert_close(
+        "returning to Code restarted the reveal",
+        before,
+        app.bounds(anchor).y,
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn composer_exit_animation_keeps_exactly_one_copy() {
     let harness = harness_with_draft();
     let (_desktop, mut app) = open_shell(&harness);
@@ -3143,7 +3283,7 @@ fn composer_exit_animation_keeps_exactly_one_copy() {
         app.error()
     );
     app.click("line-gutter-new-5");
-    wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2");
+    wait_composer_mount(&mut app, "Nuevo comentario · src/a.rs · L2");
     for frame in 0..20 {
         assert_eq!(
             composer_count(&app),

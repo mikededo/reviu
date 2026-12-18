@@ -1001,6 +1001,7 @@ local function view(
 	local wheeled = false
 	local last_offset = scroll_offset:peek()
 	local function heard_wheel()
+		Comments.cancel_composer_reveal()
 		wheeled = true
 	end
 	ui.effect(function()
@@ -1326,7 +1327,7 @@ local function view(
 			end
 			local delta = active.delta
 			if type(delta) == "number" then
-				if delta == delta and delta ~= 0 then
+				if delta == delta and delta ~= 0 and not Comments.composer_reveal_cancelled() then
 					scroll_offset:set(math.max(0, scroll_offset:peek() + delta))
 				end
 				dispatch("scroll_applied", id)
@@ -1539,6 +1540,7 @@ local function view(
 				end
 			end, function(e: WheelEvent): boolean
 				restore_row = nil
+				Comments.cancel_composer_reveal()
 				scroll_offset:set(math.max(0, scroll_offset:peek() + e.dy))
 				return true
 			end)

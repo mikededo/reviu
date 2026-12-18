@@ -10,6 +10,7 @@ local Empty = require("../ds/empty")
 local Feedback = require("./feedback")
 
 type Dispatch = (string, any?) -> ()
+type ComposerReveal = "pending" | "revealed" | "cancelled"
 
 export type Target = {
 	workspace_key: string,
@@ -44,12 +45,11 @@ local anchor = ui.state("comments.anchor", nil :: any)
 local pending_state = ui.state("comments.pending_save", nil :: any)
 local input_ref = ui.ref()
 local composer_ref = ui.ref()
-local slot_ref = ui.ref()
 local host_ref = ui.ref()
 local list_width = ui.state("comments.list_width", nil :: number?)
 local body_width_state = ui.state("comments.body_width", nil :: number?)
 local focused_composer: string? = nil
-local revealed_composer: number? = nil
+local composer_reveal: ComposerReveal = "pending"
 local composer_session = ui.state("comments.composer_session", 0)
 local inline_mounted = ui.state("comments.inline_mounted", 0)
 local inline_shown = ui.state("comments.inline_shown", 0)
@@ -66,14 +66,14 @@ local function send_composer_session()
 	end
 end
 
-local function new_composer_session()
+local function new_composer_session(reveal: ComposerReveal?)
 	local value = ui.call_sync("draft.new_session")
 	local session = if type(value) == "number" and value > 0 then math.floor(value) else 0
 	closing_target:set(nil)
 	closing_mode:set("")
 	closing_placement:set(nil)
+	composer_reveal = reveal or "pending"
 	composer_session:set(session)
-	revealed_composer = nil
 	inline_mounted:set(0)
 	inline_shown:set(0)
 	inline_copy:set(0)
@@ -85,10 +85,18 @@ local function clear_composer_session()
 		return
 	end
 	composer_session:set(0)
-	revealed_composer = nil
+	composer_reveal = "pending"
 	inline_mounted:set(0)
 	inline_shown:set(0)
 	send_composer_session()
+end
+
+function M.cancel_composer_reveal()
+	composer_reveal = "cancelled"
+end
+
+function M.composer_reveal_cancelled(): boolean
+	return composer_reveal == "cancelled"
 end
 
 function M.set_list_width(width: number?)
@@ -143,6 +151,7 @@ local function capture_composer(): any
 		selection = selection:peek(),
 		anchor = anchor:peek(),
 		pending = pending_state:peek(),
+		reveal_cancelled = composer_reveal == "cancelled",
 	}
 end
 
@@ -157,7 +166,7 @@ local function restore_composer(session: any)
 	anchor:set(session.anchor)
 	pending_state:set(session.pending)
 	if type(session.target) == "table" then
-		new_composer_session()
+		new_composer_session(if session.reveal_cancelled then "cancelled" else "pending")
 	else
 		clear_composer_session()
 	end
@@ -514,7 +523,6 @@ local function close_composer()
 		align = placement.align,
 	})
 	focused_composer = nil
-	revealed_composer = nil
 	closing_target:set(target)
 	target_state:set(nil)
 	clear_composer_session()
@@ -1219,9 +1227,6 @@ local function composer_body(
 		opacity = function(): number
 			return if visible:get() then composer_progress:get() else 0
 		end,
-		y = function(): number
-			return (1 - composer_progress:get()) * COMPOSER_RISE
-		end,
 		hidden = function(): boolean
 			return not visible:get()
 		end,
@@ -1448,6 +1453,9 @@ function M.composer(read: any, dispatch: Dispatch, in_code: () -> boolean): Node
 		right = 0,
 		bottom = 0,
 		z = 10,
+		y = function(): number
+			return (1 - composer_progress:get()) * COMPOSER_RISE
+		end,
 		items = function(): string
 			return docked_placement().align
 		end,
@@ -1553,6 +1561,8 @@ function M.composer_slot(
 		return COMPOSER_MAX
 	end
 	return ui.show(is_anchor, function(): Node
+		local slot_ref = ui.ref()
+		local clip_ref = ui.ref()
 		ui.effect(function()
 			local session = composer_session:get()
 			if session == 0 then
@@ -1573,12 +1583,14 @@ function M.composer_slot(
 		ui.effect(function()
 			local target = target_state:get()
 			local session = composer_session:get()
+			local height = clip_ref.height
 			if
 				type(target) ~= "table"
 				or session == 0
-				or composer_progress:get() <= 0
+				or not height
+				or height <= 0
 				or inline_mounted:get() ~= session
-				or revealed_composer == session
+				or composer_reveal ~= "pending"
 			then
 				return
 			end
@@ -1587,7 +1599,7 @@ function M.composer_slot(
 				if
 					type(current) ~= "table"
 					or composer_session:peek() ~= session
-					or revealed_composer == session
+					or composer_reveal ~= "pending"
 				then
 					return
 				end
@@ -1601,13 +1613,16 @@ function M.composer_slot(
 				if type(pad) ~= "number" then
 					pad = 8
 				end
+				local visible_height = math.min(height - pad, composer.height)
 				local delta = ui.call_sync("diff.composer_reveal_delta", {
 					anchor_bottom = slot.y + pad,
-					composer_height = composer.height,
+					composer_height = visible_height,
 					viewport_top = list.y,
 					viewport_bottom = list.y + list.height,
 				})
-				revealed_composer = session
+				if height >= slot.height then
+					composer_reveal = "revealed"
+				end
 				if type(delta) ~= "number" or delta == 0 then
 					return
 				end
@@ -1623,18 +1638,26 @@ function M.composer_slot(
 			ui.on_cleanup(cancel)
 		end)
 		return ui.column {
-			ref = slot_ref,
+			ref = clip_ref,
 			w_full = true,
-			pl = indent,
-			pr = "$space.6",
-			pt = "$space.4",
-			pb = "$space.4",
-			hidden = function(): boolean
-				return composer_progress:get() <= 0
+			h = function(): number
+				return (slot_ref.height or 0) * composer_progress:get()
 			end,
-			composer_body(read, dispatch, function(): boolean
-				return true
-			end, max_width),
+			overflow = function(): "visible" | "hidden"
+				return if composer_progress:get() >= 1 then "visible" else "hidden"
+			end,
+			ui.column {
+				ref = slot_ref,
+				w_full = true,
+				shrink = 0,
+				pl = indent,
+				pr = "$space.6",
+				pt = "$space.4",
+				pb = "$space.4",
+				composer_body(read, dispatch, function(): boolean
+					return true
+				end, max_width),
+			},
 		}
 	end)
 end
