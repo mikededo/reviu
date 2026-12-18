@@ -280,9 +280,12 @@ local function stack_indent(): number
 	return Metrics.status() + Metrics.group()
 end
 
--- Where a line ends in its last tick, the corner is a quarter circle drawn as
--- a box's left and bottom borders, so the stroke stays one opaque colour. The
--- box is two radii tall: zgx holds a corner to half the box's shorter side.
+-- Where a line ends in its last tick, the corner is a quarter circle in the
+-- same opaque stroke. It is a box with one border width and one radius all
+-- round, clipped so only its left side, bottom side and bottom-left corner
+-- show: zgx c968d019 gives a box corners of its own for a per-corner radius or
+-- for a rounded box with borders per side, and once any box has them, every
+-- later `ui.svg` draws at its intrinsic size.
 local function elbow(id: string, left: () -> number, top: () -> number, width: () -> number): Node
 	local radius = Metrics.connector_radius()
 	local line = Metrics.connector()
@@ -293,9 +296,18 @@ local function elbow(id: string, left: () -> number, top: () -> number, width: (
 		top = top,
 		w = width,
 		h = radius * 2,
-		border_sides = { 0, 0, line, line },
-		border_color = "$reviu.stack.connector",
-		rounded_bl = radius,
+		overflow = "hidden",
+		ui.div {
+			id = `{id}-arc`,
+			absolute = true,
+			left = 0,
+			top = -radius * 2,
+			w = function(): number return width() + radius * 4 end,
+			h = radius * 4,
+			border = line,
+			border_color = "$reviu.stack.connector",
+			rounded = radius,
+		},
 	}
 end
 

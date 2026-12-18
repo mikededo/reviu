@@ -556,15 +556,26 @@ fn assert_elbow(app: &mut TestApp, id: &str, line: Rect, row: Rect) {
         near(elbow.y + elbow.height - 0.5, row.y + row.height / 2.),
         "{id} {elbow:?} turns at the row centre {row:?}"
     );
-    let node = app.find(id).expect("elbow");
-    let quad = super::quad_style(app, id).expect("elbow box");
+    let arc_id = format!("{id}-arc");
+    let arc = app.bounds(&arc_id);
+    let node = app.find(&arc_id).expect("elbow arc");
+    let quad = super::quad_style(app, &arc_id).expect("elbow arc box");
     let sides = quad.border_sides();
     assert_eq!(
         (sides.top, sides.right, sides.bottom, sides.left),
-        (0., 0., 1., 1.)
+        (1., 1., 1., 1.)
     );
-    let radii = zgx::native_view::corner_radii(app.ui.scene.borrow().kind(node), elbow);
-    assert!(radii[3] > 2.5 && radii[0] == 0., "{id} corners {radii:?}");
+    // Once any box has corners of its own (a per-corner radius, or a rounded box
+    // with borders per side), zgx draws every later `ui.svg` at its intrinsic size.
+    assert!(
+        !app.ui.scene.borrow().has_corner_radii(),
+        "{id}: a box with corners of its own breaks SVG sizes"
+    );
+    let radii = zgx::native_view::corner_radii(app.ui.scene.borrow().kind(node), arc);
+    assert!(radii[3] > 2.5, "{id} corners {radii:?}");
+    // Only the bottom-left corner shows: the arc overhangs the clip above and to the right.
+    assert!(near(arc.x, elbow.x) && near(arc.y + arc.height, elbow.y + elbow.height));
+    assert!(arc.y < elbow.y && arc.x + arc.width > elbow.x + elbow.width);
 }
 
 #[test]

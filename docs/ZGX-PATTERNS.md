@@ -252,6 +252,8 @@ For Reviu: a view function takes the app service or its signals, renders through
 
 Corner radius: `.rounded(10.)` (or a token such as `tok::RADIUS_LG`) rounds every corner; `.rounded_corners(Corners { .. })` sets each corner and replaces `rounded` (`.refs/zgx/crates/zgx/src/style.rs:2435-2443,2867-2872`, `.refs/zgx/crates/zgx/src/decoration.rs:9-31`). `.border_1()` is a 1-point border, `.border_color(..)` sets its colour (`.refs/zgx/crates/zgx/src/style.rs:2882-2886,3765-3767`). For a border on some sides only, `.border_edges(Insets { left, right, top, bottom })` replaces `border` (`.refs/zgx/crates/zgx/src/style.rs:2459-2465`, `.refs/zgx/crates/zgx/src/scene.rs:1672-1690`). Box model is border-box; borders paint inside the allocation (`.refs/zgx/docs/styling.md:37`, `.refs/zgx/docs/paint-styles.md:9-13`).
 
+**Do not give a box corners of its own at zgx c968d019**: no per-corner radius (`rounded_tl`, `rounded_tr`, `rounded_br`, `rounded_bl`, `corners`, `.rounded_corners`), and no `rounded` box with `border_sides` (compose counts its inner corners as its own). Once one is registered, a later style update on any box calls `set_corner_radii(id, false)`, whose `sync_cold` clears the `COLD` bit `set_drawing` set, and every `ui.svg` after it draws at its intrinsic size instead of its box's (`.refs/zgx/crates/zgx/src/scene.rs:6890, 9060-9074, 10196-10224, 10968-10984, 17431`). To show one rounded corner, give the box one radius and one border width all round and clip it so only that corner and its two sides show, as the sidebar's `elbow` does; a host test asserts `!scene.has_corner_radii()`.
+
 `.refs/zgx/crates/zgx-desktop/examples/paint_styles.rs:27-32`:
 ```rust
 .border_edges(Insets {
