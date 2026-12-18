@@ -428,7 +428,7 @@ impl Desktop {
 
     pub(crate) fn begin_interactive_open(&self) -> Option<crate::project::OpeningGuard> {
         let guard = crate::project::OpeningGuard::acquire(self.opening.clone())?;
-        self.state.borrow_mut().pending_open = None;
+        self.state.borrow_mut().clear_pending_open();
         Some(guard)
     }
 
@@ -492,9 +492,9 @@ impl Desktop {
         let (sender, receiver) = zgx::task::latest::<Result<bool, String>>();
         let mut state = self.state.borrow_mut();
         if workspace_root.is_none() {
-            state.pending_open = None;
+            state.clear_pending_open();
         }
-        state.abandon_repo_reload();
+        state.reset_repo_reload();
         drop(state);
         self.repo_generation.fetch_add(1, Ordering::SeqCst);
         self.retry_failed_feedback();

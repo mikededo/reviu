@@ -7,72 +7,81 @@ use crate::domain::diff::Diff;
 use crate::domain::workspace::{CommitId, Repo, Workspace, WorkspaceParent};
 
 use super::{
-    AppState, DiffStats, Effect, Load, Msg, NoticeKind, Ports, Route, WorkspaceEntry, load_repo,
-    open_workspace, set_hidden, set_reviewed,
+    AppState, Comparison, DiffStats, Effect, Load, Msg, NoticeKind, Ports, Route, WorkspaceEntry,
+    initial_comparison, load_repo, open_workspace, open_workspace_with_comparison, set_hidden,
+    set_reviewed,
 };
 use crate::ports::Snapshot;
 
 type ListedHeads = BTreeMap<String, (PathBuf, CommitId)>;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ParentListing {
-    Live(ListedHeads),
-    Overview,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq)]
-enum ParentRead {
-    Current(ParentListing),
-    Superseded(Option<(Repo, ParentListing)>),
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct ParentReads {
+    next_request: u64,
+    pub(super) pending_open: Option<u64>,
+    live: LiveParentReads,
+    live_in_flight: BTreeMap<PathBuf, u64>,
+    overview_in_flight: BTreeMap<PathBuf, u64>,
+    previous: BTreeMap<PathBuf, BTreeMap<String, WorkspaceParent>>,
+    stats: BTreeMap<PathBuf, ParentStats>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub(super) struct ParentReads {
-    // A diff read can update the displayed head before the next listing.
-    successful_heads: Option<ListedHeads>,
-    in_flight: BTreeMap<PathBuf, ParentRead>,
-    previous: BTreeMap<PathBuf, BTreeMap<String, WorkspaceParent>>,
-    stats: BTreeMap<PathBuf, BTreeMap<String, (u64, Load<DiffStats>)>>,
+struct LiveParentReads {
+    requested: Option<ListedHeads>,
+    queued: Option<ListedHeads>,
+    applied_poll: u64,
 }
 
 impl ParentReads {
-    fn invalidate(&mut self, root: &Path) {
-        if let Some(read) = self.in_flight.get_mut(root) {
-            *read = ParentRead::Superseded(None);
-        }
-    }
-
-    fn request(&mut self, repo: &Repo, listing: ParentListing) -> Option<Effect> {
-        if let Some(read) = self.in_flight.get_mut(&repo.root) {
-            *read = ParentRead::Superseded(Some((repo.clone(), listing)));
-            return None;
-        }
-        self.in_flight
-            .insert(repo.root.clone(), ParentRead::Current(listing));
-        Some(Effect::LoadParents {
+    fn new_request(&mut self, repo: &Repo) -> (u64, Effect) {
+        self.next_request += 1;
+        let request = self.next_request;
+        let effect = Effect::LoadParents {
             path: repo.root.clone(),
             repo: repo.clone(),
-        })
+            request,
+        };
+        (request, effect)
     }
 
-    fn needs_refresh(&self, root: &Path, heads: &ListedHeads) -> bool {
-        let requested = match self.in_flight.get(root) {
-            Some(
-                ParentRead::Current(ParentListing::Live(requested))
-                | ParentRead::Superseded(Some((_, ParentListing::Live(requested)))),
-            ) => Some(requested),
-            Some(_) => None,
-            None => self.successful_heads.as_ref(),
-        };
-        requested != Some(heads)
+    fn request_overview(&mut self, repo: &Repo) -> Effect {
+        let (request, effect) = self.new_request(repo);
+        self.overview_in_flight.insert(repo.root.clone(), request);
+        effect
+    }
+
+    fn request_pending_open(&mut self, repo: &Repo, heads: ListedHeads) -> Effect {
+        let (request, effect) = self.new_request(repo);
+        self.pending_open = Some(request);
+        if self.live_in_flight.contains_key(&repo.root) {
+            self.live.queued = Some(heads);
+        } else {
+            self.live.requested = Some(heads);
+            self.live.queued = None;
+        }
+        effect
+    }
+
+    fn force_live(&mut self, repo: &Repo, heads: ListedHeads) -> Option<Effect> {
+        self.live.queued = Some(heads);
+        self.request_live(repo)
+    }
+
+    fn request_live(&mut self, repo: &Repo) -> Option<Effect> {
+        if self.live_in_flight.contains_key(&repo.root) {
+            return None;
+        }
+        self.live.requested = Some(self.live.queued.take()?);
+        let (request, effect) = self.new_request(repo);
+        self.live_in_flight.insert(repo.root.clone(), request);
+        Some(effect)
     }
 
     pub(super) fn restart(&mut self) {
-        for read in self.in_flight.values_mut() {
-            *read = ParentRead::Superseded(None);
-        }
         *self = Self {
-            in_flight: std::mem::take(&mut self.in_flight),
+            next_request: self.next_request,
+            live_in_flight: std::mem::take(&mut self.live_in_flight),
             ..Self::default()
         };
     }
@@ -95,7 +104,12 @@ pub(super) fn run_effect(ports: &Ports, effect: Effect) -> Msg {
             let result = load_repo(ports, vcs.as_ref(), &path, |_| Vec::new());
             Msg::OverviewLoaded { path, result }
         }
-        Effect::LoadParents { path, repo } => Msg::ParentsLoaded {
+        Effect::LoadParents {
+            path,
+            repo,
+            request,
+        } => Msg::ParentsLoaded {
+            request,
             result: ports
                 .vcs_for
                 .vcs(&path)
@@ -175,7 +189,11 @@ pub(super) fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             overview_stats_loaded(state, &path, &workspace, result);
             Vec::new()
         }
-        Msg::ParentsLoaded { root, result } => parents_loaded(state, &root, result),
+        Msg::ParentsLoaded {
+            root,
+            request,
+            result,
+        } => parents_loaded(state, &root, request, result),
         Msg::ParentStatsLoaded {
             root,
             workspace,
@@ -205,7 +223,7 @@ pub(super) fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 .as_ref()
                 .is_some_and(|(root, _)| root == &path)
             {
-                state.pending_open = None;
+                state.clear_pending_open();
                 state.set_notice(NoticeKind::ProjectSwitch, "No se pudo abrir el proyecto");
             }
             Vec::new()
@@ -310,7 +328,7 @@ fn clear_unlisted_open(state: &mut AppState) {
         && !is_live(state, root)
         && slot_index(state, root).is_none()
     {
-        state.pending_open = None;
+        state.clear_pending_open();
     }
 }
 
@@ -514,6 +532,7 @@ pub(super) fn retain_live(state: &mut AppState, next_root: Option<&Path>) -> Vec
         .repo
         .ready()
         .filter(|repo| Some(repo.root.as_path()) != next_root)
+        .cloned()
     else {
         return Vec::new();
     };
@@ -523,10 +542,9 @@ pub(super) fn retain_live(state: &mut AppState, next_root: Option<&Path>) -> Vec
         .as_ref()
         .is_some_and(|(pending, _)| pending == &root)
     {
-        state.pending_open = None;
+        state.clear_pending_open();
     }
-    state.parent_reads.invalidate(&root);
-    state.parent_reads.successful_heads = None;
+    state.parent_reads.live = LiveParentReads::default();
     let Some(index) = slot_index(state, &root) else {
         state.parent_reads.stats.remove(&root);
         return Vec::new();
@@ -537,7 +555,7 @@ pub(super) fn retain_live(state: &mut AppState, next_root: Option<&Path>) -> Vec
         return Vec::new();
     }
     let mut overview = ProjectOverview {
-        repo: repo.clone(),
+        repo,
         workspaces: state.workspaces.clone(),
         parents: state.parents.clone(),
     };
@@ -563,12 +581,6 @@ pub(super) fn retain_live(state: &mut AppState, next_root: Option<&Path>) -> Vec
 }
 
 pub(super) fn repo_ready(state: &mut AppState) -> Vec<Effect> {
-    if let Some((root, name)) = &state.pending_open
-        && is_live(state, root)
-        && !workspace_is_available(state, name)
-    {
-        pending_workspace_gone(state);
-    }
     ensure_live_slot(state);
     finish_config_resolution(state)
 }
@@ -582,7 +594,6 @@ fn workspace_is_available(state: &AppState, name: &str) -> bool {
 }
 
 fn pending_workspace_gone(state: &mut AppState) {
-    state.pending_open = None;
     state.route = Route::Home;
     state.set_notice(
         NoticeKind::ProjectSwitch,
@@ -590,16 +601,13 @@ fn pending_workspace_gone(state: &mut AppState) {
     );
 }
 
-fn finish_pending_open(state: &mut AppState, root: &Path) -> Vec<Effect> {
-    let Some((_, name)) = state.pending_open.take_if(|(path, _)| path == root) else {
-        return Vec::new();
-    };
-    if workspace_is_available(state, &name) {
-        open_workspace(state, name)
-    } else {
+fn finish_pending_open(state: &mut AppState, name: String, comparison: Comparison) -> Vec<Effect> {
+    state.clear_pending_open();
+    if !workspace_is_available(state, &name) {
         pending_workspace_gone(state);
-        Vec::new()
+        return Vec::new();
     }
+    open_workspace_with_comparison(state, name, comparison)
 }
 
 pub(super) fn reload_overviews(state: &mut AppState) -> Vec<Effect> {
@@ -629,7 +637,7 @@ fn read_overviews(
                     .previous
                     .insert(key.clone(), std::mem::take(&mut overview.parents));
             }
-            state.parent_reads.invalidate(key);
+            state.parent_reads.overview_in_flight.remove(key);
             state.parent_reads.stats.remove(key);
             slot.overview = Load::Loading;
             Some(Effect::LoadOverview { path: key.clone() })
@@ -712,6 +720,7 @@ fn overview_loaded(
         workspaces,
         parents,
     };
+    retain_listed_parents(&mut overview.parents, overview.workspaces.iter());
     let review_failed = overview
         .workspaces
         .iter()
@@ -725,11 +734,7 @@ fn overview_loaded(
         &overview.parents,
         |_, _| true,
     ));
-    effects.extend(
-        state
-            .parent_reads
-            .request(&overview.repo, ParentListing::Overview),
-    );
+    effects.push(state.parent_reads.request_overview(&overview.repo));
     state.projects[survivor].overview = Load::Ready(overview);
     if review_failed {
         state.set_notice(NoticeKind::ReviewLoad, "No se pudo cargar la revisión");
@@ -810,9 +815,8 @@ fn request_parent_stats(
         .collect()
 }
 
-fn listed_heads(entries: &[WorkspaceEntry]) -> ListedHeads {
+fn listed_heads<'a>(entries: impl Iterator<Item = &'a WorkspaceEntry>) -> ListedHeads {
     entries
-        .iter()
         .map(|entry| {
             let ws = &entry.workspace;
             (ws.name.clone(), (ws.path.clone(), ws.head.commit.clone()))
@@ -824,19 +828,31 @@ pub(super) fn refresh_parent_graph(
     state: &mut AppState,
     repo: &Repo,
     entries: &[WorkspaceEntry],
+    retained: &BTreeSet<String>,
 ) -> Option<Effect> {
-    let heads = listed_heads(entries);
-    if !state.parent_reads.needs_refresh(&repo.root, &heads) {
-        return None;
+    let before = state.parents.len();
+    state.parents.retain(|name, parent| {
+        retained.contains(name)
+            && retained.contains(&parent.name)
+            && !state.recovery.contains(name)
+            && !state.recovery.contains(&parent.name)
+    });
+    if state.parents.len() != before
+        && let Some(stats) = state.parent_reads.stats.get_mut(&repo.root)
+    {
+        stats.retain(|name, _| state.parents.contains_key(name));
     }
-    state.parent_reads.request(repo, ParentListing::Live(heads))
-}
 
-pub(super) fn invalidate_live_parents(state: &mut AppState) {
-    if let Some(repo) = state.repo.ready() {
-        state.parent_reads.invalidate(&repo.root);
-        state.parent_reads.successful_heads = None;
+    let heads = listed_heads(
+        entries
+            .iter()
+            .filter(|entry| !state.recovery.contains(&entry.workspace.name)),
+    );
+    let reads = &mut state.parent_reads;
+    if reads.live.queued.is_some() || reads.live.requested.as_ref() != Some(&heads) {
+        reads.live.queued = Some(heads);
     }
+    reads.request_live(repo)
 }
 
 pub(super) fn prepare_live_parents(
@@ -845,15 +861,12 @@ pub(super) fn prepare_live_parents(
     entries: &[WorkspaceEntry],
 ) -> Option<Effect> {
     let root = &repo.root;
-    state.parent_reads.successful_heads = None;
-    if state
+    let pending = state
         .pending_open
         .as_ref()
-        .is_some_and(|(path, _)| path == root)
-    {
-        state.parents.clear();
-        state.parent_reads.previous.remove(root);
-    } else if is_live(state, root) {
+        .is_some_and(|(path, _)| path == root);
+    state.parent_reads.overview_in_flight.remove(root);
+    if is_live(state, root) {
         let retained: BTreeSet<_> = entries
             .iter()
             .filter(|entry| {
@@ -867,17 +880,38 @@ pub(super) fn prepare_live_parents(
         state
             .parents
             .retain(|name, parent| retained.contains(name) && retained.contains(&parent.name));
+    } else if pending {
+        state.parents.clear();
+        state.parent_reads.previous.remove(root);
     } else {
         state.parents = overview_mut(state, root)
             .map(|overview| std::mem::take(&mut overview.parents))
             .or_else(|| state.parent_reads.previous.remove(root))
             .unwrap_or_default();
     }
-    retain_listed_parents(&mut state.parents, entries);
-    state.parent_reads.stats.remove(root);
-    state
-        .parent_reads
-        .request(repo, ParentListing::Live(listed_heads(entries)))
+    let same_root = state.retains_repo_root(root);
+    let listed = entries
+        .iter()
+        .filter(|entry| !same_root || !state.recovery.contains(&entry.workspace.name));
+    retain_listed_parents(&mut state.parents, listed.clone());
+    let heads = listed_heads(listed);
+    let reads = &mut state.parent_reads;
+    reads.stats.remove(root);
+    if pending {
+        Some(reads.request_pending_open(repo, heads))
+    } else {
+        reads.force_live(repo, heads)
+    }
+}
+
+pub(super) fn reload_live_parents(state: &mut AppState, repo: &Repo) -> Option<Effect> {
+    let reads = &mut state.parent_reads;
+    let heads = reads
+        .live
+        .queued
+        .take()
+        .or_else(|| reads.live.requested.take())?;
+    reads.force_live(repo, heads)
 }
 
 pub(super) fn read_live_parent_stats(state: &mut AppState, repo: &Repo) -> Vec<Effect> {
@@ -898,18 +932,13 @@ pub(super) fn read_live_parent_stats(state: &mut AppState, repo: &Repo) -> Vec<E
 pub(super) fn refresh_live_parent_stats(
     state: &mut AppState,
     repo: &Repo,
-    retained: &BTreeSet<String>,
     unchanged: &BTreeSet<String>,
 ) -> Vec<Effect> {
-    state
-        .parents
-        .retain(|name, parent| retained.contains(name) && retained.contains(&parent.name));
     let stats = state
         .parent_reads
         .stats
         .entry(repo.root.clone())
         .or_default();
-    stats.retain(|name, _| state.parents.contains_key(name));
     request_parent_stats(
         &mut state.next_stats,
         stats,
@@ -923,56 +952,108 @@ pub(super) fn refresh_live_parent_stats(
     )
 }
 
-fn retain_listed_parents(
+fn retain_listed_parents<'a>(
     parents: &mut BTreeMap<String, WorkspaceParent>,
-    entries: &[WorkspaceEntry],
+    entries: impl Iterator<Item = &'a WorkspaceEntry>,
 ) {
-    let names: BTreeSet<_> = entries.iter().map(|entry| &entry.workspace.name).collect();
+    let names: BTreeSet<_> = entries.map(|entry| &entry.workspace.name).collect();
     parents.retain(|name, parent| names.contains(name) && names.contains(&parent.name));
 }
 
 fn parents_loaded(
     state: &mut AppState,
     root: &Path,
+    request: u64,
     result: Result<BTreeMap<String, WorkspaceParent>, String>,
 ) -> Vec<Effect> {
-    let listing = match state.parent_reads.in_flight.remove(root) {
-        Some(ParentRead::Current(listing)) => listing,
-        Some(ParentRead::Superseded(Some((repo, listing)))) => {
-            return state
-                .parent_reads
-                .request(&repo, listing)
-                .into_iter()
-                .collect();
-        }
-        None | Some(ParentRead::Superseded(None)) => return Vec::new(),
-    };
-    if let ParentListing::Live(heads) = listing {
-        let Some(repo) = state.repo.ready().filter(|repo| repo.root == root) else {
+    if state.parent_reads.pending_open == Some(request)
+        && let Some((path, name)) = &state.pending_open
+        && path == root
+        && is_live(state, root)
+    {
+        let name = name.clone();
+        let mut effects = Vec::new();
+        let comparison = match result {
+            Ok(parents) => {
+                let parents = listed_live_parents(state, parents);
+                let comparison = initial_comparison(parents.get(&name));
+                if request > state.parent_reads.live.applied_poll {
+                    effects.extend(apply_live_parents(state, parents));
+                }
+                comparison
+            }
+            Err(_) => Comparison::Task,
+        };
+        effects.extend(finish_pending_open(state, name, comparison));
+        return effects;
+    }
+    if state.parent_reads.live_in_flight.get(root) == Some(&request) {
+        state.parent_reads.live_in_flight.remove(root);
+        let Some(repo) = state.repo.ready().filter(|repo| repo.root == root).cloned() else {
             return Vec::new();
         };
         let mut effects = Vec::new();
-        if let Ok(mut parents) = result {
-            state.parent_reads.successful_heads = Some(heads);
-            retain_listed_parents(&mut parents, &state.workspaces);
-            let previous = std::mem::replace(&mut state.parents, parents);
-            let stats = state.parent_reads.stats.entry(root.to_owned()).or_default();
-            stats.retain(|name, _| state.parents.contains_key(name));
-            effects.extend(request_parent_stats(
-                &mut state.next_stats,
-                stats,
-                repo,
-                &state.workspaces,
-                &state.parents,
-                |entry, _| {
-                    let name = &entry.workspace.name;
-                    !state.recovery.contains(name) && previous.get(name) != state.parents.get(name)
-                },
-            ));
+        if let Ok(parents) = result {
+            state.parent_reads.live.applied_poll = request;
+            let parents = listed_live_parents(state, parents);
+            effects.extend(apply_live_parents(state, parents));
         }
-        effects.extend(finish_pending_open(state, root));
+        effects.extend(state.parent_reads.request_live(&repo));
         return effects;
     }
+    if state.parent_reads.overview_in_flight.get(root) != Some(&request) {
+        return Vec::new();
+    }
+    state.parent_reads.overview_in_flight.remove(root);
+    apply_overview_parents(state, root, result)
+}
+
+fn listed_live_parents(
+    state: &AppState,
+    mut parents: BTreeMap<String, WorkspaceParent>,
+) -> BTreeMap<String, WorkspaceParent> {
+    retain_listed_parents(
+        &mut parents,
+        state
+            .workspaces
+            .iter()
+            .filter(|entry| !state.recovery.contains(&entry.workspace.name)),
+    );
+    parents
+}
+
+fn apply_live_parents(
+    state: &mut AppState,
+    parents: BTreeMap<String, WorkspaceParent>,
+) -> Vec<Effect> {
+    let Some(repo) = state.repo.ready() else {
+        return Vec::new();
+    };
+    let previous = std::mem::replace(&mut state.parents, parents);
+    let stats = state
+        .parent_reads
+        .stats
+        .entry(repo.root.clone())
+        .or_default();
+    stats.retain(|name, _| state.parents.contains_key(name));
+    request_parent_stats(
+        &mut state.next_stats,
+        stats,
+        repo,
+        &state.workspaces,
+        &state.parents,
+        |entry, _| {
+            let name = &entry.workspace.name;
+            previous.get(name) != state.parents.get(name)
+        },
+    )
+}
+
+fn apply_overview_parents(
+    state: &mut AppState,
+    root: &Path,
+    result: Result<BTreeMap<String, WorkspaceParent>, String>,
+) -> Vec<Effect> {
     let Ok(mut parents) = result else {
         return Vec::new();
     };
@@ -985,7 +1066,7 @@ fn parents_loaded(
     if overview.repo.root != root {
         return Vec::new();
     }
-    retain_listed_parents(&mut parents, &overview.workspaces);
+    retain_listed_parents(&mut parents, overview.workspaces.iter());
     let previous = std::mem::replace(&mut overview.parents, parents);
     let stats = state.parent_reads.stats.entry(root.to_owned()).or_default();
     stats.retain(|name, _| overview.parents.contains_key(name));
@@ -1097,6 +1178,7 @@ fn slot_index(state: &AppState, key: &Path) -> Option<usize> {
 }
 
 fn open(state: &mut AppState, project: PathBuf, workspace: String) -> Vec<Effect> {
+    state.clear_pending_open();
     if is_live(state, &project) {
         return open_workspace(state, workspace);
     }
@@ -1120,13 +1202,13 @@ fn forget(state: &mut AppState, root: &Path) -> Vec<Effect> {
         .as_ref()
         .is_some_and(|(pending, _)| pending == root)
     {
-        state.pending_open = None;
+        state.clear_pending_open();
     }
     let slot = state.projects.remove(index);
     state.folded_projects.remove(root);
     state.open_empty.remove(root);
     state.open_stacks.retain(|(project, _)| project != root);
-    state.parent_reads.invalidate(root);
+    state.parent_reads.overview_in_flight.remove(root);
     state.parent_reads.stats.remove(root);
     state.parent_reads.previous.remove(root);
 

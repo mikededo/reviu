@@ -311,7 +311,7 @@ local function connector_row(suffix: string, connector: State<Connector>): Node
 			top = 0,
 			w = Metrics.connector(),
 			h = function(): number return geometry:get().h end,
-			bg = "$border.strong",
+			bg = "$reviu.stack.connector",
 		},
 		ui.show(function(): boolean return connector:get().turn end, function(): Node
 			local line = Metrics.connector()
@@ -321,7 +321,7 @@ local function connector_row(suffix: string, connector: State<Connector>): Node
 				top = function(): number return geometry:get().h - line end,
 				w = function(): number return geometry:get().w - line end,
 				h = line,
-				bg = "$border.strong",
+				bg = "$reviu.stack.connector",
 			}
 		end),
 	}

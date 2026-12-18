@@ -319,6 +319,16 @@ local function resolve_defaults(raw: { [string]: any }): { [string]: any }
 	return out
 end
 
+local function stack_connector(border: string, sidebar: string): string
+	local alpha = (tonumber(string.sub(border, 8, 9), 16) or 255) / 255
+	local function channel(offset: number): number
+		local ink = assert(tonumber(string.sub(border, offset, offset + 1), 16))
+		local ground = assert(tonumber(string.sub(sidebar, offset, offset + 1), 16))
+		return math.round(ink * alpha + ground * (1 - alpha))
+	end
+	return string.format("#%02x%02x%02x", channel(2), channel(4), channel(6))
+end
+
 local function defaults_for_mode(mode: Mode): { [string]: any }
 	local raw = theme_tokens(if mode == "light" then LIGHT_TOKENS else nil)
 	for key, value in DARK_REVIU do
@@ -327,7 +337,9 @@ local function defaults_for_mode(mode: Mode): { [string]: any }
 			raw[name] = value
 		end
 	end
-	return resolve_defaults(raw)
+	local resolved = resolve_defaults(raw)
+	resolved["reviu.stack.connector"] = stack_connector(resolved["border.strong"], resolved["reviu.sidebar"])
+	return resolved
 end
 
 local DEFAULT_TOKENS: { [string]: { [string]: any } } = {
@@ -356,19 +368,19 @@ ui.theme.tokens {
 	reviu = DARK_REVIU,
 }
 
-ui.theme.register {
-	name = DARK,
-	type = "dark",
-	extends = "zgx-dark",
-	tokens = theme_tokens(nil),
-}
+local function register_mode(mode: Mode)
+	local tokens = theme_tokens(if mode == "light" then LIGHT_TOKENS else nil)
+	tokens["reviu.stack.connector"] = DEFAULT_TOKENS[mode]["reviu.stack.connector"]
+	ui.theme.register {
+		name = included_name(mode),
+		type = mode,
+		extends = "zgx-" .. mode,
+		tokens = tokens,
+	}
+end
 
-ui.theme.register {
-	name = LIGHT,
-	type = "light",
-	extends = "zgx-light",
-	tokens = theme_tokens(LIGHT_TOKENS),
-}
+register_mode("dark")
+register_mode("light")
 
 return {
 	for_mode = function(mode: Mode): string
@@ -419,6 +431,10 @@ return {
 		tokens["reviu.size.gutter"] = gutter
 		tokens["reviu.size.sign"] = sign
 		tokens["reviu.size.unifiedGutter"] = gutter * 2 + sign
+		tokens["reviu.stack.connector"] = stack_connector(
+			tokens["border.strong"] or tokens["reviu.line.strong"] or base["border.strong"],
+			tokens["reviu.sidebar"] or base["reviu.sidebar"]
+		)
 		local name = "reviu-custom-" .. key
 		ui.theme.register {
 			name = name,

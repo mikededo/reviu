@@ -172,7 +172,7 @@ pub enum ThemeMsg {
 - `Delete` clears the assignments that used the theme. `UseIncluded` discards the draft and clears both assignments; it keeps the saved themes.
 - `Create` and `Edit` do nothing while a draft has unsaved changes. While settings have not loaded, only `Discard` acts.
 - Publish `themes` in the model (`can_edit`, `dark`, `light`, `custom`, `draft`). `can_edit` is false until settings load and disables every theme action. Assigned themes and the draft register in zgx under three fixed names, so deleted themes leave nothing behind. The draft carries the catalog already grouped and filtered, cached apart from its values so a colour drag rebuilds only the values. Only valid overrides are published.
-- `ui/ds/theme.luau` keeps the default values and computes derived tokens such as `size.unifiedGutter`. Layout code reads every token reactively; nothing captures one when a module loads.
+- `ui/ds/theme.luau` keeps the default values and computes derived tokens such as `size.unifiedGutter` and `stack.connector`; they are not editable catalog entries. Layout code reads every token reactively; nothing captures one when a module loads.
 
 ### Expanding unchanged context
 
@@ -443,7 +443,7 @@ pub struct ProjectOverview { pub repo: Repo, pub workspaces: Vec<WorkspaceEntry>
 // AppState gains:
 pub config: Load<Config>,
 pub projects: Vec<ProjectSlot>,
-pub pending_open: Option<(PathBuf, String)>,       // project root, workspace: opened once that project is live
+pub pending_open: Option<(PathBuf, String)>,       // resolved project root, workspace: waits for its own parents reply
 pub folded_projects: BTreeSet<PathBuf>,            // session only
 pub open_empty: BTreeSet<PathBuf>,                 // projects whose «Sin cambios» group is unfolded; session only
 pub open_stacks: BTreeSet<(PathBuf, String)>,      // rows whose `+N` is unfolded; session only
@@ -453,7 +453,7 @@ pub parents: BTreeMap<String, WorkspaceParent>,    // live project: workspace ->
 ConfigLoaded(Result<(Config, Vec<PathBuf>), String>),
 OverviewLoaded { path: PathBuf, result: Result<(Repo, Vec<WorkspaceEntry>), String> },
 OverviewStatsLoaded { path: PathBuf, workspace: String, result: Result<Diff, String> },
-ParentsLoaded { root: PathBuf, result: Result<BTreeMap<String, WorkspaceParent>, String> },
+ParentsLoaded { root: PathBuf, request: u64, result: Result<BTreeMap<String, WorkspaceParent>, String> },
 OpenProjectWorkspace { project: PathBuf, workspace: String },
 ProjectSwitchFailed(PathBuf),
 ConfigWritten(Result<(), String>), ProjectsSeeded(Result<bool, String>), OpenWithFinished(Result<(), String>),
@@ -463,7 +463,7 @@ SetProjectHidden { project: PathBuf, workspace: String, hidden: bool },
 OpenIn { project: PathBuf, workspace: String, app: LaunchApp },
 // Effect
 LoadConfig, LoadOverview { path: PathBuf }, LoadOverviewStats { path: PathBuf, repo: Repo, workspace: Workspace },
-LoadParents { path: PathBuf, repo: Repo }, AddProject(PathBuf), RemoveProject(PathBuf), SeedProjects(Vec<PathBuf>), SwitchProject { path: PathBuf },
+LoadParents { path: PathBuf, repo: Repo, request: u64 }, AddProject(PathBuf), RemoveProject(PathBuf), SeedProjects(Vec<PathBuf>), SwitchProject { path: PathBuf },
 OpenWith { app: String, path: PathBuf },
 ```
 
@@ -472,11 +472,11 @@ OpenWith { app: String, path: PathBuf },
 - A slot is identified by its repository root once its overview or live read resolves it; the configured spelling is kept only for config edits. Two slots that resolve to the same root (a symlink, `..`) collapse into the first, so one review is never written through two slots. Replies carry the slot's root and are dropped when it no longer matches.
 - A ready live repository that no slot lists is added as a declared slot and returns `AddProject`, once both the repository and the config are loaded, whichever arrives last. This replaces appending to `settings.projects`.
 - An overview reads the repository, its workspaces and their reviews with no snapshot, then its stats through the same two-slot fan-out as Home, then `LoadParents`. Overviews are read at start, on a manual reload and when the live project changes: the project that stops being live keeps its last entries as its overview, without a new read; stats still missing or in flight at that moment are requested again as overview reads, and its `working` flags are cleared because nothing refreshes them. They are not polled.
-- `OpenProjectWorkspace` on the live project behaves as `OpenWorkspace`. On another project it sets `pending_open` and returns `SwitchProject`; the desktop runs its existing switch, which waits for the save barrier and pending feedback, through the same single-switch guard as the picker and Home: a newer sidebar request replaces an older sidebar one, but never cancels a picker or Home switch in flight. When `RepoLoaded` arrives for that root, core drops the parents it carried as an overview (they may be stale) and waits for that project's fresh `ParentsLoaded` before opening the pending workspace, so a stacked one opens on its current parent; a failed parents read opens it on `Task`. A Home reload supersedes the pending parents read and settles the open from the replacement listing and its parents. It stays on Home with a notice if the workspace is gone. `ProjectSwitchFailed` clears `pending_open` and keeps the current project. A newer `OpenProjectWorkspace` replaces the pending one.
+- `OpenProjectWorkspace` on the live project behaves as `OpenWorkspace`. On another project it sets `pending_open` and returns `SwitchProject`; the desktop runs its existing switch, which waits for the save barrier and pending feedback, through the same single-switch guard as the picker and Home: a newer sidebar request replaces an older sidebar one, but never cancels a picker or Home switch in flight. When `RepoLoaded` arrives for that root, core drops the parents it carried as an overview and requests a fresh parents read with a ticket for that open. Only the matching reply settles the open: success opens on the returned parent if there is one, failure opens on `Task`, and a missing workspace leaves Home visible with a Spanish notice. Poll reads never coalesce, cancel or settle this read. A listing reload invalidates the old ticket and issues a new one from the replacement listing. A newer `OpenProjectWorkspace`, a matching `ProjectSwitchFailed`, forgetting the target project, or a cancelled or failed reload clears the pending open. Cancellation shows a short Spanish notice, including when feedback could not be saved.
 - `SetProjectReviewed` and `SetProjectHidden` on the live project behave as `SetReviewed` and `SetHidden`. On an overview they change its entry and return `SaveReview` with the overview's repo, under the same rules: blocked while that entry has a `review_error`.
 - `ForgetProject` on a declared slot that is not live removes the slot and returns `RemoveProject`. ⌘O and Home keep dispatching `project.switch`; the resulting `RepoLoaded` adds the project as above.
 - `OpenIn` resolves the app from the config and returns `OpenWith` with the workspace path. It does nothing when the config does not name that app. `OpenWithFinished(Err(_))` shows a short Spanish notice naming the app; `Ok` changes nothing.
-- `LoadParents` asks `Vcs::workspace_parents`. Late or failed results leave the previous parents. Request it after each successful `RepoLoaded` and overview read. Core keeps one read in flight per resolved root and replaces any queued follow-up with the newest listing. A live refresh compares its listed heads against the in-flight or queued listing, or the last successful read when idle. A failure retries on the next live refresh, not on completion. Background refresh also re-reads the stats of stacked live rows against their parent's commit when it re-reads a working copy, so a dirty edit or a rebase updates their counts. The open comparison never changes because parents changed.
+- `LoadParents` asks `Vcs::workspace_parents`. Read after each successful repository or overview listing and on manual reload. A live poll requests a read only when the listing's workspace heads differ from those of the last requested read, not the last successful one. Outside the dedicated open read, keep at most one live parents read in flight per resolved root. Apply its reply if the root still matches, then read the newest queued listing if heads changed while it ran. Failure keeps the previous parents and does not retry on unchanged polls; the next head change or a manual reload requests again. A listing that drops a workspace prunes its parent edges, and its reappearance counts as a head change even if it returns at the same commit. A dedicated open reply chooses the comparison without replacing a graph already refreshed by a newer poll. Background refresh also re-reads stacked row stats against the parent's commit when it re-reads a working copy. A graph change does not change an already-open comparison or replace Home stats or the full-task cache.
 
 ```rust
 // domain/workspace.rs

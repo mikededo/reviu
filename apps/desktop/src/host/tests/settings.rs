@@ -1371,7 +1371,13 @@ fn theme_catalog_matches_tokens_declared_in_theme_luau() {
         .token_names()
         .into_iter()
         .map(|name| name.to_string())
-        .filter(|name| name.starts_with("reviu.") && name != "reviu.size.unifiedGutter")
+        .filter(|name| {
+            name.starts_with("reviu.")
+                && !matches!(
+                    name.as_str(),
+                    "reviu.size.unifiedGutter" | "reviu.stack.connector"
+                )
+        })
         .collect();
     for (id, source) in registered.tokens() {
         let name = id.name().to_string();

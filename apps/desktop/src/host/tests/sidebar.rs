@@ -510,6 +510,31 @@ fn stacked_row_shows_a_connector_and_a_stack_toggle() {
 }
 
 #[test]
+fn stacked_connector_crosses_the_selected_row_in_one_opaque_colour() {
+    for (mode, expected) in [("dark", (66, 66, 68)), ("light", (207, 210, 212))] {
+        let mut app = mount(STACKED_SNAPSHOT, mode, false);
+        let selected = app.bounds("workspace-base");
+        let stem = app.bounds("stack-stem-feature");
+        let selected_end = selected.y + selected.height;
+        assert!(stem.y < selected_end && stem.y + stem.height > selected_end);
+        let on_selection = super::quad_style(&mut app, "workspace-base").unwrap().fill;
+        let off_selection = super::quad_style(&mut app, "workspace-feature")
+            .unwrap()
+            .fill;
+        assert_ne!(on_selection, off_selection);
+
+        let spine = super::quad_style(&mut app, "stack-stem-feature")
+            .unwrap()
+            .fill;
+        assert_eq!((spine.0, spine.1, spine.2), expected, "{mode}");
+        assert_eq!(
+            spine.3, 255,
+            "{mode}: the same stroke spans both row backgrounds"
+        );
+    }
+}
+
+#[test]
 fn stacked_connectors_follow_the_parent_ring_and_label() {
     use super::{CommitId, WorkspaceParent, diff_of, harness, mount_shell_at, workspace};
     use std::sync::Arc;

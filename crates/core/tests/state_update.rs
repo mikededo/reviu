@@ -181,7 +181,8 @@ fn repo_loaded_puts_default_last_and_loads_stats_for_each_workspace() {
             },
             Effect::LoadParents {
                 path: repo().root,
-                repo: repo()
+                repo: repo(),
+                request: 1,
             },
         ]
     );

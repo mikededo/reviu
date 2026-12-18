@@ -633,15 +633,31 @@ impl AppState {
         self.stats_requests.get(workspace) == Some(&request)
     }
 
+    pub fn clear_pending_open(&mut self) {
+        self.pending_open = None;
+        self.parent_reads.pending_open = None;
+    }
+
+    pub fn abandon_repo_reload(&mut self) {
+        self.reset_repo_reload();
+        if self.pending_open.is_some() {
+            self.clear_pending_open();
+            self.set_notice(
+                NoticeKind::ProjectSwitch,
+                "Se canceló la apertura del workspace",
+            );
+        }
+    }
+
     pub fn cancel_reload_for_pending_feedback(&mut self) {
-        self.abandon_repo_reload();
         self.set_notice(
             NoticeKind::SaveFailure,
             "Hay cambios de la revisión pendientes de guardar",
         );
+        self.abandon_repo_reload();
     }
 
-    pub fn abandon_repo_reload(&mut self) {
+    pub fn reset_repo_reload(&mut self) {
         self.review_edits.clear();
         self.review_load_mark = None;
         self.repo_load_path = None;
@@ -719,6 +735,7 @@ pub enum Msg {
     },
     ParentsLoaded {
         root: PathBuf,
+        request: u64,
         result: Result<BTreeMap<String, WorkspaceParent>, String>,
     },
     ParentStatsLoaded {
@@ -999,6 +1016,7 @@ pub enum Effect {
     LoadParents {
         path: PathBuf,
         repo: Repo,
+        request: u64,
     },
     LoadParentStats {
         repo: Repo,
@@ -1355,6 +1373,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             state.stats_requests.clear();
             state.repo_root = None;
             state.parents.clear();
+            state.clear_pending_open();
             state.parent_reads.restart();
             state.repo = Load::Loading;
             state.settings_load = Load::Loading;
@@ -1427,12 +1446,11 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         | Msg::SetProjectHidden { .. }
         | Msg::OpenIn { .. }) => projects::update(state, msg),
         Msg::RepoLoaded(Err(text)) => {
-            state.repo_load_path = None;
+            state.reset_repo_reload();
+            state.clear_pending_open();
             let mut effects = projects::retain_live(state, None);
             effects.extend(guide_rules::repo_failed(state));
             state.stats_requests.clear();
-            state.review_edits.clear();
-            state.review_load_mark = None;
             state.repo = Load::Failed(text);
             state.set_notice(NoticeKind::RepoOpen, "No se pudo abrir el repositorio");
             effects
@@ -1443,7 +1461,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             result,
         } => stats_loaded(state, workspace, request, result),
         Msg::GoHome => {
-            state.pending_open = None;
+            state.clear_pending_open();
             leave_open(state);
             if let Some(open) = state.open.as_mut() {
                 open.pending_comparison = None;
@@ -1781,7 +1799,7 @@ pub fn workspace_visible(state: &AppState, entry: &WorkspaceEntry) -> bool {
 }
 
 fn start_repo_load(state: &mut AppState, cwd: PathBuf) -> Vec<Effect> {
-    projects::invalidate_live_parents(state);
+    state.parent_reads.pending_open = None;
     state.record_repo_load_path(cwd.clone());
     state.review_load_mark = Some(state.next_review_edit);
     state.review_edits.clear();
@@ -2110,7 +2128,6 @@ pub fn refresh_workspaces(
 
     state.update_guide_listing(&listed);
     let mut effects: Vec<_> = guide::settle_gone_effect(state).into_iter().collect();
-    effects.extend(projects::refresh_parent_graph(state, repo, &listed));
     let previous = &state.workspaces;
     let workspace_unavailable = |name: &str| {
         let Some(old) = previous.iter().find(|entry| entry.workspace.name == name) else {
@@ -2143,6 +2160,14 @@ pub fn refresh_workspaces(
         })
         .map(|old| old.workspace.name.clone())
         .collect();
+    let parent_count = state.parents.len();
+    effects.extend(projects::refresh_parent_graph(
+        state,
+        repo,
+        &listed,
+        &retained_names,
+    ));
+    let previous = &state.workspaces;
     let palette_selection = selected_palette(state);
     let mut merged = Vec::with_capacity(listed.len());
     let mut unchanged_stats = BTreeSet::new();
@@ -2193,7 +2218,7 @@ pub fn refresh_workspaces(
     }
     if merged == *state.workspaces && !active_invalid && !open_invalid {
         files::retain_browsers(state);
-        return (!effects.is_empty()).then_some(effects);
+        return (!effects.is_empty() || parent_count != state.parents.len()).then_some(effects);
     }
     if active_invalid {
         state.route = Route::Home;
@@ -2223,7 +2248,6 @@ pub fn refresh_workspaces(
     effects.extend(projects::refresh_live_parent_stats(
         state,
         repo,
-        &retained_names,
         &unchanged_stats,
     ));
     files::retain_browsers(state);
@@ -2258,8 +2282,24 @@ fn restore_ready_task(state: &mut AppState, name: &str, request: u64) -> bool {
     true
 }
 
+fn initial_comparison(parent: Option<&WorkspaceParent>) -> Comparison {
+    parent.map_or(Comparison::Task, |parent| Comparison::Range {
+        base: parent.tip.clone(),
+        head: None,
+    })
+}
+
 fn open_workspace(state: &mut AppState, name: String) -> Vec<Effect> {
-    state.pending_open = None;
+    state.clear_pending_open();
+    let comparison = initial_comparison(state.parents.get(&name));
+    open_workspace_with_comparison(state, name, comparison)
+}
+
+fn open_workspace_with_comparison(
+    state: &mut AppState,
+    name: String,
+    comparison: Comparison,
+) -> Vec<Effect> {
     let Some(workspace) = state
         .workspaces
         .iter()
@@ -2273,14 +2313,6 @@ fn open_workspace(state: &mut AppState, name: String) -> Vec<Effect> {
     };
     state.next_request += 1;
     let request = state.next_request;
-    let comparison =
-        state
-            .parents
-            .get(&name)
-            .map_or(Comparison::Task, |parent| Comparison::Range {
-                base: parent.tip.clone(),
-                head: None,
-            });
     if comparison == Comparison::Task {
         if !restore_ready_task(state, &name, request) {
             state.open = Some(OpenWorkspace::new(name.clone(), request));
@@ -2334,28 +2366,26 @@ fn reload(state: &mut AppState) -> Vec<Effect> {
         state.abandon_repo_reload();
         return Vec::new();
     }
-    let name = match &state.route {
-        Route::Workspace { name, .. } => name.clone(),
-        Route::Home => {
-            if let Some(repo) = state.repo.ready() {
-                return start_repo_load(state, repo.root.clone());
-            }
-            state.abandon_repo_reload();
-            return Vec::new();
-        }
+    let Some(repo) = state.repo.ready().cloned() else {
+        return Vec::new();
     };
-    state.abandon_repo_reload();
+    let Route::Workspace { name, .. } = &state.route else {
+        return start_repo_load(state, repo.root);
+    };
+    let name = name.clone();
     let Some(workspace) = state
         .workspaces
         .iter()
         .find(|entry| entry.workspace.name == name)
         .map(|entry| entry.workspace.clone())
     else {
+        state.abandon_repo_reload();
         return Vec::new();
     };
-    let Some(repo) = state.repo.ready().cloned() else {
-        return Vec::new();
-    };
+    if state.repo_reload_pending() {
+        state.abandon_repo_reload();
+    }
+    let parents = projects::reload_live_parents(state, &repo);
     let current_name = state.open.as_ref().map(|open| open.name.clone());
     state.next_request += 1;
     let request = state.next_request;
@@ -2378,6 +2408,7 @@ fn reload(state: &mut AppState) -> Vec<Effect> {
             open.pending_comparison = Some(comparison.clone());
         }
         let mut effects = vec![comparison_effect(comparison, request, repo, workspace)];
+        effects.extend(parents);
         if matches!(
             &state.route,
             Route::Workspace {
@@ -2407,6 +2438,7 @@ fn reload(state: &mut AppState) -> Vec<Effect> {
         workspace,
         snapshot: Snapshot::Refresh,
     }];
+    effects.extend(parents);
     if matches!(
         &state.route,
         Route::Workspace {

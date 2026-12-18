@@ -48,7 +48,7 @@ local function marker(level: Level, trunk: boolean): Node
 			top = top,
 			w = line,
 			h = bottom - top,
-			bg = "$border.strong",
+			bg = "$reviu.stack.connector",
 		})
 	end
 	if level.branch_rows > 0 then
@@ -59,7 +59,7 @@ local function marker(level: Level, trunk: boolean): Node
 			top = row / 2,
 			w = line,
 			h = level.branch_rows * row,
-			bg = "$border.strong",
+			bg = "$reviu.stack.connector",
 		})
 	elseif level.elbow then
 		table.insert(parts, ui.div {
@@ -69,7 +69,7 @@ local function marker(level: Level, trunk: boolean): Node
 			top = row / 2 - line / 2,
 			w = indent() - circle / 2 - line / 2,
 			h = line,
-			bg = "$border.strong",
+			bg = "$reviu.stack.connector",
 		})
 	end
 	table.insert(parts, ui.div {
