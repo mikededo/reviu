@@ -1627,7 +1627,7 @@ fn home_backdrop_keeps_one_size_while_the_sidebar_folds() {
         assert_eq!(
             size,
             (folded.width, open.height),
-            "each new size is a new raster"
+            "each new size paints the backdrop again"
         );
     }
 }
@@ -1650,43 +1650,94 @@ fn home_lists_workspace_names_in_the_sans_and_projects_in_the_mono() {
 }
 
 #[test]
-fn wide_home_paints_glow_and_fading_diff_in_one_canvas() {
+fn wide_home_draws_its_backdrop_on_the_gpu() {
     use zgx::canvas::{Brush, Draw};
     let mut app = mount_real_shell(&harness());
     app.ui.scene.borrow_mut().resize(2560., 1410.);
     assert!(app.wait_until(|app| app.shown("home") && app.shown("workspace-a")));
-    let home = app.find("home").expect("Home");
+    let backdrop = app.find("home-backdrop").expect("Home backdrop");
     let scene = app.ui.scene.borrow();
-    let mut nodes = vec![home];
-    while let Some(node) = nodes.pop() {
-        if let NodeKind::Canvas(canvas) = scene.kind(node) {
-            assert!(scene.mask(node).is_none());
-            let mut fades = canvas.commands().iter().filter_map(|draw| match draw {
-                Draw::Fill {
-                    brush: Brush::Radial { stops, .. },
-                    ..
-                } if stops[0].color.3 > 0 && stops.last().is_some_and(|s| s.color.3 == 0) => {
-                    Some(stops.len())
-                }
-                _ => None,
-            });
-            if fades.next() == Some(2) {
-                assert!(
-                    fades.any(|count| count == 3),
-                    "diff must share the glow canvas"
-                );
-                assert!(
-                    canvas
-                        .commands()
-                        .iter()
-                        .any(|draw| matches!(draw, Draw::Stroke { .. }))
-                );
-                return;
-            }
+    assert!(
+        scene.layer_shader(backdrop).is_some(),
+        "the glow and the fade come from the layer shader"
+    );
+    let Some(NodeKind::Canvas(canvas)) = scene
+        .children(backdrop)
+        .first()
+        .map(|&child| scene.kind(child))
+    else {
+        panic!("the backdrop holds no canvas");
+    };
+    assert!(
+        canvas
+            .commands()
+            .iter()
+            .any(|draw| matches!(draw, Draw::Stroke { .. }))
+    );
+    for draw in canvas.commands() {
+        if let Draw::Fill { brush, .. } | Draw::Stroke { brush, .. } = draw {
+            assert!(
+                matches!(brush, Brush::Solid(_)),
+                "a gradient rasterizes the canvas on the CPU at every size"
+            );
         }
-        nodes.extend_from_slice(scene.children(node));
     }
-    panic!("missing Home glow");
+}
+
+#[test]
+fn home_backdrop_renders_without_a_cpu_raster_at_retina_sizes() {
+    const SCALE: f32 = 2.;
+    const SIZES: [(f32, f32); 2] = [(1100., 720.), (2400., 1350.)];
+    let (w, h) = SIZES[1];
+    // Skips as zgx's `crates/zgx-desktop/tests/chip_selection.rs` does.
+    let Ok(mut gpu) = zgx_gpu::GpuRenderer::new((w * SCALE) as u32, (h * SCALE) as u32) else {
+        eprintln!("skipped: no GPU adapter");
+        return;
+    };
+    gpu.set_scale_factor(SCALE);
+    let mut app = mount_real_shell(&harness());
+    gpu.install_text(&mut app.ui.scene.borrow_mut());
+    let mut render = |app: &mut TestApp, (w, h): (f32, f32)| {
+        app.ui.scene.borrow_mut().resize(w, h);
+        app.frames(1);
+        gpu.resize((w * SCALE) as u32, (h * SCALE) as u32);
+        let stats = gpu
+            .render(&app.ui.scene.borrow(), &[Rect::new(0., 0., w, h)])
+            .expect("render");
+        // Inside a layer zgx counts no `canvas_quads`: a repaint is the
+        // backdrop's canvas drawn, and with no raster it drew in quads.
+        assert!(stats.layer_repaints > 0, "the backdrop drew nothing");
+        assert_eq!(stats.canvas_rasterizations, 0, "rasterized at {w}x{h}");
+    };
+    app.ui.scene.borrow_mut().resize(w, h);
+    assert!(app.wait_until(|app| backdrop_opacity(app) > 0.));
+    render(&mut app, SIZES[0]);
+    assert!(backdrop_opacity(&mut app) < 1., "drawn after the fade");
+    assert!(app.wait_until(|app| backdrop_opacity(app) == 1.));
+    render(&mut app, SIZES[1]);
+    render(&mut app, SIZES[0]);
+}
+
+fn backdrop_opacity(app: &mut TestApp) -> f32 {
+    match app.find("home-backdrop") {
+        Some(_) => app.opacity("home-backdrop"),
+        None => 0.,
+    }
+}
+
+#[test]
+fn home_backdrop_fades_in_only_the_first_time_home_shows() {
+    let mut app = mount_real_shell(&harness());
+    app.ui.scene.borrow_mut().resize(1100., 720.);
+    assert!(app.wait_until(|app| backdrop_opacity(app) > 0. && backdrop_opacity(app) < 1.));
+    assert!(app.wait_until(|app| backdrop_opacity(app) == 1.));
+
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.find("home").is_none()));
+    app.click("inicio");
+    assert!(app.wait_until(|app| app.find("home-backdrop").is_some()));
+    assert_eq!(app.opacity("home-backdrop"), 1.);
 }
 
 #[test]

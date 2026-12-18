@@ -1,44 +1,23 @@
-# Why Home keeps a second copy of its backdrop
+# What Home's backdrop holds in memory
 
-Reviu draws the glow and fading diff in one fixed canvas. On the pinned zgx
-renderer, the radial gradients require a raster: an image made of pixels.
-zgx uploads that image as a GPU texture and keeps the original pixels on the
-CPU so a pan can reuse the overlapping area. The Home canvas never pans.
-Scrolling moves only the cards. The pinned API has no static-canvas switch.
+Home's backdrop used to be one canvas of radial gradients. On the pinned zgx
+renderer a gradient needs a raster: zgx drew it on the CPU, uploaded it as a
+texture and kept the CPU pixels as well, about 8.9 MiB at an 1100 × 720
+point window at 2× and up to the 32 MiB raster cap on larger windows. Every
+window resize drew it again.
 
-## How much could be released?
-
-The canvas fills the panel, not the window. At an 1100 × 720 point window
-with the sidebar open, a headless `mount_shell_at` measurement on Reviu
-`9611d0ae` gave `home-backdrop` bounds of 858 × 678 points. At 2×, one
-RGBA8 buffer takes 1716 × 1356 × 4 bytes, about **8.9 MiB**. Since then the
-canvas keeps the folded panel's width whether the sidebar is open or not
-(1044 points at that window, about 22% more pixels), so that folding the
-sidebar does not rasterize it again on every frame. This is a
-calculation, not measured savings. zgx reduces the scale for rasters over
-32 MiB.
-
-Removing the entire backdrop in a diagnostic build reduced the lowest
-observed footprint by about 28 MiB. That also removed the texture and
-drawing work. It does not show that releasing the CPU copy would save
-28 MiB. The premultiplied upload buffer is temporary.
-
-## Where to fix it
-
-In zgx, test releasing the pixels of a static canvas after upload. Preserve
-the texture and rasterize again on texture loss or the first pan. A first
-pan could cost more, so check interactive canvases too. Compare Home pixels
-at both scales and themes, including after resize, and measure live pixel
-storage separately from the cache budget. The budget counts uploaded entries
-even when their CPU pixels are gone.
+The canvas now draws the diff in solid shapes, which zgx draws as GPU quads,
+and a layer shader (`BACKDROP` in `home.luau`) adds the glow and the fade as
+the layer composites. Nothing rasterizes on the CPU and no CPU copy is kept.
+The cost is the layer's GPU texture, about the size of the canvas:
+11.4 MiB at 1100 × 720 at 2×, 48.6 MiB at 2400 × 1350 at 2× (measured with
+`GpuRenderer::debug_cache_stats` in a headless probe). Layers share a budget
+of four window-sized textures, at least 64 MiB; past it zgx paints a layer
+coarser instead of failing (`.refs/zgx/crates/zgx-gpu/src/lib.rs:3303-3307,9253-9255`).
 
 ## Source trace
 
-- `apps/desktop/ui/screens/home.luau`: `draw_glow`, `draw_diff`, `home-backdrop`.
-- zgx `c968d019`, under `crates/zgx-gpu/src/`: the radial canvas falls back
-  from quads to `get_panned` (`lib.rs:13517–13564,24469–24590`).
-  `canvas.rs:1449–1466,1611–1658` stores the image with `Some(panned)`.
-- `canvas_texture` calls `uploaded` (`lib.rs:18292–18312`), which drops pixels
-  only for a non-panned entry (`canvas.rs:965–973`). The existing upload
-  test uses `get`, not `get_panned` (`canvas.rs:3707–3712`).
-  See `canvas.rs:754–770` for the size limit and `lib.rs:18813–18843` for upload.
+- `apps/desktop/ui/screens/home.luau`: `BACKDROP`, `draw_diff`, `home-backdrop`.
+- zgx `c968d019`, `crates/zgx-gpu/src/lib.rs`: a canvas of solid shapes is
+  drawn as quads (`canvas_quads`, `13515-13560,24401-24590`); a layer is
+  painted with `paint_layer` (`10809`).
