@@ -1,6 +1,7 @@
 --!strict
 local Metrics = require("../ds/metrics")
 local Button = require("../ds/button")
+local Menu = require("../ds/menu")
 local Icon = require("../ds/icon")
 local Sidebar = require("./sidebar")
 
@@ -394,7 +395,7 @@ local function list_row(props: {
 		focus = Sidebar.RING,
 		on_click = props.on_click,
 		context_menu = props.context_menu,
-		context_menu_style = Sidebar.MENU_STYLE,
+		context_menu_style = Menu.STYLE,
 		ui.text {
 			props.name,
 			literal = true,
@@ -452,10 +453,10 @@ local function project_row(project: Sidebar.Project, dispatch: (kind: string, va
 		end,
 		context_menu = function()
 			return {
-				ui.menu_item {
-					"Quitar de la lista",
+				Menu.title(project.name),
+				Menu.item {
+					label = "Quitar de la lista",
 					disabled = not project.removable,
-					rounded = "$radius.sm",
 					on_click = function()
 						dispatch("forget_project", project.root)
 					end,

@@ -2,7 +2,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use zgx::input::{InputEvent, PointerButton};
-use zgx::scene::Rect;
+use zgx::scene::{Color, NodeKind, Rect};
 use zgx_script::ScriptHost;
 use zgx_script::testing::TestApp;
 
@@ -421,6 +421,65 @@ fn workspace_menu_lists_launch_items_only_for_configured_apps() {
             "an unreviewed row offers marking reviewed"
         );
     }
+}
+
+fn box_fill(app: &mut TestApp, selector: &str) -> Color {
+    let node = app
+        .find(selector)
+        .unwrap_or_else(|| panic!("no node `{selector}`"));
+    app.ui.prepare_frame();
+    app.ui.scene.borrow_mut().flush();
+    match app.ui.scene.borrow().kind(node) {
+        NodeKind::Panel { quad, .. } | NodeKind::Quad(quad) => quad.fill,
+        NodeKind::Container(_) => Color(0, 0, 0, 0),
+        other => panic!("`{selector}` is not a box: {other:?}"),
+    }
+}
+
+#[test]
+fn workspace_menu_is_a_titled_panel_whose_rows_hover_like_ghost_buttons() {
+    let mut app = mount(&menu_snapshot(true, true), "dark", true);
+    right_click(&mut app, "workspace-alpha");
+    app.frames(2);
+    let panel = app.bounds("role:menu");
+    let first = app.bounds(r#"role:menuitem "Abrir revisión""#);
+    let second = app.bounds(r#"role:menuitem "Marcar como revisado""#);
+    assert!(
+        (panel.width - 264.).abs() < 0.5,
+        "menu width {}",
+        panel.width
+    );
+    assert!(
+        (first.height - 28.).abs() < 0.5,
+        "row height {}",
+        first.height
+    );
+    assert!(
+        (second.y - first.y - 28.).abs() < 0.5,
+        "rows are not flush: {first:?} then {second:?}"
+    );
+    assert!(
+        (first.x - panel.x - 6.).abs() < 0.5,
+        "rows sit 5 pt inside the 1 pt border: {panel:?} {first:?}"
+    );
+    assert!(
+        first.y - panel.y > 6. + 20.,
+        "the workspace name sits above the first row: {panel:?} {first:?}"
+    );
+
+    let rest = box_fill(&mut app, r#"role:menuitem "Abrir revisión""#);
+    assert_eq!(rest.3, 0, "a row at rest has no fill");
+    let ghost_hover = Color(255, 255, 255, 0x0d);
+    app.ui.dispatch(InputEvent::PointerMove {
+        x: first.x + first.width / 2.,
+        y: first.y + first.height / 2.,
+    });
+    app.frames(2);
+    assert_eq!(
+        box_fill(&mut app, r#"role:menuitem "Abrir revisión""#),
+        ghost_hover,
+        "a hovered row takes the ghost button's hover"
+    );
 }
 
 #[test]

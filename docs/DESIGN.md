@@ -236,7 +236,7 @@ One number column (two in unified diffs) plus the sign, the same type, line heig
 Fields are inset with a 1 pt line and keep their text inset. `ds/switch` is a 32×18 track with a 14 pt knob inset 2 pt at either end, border included. `ds/seen` is a 14 pt checkbox that shows or hides its check instantly, without drawing or scaling.
 
 ### Menus, tooltips, dialogs
-- **Menus** share `MENU_STYLE` and `ui.menu_item`, with no shortcut hints.
+- **Context menus** (`ds/menu`): a 264 pt panel on the overlay surface with a 1 pt line, 5 pt padding and `rounded.xl` corners, concentric with its `rounded.md` rows. It opens with what it acts on, in tertiary mono 11 pt; rows are 28 pt with 10 pt sides and only their label; separators are a 1 pt line 6 pt in from each side with 5 pt above and below. Rows hover, press and take keyboard focus like ghost buttons (`$hover`, `$pressed`), never with a ring or an accent fill. Menus show no shortcut hints, and offer nothing that changes the repository. The thread picker's rows hover the same way.
 - **Tooltips** (`ds/tooltip`): near-black with centred off-white text in both themes, 6×4 pt padding, up to 320 pt wide, after 1 s on first hover and native timing between neighbours. Never repeat the visible label.
 - **Dialogs** (`ds/dialog`): settings, the palette and the comparison share one, after the reference app's `dialog.tsx`.
 

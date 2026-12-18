@@ -179,6 +179,9 @@ local function picker(read: () -> Panel?, dispatch: Dispatch): Node
 					py = "$space.3",
 					gap = "$space.4",
 					rounded = "$radius.md",
+					hover = { bg = "$hover" },
+					active = { bg = "$pressed" },
+					focus = { bg = "$hover", border = 0 },
 					on_click = function()
 						dispatch("feedback_choose", { ticket = ticket, id = choice.id })
 					end,

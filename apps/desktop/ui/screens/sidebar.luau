@@ -3,6 +3,7 @@ local Metrics = require("../ds/metrics")
 local Button = require("../ds/button")
 local Icon = require("../ds/icon")
 local IconAction = require("../ds/icon_action")
+local Menu = require("../ds/menu")
 local StatusCircle = require("../ds/status_circle")
 
 local Width = require("../ds/width")
@@ -97,15 +98,6 @@ local RING: Styles = {
 	border = 0,
 }
 
-local MENU_STYLE: Styles = {
-	bg = "$surface.raised",
-	border = 1,
-	border_color = "$border",
-	p = "$space.2",
-	rounded = "$radius.lg",
-	shadow = "$shadow.md",
-}
-
 local function status_key(status: string, working: boolean, empty: boolean?): StatusCircle.Status
 	if working then
 		return "working"
@@ -134,21 +126,18 @@ local function context_items(
 	project: string?
 ): { Node }
 	local reviewed = status == "reviewed"
-	local toggle = if reviewed then "No revisado" else "Revisado"
-	local hide = if hidden then "Mostrar" else "Ocultar"
 	return {
-		ui.menu_item {
-			toggle,
+		Menu.title(name),
+		Menu.item {
+			label = if reviewed then "Marcar como sin revisar" else "Marcar como revisado",
 			disabled = working,
-			rounded = "$radius.sm",
 			on_click = function()
 				local kind = if project then "set_project_reviewed" else "set_reviewed"
 				dispatch(kind, { project = project, workspace = name, reviewed = not reviewed })
 			end,
 		},
-		ui.menu_item {
-			hide,
-			rounded = "$radius.sm",
+		Menu.item {
+			label = if hidden then "Mostrar" else "Ocultar",
 			on_click = function()
 				local kind = if project then "set_project_hidden" else "set_hidden"
 				dispatch(kind, { project = project, workspace = name, hidden = not hidden })
@@ -193,20 +182,17 @@ local function workspace_context_items(
 	dispatch: (kind: string, value: any?) -> ()
 ): { Node }
 	local reviewed = item.status == "reviewed"
-	local toggle = if reviewed then "Marcar como sin revisar" else "Marcar como revisado"
-	local hide = if item.hidden then "Mostrar" else "Ocultar"
 	local items: { Node } = {
-		ui.menu_item {
-			"Abrir revisión",
-			rounded = "$radius.sm",
+		Menu.title(item.name),
+		Menu.item {
+			label = "Abrir revisión",
 			on_click = function()
 				dispatch("open_project_workspace", { project = project, workspace = item.name })
 			end,
 		},
-		ui.menu_item {
-			toggle,
+		Menu.item {
+			label = if reviewed then "Marcar como sin revisar" else "Marcar como revisado",
 			disabled = item.working,
-			rounded = "$radius.sm",
 			on_click = function()
 				dispatch(
 					"set_project_reviewed",
@@ -214,9 +200,8 @@ local function workspace_context_items(
 				)
 			end,
 		},
-		ui.menu_item {
-			hide,
-			rounded = "$radius.sm",
+		Menu.item {
+			label = if item.hidden then "Mostrar" else "Ocultar",
 			on_click = function()
 				dispatch("set_project_hidden", { project = project, workspace = item.name, hidden = not item.hidden })
 			end,
@@ -225,37 +210,33 @@ local function workspace_context_items(
 	local editor = launch ~= nil and launch.editor == true
 	local terminal = launch ~= nil and launch.terminal == true
 	if editor or terminal then
-		table.insert(items, ui.separator {})
+		table.insert(items, Menu.separator())
 		if editor then
-			table.insert(items, ui.menu_item {
-				"Abrir en el editor",
-				rounded = "$radius.sm",
+			table.insert(items, Menu.item {
+				label = "Abrir en el editor",
 				on_click = function()
 					dispatch("open_in", { project = project, workspace = item.name, app = "editor" })
 				end,
 			})
 		end
 		if terminal then
-			table.insert(items, ui.menu_item {
-				"Abrir en la terminal",
-				rounded = "$radius.sm",
+			table.insert(items, Menu.item {
+				label = "Abrir en la terminal",
 				on_click = function()
 					dispatch("open_in", { project = project, workspace = item.name, app = "terminal" })
 				end,
 			})
 		end
 	end
-	table.insert(items, ui.separator {})
-	table.insert(items, ui.menu_item {
-		"Copiar nombre",
-		rounded = "$radius.sm",
+	table.insert(items, Menu.separator())
+	table.insert(items, Menu.item {
+		label = "Copiar nombre",
 		on_click = function()
 			ui.clipboard.write(item.name)
 		end,
 	})
-	table.insert(items, ui.menu_item {
-		"Copiar ruta del workspace",
-		rounded = "$radius.sm",
+	table.insert(items, Menu.item {
+		label = "Copiar ruta del workspace",
 		on_click = function()
 			ui.clipboard.write(tostring(item.path or ""))
 		end,
@@ -542,7 +523,7 @@ local function workspace_row(
 		context_menu = function()
 			return workspace_context_items(row:peek(), project, launch(), dispatch)
 		end,
-		context_menu_style = MENU_STYLE,
+		context_menu_style = Menu.STYLE,
 		ui.div {
 			id = if first.live then `workspace-circle-{first.name}` else `workspace-circle-{project}/{first.name}`,
 			w = function(): number
@@ -655,10 +636,10 @@ end
 
 local function project_menu(project: SidebarProject, dispatch: (kind: string, value: any?) -> ()): { Node }
 	return {
-		ui.menu_item {
-			"Quitar de la lista",
+		Menu.title(project.name),
+		Menu.item {
+			label = "Quitar de la lista",
 			disabled = not project.removable,
-			rounded = "$radius.sm",
 			on_click = function()
 				dispatch("forget_project", project.path)
 			end,
@@ -706,7 +687,7 @@ local function project_row(
 		context_menu = function()
 			return project_menu(current:get(), dispatch)
 		end,
-		context_menu_style = MENU_STYLE,
+		context_menu_style = Menu.STYLE,
 		ui.div {
 			id = `project-chevron-{project.path}`,
 			w = Metrics.status(),
@@ -922,7 +903,7 @@ local function rail_button(project: SidebarProject, item: Item, launch: () -> La
 		context_menu = function()
 			return workspace_context_items(item, project.path, launch(), dispatch)
 		end,
-		context_menu_style = MENU_STYLE,
+		context_menu_style = Menu.STYLE,
 		StatusCircle.view(function(): StatusCircle.Status
 			return key
 		end, Metrics.status()),
@@ -1398,7 +1379,6 @@ end
 return {
 	STATUS_LABEL = STATUS_LABEL,
 	RING = RING,
-	MENU_STYLE = MENU_STYLE,
 	TITLEBAR_HEIGHT = TITLEBAR_HEIGHT,
 	status_key = status_key,
 	context_items = context_items,
