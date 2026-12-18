@@ -723,3 +723,71 @@ fn projects_section_follows_the_known_list_only() {
     assert_eq!(builds(), initial + 2);
     assert_matches_full(&desktop, true);
 }
+
+#[test]
+fn home_publishes_an_overview_card_whose_stats_arrive() {
+    let harness = code_diff_harness();
+    let (desktop, mut app) = mount(&harness);
+    wait_repo_ready(&desktop, &mut app);
+    assert!(app.wait_until(|_| desktop.state.borrow().config.ready().is_some()));
+    let other = PathBuf::from("/other");
+    desktop.apply(Msg::ConfigLoaded(Ok((
+        Config {
+            projects: vec![PathBuf::from("/repo"), other.clone()],
+            has_projects_key: true,
+            ..Config::default()
+        },
+        Vec::new(),
+    ))));
+    let stats_ready = || {
+        desktop
+            .state
+            .borrow()
+            .workspaces
+            .iter()
+            .all(|entry| entry.stats.ready().is_some())
+    };
+    assert!(app.wait_until(|_| stats_ready()), "live stats did not load");
+    let listing = desktop.state.borrow().workspaces.clone();
+    let repo = desktop
+        .state
+        .borrow()
+        .repo
+        .ready()
+        .cloned()
+        .expect("live repo");
+    desktop.apply(Msg::RepoLoaded(Ok((
+        Repo {
+            root: other,
+            name: "other".into(),
+        },
+        Vec::new(),
+    ))));
+    // A reload lists the overview again at the same heads: the sidebar keeps
+    // the remembered stats while Home's cards wait for the task read.
+    desktop.apply(Msg::Reload);
+    let unread = listing
+        .iter()
+        .cloned()
+        .map(|entry| WorkspaceEntry {
+            stats: Load::Idle,
+            ..entry
+        })
+        .collect();
+    desktop.apply(Msg::OverviewLoaded {
+        path: repo.root.clone(),
+        result: Ok((repo.clone(), unread)),
+    });
+    assert_matches_full(&desktop, true);
+
+    for entry in &listing {
+        let mut diff = super::code_diff();
+        diff.range.head = entry.workspace.head.commit.clone();
+        desktop.apply(Msg::OverviewStatsLoaded {
+            path: repo.root.clone(),
+            workspace: entry.workspace.name.clone(),
+            result: Ok(diff),
+        });
+        assert_matches_full(&desktop, true);
+    }
+}

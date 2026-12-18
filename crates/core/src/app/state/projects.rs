@@ -969,9 +969,6 @@ pub(super) fn prepare_live_parents(
         state
             .parents
             .retain(|name, parent| retained.contains(name) && retained.contains(&parent.name));
-    } else if pending {
-        state.parents.clear();
-        state.parent_reads.previous.remove(root);
     } else {
         state.parents = overview_mut(state, root)
             .map(|overview| std::mem::take(&mut overview.parents))
@@ -1017,6 +1014,15 @@ pub(super) fn reload_live_parents(state: &mut AppState, repo: &Repo) -> Option<E
 }
 
 pub(super) fn read_live_parent_stats(state: &mut AppState, repo: &Repo) -> Vec<Effect> {
+    // A pending open's graph is the overview's until the fresh one replies,
+    // which reads the stats of the edges it keeps or changes.
+    if state
+        .pending_open
+        .as_ref()
+        .is_some_and(|(root, _)| *root == repo.root)
+    {
+        return Vec::new();
+    }
     request_parent_stats(
         &mut state.next_stats,
         state
@@ -1028,6 +1034,41 @@ pub(super) fn read_live_parent_stats(state: &mut AppState, repo: &Repo) -> Vec<E
         &state.workspaces,
         &state.parents,
         |entry, _| !state.recovery.contains(&entry.workspace.name),
+    )
+}
+
+/// Reads the live edges whose stats are missing or belong to another pair
+/// of heads, such as an overview's taken over by a pending open.
+fn read_stale_parent_stats(state: &mut AppState) -> Vec<Effect> {
+    let Some(repo) = state.repo.ready() else {
+        return Vec::new();
+    };
+    let stats = state
+        .parent_reads
+        .stats
+        .entry(repo.root.clone())
+        .or_default();
+    let stale: BTreeSet<String> = state
+        .workspaces
+        .iter()
+        .filter(|entry| !state.recovery.contains(&entry.workspace.name))
+        .filter_map(|entry| {
+            let name = &entry.workspace.name;
+            let pair = (
+                entry.workspace.head.commit.clone(),
+                state.parents.get(name)?.tip.clone(),
+            );
+            let current = stats.get(name).is_some_and(|stat| stat.pair == pair);
+            (!current).then(|| name.clone())
+        })
+        .collect();
+    request_parent_stats(
+        &mut state.next_stats,
+        stats,
+        repo,
+        &state.workspaces,
+        &state.parents,
+        |entry, _| stale.contains(&entry.workspace.name),
     )
 }
 
@@ -1087,6 +1128,7 @@ fn parents_loaded(
             }
             Err(_) => Comparison::Task,
         };
+        effects.extend(read_stale_parent_stats(state));
         effects.extend(finish_pending_open(state, name, comparison));
         return effects;
     }
@@ -1442,9 +1484,11 @@ fn open(state: &mut AppState, project: PathBuf, workspace: String) -> Vec<Effect
     if slot_index(state, &project).is_none() {
         return Vec::new();
     }
+    // A cached task needs no read ahead: the switch shows it from the cache.
     let prefetch = slot_index(state, &project)
         .and_then(|index| state.projects[index].overview.ready())
         .filter(|overview| !overview.parents.contains_key(&workspace))
+        .filter(|_| cached_switch(state, &project, &workspace).is_none())
         .and_then(|overview| {
             let entry = overview
                 .workspaces
@@ -1458,6 +1502,57 @@ fn open(state: &mut AppState, project: PathBuf, workspace: String) -> Vec<Effect
         .into_iter()
         .collect();
     effects.push(Effect::SwitchProject { path: project });
+    effects
+}
+
+/// The overview a switch to `root` can stand on to show `workspace` at once:
+/// it lists the workspace unstacked, and the task cache holds that checkout
+/// at that head. A stacked workspace opens on its parent, which only a fresh
+/// parents read can tell, so it waits for one; so does any workspace while
+/// the overview's first graph is still being read.
+pub(super) fn cached_switch<'a>(
+    state: &'a AppState,
+    root: &Path,
+    workspace: &str,
+) -> Option<&'a ProjectOverview> {
+    if is_live(state, root) || state.parent_reads.overview_in_flight.contains_key(root) {
+        return None;
+    }
+    let overview = state.projects[slot_index(state, root)?].overview.ready()?;
+    if overview.parents.contains_key(workspace) {
+        return None;
+    }
+    let entry = overview
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == workspace)?;
+    state
+        .caches_checkout(&overview.repo.root, &entry.workspace)
+        .then_some(overview)
+}
+
+/// Makes the pending open's project live on its overview's listing, opens
+/// the workspace from the task cache and reads the listing again.
+pub(super) fn switch_from_cache(state: &mut AppState, project: PathBuf) -> Vec<Effect> {
+    let Some((root, name)) = state
+        .pending_open
+        .clone()
+        .filter(|(root, _)| *root == project)
+    else {
+        return Vec::new();
+    };
+    let Some(overview) = cached_switch(state, &root, &name) else {
+        return Vec::new();
+    };
+    let (repo, workspaces) = (overview.repo.clone(), overview.workspaces.clone());
+    state.clear_pending_open();
+    let mut effects = super::live_listing_loaded(state, repo, workspaces);
+    effects.extend(open_workspace_with_comparison(
+        state,
+        name,
+        Comparison::Task,
+    ));
+    effects.extend(super::revalidate_listing(state, root));
     effects
 }
 

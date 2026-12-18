@@ -709,3 +709,26 @@ fn warm_cache_counts_expanded_files_towards_the_memory_budget() {
     update(&mut state, Msg::OpenWorkspace("c".into()));
     assert!(open(&state).diff.ready().is_some());
 }
+
+#[test]
+fn a_checkout_back_from_recovery_in_its_place_gets_its_tracked_stats_read() {
+    let mut state = state_with_workspaces(&["a", "b"]);
+    let mut gone = vec![entry("a")];
+    state.retain_compositions(&mut gone, |name| name == "b");
+    state.accept_background(Msg::RepoLoaded(Ok((repo(), gone))));
+    assert_eq!(state.workspaces.len(), 2, "recovery keeps b in its place");
+
+    // Listed again where recovery kept it: the entries compare equal.
+    let mut back = vec![entry("a"), entry("b")];
+    state.retain_compositions(&mut back, |_| false);
+    let effects = state
+        .accept_background(Msg::RepoLoaded(Ok((repo(), back))))
+        .unwrap_or_default();
+
+    assert!(
+        effects.iter().any(
+            |effect| matches!(effect, Effect::LoadStats { workspace, .. } if workspace.name == "b")
+        ),
+        "{effects:?}"
+    );
+}

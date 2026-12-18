@@ -326,6 +326,13 @@ impl AppState {
         (self.cache_root(), path)
     }
 
+    /// Whether the task cache holds `workspace` of project `root` as listed.
+    fn caches_checkout(&self, root: &Path, workspace: &Workspace) -> bool {
+        self.ready_cache
+            .iter()
+            .any(|cached| cached.root == root && cached.shows(workspace))
+    }
+
     /// The cached task of the live project's workspace `name`.
     fn cached(&self, name: &str) -> Option<&CachedWorkspace> {
         let root = self.repo_root.as_deref()?;
@@ -596,6 +603,9 @@ pub struct AppState {
     stats_requests: BTreeMap<String, u64>,
     ready_cache: VecDeque<CachedWorkspace>,
     repo_root: Option<PathBuf>,
+    /// The live project whose listing came from its overview until its own
+    /// read, already requested, revalidates it.
+    provisional_listing: Option<PathBuf>,
     next_review_edit: u64,
     review_edits: Vec<PendingReviewEdit>,
     review_load_mark: Option<u64>,
@@ -658,6 +668,7 @@ impl AppState {
             stats_requests: BTreeMap::new(),
             ready_cache: VecDeque::new(),
             repo_root: None,
+            provisional_listing: None,
             next_review_edit: 0,
             review_edits: Vec::new(),
             review_load_mark: None,
@@ -745,6 +756,20 @@ impl AppState {
         self.prefetch = prefetch;
     }
 
+    /// Whether the pending open can show its workspace before its project
+    /// lists: see `Msg::SwitchFromCache`.
+    pub fn can_switch_from_cache(&self) -> bool {
+        self.pending_open
+            .as_ref()
+            .is_some_and(|(root, name)| projects::cached_switch(self, root, name).is_some())
+    }
+
+    /// Whether the live project `root` awaits the read that replaces the
+    /// listing its switch took from the overview.
+    pub fn listing_is_provisional(&self, root: &Path) -> bool {
+        self.provisional_listing.as_deref() == Some(root)
+    }
+
     pub fn clear_pending_open(&mut self) {
         checkout::cancel_parent_wait(self);
         self.prefetch = None;
@@ -773,6 +798,7 @@ impl AppState {
     }
 
     pub fn reset_repo_reload(&mut self) {
+        self.provisional_listing = None;
         self.review_edits.clear();
         self.review_load_mark = None;
         self.repo_load_path = None;
@@ -867,6 +893,11 @@ pub enum Msg {
     OpenProjectWorkspace {
         project: PathBuf,
         workspace: String,
+    },
+    /// The desktop switches to the pending open's project without waiting
+    /// for its listing, once `AppState::can_switch_from_cache` allows it.
+    SwitchFromCache {
+        project: PathBuf,
     },
     ProjectSwitchFailed(PathBuf),
     ConfigWritten(Result<(), String>),
@@ -1541,21 +1572,19 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             effects.extend(projects::settings_ready(state));
             effects
         }
-        Msg::RepoLoaded(Ok((repo, mut workspaces))) => {
-            projects::resolve_known_stats(state, &repo.root, &workspaces);
-            let demoted = projects::retain_live(state, Some(&repo.root));
-            let parents = projects::prepare_live_parents(state, &repo, &workspaces);
-            let mut effects = repo_loaded(state, repo.clone(), &mut workspaces);
-            effects.extend(projects::read_live_parent_stats(state, &repo));
-            effects.extend(parents);
-            if let Some(path) = state.repo_load_path.take() {
-                effects.extend(state.resolve_live_project(path));
-            }
-            effects.extend(projects::repo_ready(state));
-            effects.extend(demoted);
-            effects.extend(checkout::resolve(state));
-            effects
+        Msg::RepoLoaded(Ok((repo, workspaces)))
+            if state.provisional_listing.as_ref() == Some(&repo.root) =>
+        {
+            // The listing a switch showed came from the project's overview:
+            // this one revalidates it as a poll would.
+            state.reset_repo_reload();
+            refresh_workspaces(state, &repo, workspaces).unwrap_or_default()
         }
+        Msg::RepoLoaded(Err(_)) if state.provisional_listing.is_some() => {
+            state.reset_repo_reload();
+            Vec::new()
+        }
+        Msg::RepoLoaded(Ok((repo, workspaces))) => live_listing_loaded(state, repo, workspaces),
         msg @ (Msg::ForgetProject(_)
         | Msg::ConfigLoaded(_)
         | Msg::OverviewLoaded { .. }
@@ -1576,6 +1605,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             checkout::cancel(state);
             projects::update(state, msg)
         }
+        Msg::SwitchFromCache { project } => projects::switch_from_cache(state, project),
         Msg::RepoLoaded(Err(text)) => {
             checkout::listing_failed(state, &text);
             state.reset_repo_reload();
@@ -1978,6 +2008,7 @@ fn hides_by_stats(state: &AppState, root: &Path, entry: &WorkspaceEntry) -> bool
 }
 
 fn start_repo_load(state: &mut AppState, cwd: PathBuf) -> Vec<Effect> {
+    state.provisional_listing = None;
     state.parent_reads.supersede_open();
     state.record_repo_load_path(cwd.clone());
     state.review_load_mark = Some(state.next_review_edit);
@@ -2087,6 +2118,34 @@ fn reconcile_review_edits(
             review: entry.review.clone(),
         });
     }
+    effects
+}
+
+/// Makes a listed project live, the previous live project an overview.
+fn live_listing_loaded(
+    state: &mut AppState,
+    repo: Repo,
+    mut workspaces: Vec<WorkspaceEntry>,
+) -> Vec<Effect> {
+    projects::resolve_known_stats(state, &repo.root, &workspaces);
+    let demoted = projects::retain_live(state, Some(&repo.root));
+    let parents = projects::prepare_live_parents(state, &repo, &workspaces);
+    let mut effects = repo_loaded(state, repo.clone(), &mut workspaces);
+    effects.extend(projects::read_live_parent_stats(state, &repo));
+    effects.extend(parents);
+    if let Some(path) = state.repo_load_path.take() {
+        effects.extend(state.resolve_live_project(path));
+    }
+    effects.extend(projects::repo_ready(state));
+    effects.extend(demoted);
+    effects.extend(checkout::resolve(state));
+    effects
+}
+
+/// Reads the live listing again after a switch showed its overview's.
+fn revalidate_listing(state: &mut AppState, root: PathBuf) -> Vec<Effect> {
+    let effects = start_repo_load(state, root.clone());
+    state.provisional_listing = Some(root);
     effects
 }
 
@@ -2366,6 +2425,7 @@ pub fn refresh_workspaces(
     let mut merged = Vec::with_capacity(listed.len());
     let mut unchanged_stats = BTreeSet::new();
     let mut refresh_flags = Vec::with_capacity(listed.len());
+    let mut owes_read = false;
     for listed_entry in listed {
         let Some(old) = previous
             .iter()
@@ -2386,6 +2446,7 @@ pub fn refresh_workspaces(
         let unread = !old.stats.is_settled()
             && !state.recovery.contains(&old.workspace.name)
             && !state.stats_requests.contains_key(&old.workspace.name);
+        owes_read |= unread;
         let mut workspace = listed_entry.workspace;
         if heads_match {
             workspace.head.commit = old.workspace.head.commit.clone();
@@ -2415,7 +2476,8 @@ pub fn refresh_workspaces(
         refresh_flags.push(metadata_changed || unread);
         merged.push(entry);
     }
-    if merged == *state.workspaces && !active_invalid && !open_invalid {
+    // Equal entries can still owe a read: one back from recovery before any answered.
+    if merged == *state.workspaces && !active_invalid && !open_invalid && !owes_read {
         files::retain_browsers(state);
         return (!effects.is_empty() || parent_count != state.parents.len()).then_some(effects);
     }
@@ -2460,7 +2522,13 @@ pub fn refresh_workspaces(
 
 fn restore_ready_task(state: &mut AppState, name: &str, request: u64) -> bool {
     // Reserve the destination before caching the departing task can evict it.
-    let destination = take_cached(state, name);
+    // A listing newer than the cached read may show another head: never paint it.
+    let destination = take_cached(state, name).filter(|cached| {
+        state
+            .workspaces
+            .iter()
+            .any(|entry| cached.shows(&entry.workspace))
+    });
     if state.open.as_ref().is_some_and(|open| open.name != name) {
         leave_open(state);
     }

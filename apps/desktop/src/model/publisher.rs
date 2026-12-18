@@ -774,7 +774,8 @@ struct HomeInput {
     entries: Vec<HomeEntryInput>,
     // Home lists every project's workspaces, as the sidebar does.
     projects: Vec<SidebarSlotInput>,
-    overview_visible: Vec<bool>,
+    // Home's cards show task stats, which the sidebar's input does not hold.
+    overview_entries: Vec<HomeEntryInput>,
     recent: Vec<(PathBuf, String)>,
     settled: bool,
 }
@@ -789,25 +790,18 @@ impl HomeInput {
             entries: state
                 .workspaces
                 .iter()
-                .map(|entry| HomeEntryInput {
-                    name: entry.workspace.name.clone(),
-                    head: entry.workspace.head.commit.clone(),
-                    description: entry.workspace.head.description.clone(),
-                    reviewed_at: entry.review.reviewed_at.clone(),
-                    feedback_sent_at: entry.review.feedback_sent_at.clone(),
-                    hidden: entry.review.hidden,
-                    drafts: entry.review.drafts.len(),
-                    working: threads_working(&entry.threads),
-                    stats: entry.stats.clone(),
-                    visible: live_visible(state, entry),
-                })
+                .map(|entry| HomeEntryInput::capture(entry, live_visible(state, entry)))
                 .collect(),
             projects: state
                 .projects
                 .iter()
                 .map(|slot| SidebarSlotInput::capture(state, slot))
                 .collect(),
-            overview_visible: overview_visible(state),
+            overview_entries: overview_entries(state)
+                .map(|(root, entry)| {
+                    HomeEntryInput::capture(entry, workspace_visible(state, root, entry))
+                })
+                .collect(),
             recent: state.recent.clone(),
             settled: view::home_settled(state),
         }
@@ -821,7 +815,6 @@ impl HomeInput {
             || self.entries.len() != state.workspaces.len()
             || self.recent != state.recent
             || self.settled != view::home_settled(state)
-            || self.overview_visible != overview_visible(state)
             || self.projects.len() != state.projects.len()
             || !self
                 .projects
@@ -831,22 +824,26 @@ impl HomeInput {
         {
             return false;
         }
-        self.entries
+        let live = self
+            .entries
             .iter()
             .zip(&state.workspaces)
-            .all(|(stored, entry)| {
-                stored.name == entry.workspace.name
-                    && stored.head == entry.workspace.head.commit
-                    && stored.description == entry.workspace.head.description
-                    && stored.reviewed_at == entry.review.reviewed_at
-                    && stored.feedback_sent_at == entry.review.feedback_sent_at
-                    && stored.hidden == entry.review.hidden
-                    && stored.drafts == entry.review.drafts.len()
-                    && stored.working == threads_working(&entry.threads)
-                    && stored.stats == entry.stats
-                    && stored.visible == live_visible(state, entry)
+            .all(|(stored, entry)| stored.matches(entry, live_visible(state, entry)));
+        let mut overviews = overview_entries(state);
+        let mut stored = self.overview_entries.iter();
+        live && overviews
+            .by_ref()
+            .zip(stored.by_ref())
+            .all(|((root, entry), stored)| {
+                stored.matches(entry, workspace_visible(state, root, entry))
             })
+            && overviews.next().is_none()
+            && stored.next().is_none()
     }
+}
+
+fn live_root(state: &AppState) -> Option<&Path> {
+    state.repo.ready().map(|repo| repo.root.as_path())
 }
 
 fn live_visible(state: &AppState, entry: &WorkspaceEntry) -> bool {
@@ -858,18 +855,14 @@ fn live_visible(state: &AppState, entry: &WorkspaceEntry) -> bool {
 
 // The sidebar's input holds each entry's sidebar stats, which for a stacked
 // workspace are not the task stats Home's visibility follows.
-fn overview_visible(state: &AppState) -> Vec<bool> {
+/// Every overview entry Home can show a card for, with its project's root.
+fn overview_entries(state: &AppState) -> impl Iterator<Item = (&Path, &WorkspaceEntry)> {
     state
         .projects
         .iter()
         .filter_map(|slot| Some((state.project_key(slot), slot.overview.ready()?)))
-        .flat_map(|(root, overview)| {
-            overview
-                .workspaces
-                .iter()
-                .map(move |entry| workspace_visible(state, root, entry))
-        })
-        .collect()
+        .filter(|(root, _)| live_root(state) != Some(*root))
+        .flat_map(|(root, overview)| overview.workspaces.iter().map(move |entry| (root, entry)))
 }
 
 struct HomeEntryInput {
@@ -884,6 +877,36 @@ struct HomeEntryInput {
     stats: Load<DiffStats>,
     // Visibility can follow stats remembered outside the entry.
     visible: bool,
+}
+
+impl HomeEntryInput {
+    fn capture(entry: &WorkspaceEntry, visible: bool) -> Self {
+        Self {
+            name: entry.workspace.name.clone(),
+            head: entry.workspace.head.commit.clone(),
+            description: entry.workspace.head.description.clone(),
+            reviewed_at: entry.review.reviewed_at.clone(),
+            feedback_sent_at: entry.review.feedback_sent_at.clone(),
+            hidden: entry.review.hidden,
+            drafts: entry.review.drafts.len(),
+            working: threads_working(&entry.threads),
+            stats: entry.stats.clone(),
+            visible,
+        }
+    }
+
+    fn matches(&self, entry: &WorkspaceEntry, visible: bool) -> bool {
+        self.name == entry.workspace.name
+            && self.head == entry.workspace.head.commit
+            && self.description == entry.workspace.head.description
+            && self.reviewed_at == entry.review.reviewed_at
+            && self.feedback_sent_at == entry.review.feedback_sent_at
+            && self.hidden == entry.review.hidden
+            && self.drafts == entry.review.drafts.len()
+            && self.working == threads_working(&entry.threads)
+            && self.stats == entry.stats
+            && self.visible == visible
+    }
 }
 
 struct HeaderInput {

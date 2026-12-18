@@ -1334,12 +1334,12 @@ fn a_switch_opens_only_the_latest_matching_target_and_keeps_old_live_entries() {
 fn a_child_rebased_while_inactive_opens_on_its_fresh_parent() {
     let mut state = AppState::new();
     update(&mut state, loaded_projects(&["live", "other"], &[]));
-    live(&mut state, "live", vec![entry("live", "task")]);
     let listing = vec![
         entry("other", "old"),
         entry("other", "new"),
         entry("other", "child"),
     ];
+    live(&mut state, "live", vec![entry("live", "task")]);
     let overview = overview(&mut state, "other", listing.clone());
     update(
         &mut state,
@@ -1355,7 +1355,10 @@ fn a_child_rebased_while_inactive_opens_on_its_fresh_parent() {
     );
     update(&mut state, open("other", "child"));
     let effects = live(&mut state, "other", listing);
-    assert!(state.parents.is_empty());
+    assert_eq!(
+        state.parents["child"].name, "old",
+        "the overview's graph draws the rows until the fresh one"
+    );
     assert_eq!(state.route, Route::Home);
     assert!(!effects.iter().any(|effect| matches!(
         effect,
@@ -2727,4 +2730,216 @@ fn tasks_cached_across_projects_share_one_budget() {
     assert!(shown(&state).is_none());
     update(&mut state, Msg::OpenWorkspace("w2".into()));
     assert_eq!(shown(&state).map(|(name, _)| name), Some("w2"));
+}
+
+#[test]
+fn opening_a_pending_stacked_row_keeps_its_overview_edge_and_stats_until_the_fresh_graph() {
+    let mut state = known_stack(1);
+    let split = (vec!["feature".into()], vec!["child".into()]);
+    assert_eq!(project_groups(&state, "b"), split);
+
+    update(&mut state, open("b", "feature"));
+    let effects = live(
+        &mut state,
+        "b",
+        vec![entry("b", "feature"), entry("b", "child")],
+    );
+
+    assert_eq!(state.route, Route::Home, "the open waits for its graph");
+    assert_eq!(live_groups(&state), split, "child stays known empty");
+    let reads = update(
+        &mut state,
+        parents(
+            "b",
+            parent_request(&effects, "b").unwrap(),
+            &[("child", "feature", "moved-tip")],
+        ),
+    );
+    assert!(
+        reads.iter().any(|effect| matches!(effect, Effect::LoadParentStats { workspace, base, .. } if workspace.name == "child" && base.as_str() == "moved-tip")),
+        "the fresh graph rereads the edge it changed"
+    );
+    assert!(matches!(&state.route, Route::Workspace { name, .. } if name == "feature"));
+}
+
+#[test]
+fn a_read_ahead_never_paints_a_head_a_newer_listing_replaced_before_the_parents() {
+    let mut state = known_unstacked_project();
+    let effects = update(&mut state, open("b", "feature"));
+    let request = task_read(&effects, "b", "feature").unwrap();
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(stats_diff(&CommitId::new("b-head"), 1)),
+        },
+    );
+    let effects = live(&mut state, "b", vec![entry("b", "feature")]);
+    poll(&mut state, "b", &[at_head("b", "feature", "b-moved")]);
+
+    let opened = update(
+        &mut state,
+        parents("b", parent_request(&effects, "b").unwrap(), &[]),
+    );
+
+    assert_eq!(
+        state.open.as_ref().map(|open| open.name.as_str()),
+        Some("feature")
+    );
+    assert!(shown(&state).is_none(), "the read ahead is of the old head");
+    assert!(task_read(&opened, "b", "feature").is_some());
+}
+
+/// `a` holds `kept` in the task cache while `b` is live: a switch back can
+/// show it before `a` lists.
+fn cached_in_another_project() -> (AppState, Diff) {
+    let mut state = known_unstacked_project();
+    let effects = update(&mut state, Msg::OpenWorkspace("kept".into()));
+    let read = answer_task(&mut state, &effects, "a", "kept");
+    update(&mut state, open("b", "feature"));
+    let effects = arrive(&mut state, "b", vec![entry("b", "feature")]);
+    answer_task(&mut state, &effects, "b", "feature");
+    (state, read)
+}
+
+fn switch_from_cache(state: &mut AppState, project: &str, workspace: &str) -> Vec<Effect> {
+    let effects = update(state, open(project, workspace));
+    assert!(
+        task_read(&effects, project, workspace).is_none(),
+        "a cached task needs no read ahead"
+    );
+    assert!(state.can_switch_from_cache());
+    update(
+        state,
+        Msg::SwitchFromCache {
+            project: path(project),
+        },
+    )
+}
+
+#[test]
+fn a_cached_task_of_another_project_shows_before_its_project_lists() {
+    let (mut state, read) = cached_in_another_project();
+
+    let effects = switch_from_cache(&mut state, "a", "kept");
+
+    assert_eq!(shown(&state), Some(("kept", &read)));
+    assert!(matches!(&state.route, Route::Workspace { name, .. } if name == "kept"));
+    assert!(state.pending_open.is_none());
+    assert!(state.listing_is_provisional(&path("a")));
+    assert!(effects.contains(&Effect::LoadRepo { cwd: path("a") }));
+    assert!(task_read(&effects, "a", "kept").is_some(), "it revalidates");
+    assert!(
+        parent_request(&effects, "a").is_some(),
+        "the graph reads at once"
+    );
+
+    let effects = live(&mut state, "a", vec![entry("a", "kept")]);
+    assert!(!state.listing_is_provisional(&path("a")));
+    assert_eq!(shown(&state), Some(("kept", &read)));
+    assert!(task_read(&effects, "a", "kept").is_none());
+}
+
+#[test]
+fn a_cached_switch_replaces_a_moved_head_as_a_warm_switch_does() {
+    let (mut state, read) = cached_in_another_project();
+    let effects = switch_from_cache(&mut state, "a", "kept");
+    let request = task_read(&effects, "a", "kept").unwrap();
+
+    live(&mut state, "a", vec![at_head("a", "kept", "a-moved")]);
+    assert_eq!(shown(&state), Some(("kept", &read)), "shown until read");
+    let moved = stats_diff(&CommitId::new("a-moved"), 2);
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(moved.clone()),
+        },
+    );
+
+    assert_eq!(shown(&state), Some(("kept", &moved)));
+}
+
+#[test]
+fn the_listing_after_a_cached_switch_closes_a_workspace_that_is_gone() {
+    let (mut state, _) = cached_in_another_project();
+    switch_from_cache(&mut state, "a", "kept");
+
+    live(&mut state, "a", vec![entry("a", "other")]);
+
+    assert!(!matches!(&state.route, Route::Workspace { name, .. } if name == "kept"));
+}
+
+#[test]
+fn a_quick_second_switch_drops_the_replies_of_the_first() {
+    let (mut state, _) = cached_in_another_project();
+    let first = switch_from_cache(&mut state, "a", "kept");
+    let shown_b = {
+        let effects = switch_from_cache(&mut state, "b", "feature");
+        assert!(task_read(&effects, "b", "feature").is_some());
+        shown(&state).map(|(name, diff)| (name.to_string(), diff.clone()))
+    };
+    assert_eq!(
+        shown_b.as_ref().map(|(name, _)| name.as_str()),
+        Some("feature")
+    );
+
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request: task_read(&first, "a", "kept").unwrap(),
+            result: Ok(stats_diff(&CommitId::new("a-head"), 3)),
+        },
+    );
+    update(
+        &mut state,
+        parents(
+            "a",
+            parent_request(&first, "a").unwrap(),
+            &[("kept", "x", "x")],
+        ),
+    );
+
+    assert_eq!(
+        shown(&state).map(|(name, diff)| (name.to_string(), diff.clone())),
+        shown_b
+    );
+    assert!(state.parents.is_empty());
+}
+
+#[test]
+fn a_cached_task_of_the_same_name_in_another_project_does_not_switch_from_the_cache() {
+    let (mut state, _) = cached_in_another_project();
+    overview(
+        &mut state,
+        "a",
+        vec![entry("a", "kept"), entry("a", "feature")],
+    );
+
+    update(&mut state, open("a", "feature"));
+
+    assert!(!state.can_switch_from_cache(), "only b's feature is cached");
+}
+
+#[test]
+fn a_cached_task_now_stacked_waits_for_its_fresh_parent() {
+    let mut state = known_unstacked_project();
+    update(&mut state, open("a", "kept"));
+    let mut listing = vec![entry("a", "base"), entry("a", "kept")];
+    let effects = arrive(&mut state, "a", listing.clone());
+    answer_task(&mut state, &effects, "a", "kept");
+    listing[1].workspace.head.commit = CommitId::new("a-head");
+    listing[0].workspace.head.commit = CommitId::new("base-moved");
+    let read = parent_request(&poll(&mut state, "a", &listing), "a").unwrap();
+    update(
+        &mut state,
+        parents("a", read, &[("kept", "base", "base-tip")]),
+    );
+    update(&mut state, open("b", "feature"));
+    arrive(&mut state, "b", vec![entry("b", "feature")]);
+
+    let effects = update(&mut state, open("a", "kept"));
+
+    assert!(!state.can_switch_from_cache());
+    assert_eq!(effects, vec![Effect::SwitchProject { path: path("a") }]);
 }
