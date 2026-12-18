@@ -269,10 +269,13 @@ fn refresh_keeps_the_accepted_stack_visible_during_discovery() {
         current: 2,
         levels: ["base", "auth", "a-head"]
             .into_iter()
-            .map(|name| StackLevel {
+            .enumerate()
+            .map(|(index, name)| StackLevel {
                 commit: CommitId::new(name),
                 label: name.into(),
                 description: String::new(),
+                parent: index.checked_sub(1),
+                branch: false,
             })
             .collect(),
     };

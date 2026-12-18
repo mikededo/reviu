@@ -318,13 +318,8 @@ impl JjCli {
     ) -> Result<Vec<StackNode>, PortError> {
         let base_rev = Self::exact_commit_revset(frame.base.as_str());
         let head_rev = Self::exact_commit_revset(frame.head.as_str());
-        // A fresh workspace can sit beside the next level of its bookmark.
-        // Include that sibling path, stopping at local names and working copies.
-        let parent =
-            format!("parents({head_rev} & empty() ~ bookmarks()) & bookmarks() ~ {base_rev}");
-        let descendants =
-            format!("({head_rev} | ({parent})):: & ::(bookmarks() | working_copies())");
-        let revset = format!("({base_rev}..{head_rev}) | ({descendants})");
+        let active = format!("({base_rev}..{head_rev})");
+        let revset = format!("{active} | ({active}:: & ::(bookmarks() | working_copies()))");
         let args = vec![
             OsString::from("--ignore-working-copy"),
             OsString::from("-R"),

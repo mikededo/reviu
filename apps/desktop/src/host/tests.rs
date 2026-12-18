@@ -4378,7 +4378,7 @@ fn the_picker_uses_the_saved_review_and_closes_when_its_workspace_disappears() {
 }
 
 #[test]
-fn stack_picker_confirms_named_levels_and_the_current_working_copy() {
+fn stack_level_applies_its_range_immediately_and_the_anchor_has_no_text() {
     use reviu_core::app::state::Comparison;
     let mut harness = harness();
     Arc::get_mut(&mut harness.vcs).expect("fixture").workspaces =
@@ -4407,82 +4407,72 @@ fn stack_picker_confirms_named_levels_and_the_current_working_copy() {
             .clone()
     };
     assert_eq!(displayed(), Comparison::Task);
-    assert!(app.text("workspace-stack").contains("2 de 3"));
+    assert!(
+        !app.texts().iter().any(|text| text == "2 de 3"),
+        "the stack anchor shows no position text: {:?}",
+        app.texts()
+    );
+
     app.click("workspace-stack");
     assert!(app.wait_until(|app| app.shown("stack-level-3")));
+    assert!(app.find("stack-level-0").is_none());
+    assert!(app.find("stack-trunk").is_some());
+    app.frames(16);
+    assert!(app.bounds("stack-level-3").y < app.bounds("stack-level-2").y);
+    assert!(app.bounds("stack-level-2").y < app.bounds("stack-level-1").y);
+    assert!(app.bounds("stack-level-1").y < app.bounds("stack-trunk").y);
     app.keys("Escape");
     assert!(app.wait_until(|app| !app.shown("stack-level-3")));
-    assert_eq!(displayed(), Comparison::Task);
+
     for (index, expected) in [
-        (1, None),
         (
             3,
-            Some(Comparison::Range {
+            Comparison::Range {
                 base: CommitId::new("bbbbbbbbbbbb2222"),
                 head: Some(CommitId::new("3333333333333333")),
-            }),
+            },
         ),
         (
             2,
-            Some(Comparison::Range {
+            Comparison::Range {
                 base: CommitId::new("1111111111111111"),
                 head: None,
-            }),
+            },
         ),
         (
-            0,
-            Some(Comparison::Range {
+            1,
+            Comparison::Range {
                 base: CommitId::new("aaaaaaaaaaaa1111"),
-                head: None,
-            }),
+                head: Some(CommitId::new("1111111111111111")),
+            },
         ),
     ] {
-        let before = displayed();
-        app.frames(16);
         app.click("workspace-stack");
         assert!(
-            app.wait_until(|app| app.shown("stack-level-0")),
+            app.wait_until(|app| app.shown(&format!("stack-level-{index}"))),
             "{:?}",
             app.error()
         );
-        app.frames(16);
-        assert!(app.bounds("stack-level-3").y < app.bounds("stack-level-0").y);
         app.click(&format!("stack-level-{index}"));
         assert!(
-            app.wait_until(|app| app.shown("comparison-head-3333333333333333")),
-            "{:?}",
-            app.error()
+            app.wait_until(|_| displayed() == expected),
+            "{:?} expected {expected:?}, got {:?}",
+            app.error(),
+            displayed()
         );
-        app.frames(16);
-        assert_eq!(displayed(), before);
-        if let Some(expected) = expected {
-            app.click("comparison-apply");
-            assert!(
-                app.wait_until(|app| !app.shown("comparison-panel") && displayed() == expected),
-                "{:?} {:?} expected {expected:?}",
-                app.error(),
-                displayed()
-            );
-        } else {
-            app.click("comparison-close");
-            assert!(app.wait_until(|app| !app.shown("comparison-panel")));
-            assert_eq!(displayed(), before);
-        }
+        assert!(!app.shown("comparison-panel"));
     }
-    app.click("workspace-stack");
-    assert!(app.wait_until(|app| app.shown("stack-level-3")));
-    app.frames(16);
-    app.click("stack-level-3");
-    assert!(app.wait_until(|app| app.shown("comparison-base-1111111111111111")));
-    app.frames(16);
-    app.click("comparison-base-1111111111111111");
-    app.frames(2);
-    app.click("comparison-apply");
-    let custom = Comparison::Range {
-        base: CommitId::new("1111111111111111"),
-        head: Some(CommitId::new("3333333333333333")),
-    };
-    assert!(app.wait_until(|app| !app.shown("comparison-panel") && displayed() == custom));
+
+    app.click("workspace-range");
+    assert!(
+        app.wait_until(|app| app.shown("comparison-panel")),
+        "{:?}",
+        app.error()
+    );
+    let before = displayed();
+    app.keys("Escape");
+    assert!(app.wait_until(|app| !app.shown("comparison-panel")));
+    assert_eq!(displayed(), before);
     assert_eq!(app.error(), None);
 }
 

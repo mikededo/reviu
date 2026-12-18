@@ -30,6 +30,28 @@ fn graph(head: &str) -> StackGraph {
     }
 }
 
+fn fork(head: &str) -> StackGraph {
+    StackGraph {
+        base: CommitId::new("0"),
+        base_name: "main".into(),
+        head: CommitId::new(head),
+        nodes: vec![
+            node("contact", "layers", "contact-dialog-layers"),
+            node("product", "layers", "product-dialog-layers"),
+            node("first", "layers", "first-details-layers"),
+            node("layers", "0", "contact-import-layers"),
+        ],
+    }
+}
+
+fn shapes(stack: &Stack) -> Vec<(Option<usize>, bool)> {
+    stack
+        .levels
+        .iter()
+        .map(|level| (level.parent, level.branch))
+        .collect()
+}
+
 #[test]
 fn middle_has_ancestors_and_descendants_and_counts_named_commits_once() {
     let mut graph = graph("b");
@@ -45,6 +67,15 @@ fn middle_has_ancestors_and_descendants_and_counts_named_commits_once() {
             .collect::<Vec<_>>(),
         ["main", "auth", "api", "dashboard · also-dashboard"]
     );
+    assert_eq!(
+        shapes(&stack),
+        [
+            (None, false),
+            (Some(0), false),
+            (Some(1), false),
+            (Some(2), false),
+        ]
+    );
     let selected = |i| {
         let (base, head) = stack.suggested_range(i);
         (base.as_str(), head.map(CommitId::as_str))
@@ -53,6 +84,134 @@ fn middle_has_ancestors_and_descendants_and_counts_named_commits_once() {
     assert_eq!(selected(1), ("0", Some("a")));
     assert_eq!(selected(2), ("a", None));
     assert_eq!(selected(3), ("b", Some("c")));
+}
+
+#[test]
+fn fork_seen_from_its_base_lists_every_child_as_a_branch() {
+    let stack = Stack::from_graph(fork("layers")).expect("fork stack");
+    assert_eq!(stack.current, 1);
+    assert_eq!(
+        stack
+            .levels
+            .iter()
+            .map(|l| l.label.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "main",
+            "contact-import-layers",
+            "contact-dialog-layers",
+            "first-details-layers",
+            "product-dialog-layers",
+        ]
+    );
+    assert_eq!(
+        shapes(&stack),
+        [
+            (None, false),
+            (Some(0), false),
+            (Some(1), true),
+            (Some(1), true),
+            (Some(1), true),
+        ]
+    );
+    let selected = |i| {
+        let (base, head) = stack.suggested_range(i);
+        (base.as_str(), head.map(CommitId::as_str))
+    };
+    assert_eq!(selected(0), ("0", None));
+    assert_eq!(selected(1), ("0", None));
+    assert_eq!(selected(2), ("layers", Some("contact")));
+    assert_eq!(selected(3), ("layers", Some("first")));
+    assert_eq!(selected(4), ("layers", Some("product")));
+}
+
+#[test]
+fn fork_seen_from_each_child_keeps_the_base_and_its_siblings() {
+    for (head, current, active_index) in [("contact", 2, 2), ("first", 3, 3), ("product", 4, 4)] {
+        let stack = Stack::from_graph(fork(head)).expect("fork stack");
+        assert_eq!(stack.current, current);
+        assert_eq!(
+            stack
+                .levels
+                .iter()
+                .map(|l| l.label.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "main",
+                "contact-import-layers",
+                "contact-dialog-layers",
+                "first-details-layers",
+                "product-dialog-layers",
+            ]
+        );
+        assert_eq!(
+            stack
+                .levels
+                .iter()
+                .map(|level| level.branch)
+                .collect::<Vec<_>>(),
+            [
+                false,
+                false,
+                active_index != 2,
+                active_index != 3,
+                active_index != 4
+            ]
+        );
+        let selected = |i| {
+            let (base, head) = stack.suggested_range(i);
+            (base.as_str(), head.map(CommitId::as_str))
+        };
+        assert_eq!(selected(1), ("0", Some("layers")));
+        for (index, commit) in [(2, "contact"), (3, "first"), (4, "product")] {
+            let head = (index != current).then_some(commit);
+            assert_eq!(selected(index), ("layers", head));
+        }
+    }
+}
+
+#[test]
+fn branch_children_stay_branches_and_siblings_order_by_label() {
+    let graph = StackGraph {
+        base: CommitId::new("0"),
+        base_name: "main".into(),
+        head: CommitId::new("layers"),
+        nodes: vec![
+            node("beta", "layers", "beta"),
+            node("alpha", "layers", "Alpha"),
+            node("alpha-child", "alpha", "alpha-child"),
+            node("layers", "0", "contact-import-layers"),
+        ],
+    };
+    let stack = Stack::from_graph(graph).expect("branch stack");
+    assert_eq!(stack.current, 1);
+    assert_eq!(
+        stack
+            .levels
+            .iter()
+            .map(|l| l.label.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "main",
+            "contact-import-layers",
+            "Alpha",
+            "alpha-child",
+            "beta",
+        ]
+    );
+    assert_eq!(
+        shapes(&stack),
+        [
+            (None, false),
+            (Some(0), false),
+            (Some(1), true),
+            (Some(2), true),
+            (Some(1), true),
+        ]
+    );
+    let (base, head) = stack.suggested_range(3);
+    assert_eq!(base.as_str(), "alpha");
+    assert_eq!(head.map(CommitId::as_str), Some("alpha-child"));
 }
 
 #[test]
@@ -66,18 +225,35 @@ fn empty_jj_checkout_above_a_bookmark_is_the_same_level() {
     let stack = Stack::from_graph(graph).expect("stack");
     assert_eq!(stack.current, 2);
     assert_eq!(stack.levels.len(), 4);
+    assert_eq!(stack.levels[2].label, "api");
 }
 
 #[test]
-fn workspace_without_a_branch_is_a_level_and_forks_stop_extension() {
+fn workspace_without_a_branch_is_a_level_and_forks_become_branches() {
     let mut graph = graph("b");
     graph.nodes[1].refs.clear();
     graph.nodes[1].workspaces.push("agent".into());
     graph.nodes.push(node("d", "b", "different"));
     let stack = Stack::from_graph(graph).expect("ancestors");
     assert_eq!(stack.current, 2);
-    assert_eq!(stack.levels.len(), 3);
-    assert_eq!(stack.levels[2].label, "agent");
+    assert_eq!(
+        stack
+            .levels
+            .iter()
+            .map(|l| l.label.as_str())
+            .collect::<Vec<_>>(),
+        ["main", "auth", "agent", "dashboard", "different"]
+    );
+    assert_eq!(
+        shapes(&stack),
+        [
+            (None, false),
+            (Some(0), false),
+            (Some(1), false),
+            (Some(2), true),
+            (Some(2), true),
+        ]
+    );
 }
 
 #[test]
@@ -100,8 +276,37 @@ fn a_merge_above_the_checkout_cannot_hide_a_fork() {
     merge.parents.push(CommitId::new("side"));
     graph.nodes.push(merge);
     let stack = Stack::from_graph(graph).expect("known ancestors");
-    assert_eq!(stack.levels.len(), 3);
-    assert_eq!(stack.levels.last().expect("last level").label, "api");
+    assert_eq!(
+        stack
+            .levels
+            .iter()
+            .map(|l| l.label.as_str())
+            .collect::<Vec<_>>(),
+        ["main", "auth", "api", "dashboard", "joined"]
+    );
+    assert_eq!(stack.current, 2);
+    assert!(stack.levels[3].branch);
+    assert!(stack.levels[4].branch);
+}
+
+#[test]
+fn ambiguous_merge_ancestry_hides_the_tree() {
+    let graph = StackGraph {
+        base: CommitId::new("0"),
+        base_name: "main".into(),
+        head: CommitId::new("layers"),
+        nodes: vec![
+            node("alpha", "layers", "alpha"),
+            node("beta", "layers", "beta"),
+            {
+                let mut merge = node("merge", "alpha", "joined");
+                merge.parents.push(CommitId::new("beta"));
+                merge
+            },
+            node("layers", "0", "contact-import-layers"),
+        ],
+    };
+    assert!(Stack::from_graph(graph).is_none());
 }
 
 #[test]

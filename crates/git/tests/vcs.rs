@@ -1934,3 +1934,101 @@ fn file_at_reads_dirty_worktree_head_while_identity_matches() {
             .is_err()
     );
 }
+
+#[test]
+fn stack_graph_includes_fork_siblings_from_the_base_and_a_child() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, "base.txt", "base\n");
+    let base_sha = commit_all(&root, "base");
+
+    run_git(&root, &["switch", "-q", "-c", "contact-import-layers"]);
+    write_file(&root, "layers.txt", "layers\n");
+    let layers_sha = commit_all(&root, "contact-import-layers");
+
+    let mut children = Vec::new();
+    for (branch, file) in [
+        ("contact-dialog-layers", "contact.txt"),
+        ("product-dialog-layers", "product.txt"),
+        ("first-details-layers", "details.txt"),
+    ] {
+        run_git(
+            &root,
+            &["switch", "-q", "-c", branch, "contact-import-layers"],
+        );
+        write_file(&root, file, branch);
+        let commit = commit_all(&root, branch);
+        children.push((branch, commit));
+        run_git(&root, &["switch", "-q", "contact-import-layers"]);
+    }
+    let child_path = temp.path().join("child");
+    run_git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            child_path.to_str().expect("child path"),
+            "contact-dialog-layers",
+        ],
+    );
+
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let base_ws = find_workspace(&workspaces, &root);
+    let child_ws = find_workspace(&workspaces, &child_path);
+    let expected_labels = [
+        "main",
+        "contact-import-layers",
+        "contact-dialog-layers",
+        "first-details-layers",
+        "product-dialog-layers",
+    ];
+
+    for (workspace, head, current, active_child) in [
+        (base_ws, layers_sha.as_str(), 1, None),
+        (child_ws, children[0].1.as_str(), 2, Some(0)),
+    ] {
+        let graph = cli
+            .stack_graph(workspace)
+            .expect("stack graph")
+            .expect("fork graph");
+        assert_eq!(graph.base.as_str(), base_sha);
+        assert_eq!(graph.base_name, "main");
+        assert_eq!(graph.head.as_str(), head);
+        let commits: BTreeSet<&str> = graph
+            .nodes
+            .iter()
+            .map(|node| node.commit.as_str())
+            .collect();
+        assert_eq!(
+            commits,
+            BTreeSet::from([
+                layers_sha.as_str(),
+                children[0].1.as_str(),
+                children[1].1.as_str(),
+                children[2].1.as_str(),
+            ])
+        );
+        let stack = reviu_core::app::stack::Stack::from_graph(graph).expect("fork stack");
+        assert_eq!(stack.current, current);
+        assert_eq!(
+            stack
+                .levels
+                .iter()
+                .map(|level| level.label.as_str())
+                .collect::<Vec<_>>(),
+            expected_labels
+        );
+        assert_eq!(stack.levels[1].parent, Some(0));
+        assert!(!stack.levels[1].branch);
+        for (index, level) in stack.levels.iter().enumerate().skip(2) {
+            assert_eq!(level.parent, Some(1));
+            assert_eq!(level.branch, Some(index - 2) != active_child);
+        }
+    }
+}

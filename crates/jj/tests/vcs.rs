@@ -627,3 +627,117 @@ fn stack_graph_uses_fallback_trunk_name_and_active_history_without_bookmarks() {
     assert_eq!(head_node.description, "Feature first line");
     assert_eq!(head_node.workspaces, vec!["default"]);
 }
+
+#[test]
+fn stack_graph_includes_siblings_of_a_fork_from_the_base_and_a_child() {
+    if !jj_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    run_jj(temp.path(), &["git", "init", "repo"]);
+    let root = temp.path().join("repo");
+
+    fs::write(root.join("base.txt"), "base\n").expect("write base");
+    run_jj(&root, &["commit", "-m", "base"]);
+    run_jj(&root, &["bookmark", "create", "main", "-r", "@-"]);
+    publish_main(temp.path(), &root);
+    let main_commit = run_jj(
+        &root,
+        &["log", "-r", "main", "--no-graph", "-T", "commit_id"],
+    )
+    .trim()
+    .to_string();
+
+    run_jj(&root, &["new", "main"]);
+    let layers = commit_with_file(&root, "layers.txt", "layers\n", "Contact import layers");
+    run_jj(
+        &root,
+        &["bookmark", "create", "contact-import-layers", "-r", &layers],
+    );
+    let mut children = Vec::new();
+    for (bookmark, file, description) in [
+        ("contact-dialog-layers", "contact.txt", "Contact dialog"),
+        ("product-dialog-layers", "product.txt", "Product dialog"),
+        ("first-details-layers", "details.txt", "First details"),
+    ] {
+        run_jj(&root, &["new", &layers]);
+        let child = commit_with_file(&root, file, file, description);
+        run_jj(&root, &["bookmark", "create", bookmark, "-r", &child]);
+        children.push((bookmark, child));
+    }
+
+    let base_path = temp.path().join("base");
+    run_jj(
+        &root,
+        &[
+            "workspace",
+            "add",
+            "--name",
+            "base",
+            "-r",
+            &layers,
+            base_path.to_str().expect("utf-8 path"),
+        ],
+    );
+    let child_path = temp.path().join("child");
+    run_jj(
+        &root,
+        &[
+            "workspace",
+            "add",
+            "--name",
+            "child",
+            "-r",
+            &children[0].1,
+            child_path.to_str().expect("utf-8 path"),
+        ],
+    );
+
+    let cli = JjCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let base_ws = find_workspace(&workspaces, "base").clone();
+    let child_ws = find_workspace(&workspaces, "child").clone();
+    let expected_labels = [
+        "main",
+        "contact-import-layers",
+        "contact-dialog-layers",
+        "first-details-layers",
+        "product-dialog-layers",
+    ];
+    for (workspace, current, active_child) in [(base_ws, 1, None), (child_ws, 2, Some(0))] {
+        let graph = cli
+            .stack_graph(&workspace)
+            .expect("stack graph")
+            .expect("fork graph");
+        assert_eq!(graph.base.as_str(), main_commit);
+        assert_eq!(graph.base_name, "main");
+        let mut commits: Vec<&str> = graph
+            .nodes
+            .iter()
+            .map(|node| node.commit.as_str())
+            .collect();
+        commits.sort_unstable();
+        for child in &children {
+            assert!(commits.contains(&child.1.as_str()));
+        }
+        assert!(commits.contains(&layers.as_str()));
+        assert!(!commits.contains(&main_commit.as_str()));
+        let stack = reviu_core::app::stack::Stack::from_graph(graph).expect("fork stack");
+        assert_eq!(stack.current, current);
+        assert_eq!(
+            stack
+                .levels
+                .iter()
+                .map(|level| level.label.as_str())
+                .collect::<Vec<_>>(),
+            expected_labels
+        );
+        assert_eq!(stack.levels[1].parent, Some(0));
+        assert!(!stack.levels[1].branch);
+        for (index, level) in stack.levels.iter().enumerate().skip(2) {
+            assert_eq!(level.parent, Some(1));
+            assert_eq!(level.branch, Some(index - 2) != active_child);
+        }
+    }
+}

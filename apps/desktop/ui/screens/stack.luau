@@ -1,27 +1,60 @@
 --!strict
 local Button = require("../ds/button")
 local Icon = require("../ds/icon")
+local Metrics = require("../ds/metrics")
 
-type Level = { index: number, title: string, active: boolean, base: string, head: string? }
-export type Model = { label: string, levels: { Level } }
+type Level = {
+	index: number,
+	title: string,
+	active: boolean,
+	base: string,
+	head: string?,
+	parent: number?,
+	branch: boolean,
+}
+export type Model = { levels: { Level } }
 type Dispatch = (string, any?) -> ()
 
 local ROW = 36
+local CIRCLE = 16
+local CENTER = CIRCLE / 2
 local RING: Styles = { outline = 2, outline_offset = -2, outline_color = "$focus.ring" }
 
-local function marker(first: boolean, trunk: boolean): Node
-	local function connector(visible: boolean): Node
-		return ui.div { w = 1, h = ROW / 2 - 8, bg = if visible then "$border.strong" else "transparent" }
-	end
-	return ui.column {
-		items = "center",
-		justify = "center",
-		gap = 0,
+local function indent(): number
+	return Metrics.group() + Metrics.compact()
+end
+
+local function marker(first: boolean, trunk: boolean, branch: boolean): Node
+	local step = if branch then indent() else 0
+	local top = if first then ROW / 2 else 0
+	local bottom = if trunk then ROW / 2 else ROW
+	return ui.div {
+		w = CIRCLE + step,
+		h = ROW,
 		shrink = 0,
+		relative = true,
 		aria_hidden = true,
-		connector(not first),
 		ui.div {
-			size = 16,
+			absolute = true,
+			left = CENTER - 0.5,
+			top = top,
+			w = 1,
+			h = bottom - top,
+			bg = "$border.strong",
+		},
+		if branch then ui.div {
+			absolute = true,
+			left = CENTER,
+			top = ROW / 2 - 0.5,
+			w = step - CENTER,
+			h = 1,
+			bg = "$border.strong",
+		} else nil,
+		ui.div {
+			absolute = true,
+			left = step,
+			top = (ROW - CIRCLE) / 2,
+			size = CIRCLE,
 			rounded = "$radius.full",
 			items = "center",
 			justify = "center",
@@ -30,20 +63,14 @@ local function marker(first: boolean, trunk: boolean): Node
 			border_color = "$border.strong",
 			if not trunk then ui.div { size = 5, rounded = "$radius.full", bg = "$reviu.accent.ink" } else nil,
 		},
-		connector(not trunk),
 	}
 end
 
 local function view(read: () -> Model?, dispatch: Dispatch): Node
-	local function label(): string
-		local data = read()
-		return if data then data.label else ""
-	end
 	local function row(level: Level, first: boolean, open: State<boolean>): Node
-		local trunk = level.index == 0
 		return Button {
 			id = `stack-level-{level.index}`,
-			label = if trunk then `Base {level.title}` else `Nivel {level.index}, {level.title}`,
+			label = `Nivel {level.index}, {level.title}`,
 			description = if level.active then "Workspace actual" else nil,
 			tooltip = level.title,
 			h = ui.raw(ROW, "timeline row with space for two short connectors"),
@@ -61,19 +88,17 @@ local function view(read: () -> Model?, dispatch: Dispatch): Node
 			focus = RING,
 			on_click = function()
 				open:set(false)
-				dispatch("list_revisions", { kind = "range", base = level.base, head = level.head })
+				dispatch("select_comparison", {
+					kind = "range",
+					base = level.base,
+					head = level.head,
+				})
 			end,
-			marker(first, trunk),
-			if not trunk then ui.text {
-				tostring(level.index),
-				color = if level.active then "$text.primary" else "$text.tertiary",
-				text_size = "$font.size.md",
-				shrink = 0,
-			} else nil,
+			marker(first, false, level.branch),
 			ui.text {
 				level.title,
 				literal = true,
-				font = if trunk then "$font.mono" else "$font.sans",
+				font = "$font.sans",
 				text_size = "$font.size.md",
 				weight = if level.active then "$font.weight.medium" else "$font.weight.regular",
 				color = if level.active then "$text.primary" else "$text.secondary",
@@ -83,6 +108,32 @@ local function view(read: () -> Model?, dispatch: Dispatch): Node
 			},
 		}
 	end
+
+	local function trunk_row(level: Level, first: boolean): Node
+		return ui.row {
+			id = "stack-trunk",
+			h = ui.raw(ROW, "timeline row with space for two short connectors"),
+			w_full = true,
+			shrink = 0,
+			px = "$space.4",
+			py = 0,
+			items = "center",
+			justify = "start",
+			gap = "$space.4",
+			marker(first, true, false),
+			ui.text {
+				level.title,
+				literal = true,
+				font = "$font.mono",
+				text_size = "$font.size.md",
+				color = "$text.secondary",
+				truncate = true,
+				min_w = 0,
+				grow = 1,
+			},
+		}
+	end
+
 	return ui.show(function(): boolean
 		return read() ~= nil
 	end, function(): Node
@@ -91,9 +142,8 @@ local function view(read: () -> Model?, dispatch: Dispatch): Node
 			open = open,
 			anchor = Button {
 				id = "workspace-stack",
-				label = function(): string
-					return `Stack, {label()}`
-				end,
+				label = "Pila",
+				tooltip = "Pila",
 				expanded = open,
 				h = "$control.height",
 				shrink = 0,
@@ -109,7 +159,6 @@ local function view(read: () -> Model?, dispatch: Dispatch): Node
 				focus = RING,
 				on_click = ui.toggle(open),
 				Icon.view("branch", 14),
-				ui.text { label, text_size = "$font.size.md", weight = "$font.weight.medium" },
 			},
 			placement = { side = "bottom", align = "start", offset = 6 },
 			w = ui.raw(338, "stack timeline and a single-line subject"),
@@ -122,8 +171,14 @@ local function view(read: () -> Model?, dispatch: Dispatch): Node
 				local data = read()
 				local rows: { Node } = {}
 				if data then
-					for i, level in data.levels do
-						table.insert(rows, row(level, i == 1, open))
+					for position = #data.levels, 1, -1 do
+						local level = data.levels[position]
+						local first = position == #data.levels
+						if level.index == 0 then
+							table.insert(rows, trunk_row(level, first))
+						else
+							table.insert(rows, row(level, first, open))
+						end
 					end
 				end
 				return ui.scroll {

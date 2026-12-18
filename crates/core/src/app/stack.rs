@@ -14,6 +14,8 @@ pub struct StackLevel {
     pub commit: CommitId,
     pub label: String,
     pub description: String,
+    pub parent: Option<usize>,
+    pub branch: bool,
 }
 
 impl Stack {
@@ -50,56 +52,132 @@ impl Stack {
             path.pop();
         }
         let active = *path.last()?;
-        let mut levels = vec![StackLevel {
-            commit: graph.base.clone(),
-            label: graph.base_name,
-            description: String::new(),
-        }];
-        for node in path {
-            if node.commit == active.commit || (!empty_child(node) && named(node)) {
-                levels.push(level(node));
-            }
-        }
-        let current = levels.len() - 1;
 
-        // Only extend through an unambiguous chain. A sibling is never
-        // ordered before or after another sibling by date or branch name.
-        let mut children = BTreeMap::<_, Vec<_>>::new();
-        let mut linked = BTreeSet::new();
-        let mut pending: Vec<_> = graph
-            .nodes
-            .iter()
-            .filter(|n| named(n) && !empty_child(n))
-            .collect();
-        while let Some(node) = pending.pop() {
-            if !linked.insert(&node.commit) {
-                continue;
-            }
+        let path_commits: BTreeSet<&CommitId> = path.iter().map(|n| &n.commit).collect();
+        let mut children = BTreeMap::<&CommitId, Vec<&StackNode>>::new();
+        for node in &graph.nodes {
             for parent in &node.parents {
                 children.entry(parent).or_default().push(node);
-                if let Some(next) = nodes.get(parent) {
-                    pending.push(next);
+            }
+        }
+        let mut relevant = path_commits.clone();
+        let mut queue: Vec<&CommitId> = path_commits.iter().copied().collect();
+        while let Some(commit) = queue.pop() {
+            if let Some(kids) = children.get(commit) {
+                for kid in kids {
+                    if relevant.insert(&kid.commit) {
+                        queue.push(&kid.commit);
+                    }
                 }
             }
         }
-        let mut tip = &active.commit;
-        while let Some(children) = children.get(tip) {
-            let [child] = children.as_slice() else { break };
-            if child.parents.len() != 1 {
-                break;
+
+        let mut levels = BTreeMap::<&CommitId, &StackNode>::new();
+        for commit in &relevant {
+            if *commit == &graph.base {
+                continue;
             }
-            if !visited.insert(&child.commit) {
+            let node = *nodes.get(commit)?;
+            if *commit == &active.commit || (named(node) && !empty_child(node)) {
+                levels.insert(*commit, node);
+            }
+        }
+
+        let mut parents = BTreeMap::<&CommitId, Option<&CommitId>>::new();
+        for commit in levels.keys() {
+            let mut candidates = BTreeSet::new();
+            let mut stack = BTreeSet::from([*commit]);
+            let node = *levels.get(commit)?;
+            for parent in &node.parents {
+                if !resolve_parents(
+                    parent,
+                    &graph.base,
+                    &levels,
+                    &relevant,
+                    &nodes,
+                    &mut stack,
+                    &mut candidates,
+                ) {
+                    return None;
+                }
+            }
+            if candidates.len() != 1 {
                 return None;
             }
-            if named(child) && !empty_child(child) {
-                levels.push(level(child));
-            }
-            tip = &child.commit;
+            parents.insert(*commit, candidates.into_iter().next().flatten());
         }
-        (levels.len() > 2).then_some(Self {
+
+        let mut level_children = BTreeMap::<Option<&CommitId>, Vec<&CommitId>>::new();
+        for (commit, parent) in &parents {
+            level_children.entry(*parent).or_default().push(*commit);
+        }
+
+        let mut mainline = BTreeSet::new();
+        let mut cursor = Some(&active.commit);
+        while let Some(commit) = cursor {
+            if !mainline.insert(commit) {
+                return None;
+            }
+            cursor = parents.get(commit).copied().flatten();
+        }
+        let mut cursor = &active.commit;
+        while let Some(kids) = level_children.get(&Some(cursor)) {
+            let [child] = kids.as_slice() else {
+                break;
+            };
+            if levels
+                .get(child)
+                .is_some_and(|node| node.parents.len() != 1)
+            {
+                break;
+            }
+            if !mainline.insert(*child) {
+                return None;
+            }
+            cursor = child;
+        }
+
+        let labels: BTreeMap<&CommitId, String> = levels
+            .iter()
+            .map(|(commit, node)| (*commit, level_label(node)))
+            .collect();
+        let mut children_list = BTreeMap::<Option<&CommitId>, Vec<&CommitId>>::new();
+        for (commit, parent) in &parents {
+            children_list.entry(*parent).or_default().push(*commit);
+        }
+        let mut ordered_levels = Vec::new();
+        push_subtree(None, &children_list, &labels, &mut ordered_levels);
+
+        let mut result = vec![StackLevel {
+            commit: graph.base.clone(),
+            label: graph.base_name,
+            description: String::new(),
+            parent: None,
+            branch: false,
+        }];
+        let mut indices = BTreeMap::<CommitId, usize>::new();
+        for commit in ordered_levels {
+            let node = *levels.get(commit)?;
+            let parent = match parents.get(commit) {
+                Some(None) => 0,
+                Some(Some(parent)) => *indices.get(*parent)?,
+                None => return None,
+            };
+            let index = result.len();
+            result.push(StackLevel {
+                commit: node.commit.clone(),
+                label: labels.get(commit)?.clone(),
+                description: node.description.clone(),
+                parent: Some(parent),
+                branch: !mainline.contains(commit),
+            });
+            indices.insert(node.commit.clone(), index);
+        }
+        let current = *indices.get(&active.commit)?;
+        (result.len() > 2).then_some(Self {
             checkout: graph.head,
             current,
-            levels,
+            levels: result,
         })
     }
 
@@ -111,9 +189,77 @@ impl Stack {
     }
 
     pub fn suggested_range(&self, index: usize) -> (&CommitId, Option<&CommitId>) {
-        let base = &self.levels[index.saturating_sub(1)].commit;
+        let base = self
+            .levels
+            .get(index)
+            .and_then(|level| level.parent)
+            .and_then(|parent| self.levels.get(parent))
+            .or_else(|| self.levels.first())
+            .map(|level| &level.commit)
+            .expect("a stack always has its trunk");
         let head = (index != 0 && index != self.current).then(|| &self.levels[index].commit);
         (base, head)
+    }
+}
+
+fn resolve_parents<'a>(
+    commit: &'a CommitId,
+    base: &CommitId,
+    levels: &BTreeMap<&'a CommitId, &'a StackNode>,
+    relevant: &BTreeSet<&'a CommitId>,
+    nodes: &BTreeMap<&'a CommitId, &'a StackNode>,
+    stack: &mut BTreeSet<&'a CommitId>,
+    candidates: &mut BTreeSet<Option<&'a CommitId>>,
+) -> bool {
+    if commit == base {
+        candidates.insert(None);
+        return true;
+    }
+    if levels.contains_key(commit) {
+        candidates.insert(Some(commit));
+        return true;
+    }
+    if !relevant.contains(commit) {
+        return true;
+    }
+    let Some(node) = nodes.get(commit) else {
+        return false;
+    };
+    if !stack.insert(commit) {
+        return false;
+    }
+    let mut valid = true;
+    for parent in &node.parents {
+        if !resolve_parents(parent, base, levels, relevant, nodes, stack, candidates) {
+            valid = false;
+            break;
+        }
+    }
+    stack.remove(commit);
+    valid
+}
+
+fn push_subtree<'a>(
+    parent: Option<&'a CommitId>,
+    children: &BTreeMap<Option<&'a CommitId>, Vec<&'a CommitId>>,
+    labels: &BTreeMap<&'a CommitId, String>,
+    out: &mut Vec<&'a CommitId>,
+) {
+    let Some(kids) = children.get(&parent) else {
+        return;
+    };
+    let mut sorted = kids.clone();
+    sorted.sort_by(|a, b| {
+        let left = labels.get(*a).map(String::as_str).unwrap_or_default();
+        let right = labels.get(*b).map(String::as_str).unwrap_or_default();
+        left.to_lowercase()
+            .cmp(&right.to_lowercase())
+            .then_with(|| left.cmp(right))
+            .then_with(|| a.as_str().cmp(b.as_str()))
+    });
+    for kid in sorted {
+        out.push(kid);
+        push_subtree(Some(kid), children, labels, out);
     }
 }
 
@@ -121,19 +267,15 @@ fn named(node: &StackNode) -> bool {
     !node.refs.is_empty() || !node.workspaces.is_empty()
 }
 
-fn level(node: &StackNode) -> StackLevel {
+fn level_label(node: &StackNode) -> String {
     let names = if node.refs.is_empty() {
         &node.workspaces
     } else {
         &node.refs
     };
-    StackLevel {
-        commit: node.commit.clone(),
-        label: if names.is_empty() {
-            node.commit.short()
-        } else {
-            names.join(" · ")
-        },
-        description: node.description.clone(),
+    if names.is_empty() {
+        node.commit.short()
+    } else {
+        names.join(" · ")
     }
 }

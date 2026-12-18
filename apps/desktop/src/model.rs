@@ -193,9 +193,8 @@ fn comparison_value(state: &AppState) -> Value {
         }
     };
     let stack = open.stack.as_ref().map_or(Value::Nil, |stack| {
-        let total = stack.levels.len() - 1;
-        let mut rows = Vec::with_capacity(total + 1);
-        for (index, level) in stack.levels.iter().enumerate().rev() {
+        let mut rows = Vec::with_capacity(stack.levels.len());
+        for (index, level) in stack.levels.iter().enumerate() {
             let (from, to) = stack.suggested_range(index);
             let mut title = level.label.clone();
             if !level.description.is_empty() && level.description != title {
@@ -209,15 +208,11 @@ fn comparison_value(state: &AppState) -> Value {
                 ("active", Value::Bool(index == stack.current)),
                 ("base", Value::from(from.as_str())),
                 ("head", optional_text(to.map(|id| id.as_str()))),
+                ("parent", level.parent.map_or(Value::Nil, count)),
+                ("branch", Value::Bool(level.branch)),
             ]));
         }
-        Value::record([
-            (
-                "label",
-                Value::from(format!("{} de {total}", stack.current).as_str()),
-            ),
-            ("levels", Value::List(rows.into())),
-        ])
+        Value::record([("levels", Value::List(rows.into()))])
     });
     for revision in open.revisions.ready().into_iter().flatten() {
         add_revision(&revision.commit, &revision.description);

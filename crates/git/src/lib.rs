@@ -1157,22 +1157,44 @@ impl Vcs for GitCli {
                 tips.into_iter().collect::<Vec<_>>().join("\n")
             ),
         )?;
-        let output = self.run_opts_with_stdin_file(
+        let active_output = self.run(
             &ws.path,
             &[
-                "log",
-                "-z",
-                "--no-show-signature",
-                "--no-notes",
-                "--format=%H%x00%P%x00%B",
-                // Apply the budget to the checkout's ancestors and descendants.
-                &format!("--ancestry-path={head}"),
+                "rev-list",
                 &format!("--max-count={}", STACK_LIMIT + 1),
-                "--stdin",
+                head.as_str(),
+                &format!("^{base}"),
             ],
-            &RunOptions::plain(),
-            &input,
         )?;
+        let active: Vec<&str> = active_output
+            .lines()
+            .filter(|line| !line.is_empty())
+            .collect();
+        if active.len() > STACK_LIMIT {
+            return Ok(None);
+        }
+        if active.iter().any(|id| !is_full_hex_oid(id)) {
+            return Err(PortError::InvalidData(
+                "invalid git active path commit".into(),
+            ));
+        }
+        let ancestry: Vec<String> = active
+            .iter()
+            .map(|id| format!("--ancestry-path={id}"))
+            .collect();
+        let max_count = format!("--max-count={}", STACK_LIMIT + 1);
+        let mut args = vec![
+            "log",
+            "-z",
+            "--no-show-signature",
+            "--no-notes",
+            "--format=%H%x00%P%x00%B",
+        ];
+        args.extend(ancestry.iter().map(String::as_str));
+        args.push(&max_count);
+        args.push("--stdin");
+        let output =
+            self.run_opts_with_stdin_file(&ws.path, &args, &RunOptions::plain(), &input)?;
         let graph = parse_stack_log(&output)?;
         // A partial graph can make a fork appear to be a single chain.
         if graph.len() > STACK_LIMIT || !graph.contains_key(head.as_str()) {
