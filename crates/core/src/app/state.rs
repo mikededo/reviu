@@ -62,6 +62,10 @@ impl<T> Load<T> {
     pub fn is_loading(&self) -> bool {
         matches!(self, Load::Loading)
     }
+
+    pub fn is_settled(&self) -> bool {
+        matches!(self, Load::Ready(_) | Load::Failed(_))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -172,9 +176,26 @@ impl Default for CachedView {
     }
 }
 
+/// The task diff of another project's workspace, read while the switch to
+/// that project lists it, so opening it does not wait for the listing first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Prefetch {
+    root: PathBuf,
+    workspace: Workspace,
+    /// The read in flight; `None` once its diff waits in the cache, which
+    /// keeps it from eviction until the switch opens it.
+    request: Option<u64>,
+}
+
+/// A ready task diff, by the resolved root of its project, so a project's
+/// entries wait out a switch to another one within the same budget.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CachedWorkspace {
+    root: PathBuf,
     name: String,
+    /// The checkout the diff was read from, so a later listing can tell it
+    /// is still the same one.
+    path: PathBuf,
     diff: Arc<Diff>,
     view: Option<CachedView>,
     diff_bytes: usize,
@@ -183,8 +204,15 @@ struct CachedWorkspace {
 }
 
 impl CachedWorkspace {
-    fn new(name: String, diff: Arc<Diff>, view: Option<CachedView>) -> Self {
+    fn new(
+        (root, path): (PathBuf, PathBuf),
+        name: String,
+        diff: Arc<Diff>,
+        view: Option<CachedView>,
+    ) -> Self {
         Self {
+            root,
+            path,
             diff_bytes: diff_bytes(&diff),
             expanded_bytes: 0,
             view_overhead_bytes: view.as_ref().map_or(0, view_overhead_bytes),
@@ -192,6 +220,15 @@ impl CachedWorkspace {
             diff,
             view,
         }
+    }
+
+    /// The listed checkout is the one this diff was read from, at the same
+    /// head: a Git worktree read may carry the uncommitted-state fingerprint
+    /// its listing never has.
+    fn shows(&self, workspace: &Workspace) -> bool {
+        self.name == workspace.name
+            && self.path == workspace.path
+            && self.diff.range.head.checkout_id() == workspace.head.commit.checkout_id()
     }
 
     fn bytes(&self) -> usize {
@@ -273,7 +310,61 @@ fn view_overhead_bytes(view: &CachedView) -> usize {
         .saturating_add(view.selected.len().saturating_mul(size_of::<usize>()))
 }
 
-fn cache_protected(state: &AppState, name: &str) -> bool {
+impl AppState {
+    fn cache_root(&self) -> PathBuf {
+        self.repo_root.clone().unwrap_or_default()
+    }
+
+    /// Where a live workspace's ready task is cached: its project and checkout.
+    fn cache_key(&self, name: &str) -> (PathBuf, PathBuf) {
+        let path = self
+            .workspaces
+            .iter()
+            .find(|entry| entry.workspace.name == name)
+            .map(|entry| entry.workspace.path.clone())
+            .unwrap_or_default();
+        (self.cache_root(), path)
+    }
+
+    /// Whether the task cache holds `workspace` of project `root` as listed.
+    fn caches_checkout(&self, root: &Path, workspace: &Workspace) -> bool {
+        self.ready_cache
+            .iter()
+            .any(|cached| cached.root == root && cached.shows(workspace))
+    }
+
+    /// Removes the cached task of workspace `name` of project `root`.
+    fn take_cached_of(&mut self, root: &Path, name: &str) -> Option<CachedWorkspace> {
+        let position = self
+            .ready_cache
+            .iter()
+            .position(|entry| entry.root == root && entry.name == name)?;
+        self.ready_cache.remove(position)
+    }
+
+    /// The cached task of the live project's workspace `name`.
+    fn cached(&self, name: &str) -> Option<&CachedWorkspace> {
+        let root = self.repo_root.as_deref()?;
+        self.ready_cache
+            .iter()
+            .find(|cached| cached.root == root && cached.name == name)
+    }
+}
+
+fn cache_protected(state: &AppState, cached: &CachedWorkspace) -> bool {
+    if state.prefetch.as_ref().is_some_and(|prefetch| {
+        prefetch.root == cached.root && prefetch.workspace.name == cached.name
+    }) || state
+        .pending_open
+        .as_ref()
+        .is_some_and(|(root, name)| *root == cached.root && *name == cached.name)
+    {
+        return true;
+    }
+    if state.repo_root.as_deref() != Some(cached.root.as_path()) {
+        return false;
+    }
+    let name = cached.name.as_str();
     let active = match &state.route {
         Route::Workspace { name: route, .. } => route == name,
         _ => state
@@ -307,7 +398,7 @@ fn trim_cache(state: &mut AppState) {
             .ready_cache
             .iter()
             .enumerate()
-            .filter(|(index, entry)| Some(*index) != recent && !cache_protected(state, &entry.name))
+            .filter(|(index, entry)| Some(*index) != recent && !cache_protected(state, entry))
             .min_by_key(|(_, entry)| {
                 (
                     entry.view.is_some(),
@@ -505,6 +596,7 @@ pub struct AppState {
     pub parents: BTreeMap<String, WorkspaceParent>,
     pub open_stacks: BTreeSet<(PathBuf, String)>,
     parent_reads: projects::ParentReads,
+    last_stats: projects::LastStats,
     project_seed: Load<()>,
     verify_legacy_seed: bool,
     deferred_project_adds: Vec<PathBuf>,
@@ -522,6 +614,9 @@ pub struct AppState {
     stats_requests: BTreeMap<String, u64>,
     ready_cache: VecDeque<CachedWorkspace>,
     repo_root: Option<PathBuf>,
+    /// The live project whose listing came from its overview until its own
+    /// read, already requested, revalidates it.
+    provisional_listing: Option<PathBuf>,
     next_review_edit: u64,
     review_edits: Vec<PendingReviewEdit>,
     review_load_mark: Option<u64>,
@@ -542,6 +637,7 @@ pub struct AppState {
     pub(super) file_browsers: BTreeMap<PathBuf, FileBrowser>,
     pub(super) next_file_request: u64,
     pending_checkout: Option<checkout::PendingCheckout>,
+    prefetch: Option<Prefetch>,
     checkout_outcomes: Vec<(u64, CheckoutOutcome)>,
 }
 
@@ -564,6 +660,7 @@ impl AppState {
             parents: BTreeMap::new(),
             open_stacks: BTreeSet::new(),
             parent_reads: projects::ParentReads::default(),
+            last_stats: projects::LastStats::default(),
             project_seed: Load::Idle,
             verify_legacy_seed: false,
             deferred_project_adds: Vec::new(),
@@ -581,6 +678,7 @@ impl AppState {
             stats_requests: BTreeMap::new(),
             ready_cache: VecDeque::new(),
             repo_root: None,
+            provisional_listing: None,
             next_review_edit: 0,
             review_edits: Vec::new(),
             review_load_mark: None,
@@ -601,6 +699,7 @@ impl AppState {
             file_browsers: BTreeMap::new(),
             next_file_request: 0,
             pending_checkout: None,
+            prefetch: None,
             checkout_outcomes: Vec::new(),
         }
     }
@@ -645,8 +744,45 @@ impl AppState {
         self.stats_requests.get(workspace) == Some(&request)
     }
 
+    /// The project whose checkout `request` prefetches, so the desktop
+    /// reads it with that project's VCS rather than the live one's.
+    pub fn prefetch_project(&self, request: u64) -> Option<&Path> {
+        let prefetch = self.prefetch.as_ref()?;
+        if prefetch.request != Some(request) {
+            return None;
+        }
+        self.pending_open.as_ref().map(|(key, _)| key.as_path())
+    }
+
+    /// Ends the pending open by opening `name`. A prefetch of it still in
+    /// flight lands in that open; a landed one is restored from the cache.
+    pub(super) fn finish_pending_open(&mut self, name: &str) {
+        let prefetch = self.prefetch.take().filter(|prefetch| {
+            prefetch.request.is_some()
+                && Some(&prefetch.root) == self.repo_root.as_ref()
+                && prefetch.workspace.name == name
+        });
+        self.clear_pending_open();
+        self.prefetch = prefetch;
+    }
+
+    /// Whether the pending open can show its workspace before its project
+    /// lists: see `Msg::SwitchFromCache`.
+    pub fn can_switch_from_cache(&self) -> bool {
+        self.pending_open
+            .as_ref()
+            .is_some_and(|(root, name)| projects::cached_switch(self, root, name).is_some())
+    }
+
+    /// Whether the live project `root` awaits the read that replaces the
+    /// listing its switch took from the overview.
+    pub fn listing_is_provisional(&self, root: &Path) -> bool {
+        self.provisional_listing.as_deref() == Some(root)
+    }
+
     pub fn clear_pending_open(&mut self) {
         checkout::cancel_parent_wait(self);
+        self.prefetch = None;
         self.pending_open = None;
         self.parent_reads.pending_open = None;
     }
@@ -672,6 +808,7 @@ impl AppState {
     }
 
     pub fn reset_repo_reload(&mut self) {
+        self.provisional_listing = None;
         self.review_edits.clear();
         self.review_load_mark = None;
         self.repo_load_path = None;
@@ -766,6 +903,11 @@ pub enum Msg {
     OpenProjectWorkspace {
         project: PathBuf,
         workspace: String,
+    },
+    /// The desktop switches to the pending open's project without waiting
+    /// for its listing, once `AppState::can_switch_from_cache` allows it.
+    SwitchFromCache {
+        project: PathBuf,
     },
     ProjectSwitchFailed(PathBuf),
     ConfigWritten(Result<(), String>),
@@ -1396,9 +1538,14 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             state.clear_pending_open();
             state.parent_reads.restart();
             state.repo = Load::Loading;
-            state.settings_load = Load::Loading;
             state.config = Load::Loading;
-            let mut effects = vec![Effect::LoadSettings];
+            // The desktop applies settings before `Started` so the first frame
+            // has them; only a state that has none yet reads them here.
+            let mut effects = Vec::new();
+            if !state.settings_load.is_settled() {
+                state.settings_load = Load::Loading;
+                effects.push(Effect::LoadSettings);
+            }
             effects.extend(start_repo_load(state, cwd));
             effects.push(Effect::LoadConfig);
             effects
@@ -1435,20 +1582,10 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             effects.extend(projects::settings_ready(state));
             effects
         }
-        Msg::RepoLoaded(Ok((repo, mut workspaces))) => {
-            let demoted = projects::retain_live(state, Some(&repo.root));
-            let parents = projects::prepare_live_parents(state, &repo, &workspaces);
-            let mut effects = repo_loaded(state, repo.clone(), &mut workspaces);
-            effects.extend(projects::read_live_parent_stats(state, &repo));
-            effects.extend(parents);
-            if let Some(path) = state.repo_load_path.take() {
-                effects.extend(state.resolve_live_project(path));
-            }
-            effects.extend(projects::repo_ready(state));
-            effects.extend(demoted);
-            effects.extend(checkout::resolve(state));
-            effects
+        Msg::RepoLoaded(result) if state.provisional_listing.is_some() => {
+            confirm_provisional_listing(state, result)
         }
+        Msg::RepoLoaded(Ok((repo, workspaces))) => live_listing_loaded(state, repo, workspaces),
         msg @ (Msg::ForgetProject(_)
         | Msg::ConfigLoaded(_)
         | Msg::OverviewLoaded { .. }
@@ -1469,17 +1606,8 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             checkout::cancel(state);
             projects::update(state, msg)
         }
-        Msg::RepoLoaded(Err(text)) => {
-            checkout::listing_failed(state, &text);
-            state.reset_repo_reload();
-            state.clear_pending_open();
-            let mut effects = projects::retain_live(state, None);
-            effects.extend(guide_rules::repo_failed(state));
-            state.stats_requests.clear();
-            state.repo = Load::Failed(text);
-            state.set_notice(NoticeKind::RepoOpen, "No se pudo abrir el repositorio");
-            effects
-        }
+        Msg::SwitchFromCache { project } => projects::switch_from_cache(state, project),
+        Msg::RepoLoaded(Err(text)) => live_listing_failed(state, text),
         Msg::StatsLoaded {
             workspace,
             request,
@@ -1828,15 +1956,50 @@ pub fn workspace_active(state: &AppState, name: &str) -> bool {
     matches!(&state.route, Route::Workspace { name: route, .. } if route == name)
 }
 
-pub fn workspace_visible(state: &AppState, entry: &WorkspaceEntry) -> bool {
+/// With `hide_empty`, a workspace is listed only once a read says it has
+/// changes, so a list never shows a row that its first read then removes.
+pub fn workspace_visible(state: &AppState, root: &Path, entry: &WorkspaceEntry) -> bool {
     let hidden_by_review = !state.show_hidden && entry.review.hidden;
-    let hidden_empty = state.settings.hide_empty
-        && entry.stats.ready().is_some_and(|stats| stats.files == 0)
-        && !workspace_active(state, &entry.workspace.name);
-    !hidden_by_review && !hidden_empty
+    let known_empty = state
+        .known_stats(root, entry)
+        .is_some_and(|stats| stats.files == 0);
+    let hidden_by_stats =
+        hides_by_stats(state, root, entry) && (known_empty || state.awaits_stats(root, entry));
+    !hidden_by_review && !hidden_by_stats
+}
+
+/// Left out of the lists only until its stats arrive: whether it is shown is
+/// not decided yet.
+pub fn workspace_pending(state: &AppState, root: &Path, entry: &WorkspaceEntry) -> bool {
+    let hidden_by_review = !state.show_hidden && entry.review.hidden;
+    !hidden_by_review && hides_by_stats(state, root, entry) && state.awaits_stats(root, entry)
+}
+
+/// The sidebar's `workspace_pending`: a stacked row is listed by its stats
+/// against its parent, so it waits for that read, not for its task stats.
+pub fn sidebar_pending(
+    state: &AppState,
+    root: &Path,
+    parents: &BTreeMap<String, WorkspaceParent>,
+    entry: &WorkspaceEntry,
+) -> bool {
+    if !parents.contains_key(&entry.workspace.name) {
+        return workspace_pending(state, root, entry);
+    }
+    let hidden_by_review = !state.show_hidden && entry.review.hidden;
+    !hidden_by_review
+        && hides_by_stats(state, root, entry)
+        && state.awaits_parent_stats(root, &entry.workspace.name)
+}
+
+fn hides_by_stats(state: &AppState, root: &Path, entry: &WorkspaceEntry) -> bool {
+    let active = state.repo.ready().is_some_and(|repo| repo.root == root)
+        && workspace_active(state, &entry.workspace.name);
+    state.settings.hide_empty && !active
 }
 
 fn start_repo_load(state: &mut AppState, cwd: PathBuf) -> Vec<Effect> {
+    state.provisional_listing = None;
     state.parent_reads.supersede_open();
     state.record_repo_load_path(cwd.clone());
     state.review_load_mark = Some(state.next_review_edit);
@@ -1949,6 +2112,139 @@ fn reconcile_review_edits(
     effects
 }
 
+/// Makes a listed project live, the previous live project an overview.
+fn live_listing_loaded(
+    state: &mut AppState,
+    repo: Repo,
+    mut workspaces: Vec<WorkspaceEntry>,
+) -> Vec<Effect> {
+    projects::resolve_known_stats(state, &repo.root, &workspaces);
+    let demoted = projects::retain_live(state, Some(&repo.root));
+    let parents = projects::prepare_live_parents(state, &repo, &workspaces);
+    let mut effects = repo_loaded(state, repo.clone(), &mut workspaces);
+    effects.extend(projects::read_live_parent_stats(state, &repo));
+    effects.extend(parents);
+    if let Some(path) = state.repo_load_path.take() {
+        effects.extend(state.resolve_live_project(path));
+    }
+    effects.extend(projects::repo_ready(state));
+    effects.extend(demoted);
+    effects.extend(checkout::resolve(state));
+    effects
+}
+
+fn live_listing_failed(state: &mut AppState, text: String) -> Vec<Effect> {
+    checkout::listing_failed(state, &text);
+    state.reset_repo_reload();
+    state.clear_pending_open();
+    let mut effects = projects::retain_live(state, None);
+    effects.extend(guide_rules::repo_failed(state));
+    state.stats_requests.clear();
+    state.repo = Load::Failed(text);
+    state.set_notice(NoticeKind::RepoOpen, "No se pudo abrir el repositorio");
+    effects
+}
+
+/// Reads the live listing again after a switch showed its overview's. Until
+/// it confirms the overview's checkouts, nothing reads them.
+fn revalidate_listing(state: &mut AppState, root: PathBuf) -> Vec<Effect> {
+    let effects = start_repo_load(state, root.clone());
+    state.provisional_listing = Some(root);
+    effects
+}
+
+/// Applies the listing that revalidates a switch from the cache as a poll,
+/// then reads the open checkout it confirmed. Another root, or no listing,
+/// fails the switch as the waiting one fails, without reading anything.
+fn confirm_provisional_listing(
+    state: &mut AppState,
+    result: Result<(Repo, Vec<WorkspaceEntry>), String>,
+) -> Vec<Effect> {
+    let expected = state.provisional_listing.clone();
+    state.reset_repo_reload();
+    let (repo, workspaces) = match result {
+        Ok((repo, _)) if Some(&repo.root) != expected.as_ref() => {
+            return provisional_listing_failed(state, "the project root changed".into());
+        }
+        Ok(listing) => listing,
+        Err(text) => return provisional_listing_failed(state, text),
+    };
+    if adopt_read_reviews(state, &workspaces) {
+        // Seen marks live in the review: the open diff may not change, so its
+        // rows and tree must follow the adopted review now.
+        rebuild_rows(state);
+        rebuild_tree(state);
+    }
+    let mut effects = refresh_workspaces(state, &repo, workspaces).unwrap_or_default();
+    effects.extend(read_confirmed_open(state));
+    effects
+}
+
+fn provisional_listing_failed(state: &mut AppState, text: String) -> Vec<Effect> {
+    let mut effects = reduce(state, Msg::GoHome);
+    effects.extend(live_listing_failed(state, text));
+    effects
+}
+
+/// An overview stores an unreadable review as empty and locked. Its locked
+/// entries have no edits of their own, so the review the listing read wins;
+/// recovery keeps its own and unlocks only on an equal read.
+/// Returns whether the open workspace took a review.
+fn adopt_read_reviews(state: &mut AppState, listed: &[WorkspaceEntry]) -> bool {
+    let open = state.open.as_ref().map(|open| open.name.clone());
+    let mut adopted_open = false;
+    for entry in &mut state.workspaces {
+        if entry.review_error.is_none() || state.recovery.contains(&entry.workspace.name) {
+            continue;
+        }
+        if let Some(read) = listed.iter().find(|read| {
+            read.review_error.is_none() && same_checkout(&read.workspace, &entry.workspace)
+        }) {
+            entry.review.clone_from(&read.review);
+            entry.review_error = None;
+            adopted_open |= open.as_deref() == Some(entry.workspace.name.as_str());
+        }
+    }
+    adopted_open
+}
+
+/// Reads the open workspace with a new request, superseding any read of its
+/// checkout issued before the listing confirmed it.
+fn read_confirmed_open(state: &mut AppState) -> Vec<Effect> {
+    let Route::Workspace { name, .. } = &state.route else {
+        return Vec::new();
+    };
+    if state.recovery.contains(name) {
+        return Vec::new();
+    }
+    let Some(workspace) = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == *name)
+        .map(|entry| entry.workspace.clone())
+    else {
+        return Vec::new();
+    };
+    let Some(repo) = state.repo.ready().cloned() else {
+        return Vec::new();
+    };
+    state.next_request += 1;
+    let request = state.next_request;
+    let Some(open) = state
+        .open
+        .as_mut()
+        .filter(|open| open.name == workspace.name)
+    else {
+        return Vec::new();
+    };
+    open.request = request;
+    let comparison = open
+        .pending_comparison
+        .clone()
+        .unwrap_or_else(|| open.comparison.clone());
+    vec![comparison_effect(comparison, request, repo, workspace)]
+}
+
 fn same_checkout(a: &Workspace, b: &Workspace) -> bool {
     a.name == b.name && a.path == b.path
 }
@@ -2002,8 +2298,22 @@ fn repo_loaded(
     } else {
         BTreeSet::new()
     };
-    // A historical view and retained recovery entries keep their cached diffs.
+    if !same_repo {
+        // The departing project's open task waits under its root with the rest.
+        remember_open(state);
+    }
+    // A reload keeps only a historical view's and retained recovery entries'
+    // cached diffs. A switch keeps every other project's, and takes back the
+    // arriving one's whose checkout and head this listing still shows.
     state.ready_cache.retain(|cached| {
+        if cached.root != repo.root {
+            return true;
+        }
+        if !same_repo {
+            return workspaces
+                .iter()
+                .any(|entry| cached.shows(&entry.workspace));
+        }
         retained_recovery.contains(&cached.name)
             || (retain_open
                 && state.open.as_ref().is_some_and(|open| {
@@ -2156,6 +2466,7 @@ pub fn refresh_workspaces(
     {
         return None;
     }
+    projects::resolve_known_stats(state, &repo.root, &listed);
     if let Some(index) = listed
         .iter()
         .position(|entry| entry.workspace.name == "default")
@@ -2210,6 +2521,7 @@ pub fn refresh_workspaces(
     let mut merged = Vec::with_capacity(listed.len());
     let mut unchanged_stats = BTreeSet::new();
     let mut refresh_flags = Vec::with_capacity(listed.len());
+    let mut owes_read = false;
     for listed_entry in listed {
         let Some(old) = previous
             .iter()
@@ -2225,6 +2537,12 @@ pub fn refresh_workspaces(
             || old.workspace.is_default != listed_entry.workspace.is_default
             || old.workspace.head.change != listed_entry.workspace.head.change
             || old.workspace.head.description != listed_entry.workspace.head.description;
+        // A checkout back from recovery lost its read there; background reads
+        // drop failures, so only a tracked read can settle its stats.
+        let unread = !old.stats.is_settled()
+            && !state.recovery.contains(&old.workspace.name)
+            && !state.stats_requests.contains_key(&old.workspace.name);
+        owes_read |= unread;
         let mut workspace = listed_entry.workspace;
         if heads_match {
             workspace.head.commit = old.workspace.head.commit.clone();
@@ -2248,13 +2566,14 @@ pub fn refresh_workspaces(
             threads: old.threads.clone(),
             stats: old.stats.clone(),
         };
-        if !metadata_changed {
+        if !metadata_changed && !unread {
             unchanged_stats.insert(entry.workspace.name.clone());
         }
-        refresh_flags.push(metadata_changed);
+        refresh_flags.push(metadata_changed || unread);
         merged.push(entry);
     }
-    if merged == *state.workspaces && !active_invalid && !open_invalid {
+    // Equal entries can still owe a read: one back from recovery before any answered.
+    if merged == *state.workspaces && !active_invalid && !open_invalid && !owes_read {
         files::retain_browsers(state);
         return (!effects.is_empty() || parent_count != state.parents.len()).then_some(effects);
     }
@@ -2289,16 +2608,23 @@ pub fn refresh_workspaces(
         &unchanged_stats,
     ));
     files::retain_browsers(state);
+    let root = state.cache_root();
     state
         .ready_cache
-        .retain(|cached| retained_names.contains(&cached.name));
+        .retain(|cached| cached.root != root || retained_names.contains(&cached.name));
     refresh_palette_preserving(state, palette_selection);
     Some(effects)
 }
 
 fn restore_ready_task(state: &mut AppState, name: &str, request: u64) -> bool {
     // Reserve the destination before caching the departing task can evict it.
-    let destination = take_cached(state, name);
+    // A listing newer than the cached read may show another head: never paint it.
+    let destination = take_cached(state, name).filter(|cached| {
+        state
+            .workspaces
+            .iter()
+            .any(|entry| cached.shows(&entry.workspace))
+    });
     if state.open.as_ref().is_some_and(|open| open.name != name) {
         leave_open(state);
     }
@@ -2328,7 +2654,7 @@ fn initial_comparison(parent: Option<&WorkspaceParent>) -> Comparison {
 }
 
 fn open_workspace(state: &mut AppState, name: String) -> Vec<Effect> {
-    state.clear_pending_open();
+    state.finish_pending_open(&name);
     let comparison = initial_comparison(state.parents.get(&name));
     open_workspace_with_comparison(state, name, comparison)
 }
@@ -2382,6 +2708,9 @@ fn open_workspace_with_comparison(
         }
         return Vec::new();
     }
+    if state.provisional_listing.is_some() {
+        return Vec::new();
+    }
     vec![comparison_effect(comparison, request, repo, workspace)]
 }
 
@@ -2410,6 +2739,10 @@ fn reload(state: &mut AppState) -> Vec<Effect> {
     let Route::Workspace { name, .. } = &state.route else {
         return start_repo_load(state, repo.root);
     };
+    // The listing in flight confirms the open checkout, then reads it.
+    if state.provisional_listing.is_some() {
+        return Vec::new();
+    }
     let name = name.clone();
     let Some(workspace) = state
         .workspaces
@@ -2519,6 +2852,45 @@ fn sync_open_displayed_head(state: &mut AppState) {
     }
 }
 
+/// Every completed read that sets a live entry's stats goes through here, so
+/// the remembered stats carry the head of the diff that produced them, not
+/// the head shown for the open diff.
+fn set_read_stats(state: &mut AppState, name: &str, shown_head: CommitId, diff: &Diff) -> bool {
+    if !show_diff_stats(state, name, shown_head, diff) {
+        return false;
+    }
+    let root = state.repo.ready().map(|repo| repo.root.clone());
+    if let Some((root, entry)) = root.zip(
+        state
+            .workspaces
+            .iter()
+            .find(|entry| entry.workspace.name == name),
+    ) {
+        state.last_stats.record(
+            &root,
+            &entry.workspace,
+            &diff.range.head,
+            DiffStats::of(diff),
+        );
+    }
+    true
+}
+
+/// Restoring a cached diff shows its stats without remembering them: it is
+/// not a new read, so it must not undo a failed read's invalidation.
+fn show_diff_stats(state: &mut AppState, name: &str, shown_head: CommitId, diff: &Diff) -> bool {
+    let Some(entry) = state
+        .workspaces
+        .iter_mut()
+        .find(|entry| entry.workspace.name == name)
+    else {
+        return false;
+    };
+    entry.workspace.head.commit = shown_head;
+    entry.stats = Load::Ready(DiffStats::of(diff));
+    true
+}
+
 fn stats_loaded(
     state: &mut AppState,
     workspace: String,
@@ -2532,29 +2904,23 @@ fn stats_loaded(
     let loaded = result.is_ok();
     match result {
         Ok(diff) => {
-            let displayed_head = displayed_open_head(state, &workspace);
-            let Some(entry) = state
-                .workspaces
-                .iter_mut()
-                .find(|entry| entry.workspace.name == workspace)
-            else {
+            let shown_head =
+                displayed_open_head(state, &workspace).unwrap_or_else(|| diff.range.head.clone());
+            if !set_read_stats(state, &workspace, shown_head, &diff) {
                 return Vec::new();
-            };
-            entry.workspace.head.commit = displayed_head
-                .clone()
-                .unwrap_or_else(|| diff.range.head.clone());
-            entry.stats = Load::Ready(DiffStats::of(&diff));
+            }
+            let key = state.cache_key(&workspace);
             if let Some(cached) = state
                 .ready_cache
                 .iter_mut()
-                .find(|item| item.name == workspace)
+                .find(|item| item.root == key.0 && item.name == workspace)
             {
                 if cached.diff.as_ref() != &diff {
                     let view = cached
                         .view
                         .take()
                         .map(|view| remap_view(&cached.diff, &diff, view));
-                    *cached = CachedWorkspace::new(workspace.clone(), Arc::new(diff), view);
+                    *cached = CachedWorkspace::new(key, workspace.clone(), Arc::new(diff), view);
                 }
             } else if !state.open.as_ref().is_some_and(|open| {
                 open.name == workspace
@@ -2563,6 +2929,7 @@ fn stats_loaded(
             }) {
                 // Home can retain the ready task across a reload even after clearing the cache.
                 state.ready_cache.push_back(CachedWorkspace::new(
+                    key,
                     workspace.clone(),
                     Arc::new(diff),
                     None,
@@ -2571,12 +2938,16 @@ fn stats_loaded(
             trim_cache(state);
         }
         Err(text) => {
+            let root = state.repo.ready().map(|repo| repo.root.clone());
             if let Some(entry) = state
                 .workspaces
                 .iter_mut()
                 .find(|entry| entry.workspace.name == workspace)
             {
                 entry.stats = Load::Failed(text);
+                if let Some(root) = root {
+                    state.last_stats.forget_workspace(&root, &entry.workspace);
+                }
             }
         }
     }
@@ -2781,7 +3152,95 @@ fn active_request(state: &AppState, request: u64) -> bool {
         .is_some_and(|open| &open.name == name && open.request == request)
 }
 
+/// Starts the task read of `workspace` of another project, whose overview
+/// lists it unstacked, alongside the switch to it.
+pub(super) fn prefetch_task(state: &mut AppState, repo: &Repo, workspace: &Workspace) -> Effect {
+    state.next_request += 1;
+    let request = state.next_request;
+    state.prefetch = Some(Prefetch {
+        root: repo.root.clone(),
+        workspace: workspace.clone(),
+        request: Some(request),
+    });
+    Effect::LoadDiff {
+        request,
+        repo: repo.clone(),
+        workspace: workspace.clone(),
+        snapshot: Snapshot::Refresh,
+    }
+}
+
+/// A prefetched task is shown only if the project's listing shows the same
+/// checkout at the same head. Before the listing arrives it waits in the
+/// cache, which the listing filters the same way.
+fn prefetch_loaded(state: &mut AppState, result: Result<Diff, String>) -> Vec<Effect> {
+    let Some(mut prefetch) = state.prefetch.take() else {
+        return Vec::new();
+    };
+    let Ok(diff) = result else {
+        return Vec::new();
+    };
+    prefetch.request = None;
+    let cached = CachedWorkspace::new(
+        (prefetch.root.clone(), prefetch.workspace.path.clone()),
+        prefetch.workspace.name.clone(),
+        Arc::new(diff),
+        None,
+    );
+    // Once the project is live, any diff the open or the cache holds for
+    // this workspace was read after the prefetch started, so it wins.
+    if state.repo_root.as_ref() == Some(&prefetch.root) {
+        if !state
+            .workspaces
+            .iter()
+            .any(|entry| cached.shows(&entry.workspace))
+            || state.cached(&cached.name).is_some()
+        {
+            return Vec::new();
+        }
+        if let Some(open) = state.open.as_ref().filter(|open| open.name == cached.name) {
+            if open.comparison != Comparison::Task
+                || open.pending_comparison.is_some()
+                || open.diff.ready().is_some()
+            {
+                return Vec::new();
+            }
+            let request = open.request;
+            let diff = Arc::unwrap_or_clone(cached.diff);
+            return diff_loaded(state, request, Ok(diff));
+        }
+    }
+    let replaced = state
+        .ready_cache
+        .iter()
+        .position(|entry| entry.root == cached.root && entry.name == cached.name);
+    // An entry from an earlier visit to the same checkout keeps its view.
+    let cached = match replaced.and_then(|index| state.ready_cache.remove(index)) {
+        Some(old) if old.path == cached.path && old.diff == cached.diff => old,
+        Some(old) if old.path == cached.path => {
+            let view = old
+                .view
+                .map(|view| remap_view(&old.diff, &cached.diff, view));
+            CachedWorkspace::new((cached.root, cached.path), cached.name, cached.diff, view)
+        }
+        _ => cached,
+    };
+    state.ready_cache.push_back(cached);
+    if state.pending_open.is_some() {
+        state.prefetch = Some(prefetch);
+    }
+    trim_cache(state);
+    Vec::new()
+}
+
 fn diff_loaded(state: &mut AppState, request: u64, result: Result<Diff, String>) -> Vec<Effect> {
+    if state
+        .prefetch
+        .as_ref()
+        .is_some_and(|prefetch| prefetch.request == Some(request))
+    {
+        return prefetch_loaded(state, result);
+    }
     if !active_request(state, request) {
         return Vec::new();
     }
@@ -2871,14 +3330,7 @@ fn accept_task_diff(state: &mut AppState, diff: Diff) -> Vec<Effect> {
         open.comparison = Comparison::Task;
         open.pending_comparison = None;
     }
-    if let Some(entry) = state
-        .workspaces
-        .iter_mut()
-        .find(|entry| entry.workspace.name == name)
-    {
-        entry.workspace.head.commit = diff.range.head.clone();
-        entry.stats = Load::Ready(DiffStats::of(&diff));
-    }
+    set_read_stats(state, &name, diff.range.head.clone(), &diff);
     install_open_diff(state, diff, palette_selection);
     let mut effects = Vec::new();
     effects.extend(guide::settle_effect(state, &name));
@@ -3083,15 +3535,11 @@ fn remember_open(state: &mut AppState) {
         }
         _ => (diff, view, measured_diff, measured_expanded),
     };
-    if let Some(entry) = state
-        .workspaces
-        .iter_mut()
-        .find(|entry| entry.workspace.name == name)
-    {
-        entry.workspace.head.commit = diff.range.head.clone();
-        entry.stats = Load::Ready(DiffStats::of(&diff));
-    }
+    show_diff_stats(state, &name, diff.range.head.clone(), &diff);
+    let (root, path) = state.cache_key(&name);
     state.ready_cache.push_back(CachedWorkspace {
+        root,
+        path,
         name,
         diff,
         diff_bytes: measured_diff,
@@ -3103,11 +3551,8 @@ fn remember_open(state: &mut AppState) {
 }
 
 fn take_cached(state: &mut AppState, name: &str) -> Option<CachedWorkspace> {
-    let position = state
-        .ready_cache
-        .iter()
-        .position(|entry| entry.name == name)?;
-    state.ready_cache.remove(position)
+    let root = state.repo_root.clone()?;
+    state.take_cached_of(&root, name)
 }
 
 fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64) {
@@ -3155,14 +3600,7 @@ fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64
             open.expanded_bytes = 0;
         }
     }
-    if let Some(entry) = state
-        .workspaces
-        .iter_mut()
-        .find(|entry| entry.workspace.name == name)
-    {
-        entry.workspace.head.commit = diff.range.head.clone();
-        entry.stats = Load::Ready(DiffStats::of(&diff));
-    }
+    show_diff_stats(state, &name, diff.range.head.clone(), &diff);
     prune_hidden_selection(state);
     rebuild_rows(state);
     rebuild_tree(state);

@@ -153,6 +153,11 @@ pub(crate) fn install(
         blame_signal: host.shared("app.files.blame.version", Value::Num(0.)),
         longest_lines: RefCell::default(),
     });
+    // Settings pick the theme of the first frame, so they are applied before
+    // the script mounts rather than after an async read; reading them takes
+    // well under a millisecond. `Started` then leaves them alone.
+    let settings = run_effect(&desktop.ports.borrow(), Effect::LoadSettings);
+    desktop.apply(settings);
     desktop.publish();
     // The desktop keeps the host to hand it images: the host must not keep the desktop.
     let call = |run: fn(&Desktop, Value) -> Value| {
@@ -497,8 +502,58 @@ impl Desktop {
             .map(|(root, _)| root.clone());
         if let Some(root) = root {
             let vcs = self.project_vcs(&cwd);
-            self.begin_project_switch(cwd, vcs, Some(root));
+            if !self.switch_from_cache(root.clone(), cwd.clone(), &vcs) {
+                self.begin_project_switch(cwd, vcs, Some(root));
+            }
         }
+    }
+
+    /// Shows a cached task of another project in this frame: the project goes
+    /// live on its overview's listing and the core asks for the real one.
+    /// Unsaved feedback keeps the switch on the path that waits for it.
+    fn switch_from_cache(&self, root: PathBuf, cwd: PathBuf, vcs: &Arc<dyn Vcs>) -> bool {
+        if !self.state.borrow().can_switch_from_cache() || self.has_unsaved_feedback() {
+            return false;
+        }
+        // Supersede a switch still reading, as a new one would.
+        self.project_generation
+            .set(self.project_generation.get().saturating_add(1));
+        self.repo_generation.fetch_add(1, Ordering::SeqCst);
+        self.retry_failed_feedback();
+        let ports = Arc::new(Ports {
+            vcs: vcs.clone(),
+            ..self.ports.borrow().as_ref().clone()
+        });
+        self.ports.replace(ports);
+        self.forget_live_reads(&root, vcs);
+        let outcomes = {
+            let mut state = self.state.borrow_mut();
+            state.reset_repo_reload();
+            state.record_repo_load_path(cwd);
+            state.clear_stale_project_notice();
+            state.take_checkout_outcomes()
+        };
+        self.settle_checkouts(outcomes);
+        self.apply(Msg::SwitchFromCache { project: root });
+        true
+    }
+
+    fn provisional_live_listing(&self) -> bool {
+        self.live_project_root()
+            .is_some_and(|root| self.state.borrow().listing_is_provisional(&root))
+    }
+
+    /// Drops the reads a new live project makes stale: the previous live
+    /// project's queued stats and the overview reads of `root`.
+    fn forget_live_reads(&self, root: &Path, vcs: &Arc<dyn Vcs>) {
+        self.stats_fanout
+            .borrow_mut()
+            .pending
+            .retain(|(_, owner)| !matches!(owner, StatsOwner::Live(_)));
+        let mut reads = self.overview_reads.borrow_mut();
+        reads.listings.remove(root);
+        reads.stats.remove(root);
+        reads.adapters.insert(root.to_path_buf(), vcs.clone());
     }
 
     fn begin_project_switch(
@@ -1441,17 +1496,21 @@ impl Desktop {
             None
         };
         if let Msg::RepoLoaded(result) = &msg {
-            self.stats_fanout
-                .borrow_mut()
-                .pending
-                .retain(|(_, owner)| !matches!(owner, StatsOwner::Live(_)));
-            if let Ok((repo, _)) = result {
-                let mut reads = self.overview_reads.borrow_mut();
-                reads.listings.remove(&repo.root);
-                reads.stats.remove(&repo.root);
-                reads
-                    .adapters
-                    .insert(repo.root.clone(), self.ports.borrow().vcs.clone());
+            match result {
+                // The switch from the cache already dropped them, and queued
+                // the stats this listing only revalidates.
+                Ok((repo, _)) if self.state.borrow().listing_is_provisional(&repo.root) => {}
+                // Another root fails a switch from the cache: its adapter
+                // never takes over that root.
+                Ok((repo, _)) if !self.provisional_live_listing() => {
+                    let vcs = self.ports.borrow().vcs.clone();
+                    self.forget_live_reads(&repo.root, &vcs);
+                }
+                _ => self
+                    .stats_fanout
+                    .borrow_mut()
+                    .pending
+                    .retain(|(_, owner)| !matches!(owner, StatsOwner::Live(_))),
             }
         }
         let (effects, outcomes) = {
@@ -1666,8 +1725,22 @@ impl Desktop {
                     .push_back((effect, owner));
                 continue;
             }
-            let ports = match &effect {
-                Effect::LoadParents { path, .. } => self.project_ports(self.project_vcs(path)),
+            let prefetch = match &effect {
+                Effect::LoadDiff { request, .. } => self
+                    .state
+                    .borrow()
+                    .prefetch_project(*request)
+                    .map(Path::to_path_buf),
+                _ => None,
+            };
+            let ports = match (&effect, prefetch) {
+                (_, Some(key)) => Arc::new(Ports {
+                    vcs: self.project_vcs(&key),
+                    ..self.ports.borrow().as_ref().clone()
+                }),
+                (Effect::LoadParents { path, .. }, None) => {
+                    self.project_ports(self.project_vcs(path))
+                }
                 _ => self.ports.borrow().clone(),
             };
             let results = self.results.clone();

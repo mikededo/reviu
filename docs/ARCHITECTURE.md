@@ -59,9 +59,11 @@ input ──action──▶ Msg ──update──▶ AppState + Effects
 
 **Settings filter projections, not data.** Hiding generated files, lockfiles or unchanged workspaces changes what the tree, the lists and navigation show. It never changes the diff, its identity, drafts or seen flags.
 
+**Lists take their final shape.** A list shows a row only once nothing still due can remove it, so no row appears and then leaves. Under `hide_empty`, a workspace whose stats are not known yet stays out until its first read answers. Core remembers the stats of each completed read by project root, workspace, checkout path and head (`AppState::known_stats`), so a reload or a project switch shows a known-empty workspace as empty at once rather than for the length of a read; a moved head or a failed read gets no fallback. A workspace no read will decide (a failed read, a live recovery entry) stays visible. An empty list is final only once every listing and first read behind it has answered (Home's `settled`), and an item moves at most once: a project with nothing to list goes after the others once its listing is known (`SidebarProject.inert`).
+
 **Derive from the real parent.** Stack connectors, sidebar trees and level order come from each item's actual parent, never from its indent or position.
 
-**Bounded caches.** Ready workspaces are cached per repository with a budget (entries and parsed bytes); unvisited entries go first and the current visit, active work and unsent drafts are protected. Background reads never count as visits.
+**Bounded caches.** Ready workspaces are cached by project root, workspace and checkout path under one budget for every project (entries and parsed bytes). A project switch keeps the other projects' entries, so going back restores a task and its view at once; the arriving project keeps only the entries its listing still shows at the same head. Unvisited entries go first and the current visit, the task a switch is about to open, active work and unsent drafts are protected. Background reads never count as visits.
 
 ## Freshness
 
@@ -70,6 +72,8 @@ The desktop runs one background pass at a time, pausing between passes in propor
 ## Projects
 
 Reviu opens with every configured project. One is live, with full state; the others are overviews with their workspaces and stats ([ADR 0008](adr/0008-one-live-project-the-rest-as-overviews.md)). Opening a workspace of another project switches the live one in place. Known projects come from the config file.
+
+A switch never waits for what is already known. The clicked task's read starts alongside the new project's listing instead of after it. A task already in the cache opens in the click, on the overview's listing and graph; nothing reads its checkout until the real listing confirms the same root, because the overview's path may now hold another repository. That listing then revalidates it as a poll would, so a moved head or a missing workspace replaces or closes it, and another root or a failed listing fails the switch. A stacked workspace still waits for its fresh parent, because its comparison depends on it.
 
 ## Version control
 
@@ -80,7 +84,7 @@ Reviu opens with every configured project. One is live, with full state; the oth
 
 ## State on disk
 
-Reviu writes nothing inside the reviewed repositories. Reviews, guides, thread handoffs and settings live in the app's data directory (`~/Library/Application Support/reviu` on macOS), keyed by a sanitized name plus a hash of the repository root and of the original workspace name, so a rename keeps its review and a reused name at another path does not inherit a handoff.
+Reviu writes nothing inside the reviewed repositories. Reviews, guides, thread handoffs and settings live in the app's data directory (`~/Library/Application Support/reviu` on macOS), keyed by a sanitized name plus a hash of the repository root and of the original workspace name, so a rename keeps its review and a reused name at another path does not inherit a handoff. Settings are read before the views mount, so the first frame already has the saved theme and filters.
 
 ## Guide
 

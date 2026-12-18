@@ -11,7 +11,7 @@ use reviu_core::app::palette::{Command as PaletteCommand, items as palette_items
 use reviu_core::app::state::{
     AppState, DiffLayout, DiffStats, Effect, FileKind, FileRule, Load, Msg, Notice, Route,
     ScrollAlign, ScrollRequest, Settings, Tab, ThemeChoice, WorkspaceEntry, refresh_workspaces,
-    update,
+    update, workspace_visible,
 };
 use reviu_core::app::view::{all_collapsed, hidden_files};
 use reviu_core::domain::diff::{Diff, parse_git_patch};
@@ -4018,6 +4018,26 @@ fn home_reload_recovery_guard_retains_the_checkout_and_suppresses_its_reads() {
 }
 
 #[test]
+fn hide_empty_keeps_a_recovery_entry_listed_since_no_read_will_decide_it() {
+    let mut state = state_with_entries(vec![entry("a")]);
+    state.settings.hide_empty = true;
+    let mut replacement = entry("a");
+    replacement.workspace.path = PathBuf::from("/repo/replacement");
+    let mut entries = vec![replacement, entry("b")];
+    state.retain_compositions(&mut entries, |name| name == "a");
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
+
+    let shown: Vec<_> = state
+        .workspaces
+        .iter()
+        .inspect(|entry| assert!(!entry.stats.is_settled(), "no read has answered yet"))
+        .filter(|entry| workspace_visible(&state, Path::new("/repo"), entry))
+        .map(|entry| entry.workspace.name.as_str())
+        .collect();
+    assert_eq!(shown, ["a"], "only the entry whose read is due waits");
+}
+
+#[test]
 fn retained_repo_root_survives_a_listing_failure() {
     let mut state = state_with_workspaces(&["a"]);
     let root = PathBuf::from("/repo");
@@ -5325,4 +5345,277 @@ fn folded_files_start_collapsed_expand_once_and_refresh_keeps_them_open() {
     );
     assert!(workspace.collapsed.contains(&new_folded));
     assert_eq!(hidden_files(&state), 0);
+}
+
+fn loaded_with_stats(workspaces: &[(&str, &[&str])]) -> AppState {
+    let mut state = AppState::new();
+    update(&mut state, Msg::SettingsLoaded(Ok(Settings::default())));
+    let entries = workspaces.iter().map(|(name, _)| entry(name)).collect();
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
+    for (name, request) in stats_requests(&effects) {
+        let (_, files) = workspaces
+            .iter()
+            .find(|(listed, _)| *listed == name)
+            .expect("a listed workspace");
+        let head = format!("{name}-head");
+        update(
+            &mut state,
+            Msg::StatsLoaded {
+                workspace: name,
+                request,
+                result: Ok(diff_of(files, &head)),
+            },
+        );
+    }
+    state.settings.hide_empty = true;
+    state
+}
+
+fn moved(name: &str) -> WorkspaceEntry {
+    WorkspaceEntry {
+        workspace: ws(name, &format!("{name}-moved")),
+        ..entry(name)
+    }
+}
+
+fn shown(state: &AppState) -> Vec<String> {
+    reviu_core::app::view::sidebar(state)
+        .into_iter()
+        .find(|project| project.live)
+        .expect("a live project")
+        .rows
+        .into_iter()
+        .map(|item| item.name)
+        .collect()
+}
+
+#[test]
+fn a_recovery_workspace_never_hides_behind_remembered_empty_stats() {
+    let mut state = loaded_with_stats(&[("a", &[]), ("b", &["b.rs"])]);
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((repo(), vec![entry("a"), entry("b")]))),
+    );
+    let mut entries = vec![entry("b")];
+    state.retain_compositions(&mut entries, |name| name == "a");
+
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
+
+    assert_eq!(shown(&state), ["b", "a"]);
+}
+
+#[test]
+fn an_open_workspace_whose_checkout_moved_gets_no_fallback() {
+    let mut state = loaded_with_stats(&[("a", &[]), ("b", &["b.rs"])]);
+    open_diff(&mut state, "a", diff_of(&[], "a-head"));
+
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((repo(), vec![moved("a"), entry("b")]))),
+    );
+
+    let open_entry = &state.workspaces[0];
+    assert_eq!(open_entry.workspace.head.commit, CommitId::new("a-head"));
+    assert_eq!(state.known_stats(&repo().root, open_entry), None);
+}
+
+#[test]
+fn a_head_moved_by_a_poll_gets_no_fallback_on_the_next_reload() {
+    let mut state = loaded_with_stats(&[("a", &[]), ("b", &["b.rs"])]);
+    refresh_workspaces(&mut state, &repo(), vec![moved("a"), entry("b")]);
+
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((repo(), vec![moved("a"), entry("b")]))),
+    );
+
+    assert_eq!(state.known_stats(&repo().root, &state.workspaces[0]), None);
+}
+
+#[test]
+fn a_read_that_lands_before_the_open_diff_refreshes_is_remembered_under_its_own_head() {
+    use reviu_core::app::state::Comparison;
+    let mut state = loaded_with_stats(&[("a", &["a.rs"]), ("b", &["b.rs"])]);
+    open_diff(&mut state, "a", diff_of(&["a.rs"], "a-head"));
+    // A historical view lets the poll read the moved head's stats; back on
+    // the task, the open diff still shows the old head when the read lands.
+    state.open.as_mut().expect("open").comparison = Comparison::Range {
+        base: CommitId::new("base"),
+        head: Some(CommitId::new("a-head")),
+    };
+    let effects = refresh_workspaces(&mut state, &repo(), vec![moved("a"), entry("b")])
+        .expect("a refresh of the live repository");
+    let (workspace, request) = stats_requests(&effects)
+        .into_iter()
+        .find(|(name, _)| name == "a")
+        .expect("a stats read for the moved workspace");
+    state.open.as_mut().expect("open").comparison = Comparison::Task;
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace,
+            request,
+            result: Ok(diff_of(&[], "a-moved")),
+        },
+    );
+
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((repo(), vec![entry("a"), entry("b")]))),
+    );
+
+    let listed = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == "a")
+        .expect("a listed workspace");
+    assert_eq!(state.known_stats(&repo().root, listed), None);
+}
+
+#[test]
+fn reopening_a_cached_diff_does_not_undo_a_failed_read() {
+    let mut state = loaded_with_stats(&[("a", &[]), ("b", &["b.rs"])]);
+    open_diff(&mut state, "a", diff_of(&[], "a-head"));
+    update(&mut state, Msg::GoHome);
+    let effects = update(
+        &mut state,
+        Msg::RepoLoaded(Ok((repo(), vec![entry("a"), entry("b")]))),
+    );
+    let (workspace, request) = stats_requests(&effects)
+        .into_iter()
+        .find(|(name, _)| name == "a")
+        .expect("a stats read for the retained task");
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace,
+            request,
+            result: Err("jj failed".into()),
+        },
+    );
+    update(&mut state, Msg::OpenWorkspace("a".into()));
+    update(&mut state, Msg::GoHome);
+
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((repo(), vec![entry("a"), entry("b")]))),
+    );
+
+    let listed = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == "a")
+        .expect("a listed workspace");
+    assert_eq!(state.known_stats(&repo().root, listed), None);
+}
+
+fn read_from_worktree(files: &[&str]) -> AppState {
+    let mut state = AppState::new();
+    update(&mut state, Msg::SettingsLoaded(Ok(Settings::default())));
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![entry("a")]))));
+    let (workspace, request) = stats_requests(&effects).remove(0);
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace,
+            request,
+            result: Ok(diff_of(files, "worktree:a-head:00000000000000ff")),
+        },
+    );
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![entry("a")]))));
+    state
+}
+
+#[test]
+fn an_empty_read_of_a_dirty_git_worktree_never_hides_it_on_the_next_listing() {
+    let state = read_from_worktree(&[]);
+
+    assert_eq!(state.known_stats(&repo().root, &state.workspaces[0]), None);
+}
+
+#[test]
+fn a_dirty_git_worktree_with_changes_keeps_its_counts_on_the_next_listing() {
+    let state = read_from_worktree(&["a.rs"]);
+
+    assert_eq!(
+        state
+            .known_stats(&repo().root, &state.workspaces[0])
+            .map(|stats| stats.files),
+        Some(1)
+    );
+}
+
+fn poll_with_recovery(state: &mut AppState, mut listed: Vec<WorkspaceEntry>) -> Vec<Effect> {
+    state.retain_compositions(&mut listed, |name| name == "a");
+    refresh_workspaces(state, &repo(), listed).unwrap_or_default()
+}
+
+#[test]
+fn a_checkout_back_from_recovery_before_its_first_read_gets_a_tracked_read() {
+    let mut state = state_with_workspaces(&["a", "b"]);
+    state.settings.hide_empty = true;
+    poll_with_recovery(&mut state, vec![entry("b")]);
+
+    let effects = poll_with_recovery(&mut state, vec![entry("a"), entry("b")]);
+
+    let (workspace, request) = stats_requests(&effects)
+        .into_iter()
+        .find(|(name, _)| name == "a")
+        .expect("a tracked stats read for the returned checkout");
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace,
+            request,
+            result: Err("jj failed".into()),
+        },
+    );
+    let returned = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == "a")
+        .expect("the returned checkout");
+    assert!(returned.stats.is_settled(), "a failed read settles it");
+    assert!(shown(&state).contains(&"a".to_string()));
+}
+
+#[test]
+fn hide_empty_keeps_a_recovery_entry_listed_even_after_an_empty_read() {
+    let mut state = loaded_with_stats(&[("a", &[]), ("b", &["b.rs"])]);
+
+    let mut entries = vec![entry("b")];
+    state.retain_compositions(&mut entries, |name| name == "a");
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
+
+    assert_eq!(shown(&state), ["b", "a"]);
+    let home = reviu_core::app::view::home(&state);
+    assert!(home.cards.iter().any(|card| card.name == "a"));
+}
+
+#[test]
+fn settings_applied_before_started_are_not_read_again_and_hide_unread_rows_from_the_first_listing()
+{
+    let mut state = AppState::new();
+    update(
+        &mut state,
+        Msg::SettingsLoaded(Ok(Settings {
+            hide_empty: true,
+            ..Settings::default()
+        })),
+    );
+
+    let effects = update(
+        &mut state,
+        Msg::Started {
+            cwd: PathBuf::from("/repo"),
+        },
+    );
+
+    assert!(!effects.contains(&Effect::LoadSettings));
+    assert!(state.settings.hide_empty);
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![entry("a")]))));
+    assert!(
+        shown(&state).is_empty(),
+        "a is unread, so it is not listed yet"
+    );
 }

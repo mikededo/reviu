@@ -13,7 +13,7 @@ local Sidebar = require("@ui/screens/sidebar")
 
 local snapshot = ui.state("fixture.snapshot", __SNAPSHOT__)
 local calls = ui.state("fixture.calls", "")
-local collapse = ui.state("fixture.collapse", 0)
+local collapse = ui.state("fixture.collapse", __COLLAPSE__)
 
 local function update_project(path: string, change: (any) -> ())
 	local current = snapshot:peek()
@@ -111,8 +111,14 @@ return ui.overlay {
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn mount(snapshot: &str, mode: &str, desktop: bool) -> TestApp {
+    mount_with(snapshot, mode, desktop, 0)
+}
+
+/// `collapse` 1 mounts the sidebar folded into its rail.
+fn mount_with(snapshot: &str, mode: &str, desktop: bool, collapse: u8) -> TestApp {
     let script = FIXTURE
         .replace("{mode}", mode)
+        .replace("__COLLAPSE__", &collapse.to_string())
         .replace("__SNAPSHOT__", snapshot);
     let dir = std::env::temp_dir().join(format!(
         "reviu-sidebar-test-{}-{}",
@@ -175,8 +181,7 @@ const PROJECT_STATES: &str = r#"
 			state = "ready",
 			error = nil,
 			removable = true,
-			reviewed = 1,
-			total = 3,
+			inert = false,
 			rows = {},
 			empty = {},
 			empty_open = false,
@@ -190,8 +195,7 @@ const PROJECT_STATES: &str = r#"
 			state = "loading",
 			error = nil,
 			removable = true,
-			reviewed = 0,
-			total = 0,
+			inert = false,
 			rows = {},
 			empty = {},
 			empty_open = false,
@@ -205,8 +209,21 @@ const PROJECT_STATES: &str = r#"
 			state = "failed",
 			error = "permission denied",
 			removable = false,
-			reviewed = 0,
-			total = 0,
+			inert = false,
+			rows = {},
+			empty = {},
+			empty_open = false,
+		},
+		{
+			name = "quiet",
+			path = "/quiet",
+			display_path = "/quiet",
+			live = false,
+			folded = false,
+			state = "ready",
+			error = nil,
+			removable = true,
+			inert = true,
 			rows = {},
 			empty = {},
 			empty_open = false,
@@ -216,26 +233,69 @@ const PROJECT_STATES: &str = r#"
 "#;
 
 #[test]
-fn project_rows_show_the_ready_count_and_the_loading_and_failed_states() {
+fn project_rows_name_only_a_failed_state() {
     let mut app = mount(PROJECT_STATES, "dark", false);
-    assert_eq!(app.text("project-count-/ready"), "1/3 revisados");
-    assert!(
-        app.find("project-count-/loading").is_none(),
-        "a loading project shows no count: {}",
-        app.tree()
-    );
     assert_eq!(
-        app.text("project-count-/failed"),
+        app.text("project-unavailable-/failed"),
         "No disponible",
         "a failed project names its state"
     );
+    for path in ["/ready", "/loading", "/quiet"] {
+        assert!(
+            app.find(&format!("project-unavailable-{path}")).is_none(),
+            "{path} shows nothing after its name: {}",
+            app.tree()
+        );
+    }
     assert!(
-        !app.texts().iter().any(|text| text == "0/0 revisados"),
-        "unloaded projects must not show a count"
+        !app.texts().iter().any(|text| text.contains("revisados")),
+        "project rows carry no review count"
     );
 
     app.click("project-/loading");
     assert_eq!(app.text("calls"), "toggle_project|/loading");
+}
+
+#[test]
+fn a_project_with_nothing_to_list_neither_folds_nor_shows_a_chevron() {
+    let mut app = mount(PROJECT_STATES, "dark", true);
+    app.click("project-/quiet");
+    assert_eq!(app.text("calls"), "", "an inert row does not fold");
+
+    let chevron = app.find("project-chevron-/quiet").expect("chevron slot");
+    assert!(
+        app.ui.scene.borrow().children(chevron).is_empty(),
+        "an inert row draws no chevron: {}",
+        app.tree()
+    );
+    assert_eq!(
+        app.bounds("project-name-/quiet").x,
+        app.bounds("project-name-/ready").x,
+        "the name keeps its place without the chevron"
+    );
+
+    right_click(&mut app, "project-/quiet");
+    assert!(
+        app.find(r#"role:menuitem "Quitar de la lista""#).is_some(),
+        "its menu stays reachable: {}",
+        app.tree()
+    );
+}
+
+#[test]
+fn a_project_with_nothing_to_list_is_inert_in_the_folded_rail_too() {
+    let mut app = mount_with(PROJECT_STATES, "dark", true, 1);
+    app.click("rail-project-/quiet");
+    assert_eq!(app.text("calls"), "", "an inert folder does not fold");
+    app.click("rail-project-/ready");
+    assert_eq!(app.text("calls"), "toggle_project|/ready");
+
+    right_click(&mut app, "rail-project-/quiet");
+    assert!(
+        app.find(r#"role:menuitem "Quitar de la lista""#).is_some(),
+        "its menu stays reachable: {}",
+        app.tree()
+    );
 }
 
 const EMPTY_SNAPSHOT: &str = r#"
@@ -255,8 +315,7 @@ const EMPTY_SNAPSHOT: &str = r#"
 			state = "ready",
 			error = nil,
 			removable = true,
-			reviewed = 0,
-			total = 1,
+			inert = false,
 			rows = {
 				{
 					name = "main",
@@ -362,8 +421,7 @@ fn menu_snapshot(editor: bool, terminal: bool) -> String {
 			state = "ready",
 			error = nil,
 			removable = true,
-			reviewed = 0,
-			total = 1,
+			inert = false,
 			rows = {{
 				{{
 					name = "alpha",
@@ -541,8 +599,7 @@ const STACKED_SNAPSHOT: &str = r#"
 			state = "ready",
 			error = nil,
 			removable = true,
-			reviewed = 0,
-			total = 2,
+			inert = false,
 			rows = {
 				{
 					name = "base",

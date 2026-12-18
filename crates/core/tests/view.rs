@@ -254,7 +254,7 @@ fn hidden_files_counts_files_omitted_by_settings_not_the_tree_filter() {
 }
 
 #[test]
-fn hide_empty_omits_known_empty_non_active_workspaces_from_sidebar_and_home() {
+fn hide_empty_omits_empty_and_unread_non_active_workspaces_from_sidebar_and_home() {
     let entries = vec![
         WorkspaceEntry {
             stats: Load::Ready(DiffStats {
@@ -294,16 +294,11 @@ fn hide_empty_omits_known_empty_non_active_workspaces_from_sidebar_and_home() {
         .collect();
     assert_eq!(
         names,
-        vec![
-            "full".to_string(),
-            "loading".to_string(),
-            "failed".to_string(),
-            "idle".to_string()
-        ]
+        ["full", "failed"],
+        "a failed read stays discoverable"
     );
     let home_model = home(&state);
-    assert_eq!(home_model.total, 4);
-    assert_eq!(home_model.cards.len(), 4);
+    assert_eq!(home_model.total, 2);
     assert_eq!(home_model.next.as_deref(), Some("full"));
     assert_eq!(
         home_model
@@ -311,7 +306,7 @@ fn hide_empty_omits_known_empty_non_active_workspaces_from_sidebar_and_home() {
             .iter()
             .map(|card| card.name.as_str())
             .collect::<Vec<_>>(),
-        vec!["full", "loading", "failed", "idle"]
+        vec!["full", "failed"]
     );
 
     update(&mut state, Msg::OpenWorkspace("empty".to_string()));
@@ -319,18 +314,9 @@ fn hide_empty_omits_known_empty_non_active_workspaces_from_sidebar_and_home() {
         .into_iter()
         .map(|item| item.name)
         .collect();
-    assert_eq!(
-        names,
-        vec![
-            "empty".to_string(),
-            "full".to_string(),
-            "loading".to_string(),
-            "failed".to_string(),
-            "idle".to_string()
-        ]
-    );
+    assert_eq!(names, ["empty", "full", "failed"]);
     assert!(sidebar_items(&state)[0].active);
-    assert_eq!(home(&state).total, 5);
+    assert_eq!(home(&state).total, 3);
 
     update(&mut state, Msg::SetHideEmpty(false));
     assert_eq!(sidebar_items(&state).len(), 5);

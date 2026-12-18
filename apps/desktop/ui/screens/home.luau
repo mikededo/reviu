@@ -32,6 +32,8 @@ export type HomeModel = {
 	has_hidden: boolean,
 	next: string?,
 	cards: { Card },
+	settled: boolean,
+	recent_limit: number,
 }
 
 -- The sidebar's fold as Home's panel sees it: folded, the panel is `widens`
@@ -214,6 +216,46 @@ local ADD_BARS: { { number } } = {
 
 local ADDED_WORDS: { { number } } = { { 268, 249, 152 }, { 234, 493, 128 } }
 
+-- A canvas with a gradient rasterizes on the CPU again at every size, tens of
+-- milliseconds a frame of a window resize; solid shapes draw as GPU quads. So
+-- the canvas draws the diff solid, and this adds the glow and the diff's
+-- elliptical fade: the radial gradients it drew, stop for stop. `params[0]` is
+-- the glow's colour. The fade applies once the shapes composite, not to each
+-- shape before as the gradients did, so where shapes overlap inside the fade
+-- they show a little fainter, most with a custom theme's opaque colours.
+local BACKDROP = ui.layer_shader([[
+fn backdrop_fade(t: f32) -> f32 {
+	if t < 0.54 {
+		return mix(1.0, 0.55, t / 0.54);
+	}
+	return mix(0.55, 0.0, clamp((t - 0.54) / 0.36, 0.0, 1.0));
+}
+fn layer(input: LayerInput) -> vec4<f32> {
+	let size = max(input.size, vec2<f32>(1.0));
+	let fade = backdrop_fade(length((input.p - size * vec2<f32>(0.5, 0.44)) / (size * vec2<f32>(0.78, 0.72))));
+	let reach = length((input.p - size * vec2<f32>(0.5, 0.16)) / (size * vec2<f32>(0.58, 0.42) * 0.72));
+	let glow = input.params[0];
+	let glow_alpha = glow.a * clamp(1.0 - reach, 0.0, 1.0);
+	let diff_alpha = input.color.a * fade;
+	let alpha = diff_alpha + glow_alpha * (1.0 - diff_alpha);
+	if alpha <= 0.0 {
+		return vec4<f32>(0.0);
+	}
+	let rgb = (input.color.rgb * diff_alpha + glow.rgb * glow_alpha * (1.0 - diff_alpha)) / alpha;
+	return vec4<f32>(rgb, alpha);
+}]])
+
+-- zgx compiles `BACKDROP` off the frame once the window first draws, and until
+-- then the layer shows as painted: the diff at full strength, without fade or
+-- glow (`.refs/zgx/crates/zgx-gpu/src/lib.rs:11376-11380`). Uncached, it took
+-- about 200 ms on an M-series Mac. So the first Home of a run hides its
+-- backdrop that long and fades it in, slow at first; with reduced motion it
+-- appears at once, when the fade would be halfway. Later Homes find it ready.
+local ARRIVAL_DELAY_MS = 120
+local ARRIVAL_MS = 320
+local ARRIVAL_HOLD_MS = ARRIVAL_DELAY_MS + ARRIVAL_MS / 2
+local backdrop_arrived = false
+
 local function reader(model: any): (() -> Snapshot, () -> Snapshot)
 	if type(model) == "function" then
 		local read = model :: () -> Snapshot
@@ -243,36 +285,23 @@ local function reader(model: any): (() -> Snapshot, () -> Snapshot)
 	return same, same
 end
 
-local function draw_glow(c: Canvas, w: number, h: number)
-	local hunk = ui.theme.get("reviu.hunk") :: string
-	local brush = ui.radial(w * 0.5, h * 0.16, w * 0.58 * 0.72, { hunk, "#00000000" }, { ry = h * 0.42 * 0.72 })
-	c:rect(0, 0, w, h, brush)
-end
-
 local function draw_diff(c: Canvas, w: number, h: number)
 	local scale = math.max(w / 760, h / 840)
 	local ox = (w - 760 * scale) / 2
 
-	local function rect(x: number, y: number, rw: number, rh: number, color: Brush, radius: number?)
+	local function rect(x: number, y: number, rw: number, rh: number, color: string, radius: number?)
 		c:rect(ox + x * scale, y * scale, rw * scale, rh * scale, color, (radius or 0) * scale)
 	end
 
-	local function line(x1: number, y1: number, x2: number, y2: number, color: Brush, width: number?)
+	local function line(x1: number, y1: number, x2: number, y2: number, color: string, width: number?)
 		c:line(ox + x1 * scale, y1 * scale, ox + x2 * scale, y2 * scale, color, (width or 1) * scale, { cap = "round" })
 	end
 
-	-- A full-window mask can exceed the zgx effect atlas on Retina displays.
-	local function tint(token: string, opacity: number): Brush
+	-- Solid colours keep the canvas on zgx's GPU quads; `BACKDROP` fades them.
+	local function tint(token: string, opacity: number): string
 		local hex = ui.theme.get(token) :: string
-		local rgb = string.sub(hex, 1, 7)
 		local alpha = (tonumber(string.sub(hex, 8, 9), 16) or 255) * opacity * 0.62
-		local function stop(strength: number): string
-			return string.format("%s%02x", rgb, math.floor(alpha * strength + 0.5))
-		end
-		return ui.radial(w * 0.5, h * 0.44, w * 0.78, { stop(1), stop(0.55), stop(0) }, {
-			ry = h * 0.72,
-			offsets = { 0, 0.54, 0.9 },
-		})
+		return string.format("%s%02x", string.sub(hex, 1, 7), math.floor(alpha + 0.5))
 	end
 
 	local rule = tint("reviu.line", 1)
@@ -482,11 +511,47 @@ type BackdropProps = {
 	content: Node,
 }
 
--- The glow and the diff rasterize, and zgx keeps a raster only while the canvas
--- keeps its exact size. So the canvas is as wide as the folded panel and as tall
--- as the open one, centred, and folding the sidebar only moves it.
+-- The diff scales with the canvas, so each new size is new commands to draw.
+-- The canvas is as wide as the folded panel and as tall as the open one,
+-- centred, and folding the sidebar only moves it.
 local Backdrop = ui.component(function(props: BackdropProps): Node
 	local fold = props.fold
+	local arriving = not backdrop_arrived
+	local arrival = ui.use_state(if arriving then 0 else 1)
+	if arriving then
+		-- Only a finished fade counts: leaving Home mid-fade, possibly before
+		-- the shader compiled, fades it in again next time.
+		ui.effect(function()
+			if arrival:get() == 1 then
+				backdrop_arrived = true
+			end
+		end)
+		ui.effect(function()
+			if arrival:peek() == 1 then
+				return
+			end
+			if ui.prefers.reduced_motion:get() then
+				-- Turned on mid-fade: finish now instead of freezing and waiting again.
+				if arrival:peek() > 0 then
+					arrival:set(1)
+					return
+				end
+				ui.after(ARRIVAL_HOLD_MS, function()
+					arrival:set(1)
+				end)
+				return
+			end
+			local clip = anime.animate(arrival, {
+				value = 1,
+				delay = ARRIVAL_DELAY_MS,
+				duration = ARRIVAL_MS,
+				ease = "inOut(2)",
+			})
+			ui.on_cleanup(function()
+				clip:cancel()
+			end)
+		end)
+	end
 	local settled = ui.use_state(nil :: Size?)
 	-- Mid-fold the insets no longer add up to the same size bit for bit.
 	local function held(): Size?
@@ -527,14 +592,13 @@ local Backdrop = ui.component(function(props: BackdropProps): Node
 					return if size == nil then "100%" else size.h
 				end,
 				pointer_events = "none",
+				opacity = arrival,
 				on_resize = function(size: Size)
 					settled:set({ w = size.w, h = size.h })
 				end,
-				-- Two Retina-sized rasters evict each other from zgx's canvas cache on every hover frame.
-				draw = function(c: Canvas, w: number, h: number)
-					draw_glow(c, w, h)
-					draw_diff(c, w, h)
-				end,
+				layer_shader = BACKDROP,
+				layer_params = { "$reviu.hunk" },
+				draw = draw_diff,
 			},
 		},
 		props.content,
@@ -561,6 +625,21 @@ local function view(
 			return {}
 		end
 		return m.home.cards
+	end)
+	local settled = ui.computed(function(): boolean
+		local m = read()
+		return m.home ~= nil and m.home.settled == true
+	end)
+	-- The rows *Recientes* leaves free. The island sits as if it held all of
+	-- them and grows down into this space, so rows that arrive never move it.
+	local reserved = ui.computed(function(): number
+		local m = read()
+		local limit = if m.home ~= nil then m.home.recent_limit or 0 else 0
+		local shown = #cards:get()
+		if shown == 0 and settled:get() then
+			shown = 1
+		end
+		return math.max(limit - shown, 0) * ROW_HEIGHT
 	end)
 
 	-- The launcher is one island over the decoration, so nothing behind competes with the text.
@@ -604,7 +683,7 @@ local function view(
 		gap = 0,
 		section_label("Recientes"),
 		ui.show(function(): boolean
-			return #cards:get() > 0
+			return #cards:get() > 0 or not settled:get()
 		end, ui.each(cards, function(card: Card): Node
 			return card_row(card, dispatch)
 		end, {
@@ -678,7 +757,6 @@ local function view(
 		relative = true,
 		w = `min({CONTENT_WIDTH}px, 100%)`,
 		mt = "auto",
-		mb = "auto",
 		items = "stretch",
 		gap = 0,
 		bg = "$surface.base",
@@ -725,6 +803,16 @@ local function view(
 				pt = "$reviu.space.10",
 				pb = "$reviu.space.10",
 				content,
+				ui.div {
+					id = "home-reserve",
+					w = 0,
+					h = function(): number
+						return reserved:get()
+					end,
+					shrink = 0,
+					mb = "auto",
+					aria_hidden = true,
+				},
 			},
 		},
 	}

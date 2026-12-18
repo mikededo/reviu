@@ -190,6 +190,8 @@ Rows have three heights: 26 pt lists, 30 pt sidebar rows, 36 pt bars (tabs, file
 
 **The No-Shift Rule.** Content that loads later takes the space it was given. A badge, a status or a count never moves its neighbours, and a background refresh never rebuilds a pane or moves the line being read.
 
+**The Final Shape Rule.** A list shows only what will stay. A row that a read still due could remove waits for that read instead of appearing and leaving, with nothing in its place, no skeleton; an empty message shows only once every read behind it has answered; an item moves at most once, when its own content is known. So the sidebar puts a project with nothing to list after the others, and the Home island sits where it would sit centred with all five *Recientes* rows and grows down from there, so rows arriving, or fewer rows, never move the search field.
+
 ## Elevation & Depth
 
 Flat with tonal layering. Window, sidebar, surface, raised and inset are steps of the same near-black; a hairline separates what tone alone does not.
@@ -227,7 +229,7 @@ Cambios, Guía and Código: 26 pt pills with a full radius and only their label,
 `ds/status_circle`, 14 pt, fills up as the review advances, after Linear: working (a grey ring open at the top, never animated), no changes (dashed ring), unreviewed (empty ring), new changes (amber, half), feedback sent (blue, three quarters), reviewed (green disc with a check). The sidebar, the header, Home and the palette use the same one.
 
 ### Rows and trees
-Sidebar rows, file trees and lists: hover and the current item fill the row; a batch selection colours the label with the accent, never a second fill. A row's hierarchy hangs from 1 pt tree lines (see Shapes); depth past one level never adds indentation.
+Sidebar rows, file trees and lists: hover and the current item fill the row; a batch selection colours the label with the accent, never a second fill. A row's hierarchy hangs from 1 pt tree lines (see Shapes); depth past one level never adds indentation. A project row carries no review count. A project with nothing to list is inert, in the list and in the folded rail: no chevron (its name keeps its place), no hover and no click, but right click still offers its menu.
 
 ### Diff and code
 One number column (two in unified diffs) plus the sign, the same type, line height and wrapping in the diff, the guide and Código. Line numbers are the comment targets. A selected range highlights gutter and lines as one block with no gaps. The side of a comparison without code shows faint diagonal lines (`ds/hatch`), unbroken from row to row.
@@ -252,6 +254,7 @@ Success shows in place: a check, a changed status. A toast is only for what happ
 - **Do** answer every click on the same frame: the UI changes first and the work follows off the UI thread.
 - **Do** keep motion short and purposeful: 120 ms (`motion.duration.fast`) for state changes, 180 ms (`motion.duration.normal`) for panels that slide, 100 ms with CSS `ease` for dialogs, 240 ms `inOut(2)` for folds that move a viewport of code, `out(3)` otherwise.
 - **Do** move a panel as one surface: width, border, background, content and the layout beside it share one timeline, with no stagger.
+- **Do** fade in a decoration whose shader compiles on first use, the first time it shows in a run, so its unshaded form never flashes: Home's backdrop holds 120 ms, then fades over 320 ms ease-in-out; later visits, and reduced motion after the same wait, show it in one step.
 - **Do** reverse an animation from its current frame when it is interrupted, keep closing content mounted until the last frame, and skip motion entirely with reduced motion.
 - **Do** keep the reader's place: reloading, switching tabs or returning to a workspace restores the scroll position and the selection.
 - **Do** let the keyboard reach everything: `j`/`k` for rows, `n`/`p` for changes, `1`/`2`/`3` for views, `⌘K` for the palette, `⌘P` for files. Single-key shortcuts are off while a text field has focus; ⌘ and ⌃ shortcuts stay on. Focus is always visible and never lost after an action.

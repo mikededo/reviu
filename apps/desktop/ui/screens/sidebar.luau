@@ -56,8 +56,7 @@ type SidebarProject = {
 	state: string,
 	error: string?,
 	removable: boolean,
-	reviewed: number,
-	total: number,
+	inert: boolean,
 	rows: { Item },
 	connectors: { Connector }?,
 	rail: { number }?,
@@ -618,6 +617,8 @@ local function project_menu(project: SidebarProject, dispatch: (kind: string, va
 	}
 end
 
+-- A project with nothing to list keeps its menu and tooltip, but neither folds
+-- nor reacts to the pointer: there is nothing to show or hide.
 local function project_row(
 	project: SidebarProject,
 	current: State<SidebarProject>,
@@ -629,82 +630,84 @@ local function project_row(
 	local open = ui.computed(function(): boolean
 		return not current:get().folded
 	end)
-	return Button {
-		id = `project-{project.path}`,
-		row = true,
-		w_full = true,
-		h = "$reviu.size.sidebarRow",
-		px = "$space.4",
-		py = 0,
-		gap = "$space.4",
-		items = "center",
-		justify = "start",
-		rounded = "$radius.md",
-		bg = TRANSPARENT,
-		color = "$text.tertiary",
-		cursor = "pointer",
-		hover = HOVER_STYLE,
-		active = PRESSED_STYLE,
-		focus = RING,
-		tooltip = Tooltip.view(function(): string
-			local p = current:get()
-			if p.state == "failed" and p.error ~= nil and p.error ~= "" then
-				return p.error
-			end
-			return p.display_path
-		end),
-		on_click = function()
-			dispatch("toggle_project", project.path)
-		end,
-		context_menu = function()
-			return project_menu(current:get(), dispatch)
-		end,
-		context_menu_style = Menu.STYLE,
-		ui.div {
-			id = `project-chevron-{project.path}`,
-			w = Metrics.status(),
-			h = Metrics.status(),
-			shrink = 0,
+	local function header(inert: boolean): Node
+		return Button {
+			id = `project-{project.path}`,
+			row = true,
+			w_full = true,
+			h = "$reviu.size.sidebarRow",
+			px = "$space.4",
+			py = 0,
+			gap = "$space.4",
 			items = "center",
-			justify = "center",
-			rotate = chevron_rotation(open),
-			Icon.view("chevR", Metrics.chevron()),
-		},
-		ui.text {
-			id = `project-name-{project.path}`,
-			function(): string
-				return current:get().name
+			justify = "start",
+			rounded = "$radius.md",
+			bg = TRANSPARENT,
+			color = "$text.tertiary",
+			cursor = if inert then "default" else "pointer",
+			hover = if inert then nil else HOVER_STYLE,
+			active = if inert then nil else PRESSED_STYLE,
+			focus = RING,
+			tooltip = Tooltip.view(function(): string
+				local p = current:get()
+				if p.state == "failed" and p.error ~= nil and p.error ~= "" then
+					return p.error
+				end
+				return p.display_path
+			end),
+			on_click = if inert
+				then nil
+				else function()
+					dispatch("toggle_project", project.path)
+				end,
+			context_menu = function()
+				return project_menu(current:get(), dispatch)
 			end,
-			literal = true,
-			grow = 1,
-			min_w = 0,
-			font = "$font.mono",
-			weight = "$font.weight.light",
-			text_size = "$reviu.font.size.12",
-			color = function(): string
-				return if live() then "$text.primary" else "$text.secondary"
-			end,
-			truncate = true,
-		},
-		ui.show(function(): boolean
-			return current:get().state ~= "loading"
-		end, function(): Node
-			return ui.text {
-				id = `project-count-{project.path}`,
+			context_menu_style = Menu.STYLE,
+			ui.div {
+				id = `project-chevron-{project.path}`,
+				w = Metrics.status(),
+				h = Metrics.status(),
+				shrink = 0,
+				items = "center",
+				justify = "center",
+				rotate = chevron_rotation(open),
+				if inert then nil else Icon.view("chevR", Metrics.chevron()),
+			},
+			ui.text {
+				id = `project-name-{project.path}`,
 				function(): string
-					local p = current:get()
-					if p.state == "failed" then
-						return "No disponible"
-					end
-					return `{p.reviewed}/{p.total} revisados`
+					return current:get().name
 				end,
 				literal = true,
+				grow = 1,
+				min_w = 0,
+				font = "$font.mono",
+				weight = "$font.weight.light",
+				text_size = "$reviu.font.size.12",
+				color = function(): string
+					return if live() then "$text.primary" else "$text.secondary"
+				end,
+				truncate = true,
+			},
+			ui.show(function(): boolean
+				return current:get().state == "failed"
+			end, ui.text {
+				id = `project-unavailable-{project.path}`,
+				"No disponible",
 				text_size = "$reviu.font.size.12",
 				color = "$text.tertiary",
 				shrink = 0,
-			}
-		end),
-	}
+			}),
+		}
+	end
+	return ui.show(function(): boolean
+		return current:get().inert
+	end, function(): Node
+		return header(true)
+	end, function(): Node
+		return header(false)
+	end)
 end
 
 local function empty_group_row(
@@ -891,9 +894,14 @@ local function rail_project(project: SidebarProject, launch: () -> Launch?, disp
 		tooltip = project.display_path,
 		size = "$reviu.size.sidebarRow",
 		icon = Icon.view(if project.folded then "folder" else "folder-open", 14),
+		inert = project.inert,
 		on_click = function()
 			dispatch("toggle_project", project.path)
 		end,
+		context_menu = function()
+			return project_menu(project, dispatch)
+		end,
+		context_menu_style = Menu.STYLE,
 	}
 	-- Folded or open, every project sits in the same full-width column so its icons share one axis.
 	local column: { [any]: any } = { w_full = true, items = "center", gap = "$space.2", folder }

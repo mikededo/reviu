@@ -15,7 +15,8 @@ use crate::app::file_tree::{TreeKind, TreeRow};
 pub use crate::app::guide_view::*;
 use crate::app::state::guide::{GuideLoad, ResolvedGuide, stop_for_point};
 use crate::app::state::{
-    AppState, DiffStats, Load, Route, ThemeDraft, WorkspaceEntry, workspace_visible,
+    AppState, DiffStats, Load, Route, ThemeDraft, WorkspaceEntry, sidebar_pending,
+    workspace_pending, workspace_visible,
 };
 use crate::domain::config::LaunchApp;
 use crate::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
@@ -41,8 +42,7 @@ pub struct SidebarProject {
     pub folded: bool,
     pub state: ProjectState,
     pub removable: bool,
-    pub reviewed: u32,
-    pub total: u32,
+    pub inert: bool,
     pub rows: Vec<SidebarItem>,
     pub empty: Vec<SidebarItem>,
     pub empty_open: bool,
@@ -91,6 +91,7 @@ pub fn sidebar(state: &AppState) -> Vec<SidebarProject> {
     {
         projects.push(live_sidebar(state, repo));
     }
+    projects.sort_by_key(|project| project.inert);
     projects
 }
 
@@ -122,8 +123,7 @@ fn sidebar_project(
         folded: state.folded_projects.contains(path),
         state: loading,
         removable,
-        reviewed: 0,
-        total: 0,
+        inert: false,
         rows: Vec::new(),
         empty: Vec::new(),
         empty_open: state.open_empty.contains(path),
@@ -138,20 +138,19 @@ fn sidebar_rows(
     parents: &BTreeMap<String, WorkspaceParent>,
 ) {
     let mut rows = Vec::new();
+    let mut pending = false;
     for entry in entries {
         let hidden = entry.review.hidden;
         if hidden && !state.show_hidden {
             continue;
         }
+        if sidebar_pending(state, &project.path, parents, entry) {
+            pending = true;
+            continue;
+        }
         let status = status_of(entry);
         let stats = sidebar_stats(state, &project.path, parents, entry);
         let empty = stats.is_some_and(|stats| stats.files == 0);
-        if !hidden && !entry.workspace.is_default && stats.is_some_and(|stats| stats.files > 0) {
-            project.total += 1;
-            if status == ReviewStatus::Reviewed {
-                project.reviewed += 1;
-            }
-        }
         let active =
             project.live && crate::app::state::workspace_active(state, &entry.workspace.name);
         let item = SidebarItem {
@@ -174,6 +173,7 @@ fn sidebar_rows(
         }
     }
     project.rows = sidebar_forest(state, &project.path, rows, parents);
+    project.inert = !pending && project.rows.is_empty() && project.empty.is_empty();
     let mut rail: Vec<usize> = project
         .rows
         .iter()
@@ -200,7 +200,7 @@ pub fn sidebar_stats(
     if parents.contains_key(&entry.workspace.name) {
         state.parent_stats(root, &entry.workspace.name)
     } else {
-        entry.stats.ready().copied()
+        state.known_stats(root, entry)
     }
 }
 
@@ -370,6 +370,7 @@ pub struct HomeModel {
     pub has_hidden: bool,
     pub next: Option<String>,
     pub cards: Vec<HomeCard>,
+    pub settled: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -457,7 +458,7 @@ pub fn home(state: &AppState) -> HomeModel {
         for entry in project
             .entries
             .iter()
-            .filter(|entry| workspace_visible(state, entry))
+            .filter(|entry| workspace_visible(state, project.root, entry))
         {
             cards.push(HomeCard {
                 name: entry.workspace.name.clone(),
@@ -484,7 +485,28 @@ pub fn home(state: &AppState) -> HomeModel {
         has_hidden: state.workspaces.iter().any(|entry| entry.review.hidden),
         next,
         cards,
+        settled: home_settled(state),
     }
+}
+
+/// Every list Home draws from has been read and every workspace in it has
+/// been decided, so an empty *Recientes* is final.
+pub fn home_settled(state: &AppState) -> bool {
+    let live = state.repo.ready().map(|repo| repo.root.as_path());
+    state.settings_load.is_settled()
+        && state.config.is_settled()
+        && !state.seeding_projects()
+        && state.repo.is_settled()
+        && state
+            .projects
+            .iter()
+            .all(|slot| Some(state.project_key(slot)) == live || slot.overview.is_settled())
+        && project_workspaces(state).iter().all(|project| {
+            !project
+                .entries
+                .iter()
+                .any(|entry| workspace_pending(state, project.root, entry))
+        })
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -1600,10 +1622,11 @@ fn tree_row(
 }
 
 fn visible(state: &AppState) -> impl Iterator<Item = &WorkspaceEntry> {
+    let root = state.repo.ready().map(|repo| repo.root.as_path());
     state
         .workspaces
         .iter()
-        .filter(|entry| workspace_visible(state, entry))
+        .filter(move |entry| root.is_some_and(|root| workspace_visible(state, root, entry)))
 }
 
 fn repo_name(state: &AppState) -> String {
