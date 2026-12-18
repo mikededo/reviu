@@ -203,6 +203,7 @@ mod tests {
             total: 0,
             empty: vec![],
             empty_open: false,
+            rail: Vec::new(),
             rows: vec![
                 row("base", None),
                 row("branch", Some("base")),

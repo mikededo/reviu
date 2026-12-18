@@ -62,6 +62,9 @@ return {
 	empty_row = function(): number
 		return 24
 	end,
+	empty_gap = function(): number
+		return measure("reviu.space.3")
+	end,
 	hairline = function(): number
 		return 1
 	end,

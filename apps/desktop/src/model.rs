@@ -780,6 +780,17 @@ fn sidebar_project_value(
                     .into(),
             ),
         ),
+        (
+            "rail",
+            Value::List(
+                project
+                    .rail
+                    .iter()
+                    .map(|&index| count(index))
+                    .collect::<Vec<_>>()
+                    .into(),
+            ),
+        ),
         ("empty", rows(&project.empty)),
         ("empty_open", Value::Bool(project.empty_open)),
     ])

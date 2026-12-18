@@ -636,4 +636,91 @@ fn stacked_connectors_follow_the_parent_ring_and_label() {
         near(hairline.x + hairline.width, empty.x + empty.width),
         "Sin cambios hairline {hairline:?} ends at the row right edge {empty:?}"
     );
+
+    let chevron = app.bounds("project-chevron-/repo");
+    let project_name = app.bounds("project-name-/repo");
+    let project_line = app.bounds("project-line-/repo");
+    assert!(
+        near(
+            project_line.x + project_line.width / 2.,
+            chevron.x + chevron.width / 2.
+        ),
+        "project line {project_line:?} is not under the chevron {chevron:?}"
+    );
+    assert!(
+        near(base_circle.x, project_name.x),
+        "root workspace circle {base_circle:?} does not start at the project name {project_name:?}"
+    );
+    let base_row = app.bounds("workspace-base");
+    let feature_row = app.bounds("workspace-feature");
+    assert!(near(base_row.x, empty.x), "root rows share one indent");
+    assert!(
+        near(base_circle.x - base_row.x, 8.),
+        "the root circle keeps a gap after the row fill starts"
+    );
+    let project_tick = app.bounds("project-tick-/repo-0");
+    assert!(near(
+        project_tick.y + project_tick.height / 2.,
+        base_row.y + base_row.height / 2.
+    ));
+    assert!(near(project_tick.x, project_line.x + project_line.width));
+    assert!(near(project_tick.x + project_tick.width, base_row.x));
+    let empty_tick = app.bounds("project-tick-/repo-5");
+    assert!(near(
+        empty_tick.y + empty_tick.height / 2.,
+        empty.y + empty.height / 2.
+    ));
+    assert!(near(empty_tick.x + empty_tick.width, empty.x));
+    assert!(
+        near(
+            project_line.y + project_line.height,
+            empty.y + empty.height / 2.
+        ),
+        "project line {project_line:?} ends at the last rail row {empty:?}"
+    );
+    let feature_tick = app.bounds("stack-tick-feature");
+    assert!(near(
+        feature_tick.y + feature_tick.height / 2.,
+        feature_row.y + feature_row.height / 2.
+    ));
+    assert!(near(
+        feature_tick.x,
+        feature_connector.x + feature_connector.width
+    ));
+    assert!(near(feature_tick.x + feature_tick.width, feature_row.x));
+    assert!(
+        near(feature_circle.x - feature_row.x, 8.),
+        "the stacked circle keeps a gap after its fill starts"
+    );
+
+    app.ui.scene.borrow_mut().resize(1100., 720.);
+    app.frames(2);
+    app.click("empty-/repo");
+    assert!(
+        app.wait_until(
+            |app| app.shown("workspace-clean") && app.find("project-tick-/repo-6").is_some()
+        ),
+        "{:?}",
+        app.error()
+    );
+    let clean = app.bounds("workspace-clean");
+    let clean_circle = app.bounds("workspace-circle-clean");
+    let clean_tick = app.bounds("project-tick-/repo-6");
+    let project_line = app.bounds("project-line-/repo");
+    assert!(
+        near(clean_circle.x, base_circle.x),
+        "empty rows sit at the workspace indent"
+    );
+    assert!(near(
+        clean_tick.y + clean_tick.height / 2.,
+        clean.y + clean.height / 2.
+    ));
+    assert!(near(clean_tick.x + clean_tick.width, clean.x));
+    assert!(
+        near(
+            project_line.y + project_line.height,
+            clean.y + clean.height / 2.
+        ),
+        "project line {project_line:?} ends at the unfolded empty row {clean:?}"
+    );
 }

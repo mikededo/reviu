@@ -57,6 +57,7 @@ type SidebarProject = {
 	total: number,
 	rows: { Item },
 	connectors: { Connector }?,
+	rail: { number }?,
 	empty: { Item },
 	empty_open: boolean,
 }
@@ -284,15 +285,16 @@ local function connector_row(suffix: string, connector: State<Connector>): Node
 		local row = Metrics.sidebar_row()
 		local ring = Metrics.status()
 		local line = Metrics.connector()
+		local indent = stack_indent()
 		local start_offset = if edge.start == "ring_bottom" then ring / 2
 			elseif edge.start == "ring_top" then -ring / 2 else line / 2
 		local start_y = (edge.start_row + 0.5) * row + start_offset
 		local end_y = (edge.row + 0.5) * row + (if edge.turn then line / 2 else -ring / 2)
 		return {
-			x = Metrics.group() + (if edge.turn then 0 else stack_indent()) + (ring - line) / 2,
+			x = Metrics.group() + indent + (if edge.turn then 0 else indent) + (ring - line) / 2,
 			y = start_y,
 			h = end_y - start_y,
-			w = if edge.turn then stack_indent() - (ring - line) / 2 else line,
+			w = if edge.turn then indent - Metrics.group() - (ring - line) / 2 else line,
 		}
 	end)
 	return ui.div {
@@ -316,6 +318,7 @@ local function connector_row(suffix: string, connector: State<Connector>): Node
 		ui.show(function(): boolean return connector:get().turn end, function(): Node
 			local line = Metrics.connector()
 			return ui.div {
+				id = `stack-tick-{suffix}`,
 				absolute = true,
 				left = line,
 				top = function(): number return geometry:get().h - line end,
@@ -324,6 +327,93 @@ local function connector_row(suffix: string, connector: State<Connector>): Node
 				bg = "$reviu.stack.connector",
 			}
 		end),
+	}
+end
+
+local function rail_center(data: SidebarProject, index: number): number
+	local row = Metrics.sidebar_row()
+	local rows = #data.rows
+	if index < rows then
+		return index * row + row / 2
+	end
+	local gap = Metrics.empty_gap()
+	local empty = Metrics.empty_row()
+	if index == rows then
+		return rows * row + gap + empty / 2
+	end
+	local offset = index - rows - 1
+	return rows * row + gap + empty + offset * row + row / 2
+end
+
+local function project_tree(project: SidebarProject, current: State<SidebarProject>): Node
+	local rail = ui.computed(function(): { number }
+		local data = current:get()
+		if data.folded then
+			return {}
+		end
+		return data.rail or {}
+	end)
+	local function line_x(): number
+		return Metrics.group() + (Metrics.status() - Metrics.connector()) / 2
+	end
+	local function line_height(): number
+		local data = current:get()
+		local entries = data.rail or {}
+		if #entries == 0 then
+			return 0
+		end
+		return rail_center(data, entries[#entries])
+	end
+	return ui.div {
+		absolute = true,
+		left = 0,
+		top = 0,
+		right = 0,
+		bottom = 0,
+		z = 1,
+		pointer_events = "none",
+		aria_hidden = true,
+		ui.show(function(): boolean
+			local data = current:get()
+			return not data.folded and data.rail ~= nil and #data.rail > 0
+		end, function(): Node
+			return ui.div {
+				id = `project-line-{project.path}`,
+				absolute = true,
+				left = line_x,
+				top = 0,
+				w = function(): number return Metrics.connector() end,
+				h = line_height,
+				bg = "$reviu.stack.connector",
+			}
+		end),
+		ui.each(rail, function(index: number, _i: number, row: State<number>): Node
+			local function tick_left(): number
+				return line_x() + Metrics.connector()
+			end
+			local function tick_top(): number
+				return rail_center(current:get(), row:get()) - Metrics.connector() / 2
+			end
+			local function tick_width(): number
+				return stack_indent() - (line_x() + Metrics.connector())
+			end
+			return ui.div {
+				id = `project-tick-{project.path}-{index}`,
+				absolute = true,
+				left = tick_left,
+				top = tick_top,
+				w = tick_width,
+				h = function(): number return Metrics.connector() end,
+				bg = "$reviu.stack.connector",
+			}
+		end, {
+			key = function(index: number): string
+				return tostring(index)
+			end,
+			direction = "column",
+			w_full = false,
+			gap = 0,
+		}),
 	}
 end
 
@@ -349,14 +439,11 @@ local function workspace_row(
 			return `{prefix}{stats[field] or 0}`
 		end
 	end
-	return Button {
+	local button = Button {
 		id = id,
 		w_full = true,
 		h = "$reviu.size.sidebarRow",
-		pl = function(): number
-			local stacked = not empty and row:get().stacked == true
-			return Metrics.group() + (if stacked then stack_indent() else 0)
-		end,
+		pl = "$space.4",
 		pr = "$space.4",
 		py = 0,
 		gap = "$space.4",
@@ -488,6 +575,17 @@ local function workspace_row(
 			end),
 		},
 	}
+	return ui.div {
+		w_full = true,
+		shrink = 0,
+		gap = 0,
+		items = "stretch",
+		pl = function(): number
+			local stacked = not empty and row:get().stacked == true
+			return stack_indent() * (if stacked then 2 else 1)
+		end,
+		button,
+	}
 end
 
 local function project_menu(project: SidebarProject, dispatch: (kind: string, value: any?) -> ()): { Node }
@@ -545,6 +643,7 @@ local function project_row(
 		end,
 		context_menu_style = MENU_STYLE,
 		ui.div {
+			id = `project-chevron-{project.path}`,
 			w = Metrics.status(),
 			h = Metrics.status(),
 			shrink = 0,
@@ -554,6 +653,7 @@ local function project_row(
 			Icon.view("chevR", Metrics.chevron()),
 		},
 		ui.text {
+			id = `project-name-{project.path}`,
 			function(): string
 				return current:get().name
 			end,
@@ -600,14 +700,11 @@ local function empty_group_row(
 	local function label(): string
 		return `Sin cambios · {#current:get().empty}`
 	end
-	return Button {
+	local button = Button {
 		id = `empty-{project.path}`,
 		w_full = true,
 		h = Metrics.empty_row(),
-		mt = "$space.3",
-		pl = function(): number
-			return Metrics.group() + Metrics.status() + Metrics.group()
-		end,
+		pl = "$space.4",
 		pr = 0,
 		py = 0,
 		gap = "$space.4",
@@ -650,6 +747,17 @@ local function empty_group_row(
 			bg = "$border",
 			aria_hidden = true,
 		},
+	}
+	return ui.div {
+		w_full = true,
+		shrink = 0,
+		gap = 0,
+		items = "stretch",
+		mt = "$space.3",
+		pl = function(): number
+			return stack_indent()
+		end,
+		button,
 	}
 end
 
@@ -856,6 +964,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 					relative = true,
 					gap = 0,
 					items = "stretch",
+					project_tree(project, current),
 					ui.div {
 						absolute = true,
 						left = 0,
@@ -893,35 +1002,35 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 						w_full = true,
 						gap = 0,
 					}),
+					ui.show(function(): boolean
+						return #current:get().empty > 0
+					end, function(): Node
+						return ui.column {
+							w_full = true,
+							gap = 0,
+							items = "stretch",
+							empty_group_row(project, current, dispatch),
+							ui.show(function(): boolean
+								return current:get().empty_open
+							end, function(): Node
+								return ui.each(empty_items, function(
+									_item: WorkspaceItem,
+									_index: number,
+									row: State<WorkspaceItem>
+								): Node
+									return workspace_row(project.path, row, launch, dispatch, true)
+								end, {
+									key = function(item: WorkspaceItem): string
+										return item.name
+									end,
+									direction = "column",
+									w_full = true,
+									gap = 0,
+								})
+							end),
+						}
+					end),
 				},
-				ui.show(function(): boolean
-					return #current:get().empty > 0
-				end, function(): Node
-					return ui.column {
-						w_full = true,
-						gap = 0,
-						items = "stretch",
-						empty_group_row(project, current, dispatch),
-						ui.show(function(): boolean
-							return current:get().empty_open
-						end, function(): Node
-							return ui.each(empty_items, function(
-								_item: WorkspaceItem,
-								_index: number,
-								row: State<WorkspaceItem>
-							): Node
-								return workspace_row(project.path, row, launch, dispatch, true)
-							end, {
-								key = function(item: WorkspaceItem): string
-									return item.name
-								end,
-								direction = "column",
-								w_full = true,
-								gap = 0,
-							})
-						end),
-					}
-				end),
 			}),
 		}
 	end

@@ -1357,8 +1357,13 @@ fn sidebar_search_and_workspace_labels_start_on_one_line() {
     let harness = harness();
     let (_, mut app) = ready_shell(&harness);
     let search = app.bounds(r#"#sidebar-search >> "Buscar…""#);
+    let project = app.bounds("project-name-/work/repo");
     let workspace = app.bounds(r#"#workspace-a >> "a""#);
-    assert_eq!(search.x, workspace.x);
+    assert_eq!(search.x, project.x);
+    assert!(
+        workspace.x > project.x + 10.,
+        "workspace labels sit one level under their project: {workspace:?} vs {project:?}"
+    );
 }
 
 #[test]

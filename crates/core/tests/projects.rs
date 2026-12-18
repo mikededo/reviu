@@ -172,6 +172,47 @@ fn task_diff(base: &str) -> Diff {
 }
 
 #[test]
+fn sidebar_rail_lists_project_roots_the_empty_group_and_unfolded_empty_rows() {
+    let mut state = AppState::new();
+    update(&mut state, loaded_projects(&["live"], &[]));
+    let mut root = entry("live", "root");
+    root.stats = Load::Ready(files(1));
+    let mut child = entry("live", "child");
+    child.stats = Load::Ready(files(1));
+    let mut other = entry("live", "other");
+    other.stats = Load::Ready(files(1));
+    let mut clean = entry("live", "clean");
+    clean.stats = Load::Ready(files(0));
+    let effects = live(&mut state, "live", vec![root, child, other, clean]);
+    let request = parent_request(&effects, "live").unwrap();
+    update(
+        &mut state,
+        parents("live", request, &[("child", "root", "base-tip")]),
+    );
+    let model = &sidebar(&state)[0];
+    assert_eq!(
+        model
+            .rows
+            .iter()
+            .map(|row| (row.name.as_str(), row.stacked))
+            .collect::<Vec<_>>(),
+        [("root", false), ("child", true), ("other", false)]
+    );
+    assert_eq!(model.rail, [0, 2, 3]);
+    assert_eq!(model.empty[0].name, "clean");
+
+    update(&mut state, Msg::ToggleEmpty(path("live")));
+    assert_eq!(sidebar(&state)[0].rail, [0, 2, 3, 4]);
+    update(&mut state, Msg::SetHideEmpty(true));
+    assert_eq!(sidebar(&state)[0].rail, [0, 2]);
+    update(&mut state, Msg::SetHideEmpty(false));
+    update(&mut state, Msg::ToggleProject(path("live")));
+    let folded = &sidebar(&state)[0];
+    assert!(folded.folded);
+    assert_eq!(folded.rail, [0, 2, 3, 4]);
+}
+
+#[test]
 fn sidebar_flattens_only_the_unfolded_branch_and_keeps_project_order() {
     let mut state = AppState::new();
     update(&mut state, loaded_projects(&["live", "other"], &[]));

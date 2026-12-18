@@ -45,6 +45,7 @@ pub struct SidebarProject {
     pub rows: Vec<SidebarItem>,
     pub empty: Vec<SidebarItem>,
     pub empty_open: bool,
+    pub rail: Vec<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -125,6 +126,7 @@ fn sidebar_project(
         rows: Vec::new(),
         empty: Vec::new(),
         empty_open: state.open_empty.contains(path),
+        rail: Vec::new(),
     }
 }
 
@@ -171,6 +173,21 @@ fn sidebar_rows(
         }
     }
     project.rows = sidebar_forest(state, &project.path, rows, parents);
+    let mut rail: Vec<usize> = project
+        .rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| !row.stacked)
+        .map(|(index, _)| index)
+        .collect();
+    if !project.empty.is_empty() {
+        let empty_group = project.rows.len();
+        rail.push(empty_group);
+        if project.empty_open {
+            rail.extend(empty_group + 1..=empty_group + project.empty.len());
+        }
+    }
+    project.rail = rail;
 }
 
 pub fn sidebar_stats(
