@@ -5,22 +5,77 @@ use reviu_core::app::state::{AppState, Effect, Msg};
 use zgx_script::{PathKey, Value};
 
 use super::{Comparison, Desktop, RepoPath, Route, one_based_index};
+
+fn split_open_diff(mut reads: Vec<Effect>) -> (Option<Effect>, Vec<Effect>) {
+    let index = reads.iter().position(|effect| {
+        matches!(
+            effect,
+            Effect::LoadDiff { .. } | Effect::LoadComparison { .. }
+        )
+    });
+    let open = index.map(|index| reads.remove(index));
+    (open, reads)
+}
 use crate::model;
 
-const GUIDE_PAUSE: Duration = Duration::from_secs(2);
+const GUIDE_PAUSE: Duration = Duration::from_secs(4);
 const MIN_PAUSE: Duration = Duration::from_secs(4);
 const MAX_PAUSE: Duration = Duration::from_secs(30);
 const EXPIRY_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const EXPIRY_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 
 impl Desktop {
+    fn ensure_watch(&self) {
+        let path = {
+            let state = self.state.borrow();
+            let super::Route::Workspace { name, .. } = &state.route else {
+                self.workspace_watch.borrow_mut().take();
+                return;
+            };
+            state
+                .workspaces
+                .iter()
+                .find(|entry| &entry.workspace.name == name)
+                .map(|entry| entry.workspace.path.clone())
+        };
+        let Some(path) = path else {
+            self.workspace_watch.borrow_mut().take();
+            return;
+        };
+        if self
+            .workspace_watch
+            .borrow()
+            .as_ref()
+            .is_some_and(|watch| watch.path() == path)
+        {
+            return;
+        }
+        *self.workspace_watch.borrow_mut() =
+            super::watch::WorkspaceWatch::start(path, std::sync::Arc::clone(&self.touched));
+    }
+
     pub(crate) async fn watch_project(self: Rc<Self>) {
         let mut turn = 0usize;
         let mut pause = MIN_PAUSE;
         let mut last_expiry = Instant::now();
         let mut last_retry = last_expiry;
         loop {
-            zgx::timer::sleep(pause).await;
+            self.ensure_watch();
+            let mut left = pause;
+            while !left.is_zero() {
+                if self.shutting_down.get() {
+                    return;
+                }
+                let slice = left.min(Duration::from_millis(250));
+                zgx::timer::sleep(slice).await;
+                left = left.saturating_sub(slice);
+                if self
+                    .touched
+                    .swap(false, std::sync::atomic::Ordering::Relaxed)
+                {
+                    break;
+                }
+            }
             if self.shutting_down.get() {
                 return;
             }
@@ -79,14 +134,20 @@ impl Desktop {
         if self.shutting_down.get() || self.diff_started.get().is_some() {
             return;
         }
+        // The open diff is what the reader is waiting on. The listing can follow it.
+        let reads = self.state.borrow().background_reads(turn);
+        let (open_diff, reads) = split_open_diff(reads);
+        if let Some(effect) = open_diff
+            && !self.refresh_read(effect).await
+        {
+            return;
+        }
         let Some(listing) = self.state.borrow().background_listing() else {
             return;
         };
         if !self.refresh_read(listing).await {
             return;
         }
-        // Resolve paths only after removing forgotten and replaced workspaces.
-        let reads = self.state.borrow().background_reads(turn);
         for effect in reads {
             // A new project can start loading while the rotating probe is in flight.
             let probe = matches!(

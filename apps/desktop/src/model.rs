@@ -579,6 +579,7 @@ fn review_value(preview: &view::ReviewPreview) -> Value {
 
 fn tree_value(row: &TreeRowView) -> Value {
     Value::record([
+        ("id", Value::from(row.path.as_str())),
         ("depth", Value::Num(f64::from(row.depth))),
         ("name", Value::from(row.name.as_str())),
         ("path", Value::from(row.path.as_str())),

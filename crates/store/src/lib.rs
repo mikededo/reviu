@@ -4,13 +4,14 @@ mod config;
 
 pub use config::FileConfigStore;
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::env;
 use std::ffi::OsString;
 use std::fs::{self, File, OpenOptions};
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
+use std::time::SystemTime;
 
 use reviu_core::domain::fnv1a_64;
 use reviu_core::domain::guide::{GUIDE_SCHEMA, Guide, GuideDraft, GuideImage, Visual};
@@ -31,9 +32,17 @@ const GONE_MARKER: &str = "gone-at";
 type Clock = Arc<dyn Fn() -> OffsetDateTime + Send + Sync>;
 
 #[derive(Clone)]
+struct CachedReview {
+    modified: Option<SystemTime>,
+    len: u64,
+    review: WorkspaceReview,
+}
+
+#[derive(Clone)]
 pub struct FsStore {
     base: PathBuf,
     clock: Clock,
+    reviews: Arc<Mutex<HashMap<PathBuf, CachedReview>>>,
 }
 
 impl FsStore {
@@ -41,6 +50,7 @@ impl FsStore {
         Self {
             base,
             clock: Arc::new(OffsetDateTime::now_utc),
+            reviews: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -51,6 +61,7 @@ impl FsStore {
         Self {
             base,
             clock: Arc::new(clock),
+            reviews: Arc::new(Mutex::new(HashMap::new())),
         }
     }
 
@@ -245,15 +256,37 @@ impl ReviewStore for FsStore {
 
     fn load(&self, repo: &Repo, workspace: &str) -> Result<WorkspaceReview, PortError> {
         let path = self.review_path(repo, workspace);
-        let content = match fs::read_to_string(&path) {
-            Ok(content) => content,
-            Err(error) if error.kind() == ErrorKind::NotFound => {
-                return Ok(WorkspaceReview::default());
-            }
+        let meta = match fs::metadata(&path) {
+            Ok(meta) => Some(meta),
+            Err(error) if error.kind() == ErrorKind::NotFound => None,
             Err(error) => return Err(PortError::Io(error)),
         };
-        serde_json::from_str(&content)
-            .map_err(|error| PortError::InvalidData(format!("{}: {error}", path.display())))
+        let Some(meta) = meta else {
+            return Ok(WorkspaceReview::default());
+        };
+        let stamp = (meta.modified().ok(), meta.len());
+        let mut cache = self
+            .reviews
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(hit) = cache.get(&path)
+            && hit.modified == stamp.0
+            && hit.len == stamp.1
+        {
+            return Ok(hit.review.clone());
+        }
+        let content = fs::read_to_string(&path).map_err(PortError::Io)?;
+        let review: WorkspaceReview = serde_json::from_str(&content)
+            .map_err(|error| PortError::InvalidData(format!("{}: {error}", path.display())))?;
+        cache.insert(
+            path,
+            CachedReview {
+                modified: stamp.0,
+                len: stamp.1,
+                review: review.clone(),
+            },
+        );
+        Ok(review)
     }
 
     fn save(
@@ -265,6 +298,10 @@ impl ReviewStore for FsStore {
         let path = self.review_path(repo, workspace);
         let json = serde_json::to_string_pretty(review)
             .map_err(|error| PortError::InvalidData(format!("{}: {error}", path.display())))?;
+        self.reviews
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remove(&path);
         write_atomic(&path, &json)
     }
 }

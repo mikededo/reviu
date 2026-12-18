@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::{Poll, Waker};
@@ -40,6 +40,7 @@ mod drafts;
 mod feedback;
 mod images;
 mod refresh;
+mod watch;
 
 #[cfg(test)]
 pub(crate) struct NoThreads;
@@ -135,6 +136,10 @@ pub(crate) fn install(
         close_refused: Cell::new(false),
         feedback_seq: Arc::new(AtomicU64::new(0)),
         shutting_down: Cell::new(false),
+        touched: Arc::new(AtomicBool::new(false)),
+        workspace_watch: RefCell::new(None),
+        defer_publish: Cell::new(false),
+        publish_pending: Cell::new(false),
         started: Cell::new(false),
         code_version: Cell::new(0),
         rows_version: Cell::new(0),
@@ -142,6 +147,8 @@ pub(crate) fn install(
         code_presentation: RefCell::new(None),
         syntax: RefCell::new(SyntaxCache::default()),
         syntax_in_flight: RefCell::new(HashMap::new()),
+        syntax_queue: RefCell::new(VecDeque::new()),
+        hot_files: RefCell::new(Vec::new()),
         syntax_generation: Cell::new(0),
         syntax_open: RefCell::new(None),
         syntax_jobs: Cell::new(0),
@@ -230,12 +237,18 @@ pub(crate) struct Desktop {
     close_refused: Cell<bool>,
     feedback_seq: Arc<AtomicU64>,
     shutting_down: Cell<bool>,
+    touched: Arc<AtomicBool>,
+    workspace_watch: RefCell<Option<watch::WorkspaceWatch>>,
+    defer_publish: Cell<bool>,
+    publish_pending: Cell<bool>,
     started: Cell<bool>,
     code_version: Cell<u64>,
     rows_version: Cell<u64>,
     code_presentation: RefCell<Option<CodePresentation>>,
     syntax: RefCell<SyntaxCache>,
     syntax_in_flight: RefCell<HashMap<FileKey, (u64, u64)>>,
+    syntax_queue: RefCell<VecDeque<QueuedSyntax>>,
+    hot_files: RefCell<Vec<usize>>,
     syntax_generation: Cell<u64>,
     syntax_open: RefCell<Option<(String, Arc<DiffRows>)>>,
     syntax_jobs: Cell<u64>,
@@ -365,7 +378,7 @@ struct SaveWorker {
     thread: JoinHandle<()>,
 }
 
-const STATS_FANOUT_WORKERS: usize = 2;
+const STATS_FANOUT_WORKERS: usize = 4;
 
 #[derive(Default)]
 struct StatsFanout {
@@ -629,13 +642,26 @@ impl Desktop {
     pub(crate) async fn run(self: Rc<Self>) {
         loop {
             let reply = self.results.recv().await;
-            self.apply_reply(reply);
+            // Effects that finished while the UI was busy share one publish.
+            let mut batch = vec![reply];
+            while let Some(next) = self.results.try_pop() {
+                batch.push(next);
+            }
+            self.defer_publish.set(true);
+            for reply in batch {
+                self.apply_reply(reply);
+            }
+            self.defer_publish.set(false);
+            if self.publish_pending.replace(false) {
+                self.publish();
+            }
         }
     }
 
     fn apply_reply(&self, reply: Reply) {
         match reply {
             Reply::Msg(msg) => self.apply(msg),
+            Reply::GuideImages => self.guide_images.borrow_mut().queue_ready(),
             Reply::Stats { owner, msg } => {
                 self.stats_fanout.borrow_mut().active -= 1;
                 if self.accepts_stats(&owner) {
@@ -871,6 +897,7 @@ impl Desktop {
         else {
             return Value::Nil;
         };
+        self.note_hot(row_file(&row));
         let syntax = self.row_syntax(&state, row);
         let across = self.row_across(&state, row);
         let across = across
@@ -1111,10 +1138,42 @@ impl Desktop {
         let generation = self.syntax_generation.get();
         {
             let in_flight = self.syntax_in_flight.borrow();
-            if in_flight.contains_key(&key) || in_flight.len() >= MAX_IN_FLIGHT {
+            if in_flight.contains_key(&key) {
+                return;
+            }
+            if in_flight.len() >= MAX_IN_FLIGHT {
+                let mut queue = self.syntax_queue.borrow_mut();
+                if let Some(existing) = queue.iter_mut().find(|job| job.key == key) {
+                    *existing = QueuedSyntax {
+                        key,
+                        diff,
+                        file_index,
+                        expanded,
+                        generation,
+                    };
+                } else {
+                    queue.push_back(QueuedSyntax {
+                        key,
+                        diff,
+                        file_index,
+                        expanded,
+                        generation,
+                    });
+                }
                 return;
             }
         }
+        self.start_highlight(key, diff, file_index, expanded, generation);
+    }
+
+    fn start_highlight(
+        &self,
+        key: FileKey,
+        diff: Arc<Diff>,
+        file_index: usize,
+        expanded: Option<ExpandedFile>,
+        generation: u64,
+    ) {
         let job = self.syntax_jobs.get().saturating_add(1);
         self.syntax_jobs.set(job);
         self.syntax_in_flight
@@ -1136,6 +1195,53 @@ impl Desktop {
         });
     }
 
+    fn note_hot(&self, file: usize) {
+        let mut hot = self.hot_files.borrow_mut();
+        if let Some(index) = hot.iter().position(|seen| *seen == file) {
+            hot.remove(index);
+        }
+        hot.push(file);
+        if hot.len() > 16 {
+            hot.remove(0);
+        }
+    }
+
+    fn pump_syntax(&self) {
+        const MAX_IN_FLIGHT: usize = 2;
+        loop {
+            if self.syntax_in_flight.borrow().len() >= MAX_IN_FLIGHT {
+                return;
+            }
+            let generation = self.syntax_generation.get();
+            let next = {
+                let mut queue = self.syntax_queue.borrow_mut();
+                let hot = self.hot_files.borrow();
+                let index = queue
+                    .iter()
+                    .rposition(|job| job.generation == generation && hot.contains(&job.file_index));
+                match index {
+                    Some(index) => queue.remove(index),
+                    None => queue.pop_front(),
+                }
+            };
+            let Some(next) = next else {
+                return;
+            };
+            if next.generation != generation
+                || self.syntax_in_flight.borrow().contains_key(&next.key)
+            {
+                continue;
+            }
+            self.start_highlight(
+                next.key,
+                next.diff,
+                next.file_index,
+                next.expanded,
+                next.generation,
+            );
+        }
+    }
+
     fn complete_syntax(&self, completion: SyntaxCompletion) {
         {
             let mut in_flight = self.syntax_in_flight.borrow_mut();
@@ -1144,6 +1250,7 @@ impl Desktop {
             }
             in_flight.remove(&completion.key);
         }
+        self.pump_syntax();
         self.syntax
             .borrow_mut()
             .insert(completion.key, completion.highlighted);
@@ -1379,9 +1486,11 @@ impl Desktop {
             }
             _ => true,
         };
-        let version = self.code_version.get().saturating_add(1);
-        self.code_version.set(version);
+        // Selection is published with the tree. Bumping the row version here
+        // made every mounted diff row call back into the host.
         if rows_changed {
+            let version = self.code_version.get().saturating_add(1);
+            self.code_version.set(version);
             self.remap_reading_position(previous.as_ref(), state, &reading_key);
             self.refresh_row_projection(state);
             self.rows_version.set(version);
@@ -1630,10 +1739,15 @@ impl Desktop {
             self.syntax_generation
                 .set(self.syntax_generation.get().saturating_add(1));
             self.syntax_in_flight.borrow_mut().clear();
+            self.syntax_queue.borrow_mut().clear();
         }
     }
 
     fn publish(&self) {
+        if self.defer_publish.get() {
+            self.publish_pending.set(true);
+            return;
+        }
         self.runtime.batch(|| self.publish_model());
     }
 
@@ -1648,9 +1762,11 @@ impl Desktop {
                 Some(self.ports.borrow().guides.images_dir(repo, name))
             })
         };
+        let results = Arc::clone(&self.results);
+        let wake: Arc<dyn Fn() + Send + Sync> = Arc::new(move || results.push(Reply::GuideImages));
         self.guide_images
             .borrow_mut()
-            .sync(&self.state.borrow(), images_dir.as_deref());
+            .queue(&self.state.borrow(), images_dir.as_deref(), &wake);
         let value = {
             let state = self.state.borrow();
             self.sync_syntax_generation(&state);
@@ -1817,6 +1933,43 @@ impl Desktop {
                     }
                 });
                 continue;
+            }
+            if let Effect::LoadDiff {
+                request,
+                workspace,
+                snapshot: reviu_core::ports::Snapshot::Refresh,
+                ..
+            } = &effect
+            {
+                let known = self
+                    .state
+                    .borrow()
+                    .workspaces
+                    .iter()
+                    .map(|entry| entry.workspace.clone())
+                    .collect();
+                reviu_core::app::state::arm_open_stack(&mut self.state.borrow_mut(), *request);
+                let stack_effect = Effect::LoadStack {
+                    workspace: workspace.clone(),
+                    request: *request,
+                    known,
+                };
+                let stack_ports = Arc::clone(&ports);
+                let stack_results = Arc::clone(&results);
+                std::thread::spawn(move || {
+                    let msg = run_effect(&stack_ports, stack_effect);
+                    stack_results.push(Reply::Msg(msg));
+                });
+                if let Some(prefetch_threads) =
+                    reviu_core::app::state::prefetch_feedback(&mut self.state.borrow_mut())
+                {
+                    let thread_ports = Arc::clone(&ports);
+                    let thread_results = Arc::clone(&results);
+                    std::thread::spawn(move || {
+                        let msg = run_effect(&thread_ports, prefetch_threads);
+                        thread_results.push(Reply::Msg(msg));
+                    });
+                }
             }
             std::thread::spawn(move || {
                 let msg = run_effect(&ports, effect);
@@ -2097,12 +2250,74 @@ impl Desktop {
         let (sender, receiver) = mpsc::channel::<WorkerJob>();
         let results = self.results.clone();
         let thread = std::thread::spawn(move || {
-            for job in receiver {
+            let mut buffer = VecDeque::new();
+            loop {
+                let job = if let Some(job) = buffer.pop_front() {
+                    job
+                } else {
+                    match receiver.recv() {
+                        Ok(job) => job,
+                        Err(_) => return,
+                    }
+                };
                 match job {
-                    WorkerJob::Effect(ports, effect, status) => {
+                    WorkerJob::Effect(ports, mut effect, status) => {
+                        let mut statuses = vec![status];
+                        if let Effect::SaveReview {
+                            repo,
+                            workspace,
+                            review,
+                        } = effect.as_mut()
+                        {
+                            loop {
+                                let Some(next) =
+                                    buffer.pop_front().or_else(|| receiver.try_recv().ok())
+                                else {
+                                    break;
+                                };
+                                match next {
+                                    WorkerJob::Effect(next_ports, next_effect, next_status) => {
+                                        if let Effect::SaveReview {
+                                            repo: next_repo,
+                                            workspace: next_workspace,
+                                            review: next_review,
+                                        } = *next_effect
+                                        {
+                                            if next_repo.root == repo.root
+                                                && next_workspace == *workspace
+                                            {
+                                                *review = next_review;
+                                                statuses.push(next_status);
+                                                continue;
+                                            }
+                                            buffer.push_back(WorkerJob::Effect(
+                                                next_ports,
+                                                Box::new(Effect::SaveReview {
+                                                    repo: next_repo,
+                                                    workspace: next_workspace,
+                                                    review: next_review,
+                                                }),
+                                                next_status,
+                                            ));
+                                        } else {
+                                            buffer.push_back(WorkerJob::Effect(
+                                                next_ports,
+                                                next_effect,
+                                                next_status,
+                                            ));
+                                        }
+                                        break;
+                                    }
+                                    other => {
+                                        buffer.push_back(other);
+                                        break;
+                                    }
+                                }
+                            }
+                        }
                         let msg = run_effect(&ports, *effect);
                         let saved = matches!(msg, Msg::Saved(Ok(())) | Msg::ConfigWritten(Ok(())));
-                        if let Some(status) = status {
+                        for status in statuses.into_iter().flatten() {
                             *lock(&status) = if saved {
                                 ReviewWrite::Saved
                             } else {
@@ -2148,6 +2363,14 @@ impl SaveWorker {
     }
 }
 
+struct QueuedSyntax {
+    key: FileKey,
+    diff: Arc<Diff>,
+    file_index: usize,
+    expanded: Option<ExpandedFile>,
+    generation: u64,
+}
+
 struct SyntaxCompletion {
     key: FileKey,
     generation: u64,
@@ -2163,6 +2386,7 @@ struct FileSyntaxCompletion {
 
 enum Reply {
     Msg(Msg),
+    GuideImages,
     Stats {
         owner: StatsOwner,
         msg: Msg,
@@ -2719,6 +2943,10 @@ impl<T> Queue<T> {
         if let Some(waker) = waker {
             waker.wake();
         }
+    }
+
+    fn try_pop(&self) -> Option<T> {
+        self.lock().items.pop_front()
     }
 
     async fn recv(&self) -> T {

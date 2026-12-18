@@ -1961,7 +1961,7 @@ fn code_bridge_actions_update_rows_tree_scroll_and_selection() {
             .contains("1:b.rs:src/b.rs:false:false:1:added:false:true")
     );
     let selected_version = code_version(&mut app);
-    assert!(selected_version > base);
+    assert_eq!(selected_version, base);
 
     app.click("scroll-applied-wrong");
     app.frames(1);
@@ -1975,11 +1975,11 @@ fn code_bridge_actions_update_rows_tree_scroll_and_selection() {
     wait_text(&mut app, "code_selected", "2");
     assert_eq!(app.text("code_scroll"), "");
     let shifted_version = code_version(&mut app);
-    assert!(shifted_version > selected_version);
+    assert_eq!(shifted_version, selected_version);
     app.click("click-file-toggle-1");
     wait_text(&mut app, "code_selected", "1");
     assert_eq!(app.text("code_scroll"), "");
-    assert!(code_version(&mut app) > shifted_version);
+    assert_eq!(code_version(&mut app), shifted_version);
 
     app.click("mark-selected-seen");
     wait_text(&mut app, "code_count", "5");
@@ -4170,7 +4170,12 @@ fn warm_row_keys_are_released_when_a_background_read_replaces_the_cached_patch()
         let shrunk = shrunk.clone();
         let diff = Box::new(move |ws: &Workspace, _: Snapshot| {
             Ok(match ws.name.as_str() {
-                "a" if shrunk.load(Ordering::SeqCst) => tall_diff("a", 1),
+                // A replaced patch is a new commit. The same range keeps the cached diff.
+                "a" if shrunk.load(Ordering::SeqCst) => {
+                    let mut diff = tall_diff("a", 1);
+                    diff.range.head = CommitId::new("cccccccccccccccc3333");
+                    diff
+                }
                 "a" => tall_diff("a", 12),
                 _ => tall_diff("b", 12),
             })
@@ -4987,7 +4992,7 @@ fn slow_parents_read_coalesces_two_head_changes_into_one_follow_up() {
 }
 
 #[test]
-fn stats_fanout_uses_two_workers_and_never_gates_foreground_work() {
+fn stats_fanout_caps_workers_and_never_gates_foreground_work() {
     let mut harness = harness();
     Arc::get_mut(&mut harness.vcs)
         .expect("unique vcs")
@@ -5022,16 +5027,19 @@ fn stats_fanout_uses_two_workers_and_never_gates_foreground_work() {
     });
     let (desktop, mut app) = mount_shell_at(&harness, None);
     assert!(app.wait_until(|_| desktop.state.borrow().repo.ready().is_some()));
-    assert!(app.wait_until(|_| started.lock().expect("started lock").len() == 2));
+    let cap = super::STATS_FANOUT_WORKERS;
+    assert!(app.wait_until(|_| started.lock().expect("started lock").len() == cap));
     let first = started.lock().expect("started lock").clone();
     assert!(first.iter().any(|name| name == "a"));
     assert!(first.iter().any(|name| name == "b"));
-    assert_eq!(in_flight.load(Ordering::SeqCst), 2);
-    assert_eq!(max_in_flight.load(Ordering::SeqCst), 2);
+    assert!(first.iter().any(|name| name == "c"));
+    assert!(first.iter().any(|name| name == "d"));
+    assert_eq!(in_flight.load(Ordering::SeqCst), cap);
+    assert_eq!(max_in_flight.load(Ordering::SeqCst), cap);
 
-    // Discovery replaces d while the initial reads are still blocked.
+    // Discovery replaces the workspace still waiting behind the cap.
     let mut listing = desktop.state.borrow().workspaces.clone();
-    listing[3].workspace = workspace("f", "bbbbbbbbbbbb2222");
+    listing[4].workspace = workspace("f", "bbbbbbbbbbbb2222");
     let effects = desktop
         .state
         .borrow_mut()
@@ -5045,10 +5053,10 @@ fn stats_fanout_uses_two_workers_and_never_gates_foreground_work() {
     }
     assert_eq!(
         started.lock().expect("started lock").len(),
-        2,
-        "a third stats worker started"
+        cap,
+        "a stats worker started past the cap"
     );
-    assert_eq!(in_flight.load(Ordering::SeqCst), 2);
+    assert_eq!(in_flight.load(Ordering::SeqCst), cap);
 
     desktop.apply(Msg::OpenWorkspace("a".into()));
     assert!(app.wait_until(|_| {
@@ -5064,15 +5072,13 @@ fn stats_fanout_uses_two_workers_and_never_gates_foreground_work() {
         reviewed: true,
     });
     assert!(app.wait_until(|_| harness.log.contains("review.save:a")));
-    assert_eq!(in_flight.load(Ordering::SeqCst), 2);
+    assert_eq!(in_flight.load(Ordering::SeqCst), cap);
 
-    release_tx.send(()).expect("release first worker");
-    release_tx.send(()).expect("release second worker");
-    assert!(app.wait_until(|_| started.lock().expect("started lock").len() == 4));
-    assert!(max_in_flight.load(Ordering::SeqCst) <= 2);
-    release_tx.send(()).expect("release third worker");
-    release_tx.send(()).expect("release fourth worker");
-    assert!(app.wait_until(|_| started.lock().expect("started lock").len() == 5));
+    for _ in 0..cap {
+        release_tx.send(()).expect("release a blocked worker");
+    }
+    assert!(app.wait_until(|_| started.lock().expect("started lock").len() == cap + 1));
+    assert!(max_in_flight.load(Ordering::SeqCst) <= cap);
     release_tx.send(()).expect("release last worker");
     assert!(app.wait_until(|_| {
         desktop
@@ -5082,10 +5088,10 @@ fn stats_fanout_uses_two_workers_and_never_gates_foreground_work() {
             .iter()
             .all(|entry| matches!(entry.stats, Load::Ready(_) | Load::Failed(_)))
     }));
-    assert_eq!(max_in_flight.load(Ordering::SeqCst), 2);
+    assert_eq!(max_in_flight.load(Ordering::SeqCst), cap);
     let mut started = started.lock().expect("started lock").clone();
     started.sort();
-    assert_eq!(started, vec!["a", "b", "c", "e", "f"]);
+    assert_eq!(started, vec!["a", "b", "c", "d", "f"]);
     let state = desktop.state.borrow();
     let failed: Vec<&str> = state
         .workspaces
@@ -5125,7 +5131,8 @@ fn replacing_the_project_drops_queued_stats_and_ignores_stale_results() {
         let state = desktop.state.borrow();
         state.repo.ready().is_some() && state.config.ready().is_some()
     }));
-    assert!(app.wait_until(|_| started.lock().expect("started lock").len() == 2));
+    let cap = super::STATS_FANOUT_WORKERS;
+    assert!(app.wait_until(|_| started.lock().expect("started lock").len() == cap));
     {
         let started = started.lock().expect("started lock");
         assert!(started.iter().all(|name| name.starts_with("old-")));
@@ -5153,39 +5160,31 @@ fn replacing_the_project_drops_queued_stats_and_ignores_stale_results() {
     }
     assert_eq!(
         started.lock().expect("started lock").len(),
-        2,
+        cap,
         "new project stats bypassed the old active workers"
     );
 
-    release_tx.send(()).expect("release first old worker");
-    release_tx.send(()).expect("release second old worker");
-    assert!(app.wait_until(|_| started.lock().expect("started lock").len() == 4));
-    assert!(
-        started.lock().expect("started lock")[2..]
-            .iter()
-            .all(|name| name.starts_with("new-"))
-    );
-    release_tx.send(()).expect("release first new worker");
-    release_tx.send(()).expect("release second new worker");
-    assert!(app.wait_until(|_| started.lock().expect("started lock").len() >= 5));
-    assert!(started.lock().expect("started lock")[4].starts_with("new-"));
-    release_tx.send(()).expect("release last new worker");
-    assert!(app.wait_until(|_| {
+    let new_ready = |desktop: &Desktop| {
         let state = desktop.state.borrow();
         state.workspaces.len() == 3
             && state.workspaces.iter().all(|entry| {
                 entry.workspace.name.starts_with("new-") && matches!(entry.stats, Load::Ready(_))
             })
-    }));
-
-    for _ in 0..4 {
-        release_tx
-            .send(())
-            .expect("release a demoted overview worker");
-    }
-    assert!(app.wait_until(|_| {
-        let state = desktop.state.borrow();
-        state.projects.iter().any(|slot| {
+    };
+    assert!(
+        drive_blocked(&mut app, &release_tx, || new_ready(&desktop)),
+        "new project stats after {cap} old workers: started {:?}, workspaces {:?}",
+        started.lock().expect("started lock"),
+        desktop
+            .state
+            .borrow()
+            .workspaces
+            .iter()
+            .map(|entry| (entry.workspace.name.clone(), format!("{:?}", entry.stats)))
+            .collect::<Vec<_>>()
+    );
+    let overview_ready = |desktop: &Desktop| {
+        desktop.state.borrow().projects.iter().any(|slot| {
             slot.overview.ready().is_some_and(|overview| {
                 overview.workspaces.len() == 4
                     && overview.workspaces.iter().all(|entry| {
@@ -5193,22 +5192,45 @@ fn replacing_the_project_drops_queued_stats_and_ignores_stale_results() {
                     })
             })
         })
-    }));
+    };
+    assert!(
+        drive_blocked(&mut app, &release_tx, || overview_ready(&desktop)),
+        "demoted project stats stayed blocked: {:?}",
+        started.lock().expect("started lock")
+    );
     let started = started.lock().expect("started lock");
-    assert_eq!(
+    assert!(
         started
             .iter()
             .filter(|name| name.starts_with("new-"))
-            .count(),
-        3
+            .count()
+            >= 3
     );
-    assert_eq!(
+    assert!(
         started
             .iter()
             .filter(|name| name.starts_with("old-"))
-            .count(),
-        6
+            .count()
+            >= cap + 4
     );
+}
+
+/// Unblock stats workers until `done`. A later read can start only after an
+/// earlier one leaves the fan-out, so releases have to follow the workers.
+fn drive_blocked(
+    app: &mut TestApp,
+    release: &mpsc::Sender<()>,
+    mut done: impl FnMut() -> bool,
+) -> bool {
+    let deadline = Instant::now() + Duration::from_secs(4);
+    while Instant::now() < deadline {
+        if done() {
+            return true;
+        }
+        release.send(()).expect("release a blocked stats worker");
+        app.frames(1);
+    }
+    done()
 }
 
 #[test]

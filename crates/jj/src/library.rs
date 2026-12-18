@@ -1,0 +1,1008 @@
+//! In-process jj. One loaded workspace is reused for later reads of the same
+//! checkout; a new operation reloads the view without starting a process.
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use futures::StreamExt as _;
+use futures::TryStreamExt as _;
+use jj_cli::config::ConfigEnv;
+use jj_cli::config::config_from_environment;
+use jj_cli::config::default_config_layers;
+use jj_cli::diff_util::DiffFormat;
+use jj_cli::diff_util::DiffRenderer;
+use jj_cli::diff_util::LineDiffOptions;
+use jj_cli::diff_util::UnifiedDiffOptions;
+use jj_cli::formatter::PlainTextFormatter;
+use jj_cli::revset_util::RevsetExpressionEvaluator;
+use jj_cli::revset_util::default_symbol_resolver;
+use jj_cli::ui::Ui;
+use jj_lib::annotate::FileAnnotator;
+use jj_lib::backend::CommitId as JjCommitId;
+use jj_lib::backend::MergedTreeValueExt as _;
+use jj_lib::backend::TreeValue;
+use jj_lib::commit::Commit;
+use jj_lib::config::ConfigGetError;
+use jj_lib::conflicts::ConflictMarkerStyle;
+use jj_lib::copies::CopyRecords;
+use jj_lib::default_backend_factories::default_backend_factories;
+use jj_lib::default_backend_factories::default_working_copy_factories;
+use jj_lib::default_backend_factories::default_workspace_loader_factory;
+use jj_lib::fileset::FilesetDiagnostics;
+use jj_lib::fileset::FilesetParseContext;
+use jj_lib::git::get_git_backend;
+use jj_lib::gitignore::GitIgnoreError;
+use jj_lib::gitignore::GitIgnoreFile;
+use jj_lib::id_prefix::IdPrefixContext;
+use jj_lib::matchers::EverythingMatcher;
+use jj_lib::matchers::Matcher;
+use jj_lib::matchers::NothingMatcher;
+use jj_lib::merge::Diff;
+use jj_lib::merge::Merge;
+use jj_lib::merged_tree::MergedTree;
+use jj_lib::object_id::ObjectId as _;
+use jj_lib::ref_name::WorkspaceName;
+use jj_lib::repo::ReadonlyRepo;
+use jj_lib::repo::Repo as _;
+use jj_lib::repo_path::RepoPath;
+use jj_lib::repo_path::RepoPathBuf;
+use jj_lib::revset::RevsetDiagnostics;
+use jj_lib::revset::RevsetExtensions;
+use jj_lib::revset::RevsetParseContext;
+use jj_lib::revset::RevsetWorkspaceContext;
+use jj_lib::revset::UserRevsetExpression;
+use jj_lib::settings::UserSettings;
+use jj_lib::ui_path::RepoPathUiConverter;
+use jj_lib::working_copy::SnapshotOptions;
+use jj_lib::workspace::Workspace;
+use jj_lib::workspace::WorkspaceLoadError;
+use pollster::FutureExt as _;
+use reviu_core::domain::diff::Diff as ReviewDiff;
+use reviu_core::domain::diff::parse_git_patch;
+use reviu_core::domain::files::BlameLine;
+use reviu_core::domain::files::FileBlame;
+use reviu_core::domain::workspace::ChangeId;
+use reviu_core::domain::workspace::CommitId;
+use reviu_core::domain::workspace::DiffRange;
+use reviu_core::domain::workspace::Repo;
+use reviu_core::domain::workspace::RepoPath as ReviewPath;
+use reviu_core::domain::workspace::Revision;
+use reviu_core::domain::workspace::StackGraph;
+use reviu_core::domain::workspace::StackNode;
+use reviu_core::domain::workspace::Workspace as ReviewWorkspace;
+use reviu_core::domain::workspace::workspace_parents;
+use reviu_core::ports::PortError;
+use reviu_core::ports::Snapshot;
+
+const REVISION_LIMIT: usize = 100;
+const STACK_LIMIT: usize = 4096;
+
+pub(super) struct Library {
+    sessions: Mutex<HashMap<PathBuf, Arc<Mutex<Session>>>>,
+}
+
+struct Session {
+    workspace: Workspace,
+    repo: Arc<ReadonlyRepo>,
+    settings: Arc<UserSettings>,
+    extensions: Arc<RevsetExtensions>,
+    id_prefix: IdPrefixContext,
+}
+
+impl Library {
+    pub(super) fn new() -> Self {
+        Self {
+            sessions: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub(super) fn repo_at(&self, cwd: &Path) -> Result<Repo, PortError> {
+        let root = main_repo_root(&workspace_root(cwd)?)?;
+        let name = root
+            .file_name()
+            .and_then(|name| name.to_str())
+            .map(str::to_string)
+            .ok_or_else(|| {
+                PortError::InvalidData(format!("repository root {} has no name", root.display()))
+            })?;
+        Ok(Repo { root, name })
+    }
+
+    pub(super) fn checkout_root(&self, cwd: &Path) -> Result<PathBuf, PortError> {
+        workspace_root(cwd)
+    }
+
+    pub(super) fn workspaces(&self, path: &Path) -> Result<Vec<ReviewWorkspace>, PortError> {
+        self.with_repo(path, Snapshot::Skip, |session| session.workspaces())
+    }
+
+    pub(super) fn diff(&self, path: &Path, snapshot: Snapshot) -> Result<ReviewDiff, PortError> {
+        let range = self.diff_range(path, snapshot)?;
+        self.diff_between(path, &range.base, &range.head)
+    }
+
+    pub(super) fn diff_between(
+        &self,
+        path: &Path,
+        base: &CommitId,
+        head: &CommitId,
+    ) -> Result<ReviewDiff, PortError> {
+        self.with_repo(path, Snapshot::Skip, |session| {
+            session.diff_between(base, head)
+        })
+    }
+
+    pub(super) fn diff_range(
+        &self,
+        path: &Path,
+        snapshot: Snapshot,
+    ) -> Result<DiffRange, PortError> {
+        self.with_repo(path, snapshot, |session| session.diff_range())
+    }
+
+    pub(super) fn working_copy(
+        &self,
+        path: &Path,
+        snapshot: Snapshot,
+    ) -> Result<CommitId, PortError> {
+        self.with_repo(path, snapshot, |session| {
+            Ok(our_commit(session.single("@")?.id()))
+        })
+    }
+
+    pub(super) fn file_at(
+        &self,
+        path: &Path,
+        revision: &CommitId,
+        file: &ReviewPath,
+    ) -> Result<String, PortError> {
+        self.with_repo(path, Snapshot::Skip, |session| {
+            session.file_at(revision, file)
+        })
+    }
+
+    pub(super) fn list_files(
+        &self,
+        path: &Path,
+        snapshot: Snapshot,
+    ) -> Result<Vec<ReviewPath>, PortError> {
+        self.with_repo(path, snapshot, |session| session.list_files())
+    }
+
+    pub(super) fn revisions(&self, path: &Path) -> Result<Vec<Revision>, PortError> {
+        self.with_repo(path, Snapshot::Skip, |session| session.revisions())
+    }
+
+    pub(super) fn parents(
+        &self,
+        path: &Path,
+    ) -> Result<
+        std::collections::BTreeMap<String, reviu_core::domain::workspace::WorkspaceParent>,
+        PortError,
+    > {
+        self.with_repo(path, Snapshot::Skip, |session| session.parents())
+    }
+
+    pub(super) fn stack(
+        &self,
+        path: &Path,
+        known: &[ReviewWorkspace],
+    ) -> Result<Option<StackGraph>, PortError> {
+        self.with_repo(path, Snapshot::Skip, |session| session.stack(known))
+    }
+
+    pub(super) fn blame(
+        &self,
+        path: &Path,
+        file: &ReviewPath,
+        text: &str,
+    ) -> Result<FileBlame, PortError> {
+        self.with_repo(path, Snapshot::Skip, |session| session.blame(file, text))
+    }
+
+    fn with_repo<T>(
+        &self,
+        path: &Path,
+        snapshot: Snapshot,
+        body: impl FnOnce(&mut Session) -> Result<T, PortError>,
+    ) -> Result<T, PortError> {
+        let root = workspace_root(path)?;
+        let session = self.session(&root)?;
+        let mut session = session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        session.refresh(snapshot)?;
+        body(&mut session)
+    }
+
+    fn session(&self, root: &Path) -> Result<Arc<Mutex<Session>>, PortError> {
+        let mut sessions = self
+            .sessions
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        if let Some(session) = sessions.get(root) {
+            return Ok(Arc::clone(session));
+        }
+        let session = Arc::new(Mutex::new(Session::open(root)?));
+        sessions.insert(root.to_path_buf(), Arc::clone(&session));
+        Ok(session)
+    }
+}
+
+impl Session {
+    fn open(root: &Path) -> Result<Self, PortError> {
+        let settings = settings_for(root)?;
+        let store_factories = default_backend_factories();
+        let working_copy_factories = default_working_copy_factories();
+        let loader = default_workspace_loader_factory()
+            .create(root)
+            .map_err(load_error)?;
+        let mut workspace = loader
+            .load(settings.as_ref(), &store_factories, &working_copy_factories)
+            .map_err(load_error)?;
+        let repo = workspace.load_at_head().block_on().map_err(repo_error)?;
+        let extensions = Arc::new(RevsetExtensions::default());
+        let id_prefix = IdPrefixContext::default();
+        id_prefix
+            .populate(repo.as_ref())
+            .map_err(|error| invalid(error.to_string()))?;
+        let _ = &mut workspace;
+        Ok(Self {
+            workspace,
+            repo,
+            settings,
+            extensions,
+            id_prefix,
+        })
+    }
+
+    fn refresh(&mut self, snapshot: Snapshot) -> Result<(), PortError> {
+        // `@` is one operation. Divergent heads are left for the user to resolve.
+        self.require_single_operation_head()?;
+        if snapshot == Snapshot::Refresh {
+            self.snapshot()?;
+        }
+        let head = self
+            .workspace
+            .load_at_head()
+            .block_on()
+            .map_err(repo_error)?;
+        if head.op_id() != self.repo.op_id() {
+            self.id_prefix
+                .populate(head.as_ref())
+                .map_err(|error| invalid(error.to_string()))?;
+            self.repo = head;
+        }
+        Ok(())
+    }
+
+    fn require_single_operation_head(&self) -> Result<(), PortError> {
+        let heads = self
+            .repo
+            .loader()
+            .op_heads_store()
+            .get_op_heads()
+            .block_on()
+            .map_err(|error| invalid(error.to_string()))?;
+        if heads.len() == 1 {
+            Ok(())
+        } else {
+            Err(invalid(
+                "The \"@\" expression resolved to more than one operation".into(),
+            ))
+        }
+    }
+
+    fn snapshot(&mut self) -> Result<(), PortError> {
+        let workspace_name = self.workspace.workspace_name().to_owned();
+        let workspace_root = self.workspace.workspace_root().to_path_buf();
+        let wc_commit = self.single("@")?;
+        let mut locked = self
+            .workspace
+            .start_working_copy_mutation()
+            .block_on()
+            .map_err(|error| invalid(error.to_string()))?;
+        let (new_tree, _) = {
+            let matcher = auto_track_matcher(&self.settings, &workspace_root)?;
+            let ignores = base_ignores(self.repo.store())?;
+            let options = SnapshotOptions {
+                base_ignores: ignores,
+                progress: None,
+                start_tracking_matcher: matcher.as_ref(),
+                force_tracking_matcher: &NothingMatcher,
+                max_new_file_size: max_new_file_size(&self.settings),
+            };
+            locked
+                .locked_wc()
+                .snapshot(&options)
+                .block_on()
+                .map_err(|error| invalid(error.to_string()))?
+        };
+        let unchanged = new_tree.tree_ids_and_labels() == wc_commit.tree().tree_ids_and_labels();
+        if unchanged {
+            locked
+                .finish(self.repo.op_id().clone())
+                .block_on()
+                .map_err(|error| invalid(error.to_string()))?;
+            return Ok(());
+        }
+        let mut tx = self.repo.start_transaction();
+        tx.set_is_snapshot(true);
+        tx.set_workspace_name(&workspace_name);
+        let new_commit = tx
+            .repo_mut()
+            .rewrite_commit(&wc_commit)
+            .set_tree(new_tree)
+            .write()
+            .block_on()
+            .map_err(repo_error)?;
+        tx.repo_mut()
+            .set_wc_commit(workspace_name.clone(), new_commit.id().clone())
+            .map_err(|error| invalid(error.to_string()))?;
+        tx.repo_mut()
+            .rebase_descendants()
+            .block_on()
+            .map_err(repo_error)?;
+        if get_git_backend(self.repo.store()).is_ok() {
+            jj_lib::git::reset_head(
+                tx.repo_mut(),
+                &workspace_name,
+                &workspace_root,
+                (Some(&wc_commit), &new_commit),
+            )
+            .block_on()
+            .map_err(|error| invalid(error.to_string()))?;
+            jj_lib::git::export_refs(tx.repo_mut()).map_err(|error| invalid(error.to_string()))?;
+        }
+        let repo = tx
+            .commit("snapshot working copy")
+            .block_on()
+            .map_err(|error| invalid(error.to_string()))?;
+        locked
+            .finish(repo.op_id().clone())
+            .block_on()
+            .map_err(|error| invalid(error.to_string()))?;
+        self.repo = repo;
+        Ok(())
+    }
+
+    fn workspaces(&self) -> Result<Vec<ReviewWorkspace>, PortError> {
+        let mut listed = Vec::new();
+        for (name, commit_id) in self.repo.view().wc_commit_ids() {
+            let commit = self.commit(commit_id)?;
+            let path = self
+                .repo
+                .loader()
+                .workspace_store()
+                .get_workspace_path(name)
+                .map_err(|error| invalid(error.to_string()))?
+                .unwrap_or_else(|| self.workspace.workspace_root().to_path_buf());
+            listed.push(review_workspace(name, path, &commit)?);
+        }
+        listed.sort_by(|left, right| left.name.cmp(&right.name));
+        Ok(listed)
+    }
+
+    fn diff_range(&self) -> Result<DiffRange, PortError> {
+        let head = self.single("@")?;
+        let base = self.single("fork_point(trunk() | @)")?;
+        Ok(DiffRange {
+            base: our_commit(base.id()),
+            head: our_commit(head.id()),
+        })
+    }
+
+    fn diff_between(&self, base: &CommitId, head: &CommitId) -> Result<ReviewDiff, PortError> {
+        let base_commit = self.commit_hex(base)?;
+        let head_commit = self.commit_hex(head)?;
+        let before = base_commit.tree();
+        let after = head_commit.tree();
+        let patch = git_diff(&self.repo, &before, &after)?;
+        let files = parse_git_patch(&patch)
+            .map_err(|error| invalid(format!("invalid git patch: {error}")))?;
+        Ok(ReviewDiff {
+            range: DiffRange {
+                base: base.clone(),
+                head: head.clone(),
+            },
+            files,
+        })
+    }
+
+    fn file_at(&self, revision: &CommitId, file: &ReviewPath) -> Result<String, PortError> {
+        let commit = self.commit_hex(revision)?;
+        let tree = commit.tree();
+        let repo_path = repo_path(file)?;
+        let value = tree
+            .path_value(repo_path.as_ref())
+            .block_on()
+            .map_err(repo_error)?;
+        let bytes = file_bytes(self.repo.store(), &repo_path, value)?;
+        String::from_utf8(bytes).map_err(|error| {
+            invalid(format!(
+                "invalid UTF-8 in `{file}` at {}: {error}",
+                revision.as_str()
+            ))
+        })
+    }
+
+    fn list_files(&self) -> Result<Vec<ReviewPath>, PortError> {
+        let commit = self.single("@")?;
+        let tree = commit.tree();
+        let mut paths = Vec::new();
+        let mut entries = tree.entries();
+        while let Some((path, value)) = entries.next().block_on() {
+            let value = value.map_err(repo_error)?;
+            if value.is_tree() {
+                continue;
+            }
+            if value.is_absent() {
+                continue;
+            }
+            paths.push(ReviewPath::new(path.as_internal_file_string()));
+        }
+        paths.sort();
+        paths.dedup();
+        Ok(paths)
+    }
+
+    fn revisions(&self) -> Result<Vec<Revision>, PortError> {
+        let expression = format!("ancestors(@, {REVISION_LIMIT})");
+        let commits = self.commits(&expression)?;
+        commits
+            .into_iter()
+            .take(REVISION_LIMIT)
+            .map(|commit| Ok(revision_of(&commit)))
+            .collect()
+    }
+
+    fn parents(
+        &self,
+    ) -> Result<
+        std::collections::BTreeMap<String, reviu_core::domain::workspace::WorkspaceParent>,
+        PortError,
+    > {
+        let trunk = self.single("trunk()")?;
+        let workspaces: Vec<_> = self
+            .workspaces()?
+            .into_iter()
+            .filter(|workspace| !workspace.is_default)
+            .collect();
+        let expression = format!("::working_copies() ~ ::{}", exact_commit(trunk.id()));
+        let nodes = self.stack_nodes(&expression, &workspaces)?;
+        Ok(workspace_parents(
+            &our_commit(trunk.id()),
+            &workspaces,
+            &nodes,
+        ))
+    }
+
+    fn stack(&self, known: &[ReviewWorkspace]) -> Result<Option<StackGraph>, PortError> {
+        let head = self.single("@")?;
+        let base = self.single("fork_point(trunk() | @)")?;
+        let trunk = self.single("trunk()")?;
+        let head_id = our_commit(head.id());
+        let base_id = our_commit(base.id());
+        if head_id == base_id {
+            return Ok(None);
+        }
+        let workspaces = if known.is_empty() {
+            self.workspaces()?
+        } else {
+            known.to_vec()
+        };
+        let expression = format!(
+            "({base}..{head}) | (({base}..{head}):: & ::(bookmarks() | working_copies()))",
+            base = exact_commit(base.id()),
+            head = exact_commit(head.id()),
+        );
+        let nodes = self.stack_nodes(&expression, &workspaces)?;
+        if nodes.len() > STACK_LIMIT {
+            return Ok(None);
+        }
+        Ok(Some(StackGraph {
+            base: base_id,
+            base_name: trunk_name(&self.repo, trunk.id())?,
+            head: head_id,
+            nodes,
+        }))
+    }
+
+    fn blame(&self, file: &ReviewPath, text: &str) -> Result<FileBlame, PortError> {
+        if text.is_empty() {
+            return Ok(FileBlame::uncommitted(text));
+        }
+        let repo_path = repo_path(file)?;
+        let commit = self.single("@")?;
+        let present = commit
+            .tree()
+            .path_value(repo_path.as_ref())
+            .block_on()
+            .map_err(repo_error)?
+            .is_present();
+        if !present {
+            return Ok(FileBlame::uncommitted(text));
+        }
+        let mut annotator = FileAnnotator::from_commit(&commit, repo_path.as_ref())
+            .block_on()
+            .map_err(repo_error)?;
+        let expression = self.parsed("::@")?;
+        let domain = expression
+            .resolve_user_expression(
+                self.repo.as_ref(),
+                &default_symbol_resolver(
+                    self.repo.as_ref(),
+                    self.extensions.symbol_resolvers(),
+                    &self.id_prefix,
+                ),
+            )
+            .map_err(|error| invalid(format!("{error:?}")))?;
+        let (domain, _) = domain.into_inner();
+        annotator
+            .compute(self.repo.as_ref(), &domain)
+            .block_on()
+            .map_err(|error| invalid(error.to_string()))?;
+        let annotation = annotator.to_annotation();
+        let wc = commit.id();
+        let mut displayed = text.split_inclusive('\n');
+        let mut entries = Vec::new();
+        let mut entry_by_commit: std::collections::BTreeMap<Option<String>, u32> =
+            std::collections::BTreeMap::new();
+        let mut lines = Vec::new();
+        for (origin, line) in annotation.lines() {
+            let line = String::from_utf8_lossy(line);
+            let shown = displayed.next().unwrap_or("");
+            if shown != line.as_ref() {
+                return Err(invalid(
+                    "jj annotation does not match the displayed text".into(),
+                ));
+            }
+            let commit = origin
+                .map_err(|stopped| invalid(format!("blame stopped at {}", stopped.id().hex())))?;
+            let uncommitted = commit.id() == wc && commit.description().trim().is_empty();
+            let key = if uncommitted {
+                None
+            } else {
+                Some(commit.id().hex())
+            };
+            let entry = if let Some(entry) = entry_by_commit.get(&key).copied() {
+                entry
+            } else {
+                let blame_line = if uncommitted {
+                    BlameLine {
+                        commit: None,
+                        author: String::new(),
+                        time: None,
+                        summary: String::new(),
+                    }
+                } else {
+                    BlameLine {
+                        commit: Some(our_commit(commit.id())),
+                        author: commit.author().name.replace('\0', "␀").replace('\n', " "),
+                        time: Some(commit.author().timestamp.timestamp.0 / 1000),
+                        summary: commit
+                            .description()
+                            .lines()
+                            .next()
+                            .unwrap_or("")
+                            .replace('\0', "␀"),
+                    }
+                };
+                let index = u32::try_from(entries.len())
+                    .map_err(|_| invalid("jj blame has too many entries".to_string()))?;
+                entries.push(blame_line);
+                entry_by_commit.insert(key, index);
+                index
+            };
+            lines.push(entry);
+        }
+        if displayed.next().is_some() {
+            return Err(invalid(
+                "jj annotation does not match the displayed text".into(),
+            ));
+        }
+        Ok(FileBlame::new(lines, entries))
+    }
+
+    fn stack_nodes(
+        &self,
+        expression: &str,
+        workspaces: &[ReviewWorkspace],
+    ) -> Result<Vec<StackNode>, PortError> {
+        let commits = self.commits(expression)?;
+        let mut nodes = Vec::new();
+        for commit in commits.into_iter().take(STACK_LIMIT + 1) {
+            let id = our_commit(commit.id());
+            let refs = local_bookmarks(&self.repo, commit.id())?;
+            let node_workspaces = workspaces
+                .iter()
+                .filter(|workspace| workspace.head.commit == id)
+                .map(|workspace| workspace.name.clone())
+                .collect();
+            nodes.push(StackNode {
+                commit: id,
+                parents: commit.parent_ids().iter().map(our_commit).collect(),
+                description: commit
+                    .description()
+                    .lines()
+                    .next()
+                    .unwrap_or("")
+                    .to_string(),
+                refs,
+                workspaces: node_workspaces,
+                empty: commit
+                    .is_empty(self.repo.index())
+                    .block_on()
+                    .map_err(repo_error)?,
+            });
+        }
+        Ok(nodes)
+    }
+
+    fn commits(&self, expression: &str) -> Result<Vec<Commit>, PortError> {
+        let evaluator = self.evaluator(expression)?;
+        evaluator
+            .evaluate_to_commits()
+            .map_err(|error| invalid(error.to_string()))?
+            .try_collect()
+            .block_on()
+            .map_err(|error| invalid(error.to_string()))
+    }
+
+    fn single(&self, expression: &str) -> Result<Commit, PortError> {
+        let mut commits = self.commits(expression)?;
+        if commits.len() != 1 {
+            return Err(invalid(format!(
+                "`{expression}` resolved to {} commits",
+                commits.len()
+            )));
+        }
+        Ok(commits.pop().expect("one commit"))
+    }
+
+    fn commit_hex(&self, id: &CommitId) -> Result<Commit, PortError> {
+        self.single(&exact_commit_text(id.as_str()))
+    }
+
+    fn commit(&self, id: &JjCommitId) -> Result<Commit, PortError> {
+        self.repo.store().get_commit(id).map_err(repo_error)
+    }
+
+    fn evaluator(&self, expression: &str) -> Result<RevsetExpressionEvaluator<'_>, PortError> {
+        let parsed = self.parsed(expression)?;
+        Ok(RevsetExpressionEvaluator::new(
+            self.repo.as_ref(),
+            Arc::clone(&self.extensions),
+            &self.id_prefix,
+            parsed,
+        ))
+    }
+
+    fn parsed(&self, expression: &str) -> Result<Arc<UserRevsetExpression>, PortError> {
+        let aliases = revset_aliases(&self.settings)?;
+        let email = self.settings.get_string("user.email").unwrap_or_default();
+        let now = jj_lib::backend::Timestamp::now()
+            .to_zoned()
+            .map_err(|_| invalid("the clock is out of range".into()))?;
+        let converter = path_converter(self.workspace.workspace_root());
+        let workspace_name = self.workspace.workspace_name();
+        let workspace = RevsetWorkspaceContext {
+            path_converter: &converter,
+            workspace_name,
+        };
+        let context = RevsetParseContext {
+            aliases_map: &aliases,
+            local_variables: HashMap::new(),
+            user_email: &email,
+            current_time: now,
+            default_ignored_remote: None,
+            fileset_aliases_map: &jj_lib::fileset::FilesetAliasesMap::new(),
+            extensions: &self.extensions,
+            workspace: Some(workspace),
+        };
+        jj_lib::revset::parse(&mut RevsetDiagnostics::new(), expression, &context)
+            .map_err(|error| invalid(error.to_string()))
+    }
+}
+
+fn git_diff(
+    repo: &ReadonlyRepo,
+    before: &MergedTree,
+    after: &MergedTree,
+) -> Result<String, PortError> {
+    let converter = RepoPathUiConverter::Fs {
+        cwd: PathBuf::from("/"),
+        base: PathBuf::from("/"),
+    };
+    let options = UnifiedDiffOptions {
+        context: 3,
+        show_path_prefix: true,
+        line_diff: LineDiffOptions::default(),
+    };
+    let renderer = DiffRenderer::new(
+        repo,
+        &converter,
+        ConflictMarkerStyle::Diff,
+        vec![DiffFormat::Git(Box::new(options))],
+    );
+    let mut buffer = Vec::new();
+    let mut formatter = PlainTextFormatter::new(&mut buffer);
+    let copies = CopyRecords::default();
+    renderer
+        .show_diff(
+            &Ui::null(),
+            &mut formatter,
+            Diff { before, after },
+            &EverythingMatcher,
+            &copies,
+            80,
+        )
+        .block_on()
+        .map_err(|error| invalid(error.to_string()))?;
+    String::from_utf8(buffer).map_err(|error| invalid(format!("diff is not UTF-8: {error}")))
+}
+
+fn review_workspace(
+    name: &WorkspaceName,
+    path: PathBuf,
+    commit: &Commit,
+) -> Result<ReviewWorkspace, PortError> {
+    Ok(ReviewWorkspace {
+        name: name.as_str().to_string(),
+        path,
+        head: revision_of(commit),
+        is_default: name.as_str() == WorkspaceName::DEFAULT.as_str(),
+        active_at: Some(commit.committer().timestamp.timestamp.0 / 1000),
+    })
+}
+
+fn revision_of(commit: &Commit) -> Revision {
+    let description = commit.description();
+    Revision {
+        commit: our_commit(commit.id()),
+        change: ChangeId::new(commit.change_id().hex()),
+        // jj stores a trailing newline that its template `description()` omits.
+        description: description
+            .strip_suffix('\n')
+            .unwrap_or(description)
+            .to_string(),
+    }
+}
+
+fn our_commit(id: &JjCommitId) -> CommitId {
+    CommitId::new(id.hex())
+}
+
+fn exact_commit(id: &JjCommitId) -> String {
+    exact_commit_text(&id.hex())
+}
+
+fn exact_commit_text(id: &str) -> String {
+    format!("exactly(commit_id(\"{id}\"), 1)")
+}
+
+fn trunk_name(repo: &ReadonlyRepo, id: &JjCommitId) -> Result<String, PortError> {
+    let mut names = local_bookmarks(repo, id)?;
+    names.sort();
+    names.dedup();
+    let name = if names.iter().any(|name| name == "main") {
+        "main"
+    } else if names.iter().any(|name| name == "master") {
+        "master"
+    } else if names.len() == 1 {
+        names[0].as_str()
+    } else {
+        "trunk"
+    };
+    Ok(name.to_string())
+}
+
+fn local_bookmarks(repo: &ReadonlyRepo, id: &JjCommitId) -> Result<Vec<String>, PortError> {
+    let mut names = Vec::new();
+    for (name, target) in repo.view().local_bookmarks() {
+        if target.as_resolved().is_none() {
+            continue;
+        }
+        if target.present_adds().any(|added| added == id) {
+            names.push(name.as_str().to_string());
+        }
+    }
+    Ok(names)
+}
+
+fn repo_path(path: &ReviewPath) -> Result<RepoPathBuf, PortError> {
+    RepoPathBuf::from_internal_string(path.as_str()).map_err(|error| invalid(error.to_string()))
+}
+
+fn file_bytes(
+    store: &jj_lib::store::Store,
+    path: &RepoPath,
+    value: Merge<Option<TreeValue>>,
+) -> Result<Vec<u8>, PortError> {
+    let Some(file) = value.as_resolved() else {
+        return Err(invalid(format!(
+            "`{}` is conflicted",
+            path.as_internal_file_string()
+        )));
+    };
+    let Some(TreeValue::File { id, .. }) = file else {
+        return Err(invalid(format!(
+            "`{}` is not a file",
+            path.as_internal_file_string()
+        )));
+    };
+    let mut bytes = Vec::new();
+    let mut reader = store.read_file(path, id).block_on().map_err(repo_error)?;
+    futures::io::AsyncReadExt::read_to_end(&mut reader, &mut bytes)
+        .block_on()
+        .map_err(repo_error)?;
+    Ok(bytes)
+}
+
+fn auto_track_matcher(settings: &UserSettings, root: &Path) -> Result<Box<dyn Matcher>, PortError> {
+    let pattern = settings
+        .get_string("snapshot.auto-track")
+        .unwrap_or_else(|_| "all()".to_string());
+    if pattern == "all()" {
+        return Ok(Box::new(EverythingMatcher));
+    }
+    if pattern == "none()" {
+        return Ok(Box::new(NothingMatcher));
+    }
+    let converter = path_converter(root);
+    let aliases = jj_lib::fileset::FilesetAliasesMap::new();
+    let context = FilesetParseContext {
+        aliases_map: &aliases,
+        path_converter: &converter,
+    };
+    let expression = jj_lib::fileset::parse(&mut FilesetDiagnostics::new(), &pattern, &context)
+        .map_err(|error| invalid(error.to_string()))?;
+    Ok(expression.to_matcher())
+}
+
+fn base_ignores(store: &jj_lib::store::Store) -> Result<Arc<GitIgnoreFile>, PortError> {
+    let mut ignores = GitIgnoreFile::empty();
+    if let Ok(backend) = get_git_backend(store) {
+        let exclude = backend.git_repo_path().join("info").join("exclude");
+        ignores = ignores
+            .chain_with_file(RepoPath::root(), exclude)
+            .map_err(ignore_error)?;
+    }
+    Ok(ignores)
+}
+
+fn max_new_file_size(settings: &UserSettings) -> u64 {
+    let Ok(text) = settings.get_string("snapshot.max-new-file-size") else {
+        return 1024 * 1024;
+    };
+    parse_byte_size(&text).unwrap_or(1024 * 1024)
+}
+
+fn parse_byte_size(text: &str) -> Option<u64> {
+    let text = text.trim();
+    if text == "0" {
+        return Some(u64::MAX);
+    }
+    let (number, unit) = text
+        .find(|char: char| !char.is_ascii_digit())
+        .map(|index| text.split_at(index))
+        .unwrap_or((text, ""));
+    let number = number.parse::<u64>().ok()?;
+    let scale = match unit.trim() {
+        "" | "B" => 1,
+        "KiB" => 1024,
+        "MiB" => 1024 * 1024,
+        "GiB" => 1024 * 1024 * 1024,
+        _ => return None,
+    };
+    number.checked_mul(scale)
+}
+
+fn settings_for(root: &Path) -> Result<Arc<UserSettings>, PortError> {
+    let mut env = ConfigEnv::from_environment();
+    let mut raw = config_from_environment(default_config_layers());
+    env.reload_user_config(&mut raw)
+        .map_err(|error| invalid(format!("{error:?}")))?;
+    env.reset_repo_path(root);
+    env.reload_repo_config(&Ui::null(), &mut raw)
+        .map_err(|error| invalid(format!("{error:?}")))?;
+    env.reset_workspace_path(root);
+    env.reload_workspace_config(&Ui::null(), &mut raw)
+        .map_err(|error| invalid(format!("{error:?}")))?;
+    let stacked = env
+        .resolve_config(&raw)
+        .map_err(|error| invalid(error.to_string()))?;
+    UserSettings::from_config_and_home_dir(stacked, env.home_dir().map(Path::to_path_buf))
+        .map(Arc::new)
+        .map_err(config_error)
+}
+
+fn revset_aliases(settings: &UserSettings) -> Result<jj_lib::revset::RevsetAliasesMap, PortError> {
+    jj_cli::cli_util::load_revset_aliases(&Ui::null(), settings.config())
+        .map_err(|error| invalid(format!("{error:?}")))
+}
+
+fn path_converter(root: &Path) -> RepoPathUiConverter {
+    RepoPathUiConverter::Fs {
+        cwd: root.to_path_buf(),
+        base: root.to_path_buf(),
+    }
+}
+
+fn main_repo_root(workspace_root: &Path) -> Result<PathBuf, PortError> {
+    let dot_jj = workspace_root.join(".jj");
+    let marker = dot_jj.join("repo");
+    let metadata = std::fs::metadata(&marker)?;
+    let repo_dir = if metadata.is_dir() {
+        std::fs::canonicalize(&marker)?
+    } else if metadata.is_file() {
+        let pointer = std::fs::read_to_string(&marker)?;
+        let pointer = pointer.trim();
+        if pointer.is_empty() {
+            return Err(invalid(format!(
+                "empty repository pointer in {}",
+                marker.display()
+            )));
+        }
+        let pointed = Path::new(pointer);
+        let resolved = if pointed.is_absolute() {
+            pointed.to_path_buf()
+        } else {
+            dot_jj.join(pointed)
+        };
+        std::fs::canonicalize(resolved)?
+    } else {
+        return Err(invalid(format!(
+            "{} is neither a directory nor a file",
+            marker.display()
+        )));
+    };
+    repo_dir
+        .parent()
+        .and_then(Path::parent)
+        .map(Path::to_path_buf)
+        .ok_or_else(|| {
+            invalid(format!(
+                "repository directory {} has no main workspace root",
+                repo_dir.display()
+            ))
+        })
+}
+
+fn workspace_root(cwd: &Path) -> Result<PathBuf, PortError> {
+    let mut current = std::fs::canonicalize(cwd).unwrap_or_else(|_| cwd.to_path_buf());
+    loop {
+        if current.join(".jj").is_dir() {
+            return Ok(current);
+        }
+        if !current.pop() {
+            return Err(PortError::NotARepo(cwd.to_path_buf()));
+        }
+    }
+}
+
+fn load_error(error: WorkspaceLoadError) -> PortError {
+    match error {
+        WorkspaceLoadError::NoWorkspaceHere(path) | WorkspaceLoadError::RepoDoesNotExist(path) => {
+            PortError::NotARepo(path)
+        }
+        other => invalid(other.to_string()),
+    }
+}
+
+fn repo_error(error: impl std::fmt::Display) -> PortError {
+    invalid(error.to_string())
+}
+
+fn config_error(error: ConfigGetError) -> PortError {
+    invalid(error.to_string())
+}
+
+fn ignore_error(error: GitIgnoreError) -> PortError {
+    invalid(error.to_string())
+}
+
+fn invalid(text: String) -> PortError {
+    PortError::InvalidData(text)
+}

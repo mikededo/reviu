@@ -162,6 +162,7 @@ pub(super) struct Feedback {
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 struct Session {
     ticket: u64,
+    pending: bool,
     loading: bool,
     lookup_error: Option<String>,
     candidates: Vec<ThreadInfo>,
@@ -317,18 +318,64 @@ fn open_panel(state: &mut AppState) -> Vec<Effect> {
     };
     let checkout = Checkout::new(repo, &entry.workspace);
     let repo = repo.clone();
+    let path = checkout.path.clone();
+    let showing = state.feedback.open.as_ref() == Some(&checkout);
+    let (pending, has_candidates) = {
+        let session = state.feedback.sessions.entry(checkout.clone()).or_default();
+        (session.pending, !session.candidates.is_empty())
+    };
+    // The panel was closed while a prefetch was already reading this checkout.
+    // Opening it shows that read. An explicit reopen supersedes the one in flight.
+    if pending && !showing {
+        if let Some(session) = state.feedback.sessions.get_mut(&checkout) {
+            session.loading = !has_candidates;
+        }
+        state.feedback.open = Some(checkout);
+        state.feedback.changed();
+        return Vec::new();
+    }
     let request = state.feedback.fresh_id();
-    let session = state.feedback.sessions.entry(checkout.clone()).or_default();
-    session.ticket = request;
-    session.loading = true;
-    session.lookup_error = None;
-    state.feedback.open = Some(checkout.clone());
+    if let Some(session) = state.feedback.sessions.get_mut(&checkout) {
+        session.ticket = request;
+        session.pending = true;
+        // Keep the previous list up. The spinner is only for an empty panel.
+        session.loading = !has_candidates;
+        session.lookup_error = None;
+    }
+    state.feedback.open = Some(checkout);
     state.feedback.changed();
     vec![Effect::Feedback(FeedbackEffect::Candidates {
         request,
         repo,
-        workspace_path: checkout.path,
+        workspace_path: path,
     })]
+}
+
+pub(super) fn prefetch(state: &mut AppState) -> Option<Effect> {
+    let (repo, workspace) = {
+        let (repo, entry) = active(state)?;
+        (repo.clone(), entry.workspace.clone())
+    };
+    let checkout = Checkout::new(&repo, &workspace);
+    let path = checkout.path.clone();
+    let busy = state
+        .feedback
+        .sessions
+        .get(&checkout)
+        .is_some_and(|session| session.pending || !session.candidates.is_empty());
+    if busy {
+        return None;
+    }
+    let request = state.feedback.fresh_id();
+    let session = state.feedback.sessions.entry(checkout).or_default();
+    session.ticket = request;
+    session.pending = true;
+    session.loading = true;
+    Some(Effect::Feedback(FeedbackEffect::Candidates {
+        request,
+        repo,
+        workspace_path: path,
+    }))
 }
 
 fn candidates_loaded(
@@ -337,19 +384,15 @@ fn candidates_loaded(
     handoff: Option<String>,
     result: Result<ThreadCandidates, String>,
 ) {
-    let Some(checkout) =
-        active_checkout(state).filter(|key| Some(key) == state.feedback.open.as_ref())
-    else {
-        return;
-    };
     let Some(session) = state
         .feedback
         .sessions
-        .get_mut(&checkout)
-        .filter(|session| session.ticket == request && session.loading)
+        .values_mut()
+        .find(|session| session.ticket == request && session.pending)
     else {
         return;
     };
+    session.pending = false;
     session.loading = false;
     session.handoff = handoff;
     match result {
@@ -644,14 +687,18 @@ fn delivered(
     // A list already in flight can omit the thread we just started.
     let stale_list = started
         && open_session(state)
-            .is_some_and(|(session, _, open)| *open == checkout && session.loading);
+            .is_some_and(|(session, _, open)| *open == checkout && session.pending);
     let mut effects = vec![Effect::SaveReview {
         repo,
-        workspace: checkout.name,
+        workspace: checkout.name.clone(),
         review,
     }];
     if stale_list {
         effects.extend(open_panel(state));
+        // Hide the old list until the replacement arrives, so a send cannot follow it.
+        if let Some(session) = state.feedback.sessions.get_mut(&checkout) {
+            session.loading = true;
+        }
     }
     Some(effects)
 }

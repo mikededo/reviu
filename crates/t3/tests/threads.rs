@@ -746,12 +746,18 @@ fn messages_keep_their_turn_and_author() {
     let t3 = write_script(
         temp.path(),
         "t3",
-        r#"[ "$*" = "thread show --messages 40 --json thread-123" ]
-echo '{"thread":{"threadId":"thread-123"},"messages":[{"role":"user","runId":"r1","text":"Haz la guía"},{"role":"assistant","runId":"r1","text":"Leo el cambio."},{"role":"system","runId":"r1","text":"Contexto compactado."},{"role":"user","runId":null,"text":"Y luego esto"}],"error":null}'"#,
+        r#"printf '%s\n' "$*" >> "$(dirname "$0")/t3-args.txt"
+if [ "$*" = "thread show --messages 0 --json thread-123" ]; then
+  echo '{"thread":{"threadId":"thread-123","status":"idle","pendingRequestCount":0,"updatedAt":"2026-01-01T00:00:00.000Z"},"messages":[],"error":null}'
+elif [ "$*" = "thread show --messages 40 --json thread-123" ]; then
+  echo '{"thread":{"threadId":"thread-123"},"messages":[{"role":"user","runId":"r1","text":"Haz la guía"},{"role":"assistant","runId":"r1","text":"Leo el cambio."},{"role":"system","runId":"r1","text":"Contexto compactado."},{"role":"user","runId":null,"text":"Y luego esto"}],"error":null}'
+else
+  echo "unexpected: $*" >&2
+  exit 1
+fi"#,
     );
-    let messages = T3Threads::with_binaries(t3, None)
-        .messages("thread-123")
-        .expect("messages");
+    let threads = T3Threads::with_binaries(&t3, None);
+    let messages = threads.messages("thread-123").expect("messages");
     let seen: Vec<_> = messages
         .iter()
         .map(|message| {
@@ -768,6 +774,16 @@ echo '{"thread":{"threadId":"thread-123"},"messages":[{"role":"user","runId":"r1
             (true, Some("r1"), "Haz la guía"),
             (false, Some("r1"), "Leo el cambio."),
             (true, None, "Y luego esto"),
+        ]
+    );
+    let again = threads.messages("thread-123").expect("cached messages");
+    assert_eq!(again, messages);
+    assert_eq!(
+        read_lines(&temp.path().join("t3-args.txt")),
+        [
+            "thread show --messages 0 --json thread-123".to_string(),
+            "thread show --messages 40 --json thread-123".to_string(),
+            "thread show --messages 0 --json thread-123".to_string(),
         ]
     );
 }

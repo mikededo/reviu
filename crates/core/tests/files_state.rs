@@ -8,7 +8,7 @@ use std::sync::Arc;
 
 use reviu_core::app::repo_tree::{RepoFiles, RepoRowKind};
 use reviu_core::app::state::{
-    AppState, Effect, FilesMsg, Load, Msg, Route, Settings, Tab, WorkspaceEntry, update,
+    AppState, Comparison, Effect, FilesMsg, Load, Msg, Route, Settings, Tab, WorkspaceEntry, update,
 };
 use reviu_core::domain::diff::Diff;
 use reviu_core::domain::files::{BlameLine, FileBlame, FileContent, FileText};
@@ -734,6 +734,40 @@ fn background_pass_lists_with_skip_and_reads_active_file_with_zero_requests() {
 
     update(&mut state, Msg::SetTab(Tab::Code));
     assert!(background_files(&state).is_empty());
+}
+
+#[test]
+fn background_skips_the_file_list_when_the_head_is_unchanged_and_nothing_snapshots() {
+    let mut state = base_state();
+    open_workspace(&mut state, "a");
+    let effects = update(&mut state, Msg::SetTab(Tab::Files));
+    listed(
+        &mut state,
+        list_effect(&effects).expect("list").0,
+        &["a.rs"],
+    );
+    // A fixed range does not snapshot, so an unchanged head has nothing new to list.
+    state.open.as_mut().expect("open").comparison = Comparison::Range {
+        base: CommitId::new("base"),
+        head: Some(CommitId::new("past")),
+    };
+
+    assert!(
+        background_files(&state)
+            .iter()
+            .all(|effect| !matches!(effect, Effect::ListFiles { .. }))
+    );
+
+    let workspace = state
+        .workspaces
+        .iter_mut()
+        .find(|entry| entry.workspace.name == "a")
+        .expect("workspace a");
+    workspace.workspace.head.commit = CommitId::new("a-next");
+    assert_eq!(
+        list_effect(&background_files(&state)),
+        Some((0, Snapshot::Refresh))
+    );
 }
 
 fn background_files(state: &AppState) -> Vec<Effect> {

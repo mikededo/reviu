@@ -163,6 +163,11 @@ impl AppState {
         Some(Effect::LoadStack {
             workspace: entry.workspace.clone(),
             request,
+            known: self
+                .workspaces
+                .iter()
+                .map(|item| item.workspace.clone())
+                .collect(),
         })
     }
 
@@ -317,10 +322,14 @@ impl AppState {
 /// is authoritative and can remove a previously displayed stack.
 pub fn run_background_effect(ports: &Ports, effect: Effect) -> Option<Msg> {
     match effect {
-        Effect::LoadStack { workspace, request } => {
+        Effect::LoadStack {
+            workspace,
+            request,
+            known,
+        } => {
             let stack = ports
                 .vcs
-                .stack_graph(&workspace)
+                .stack_with_known(&workspace, &known)
                 .ok()?
                 .and_then(Stack::from_graph);
             Some(Msg::StackLoaded { request, stack })

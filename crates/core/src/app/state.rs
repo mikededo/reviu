@@ -432,6 +432,11 @@ pub struct OpenWorkspace {
     pub diff: Load<Arc<Diff>>,
     pub comparison: Comparison,
     pub stack: Option<Stack>,
+    /// Stack discovered before its diff arrived, so a parallel read is kept.
+    pending_stack: Option<Option<Stack>>,
+    /// The open request whose stack read is already running.
+    stack_request: Option<u64>,
+    pub(crate) palette_files: Vec<crate::app::palette::PaletteFile>,
     pub revisions: Load<Vec<Revision>>,
     pub revisions_request: Option<u64>,
     pub pending_comparison: Option<Comparison>,
@@ -464,6 +469,9 @@ impl OpenWorkspace {
             diff: Load::Loading,
             comparison: Comparison::Task,
             stack: None,
+            pending_stack: None,
+            stack_request: None,
+            palette_files: Vec::new(),
             revisions: Load::Idle,
             revisions_request: None,
             pending_comparison: None,
@@ -1250,6 +1258,7 @@ pub enum Effect {
     LoadStack {
         workspace: Workspace,
         request: u64,
+        known: Vec<Workspace>,
     },
     LoadRevisions {
         workspace: Workspace,
@@ -1424,11 +1433,15 @@ pub fn run_effect(ports: &Ports, effect: Effect) -> Msg {
                 .map_err(|error| error.to_string());
             Msg::DiffLoaded { request, result }
         }
-        Effect::LoadStack { workspace, request } => {
+        Effect::LoadStack {
+            workspace,
+            request,
+            known,
+        } => {
             // Discovery is optional. Its failure must not invalidate the accepted diff.
             let stack = ports
                 .vcs
-                .stack_graph(&workspace)
+                .stack_with_known(&workspace, &known)
                 .ok()
                 .flatten()
                 .and_then(Stack::from_graph);
@@ -1640,10 +1653,13 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             if active_request(state, request)
                 && let Some(open) = &mut state.open
             {
-                open.stack = stack.filter(|s| {
-                    open.comparison != Comparison::Task
-                        || open.diff.ready().is_some_and(|d| s.matches_task(&d.range))
-                });
+                if open.comparison == Comparison::Task && open.diff.ready().is_none() {
+                    open.pending_stack = Some(stack);
+                } else {
+                    let accepted = accept_stack(open, stack);
+                    open.stack = accepted;
+                    open.pending_stack = None;
+                }
             }
             Vec::new()
         }
@@ -1667,6 +1683,8 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             }
             match new_tab {
                 Tab::Guide => guide::guide_load_effect(state, true),
+                // Entering Files snapshots on its own. A diff that is already on screen
+                // was taken earlier, so it does not cover files written since.
                 Tab::Files => files::enter(state, Snapshot::Refresh),
                 Tab::Code => Vec::new(),
             }
@@ -2428,6 +2446,7 @@ fn repo_loaded(
             request,
         });
     }
+    let files_already_snapshotted = refresh.is_some();
     if let Some(effect) = refresh {
         effects.push(effect);
     }
@@ -2448,7 +2467,12 @@ fn repo_loaded(
             ..
         }
     ) {
-        effects.extend(files::refresh(state));
+        let file_snapshot = if files_already_snapshotted {
+            Snapshot::Skip
+        } else {
+            Snapshot::Refresh
+        };
+        effects.extend(files::reload_files(state, file_snapshot));
     }
     effects
 }
@@ -2787,7 +2811,7 @@ fn reload(state: &mut AppState) -> Vec<Effect> {
                 ..
             }
         ) {
-            effects.extend(files::refresh(state));
+            effects.extend(files::reload_files(state, Snapshot::Skip));
         }
         return effects;
     }
@@ -2817,7 +2841,7 @@ fn reload(state: &mut AppState) -> Vec<Effect> {
             ..
         }
     ) {
-        effects.extend(files::refresh(state));
+        effects.extend(files::reload_files(state, Snapshot::Skip));
     }
     effects
 }
@@ -2915,7 +2939,8 @@ fn stats_loaded(
                 .iter_mut()
                 .find(|item| item.root == key.0 && item.name == workspace)
             {
-                if cached.diff.as_ref() != &diff {
+                // A skipped snapshot's commit id already names the patch.
+                if cached.diff.range != diff.range {
                     let view = cached
                         .view
                         .take()
@@ -3233,6 +3258,31 @@ fn prefetch_loaded(state: &mut AppState, result: Result<Diff, String>) -> Vec<Ef
     Vec::new()
 }
 
+fn stack_fits(open: &OpenWorkspace, stack: &Stack) -> bool {
+    open.comparison != Comparison::Task
+        || open
+            .diff
+            .ready()
+            .is_some_and(|diff| stack.matches_task(&diff.range))
+}
+
+fn accept_stack(open: &OpenWorkspace, stack: Option<Stack>) -> Option<Stack> {
+    stack.filter(|stack| stack_fits(open, stack))
+}
+
+pub fn arm_open_stack(state: &mut AppState, request: u64) {
+    let Some(open) = state.open.as_mut() else {
+        return;
+    };
+    if open.request == request {
+        open.stack_request = Some(request);
+    }
+}
+
+pub fn prefetch_feedback(state: &mut AppState) -> Option<Effect> {
+    feedback::prefetch(state)
+}
+
 fn diff_loaded(state: &mut AppState, request: u64, result: Result<Diff, String>) -> Vec<Effect> {
     if state
         .prefetch
@@ -3271,16 +3321,30 @@ fn diff_loaded(state: &mut AppState, request: u64, result: Result<Diff, String>)
             let Some(open) = state.open.as_mut() else {
                 return effects;
             };
-            open.stack = None;
-            if let Some(entry) = state
-                .workspaces
-                .iter()
-                .find(|e| e.workspace.name == open.name)
-            {
-                effects.push(Effect::LoadStack {
-                    workspace: entry.workspace.clone(),
-                    request,
-                });
+            if open.stack_request == Some(request) {
+                if let Some(pending) = open.pending_stack.take() {
+                    let accepted = accept_stack(open, pending);
+                    open.stack = accepted;
+                }
+            } else {
+                open.stack = None;
+                open.pending_stack = None;
+                if let Some(entry) = state
+                    .workspaces
+                    .iter()
+                    .find(|e| e.workspace.name == open.name)
+                {
+                    let known = state
+                        .workspaces
+                        .iter()
+                        .map(|entry| entry.workspace.clone())
+                        .collect();
+                    effects.push(Effect::LoadStack {
+                        workspace: entry.workspace.clone(),
+                        request,
+                        known,
+                    });
+                }
             }
             effects
         }
@@ -3372,6 +3436,10 @@ fn install_open_diff(
     let Some(name) = state.open.as_ref().map(|open| open.name.clone()) else {
         return;
     };
+    let prepared = crate::app::palette::prepare_files(&diff);
+    if let Some(open) = state.open.as_mut() {
+        open.palette_files = prepared;
+    }
     let old_diff = match state.open.as_ref().map(|open| &open.diff) {
         Some(Load::Ready(old)) => Some(Arc::clone(old)),
         _ => None,

@@ -1,11 +1,12 @@
 //! Driven adapter: the read-only `git` CLI behind the `Vcs` port.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
+use std::sync::{Arc, Mutex};
 
 use reviu_core::domain::diff::{Diff, fnv1a_64, parse_git_patch};
 use reviu_core::domain::files::{BlameLine, FileBlame, FileContent, MAX_FILE_BYTES};
@@ -63,9 +64,46 @@ const STACK_LIMIT: usize = 4096;
 const SHA1_HEX_LEN: usize = 40;
 const SHA256_HEX_LEN: usize = 64;
 
+const FILE_CACHE_ENTRIES: usize = 64;
+const FILE_CACHE_BYTES: usize = 4 * 1024 * 1024;
+
+#[derive(Debug, Default)]
+struct FileTextCache {
+    order: VecDeque<(String, String)>,
+    texts: HashMap<(String, String), String>,
+    bytes: usize,
+}
+
+impl FileTextCache {
+    fn get(&self, commit: &str, path: &str) -> Option<String> {
+        self.texts
+            .get(&(commit.to_string(), path.to_string()))
+            .cloned()
+    }
+
+    fn remember(&mut self, commit: &str, path: &str, text: &str) {
+        let key = (commit.to_string(), path.to_string());
+        if self.texts.contains_key(&key) {
+            return;
+        }
+        self.bytes += text.len();
+        self.texts.insert(key.clone(), text.to_string());
+        self.order.push_back(key);
+        while self.order.len() > FILE_CACHE_ENTRIES || self.bytes > FILE_CACHE_BYTES {
+            let Some(old) = self.order.pop_front() else {
+                break;
+            };
+            if let Some(stored) = self.texts.remove(&old) {
+                self.bytes = self.bytes.saturating_sub(stored.len());
+            }
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct GitCli {
     binary: PathBuf,
+    files: Arc<Mutex<FileTextCache>>,
 }
 
 impl Default for GitCli {
@@ -78,6 +116,7 @@ impl GitCli {
     pub fn new() -> Self {
         Self {
             binary: PathBuf::from("git"),
+            files: Arc::new(Mutex::new(FileTextCache::default())),
         }
     }
 
@@ -1073,8 +1112,21 @@ impl Vcs for GitCli {
             }
             return read_worktree_file(&ws.path, path);
         }
+        if let Some(text) = self
+            .files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .get(revision.as_str(), path.as_str())
+        {
+            return Ok(text);
+        }
         let object = format!("{revision}:{path}");
-        self.run(&ws.path, &["cat-file", "blob", &object])
+        let text = self.run(&ws.path, &["cat-file", "blob", &object])?;
+        self.files
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .remember(revision.as_str(), path.as_str(), &text);
+        Ok(text)
     }
 
     fn list_files(&self, ws: &Workspace, _snapshot: Snapshot) -> Result<Vec<RepoPath>, PortError> {

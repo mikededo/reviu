@@ -86,6 +86,16 @@ pub trait Vcs: Send + Sync {
     fn stack_graph(&self, _ws: &Workspace) -> Result<Option<StackGraph>, PortError> {
         Ok(None)
     }
+    /// `known` is the workspace list the app already holds. An empty slice
+    /// means the adapter should list them itself.
+    fn stack_with_known(
+        &self,
+        ws: &Workspace,
+        known: &[Workspace],
+    ) -> Result<Option<StackGraph>, PortError> {
+        let _ = known;
+        self.stack_graph(ws)
+    }
     fn list_revisions(&self, _ws: &Workspace) -> Result<Vec<Revision>, PortError> {
         Err(PortError::InvalidData(
             "revision listing unavailable".into(),

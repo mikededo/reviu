@@ -174,6 +174,7 @@ fn section_with(state: &AppState, rows: Option<Value>) -> Value {
                         RepoRowKind::File => (false, false),
                     };
                     Value::record([
+                        ("id", Value::from(row.path.as_str())),
                         ("depth", Value::Num(f64::from(row.depth))),
                         ("name", Value::from(row.name.as_str())),
                         ("folder", Value::from(row.folder.as_str())),

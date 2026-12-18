@@ -4,28 +4,62 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 use std::sync::Arc;
+use std::sync::mpsc::{self, Receiver, Sender};
 
 use reviu_core::app::state::{AppState, GuideLoad, ResolvedGuide};
 use reviu_core::domain::guide::{GuideDraft, Visual};
 use zgx_script::ScriptHost;
 
+struct Ready {
+    name: String,
+    ok: bool,
+    install: Box<dyn FnOnce(&ScriptHost) + Send>,
+}
+
 pub(super) struct GuideImages {
     host: ScriptHost,
     guide: Option<Arc<ResolvedGuide>>,
     shown: BTreeSet<String>,
+    inflight: BTreeSet<String>,
+    sender: Sender<Ready>,
+    incoming: Receiver<Ready>,
 }
 
 impl GuideImages {
     pub(super) fn new(host: &ScriptHost) -> Self {
+        let (sender, incoming) = mpsc::channel();
         Self {
             host: host.clone(),
             guide: None,
             shown: BTreeSet::new(),
+            inflight: BTreeSet::new(),
+            sender,
+            incoming,
         }
     }
 
-    /// Without a guide the last images stay: its screen may still be on its way out.
-    pub(super) fn sync(&mut self, state: &AppState, dir: Option<&Path>) {
+    pub(super) fn queue_ready(&mut self) {
+        self.drain();
+    }
+
+    fn drain(&mut self) {
+        while let Ok(ready) = self.incoming.try_recv() {
+            self.inflight.remove(&ready.name);
+            if ready.ok {
+                (ready.install)(&self.host);
+                self.shown.insert(ready.name);
+            }
+        }
+    }
+
+    /// Decoding runs off the UI thread. `wake` runs on that worker when an image is ready.
+    pub(super) fn queue(
+        &mut self,
+        state: &AppState,
+        dir: Option<&Path>,
+        wake: &Arc<dyn Fn() + Send + Sync>,
+    ) {
+        self.drain();
         let Some(GuideLoad::Ready(resolved)) = state.open.as_ref().map(|open| &open.guide_load)
         else {
             return;
@@ -46,18 +80,32 @@ impl GuideImages {
             let path = dir.join(file);
             let name = path.to_string_lossy().into_owned();
             // The store names an image after its content: the same name is the same image.
-            if self.shown.contains(&name) {
-                shown.insert(name);
+            if self.shown.contains(&name) || self.inflight.contains(&name) {
+                if self.shown.contains(&name) {
+                    shown.insert(name);
+                }
                 continue;
             }
-            // A missing or broken one keeps the placeholder of the figure.
-            let image = std::fs::read(&path)
-                .ok()
-                .and_then(|bytes| zgx_gpu::assets::decode_image_kept(bytes.into()).ok());
-            if let Some(image) = image {
-                self.host.image(&name, Some(image));
-                shown.insert(name);
-            }
+            self.inflight.insert(name.clone());
+            let sender = self.sender.clone();
+            let wake = Arc::clone(wake);
+            std::thread::spawn(move || {
+                let image = std::fs::read(&path).ok().and_then(|bytes| {
+                    let bytes: Arc<[u8]> = Arc::from(bytes.into_boxed_slice());
+                    zgx_gpu::assets::decode_image_kept(bytes).ok()
+                });
+                let ok = image.is_some();
+                let _ = sender.send(Ready {
+                    name: name.clone(),
+                    ok,
+                    install: Box::new(move |host| {
+                        if let Some(image) = image {
+                            host.image(&name, Some(image));
+                        }
+                    }),
+                });
+                wake();
+            });
         }
         for name in self.shown.difference(&shown) {
             self.host.image(name, None);

@@ -1192,6 +1192,7 @@ struct CodeOpenInput {
     tree: Arc<Vec<TreeRow>>,
     filter: String,
     scroll_to: Option<ScrollRequest>,
+    selected: BTreeSet<usize>,
 }
 
 fn ready_guide(open: &reviu_core::app::state::OpenWorkspace) -> Option<&Arc<ResolvedGuide>> {
@@ -1210,6 +1211,7 @@ impl CodeOpenInput {
             tree: Arc::clone(&open.tree),
             filter: open.filter.clone(),
             scroll_to: open.scroll_to,
+            selected: open.selected.clone(),
         }
     }
 
@@ -1229,6 +1231,7 @@ impl CodeOpenInput {
             && Arc::ptr_eq(&self.tree, &open.tree)
             && self.filter == open.filter
             && self.scroll_to == open.scroll_to
+            && self.selected == open.selected
     }
 }
 

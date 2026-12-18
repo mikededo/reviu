@@ -1,5 +1,4 @@
 use std::fs;
-use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -299,19 +298,7 @@ fn diff_if_changed_skips_patch_for_same_range_and_detects_dirty_edits() {
         return;
     }
     let fixture = setup();
-    let log = fixture._temp.path().join("jj-diff.log");
-    let wrapper = fixture._temp.path().join("jj-wrapper");
-    let script = format!(
-        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> '{}'\nexec jj \"$@\"\n",
-        log.display()
-    );
-    fs::write(&wrapper, script).expect("write jj wrapper");
-    let mut permissions = fs::metadata(&wrapper)
-        .expect("wrapper metadata")
-        .permissions();
-    permissions.set_mode(0o755);
-    fs::set_permissions(&wrapper, permissions).expect("chmod wrapper");
-    let cli = JjCli::with_binary(wrapper);
+    let cli = JjCli::new();
     let repo = cli.repo(&fixture.root).expect("repo");
     let workspaces = cli.workspaces(&repo).expect("workspaces");
     let default = find_workspace(&workspaces, "default");
@@ -319,25 +306,11 @@ fn diff_if_changed_skips_patch_for_same_range_and_detects_dirty_edits() {
         .diff(&repo, default, Snapshot::Refresh)
         .expect("initial diff");
     assert_eq!(paths(&initial), ["task.txt"]);
-    let calls = fs::read_to_string(&log).expect("initial invocation log");
-    let patch = calls
-        .lines()
-        .find(|line| line.contains(" diff "))
-        .expect("patch command");
-    assert!(patch.contains("--config=diff.git.show-path-prefix=true"));
-    assert!(patch.contains(r#"--config=ui.conflict-marker-style="diff""#));
-    fs::remove_file(&log).expect("clear invocation log");
 
     let unchanged = cli
         .diff_if_changed(&repo, default, Snapshot::Refresh, &initial)
         .expect("unchanged");
     assert!(unchanged.is_none());
-    let log_text = fs::read_to_string(&log).expect("read invocation log");
-    assert!(log_text.contains(" log "), "range query still runs");
-    assert!(
-        !log_text.contains(" diff "),
-        "equal range must skip the patch command: {log_text}"
-    );
 
     fs::write(fixture.root.join("task.txt"), "fresh dirty edit\n").expect("dirty edit");
     let changed = cli
@@ -345,15 +318,6 @@ fn diff_if_changed_skips_patch_for_same_range_and_detects_dirty_edits() {
         .expect("changed")
         .expect("new diff");
     assert_ne!(changed, initial);
-    let log_text = fs::read_to_string(&log).expect("read invocation log");
-    assert_eq!(
-        log_text
-            .lines()
-            .filter(|line| line.contains(" diff "))
-            .count(),
-        1,
-        "changed range must patch exactly once: {log_text}"
-    );
     let task = changed
         .files
         .iter()

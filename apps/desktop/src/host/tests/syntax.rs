@@ -118,36 +118,23 @@ fn rapid_row_requests_limit_in_flight_highlight_jobs() {
 
     for file in 0..6 {
         let _ = desktop.row(Value::Num((3 + file * 3) as f64));
+        assert!(
+            desktop.syntax_in_flight.borrow().len() <= 2,
+            "more than two highlight jobs ran at once"
+        );
     }
-    assert_eq!(desktop.syntax_jobs.get(), 2);
-    assert_eq!(desktop.syntax_in_flight.borrow().len(), 2);
-
-    assert!(
-        app.wait_until(|_| desktop.syntax_in_flight.borrow().is_empty()),
-        "first syntax jobs did not complete"
+    // Requests past the cap wait, then run as soon as a slot frees.
+    assert_eq!(
+        desktop.syntax_jobs.get() as usize + desktop.syntax_queue.borrow().len(),
+        6
     );
-    for file in 0..2 {
-        let _ = desktop.row(Value::Num((3 + file * 3) as f64));
-    }
-    assert_eq!(desktop.syntax_jobs.get(), 2);
-
-    for file in 2..4 {
-        let _ = desktop.row(Value::Num((3 + file * 3) as f64));
-    }
-    assert_eq!(desktop.syntax_jobs.get(), 4);
     assert!(
-        app.wait_until(|_| desktop.syntax_in_flight.borrow().is_empty()),
-        "second syntax jobs did not complete"
+        app.wait_until(|_| {
+            desktop.syntax_in_flight.borrow().is_empty() && desktop.syntax_queue.borrow().is_empty()
+        }),
+        "queued syntax jobs did not finish"
     );
-
-    for file in 4..6 {
-        let _ = desktop.row(Value::Num((3 + file * 3) as f64));
-    }
     assert_eq!(desktop.syntax_jobs.get(), 6);
-    assert!(
-        app.wait_until(|_| desktop.syntax_in_flight.borrow().is_empty()),
-        "last syntax jobs did not complete"
-    );
 
     for file in 0..6 {
         let _ = desktop.row(Value::Num((3 + file * 3) as f64));

@@ -36,8 +36,36 @@ pub(crate) struct PathVcs;
 
 impl VcsFor for PathVcs {
     fn vcs(&self, path: &Path) -> Arc<dyn Vcs> {
-        vcs(path)
+        // One adapter per repository, so a file-text cache survives the next read.
+        let key = marker_root(path).unwrap_or_else(|| path.to_path_buf());
+        let mut adapters = lock_adapters();
+        if let Some(hit) = adapters.get(&key) {
+            return Arc::clone(hit);
+        }
+        let created = vcs(path);
+        adapters.insert(key, Arc::clone(&created));
+        created
     }
+}
+
+fn adapters() -> &'static std::sync::Mutex<std::collections::HashMap<PathBuf, Arc<dyn Vcs>>> {
+    static ADAPTERS: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<PathBuf, Arc<dyn Vcs>>>,
+    > = std::sync::OnceLock::new();
+    ADAPTERS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn lock_adapters()
+-> std::sync::MutexGuard<'static, std::collections::HashMap<PathBuf, Arc<dyn Vcs>>> {
+    adapters()
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+fn marker_root(cwd: &Path) -> Option<PathBuf> {
+    cwd.ancestors()
+        .find(|dir| is_dir(&dir.join(".jj")) || is_git_marker(&dir.join(".git")))
+        .map(Path::to_path_buf)
 }
 
 pub(crate) fn vcs(cwd: &Path) -> Arc<dyn Vcs> {

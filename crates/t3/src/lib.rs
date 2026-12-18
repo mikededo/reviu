@@ -1,11 +1,12 @@
 //! Driven adapter: T3 threads and `lim` behind the `Threads` port.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::io::{ErrorKind, Read, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -16,6 +17,7 @@ use serde_json::Value;
 use tempfile::NamedTempFile;
 
 const LIST_TIMEOUT: Duration = Duration::from_secs(10);
+const CANDIDATE_TTL: Duration = Duration::from_secs(5);
 const ACTION_TIMEOUT: Duration = Duration::from_secs(30);
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 const T3_MISSING: &str = "No encuentro la terminal de T3";
@@ -29,12 +31,26 @@ pub fn current_thread() -> Option<String> {
         .filter(|id| !id.is_empty())
 }
 
-#[derive(Debug, Clone)]
+struct CachedCandidates {
+    at: Instant,
+    repo: PathBuf,
+    workspace: PathBuf,
+    value: ThreadCandidates,
+}
+
+struct CachedMessages {
+    updated_at: String,
+    messages: Vec<ThreadMessage>,
+}
+
+#[derive(Clone)]
 pub struct T3Threads {
     t3: PathBuf,
     lim: Option<PathBuf>,
     list_timeout: Duration,
     action_timeout: Duration,
+    candidates: Arc<Mutex<Option<CachedCandidates>>>,
+    messages: Arc<Mutex<HashMap<String, CachedMessages>>>,
 }
 
 impl Default for T3Threads {
@@ -45,12 +61,10 @@ impl Default for T3Threads {
 
 impl T3Threads {
     pub fn new() -> Self {
-        Self {
-            t3: find_program("t3").unwrap_or_else(|| PathBuf::from("t3")),
-            lim: find_program("lim"),
-            list_timeout: LIST_TIMEOUT,
-            action_timeout: ACTION_TIMEOUT,
-        }
+        Self::with_binaries(
+            find_program("t3").unwrap_or_else(|| PathBuf::from("t3")),
+            find_program("lim"),
+        )
     }
 
     pub fn with_binaries(t3: impl Into<PathBuf>, lim: Option<PathBuf>) -> Self {
@@ -59,7 +73,31 @@ impl T3Threads {
             lim,
             list_timeout: LIST_TIMEOUT,
             action_timeout: ACTION_TIMEOUT,
+            candidates: Arc::new(Mutex::new(None)),
+            messages: Arc::new(Mutex::new(HashMap::new())),
         }
+    }
+
+    fn fresh_candidates(&self, repo: &Repo, workspace: &Path) -> Option<ThreadCandidates> {
+        let cached = self
+            .candidates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let hit = cached.as_ref()?;
+        (hit.repo == repo.root && hit.workspace == workspace && hit.at.elapsed() < CANDIDATE_TTL)
+            .then(|| hit.value.clone())
+    }
+
+    fn store_candidates(&self, repo: &Repo, workspace: &Path, value: ThreadCandidates) {
+        *self
+            .candidates
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner) = Some(CachedCandidates {
+            at: Instant::now(),
+            repo: repo.root.clone(),
+            workspace: workspace.to_path_buf(),
+            value,
+        });
     }
 
     pub fn with_timeouts(mut self, list_timeout: Duration, action_timeout: Duration) -> Self {
@@ -159,6 +197,9 @@ impl Threads for T3Threads {
         repo: &Repo,
         workspace_path: &Path,
     ) -> Result<ThreadCandidates, PortError> {
+        if let Some(hit) = self.fresh_candidates(repo, workspace_path) {
+            return Ok(hit);
+        }
         let args = vec![
             OsString::from("thread"),
             OsString::from("list"),
@@ -167,7 +208,17 @@ impl Threads for T3Threads {
             OsString::from("--json"),
         ];
         let command = command_line(&self.t3, &args);
-        let output = self.run_t3(&args, self.list_timeout)?;
+        // `lim dev ls` does not depend on the thread list. Run them together.
+        let listed = thread::scope(|scope| {
+            let t3 = scope.spawn(|| self.run_t3(&args, self.list_timeout));
+            let here = scope.spawn(|| self.here_ids(workspace_path));
+            (t3.join().ok(), here.join().unwrap_or_default())
+        });
+        let Some(output) = listed.0 else {
+            return Err(PortError::InvalidData("`t3 thread list` panicked".into()));
+        };
+        let output = output?;
+        let here = listed.1;
         if !output.status.success() {
             let stderr = stderr_text(&output);
             if is_project_missing(&stderr) {
@@ -185,7 +236,6 @@ impl Threads for T3Threads {
                 "No se pudo leer la respuesta de `t3 thread list`: {error}"
             ))
         })?;
-        let here = self.here_ids(workspace_path);
         let (settled, active): (Vec<_>, Vec<_>) = rows
             .into_iter()
             .filter(|row| row.relationship_to_parent.as_deref() != Some("subagent"))
@@ -213,13 +263,27 @@ impl Threads for T3Threads {
                 .cmp(&left.here)
                 .then_with(|| right.updated_at.cmp(&left.updated_at))
         });
-        Ok(ThreadCandidates {
+        let value = ThreadCandidates {
             available: threads,
             settled: settled.into_iter().map(|row| row.thread_id).collect(),
-        })
+        };
+        self.store_candidates(repo, workspace_path, value.clone());
+        Ok(value)
     }
 
     fn messages(&self, thread_id: &str) -> Result<Vec<ThreadMessage>, PortError> {
+        let detail = self.show(thread_id)?;
+        let working = is_working(&detail.status, detail.pending_request_count != 0, false);
+        if !working
+            && let Some(hit) = self
+                .messages
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner)
+                .get(thread_id)
+            && hit.updated_at == detail.updated_at
+        {
+            return Ok(hit.messages.clone());
+        }
         let args = ["thread", "show", "--messages", "40", "--json", thread_id].map(OsString::from);
         let output = self.run_t3(&args, self.list_timeout)?;
         if !output.status.success() {
@@ -233,7 +297,7 @@ impl Threads for T3Threads {
                 "No se pudo leer la respuesta de `t3 thread show`: {error}"
             ))
         })?;
-        Ok(shown
+        let messages: Vec<ThreadMessage> = shown
             .messages
             .into_iter()
             .filter(|message| matches!(message.role.as_str(), "user" | "assistant"))
@@ -242,7 +306,18 @@ impl Threads for T3Threads {
                 text: message.text,
                 turn: message.run_id,
             })
-            .collect())
+            .collect();
+        self.messages
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .insert(
+                thread_id.to_string(),
+                CachedMessages {
+                    updated_at: detail.updated_at,
+                    messages: messages.clone(),
+                },
+            );
+        Ok(messages)
     }
 
     fn send(&self, thread_id: &str, message: &str) -> Result<(), PortError> {

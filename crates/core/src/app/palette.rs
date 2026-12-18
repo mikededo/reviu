@@ -11,6 +11,38 @@ use crate::domain::workspace::RepoPath;
 
 const MAX_ITEMS: usize = 50;
 
+/// File titles lowered once per accepted diff, so a keystroke only scores them.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct PaletteFile {
+    pub index: usize,
+    pub title: String,
+    pub detail: String,
+    pub folded: String,
+    pub path: String,
+}
+
+pub(crate) fn prepare_files(diff: &crate::domain::diff::Diff) -> Vec<PaletteFile> {
+    diff.files
+        .iter()
+        .enumerate()
+        .map(|(index, file)| {
+            let path = file.path.as_str();
+            let (detail, title) = match path.rsplit_once('/') {
+                Some((directory, name)) => (directory.to_string(), name.to_string()),
+                None => (String::new(), path.to_string()),
+            };
+            let folded = title.to_lowercase();
+            PaletteFile {
+                index,
+                title,
+                detail,
+                folded,
+                path: path.to_string(),
+            }
+        })
+        .collect()
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PaletteGroup {
@@ -115,17 +147,26 @@ fn capped(
 }
 
 fn ranked(state: &AppState, query: &str) -> Vec<PaletteItem> {
-    let candidates = candidates(state);
     let (filter, rest) = parse_query(query);
     let needle = rest.to_lowercase();
+    let want_files = match filter {
+        Filter::Only(PaletteGroup::Files) => true,
+        Filter::Bare => !needle.is_empty(),
+        Filter::Only(_) => false,
+    };
+    let candidates = candidates(state);
     if needle.is_empty() {
-        return candidates
+        let mut items: Vec<PaletteItem> = candidates
             .into_iter()
             .filter(|item| match filter {
                 Filter::Bare => item.group != PaletteGroup::Files,
                 Filter::Only(group) => item.group == group,
             })
             .collect();
+        if want_files {
+            items.extend(file_items(state).into_iter().map(|(_, item)| item));
+        }
+        return items;
     }
     let mut scored: Vec<((usize, usize), PaletteItem)> = Vec::new();
     for item in candidates {
@@ -138,8 +179,46 @@ fn ranked(state: &AppState, query: &str) -> Vec<PaletteItem> {
             scored.push((score, item));
         }
     }
+    if want_files {
+        for (folded, item) in file_items(state) {
+            if let Some(score) = match_folded(&folded, &needle) {
+                scored.push((score, item));
+            }
+        }
+    }
     scored.sort_by_key(|(score, _)| *score);
     scored.into_iter().map(|(_, item)| item).collect()
+}
+
+fn file_items(state: &AppState) -> Vec<(String, PaletteItem)> {
+    let prepared = {
+        let Some(open) = state.open.as_ref() else {
+            return Vec::new();
+        };
+        if open.palette_files.is_empty() {
+            open.diff
+                .ready()
+                .map(|diff| prepare_files(diff))
+                .unwrap_or_default()
+        } else {
+            open.palette_files.clone()
+        }
+    };
+    prepared
+        .into_iter()
+        .filter(|file| !state.settings.hides_file(&file.path))
+        .map(|file| {
+            (
+                file.folded.clone(),
+                PaletteItem {
+                    group: PaletteGroup::Files,
+                    title: file.title.clone(),
+                    detail: file.detail.clone(),
+                    command: Command::JumpToFile(file.index),
+                },
+            )
+        })
+        .collect()
 }
 
 enum Filter {
@@ -183,26 +262,6 @@ fn candidates(state: &AppState) -> Vec<PaletteItem> {
                 title: name,
                 detail,
                 command,
-            });
-        }
-    }
-    if let Some(open) = state.open.as_ref()
-        && let Some(diff) = open.diff.ready()
-    {
-        for (index, file) in diff.files.iter().enumerate() {
-            let path = file.path.as_str();
-            if state.settings.hides_file(path) {
-                continue;
-            }
-            let (detail, name) = match path.rsplit_once('/') {
-                Some((directory, name)) => (directory, name),
-                None => ("", path),
-            };
-            items.push(PaletteItem {
-                group: PaletteGroup::Files,
-                title: name.to_string(),
-                detail: detail.to_string(),
-                command: Command::JumpToFile(index),
             });
         }
     }
@@ -331,7 +390,11 @@ fn theme_label(theme: ThemeChoice) -> &'static str {
 }
 
 fn match_title(title: &str, needle: &str) -> Option<(usize, usize)> {
-    let title: Vec<char> = title.to_lowercase().chars().collect();
+    match_folded(&title.to_lowercase(), needle)
+}
+
+fn match_folded(folded: &str, needle: &str) -> Option<(usize, usize)> {
+    let title: Vec<char> = folded.chars().collect();
     let needle: Vec<char> = needle.chars().collect();
     let first = *needle.first()?;
     let mut best: Option<(usize, usize)> = None;

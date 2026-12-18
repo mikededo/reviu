@@ -612,6 +612,8 @@ local function delete_draft(draft: any, read: () -> any, dispatch: Dispatch)
 	})
 end
 
+local NOTE_SAVE_DELAY = 600
+
 local function set_review_note(read: () -> any, dispatch: Dispatch, text: string)
 	local snapshot = read()
 	local workspace = workspace_of(snapshot)
@@ -625,6 +627,77 @@ local function set_review_note(read: () -> any, dispatch: Dispatch, text: string
 		note = text,
 	})
 end
+
+local NoteField = ui.component(function(props: {
+	read: () -> any,
+	review: () -> any,
+	dispatch: Dispatch,
+}): Node
+	local draft = ui.use_state(nil :: string?)
+	local waiting: (() -> ())? = nil
+	local function cancel()
+		if waiting ~= nil then
+			waiting()
+			waiting = nil
+		end
+	end
+	local function flush()
+		cancel()
+		local text = draft:peek()
+		if text == nil then
+			return
+		end
+		set_review_note(props.read, props.dispatch, text)
+	end
+	ui.effect(function()
+		if draft:get() == props.review().note then
+			draft:set(nil)
+		end
+	end)
+	ui.on_cleanup(flush)
+	return ui.textarea {
+		id = "review-note",
+		value = function(): string
+			local typed = draft:get()
+			if typed ~= nil then
+				return typed
+			end
+			return props.review().note
+		end,
+		on_change = function(note: string)
+			if not review_editable(props.read()) then
+				return
+			end
+			draft:set(note)
+			cancel()
+			waiting = ui.after(NOTE_SAVE_DELAY, function()
+				waiting = nil
+				flush()
+			end)
+		end,
+		on_blur = flush,
+		label = "Nota general",
+		placeholder = "Nota general…",
+		placeholder_color = "$text.tertiary",
+		wrap = true,
+		h = COMPOSER_INPUT_H,
+		w_full = true,
+		read_only = function(): boolean
+			return not review_editable(props.read())
+		end,
+		bg = "$surface.raised",
+		color = "$text.primary",
+		font = "$font.sans",
+		text_size = "$font.size.md",
+		line_height = "$font.line.md",
+		px = "$reviu.space.compact",
+		py = "$space.4",
+		rounded = "$radius.lg",
+		border = 1,
+		border_color = "$border",
+		focus = { outline = 2, outline_color = "$focus.ring" },
+	}
+end)
 
 local function edit_draft_in_place(draft: any, read: () -> any): any?
 	local snapshot = read()
@@ -1087,29 +1160,7 @@ local function panel_header(read: () -> any, review: () -> any, dispatch: Dispat
 				weight = "$font.weight.medium",
 				color = "$text.secondary",
 			},
-			ui.textarea {
-				id = "review-note",
-				value = function(): string return review().note end,
-				on_change = function(note: string) set_review_note(read, dispatch, note) end,
-				label = "Nota general",
-				placeholder = "Nota general…",
-				placeholder_color = "$text.tertiary",
-				wrap = true,
-				h = COMPOSER_INPUT_H,
-				w_full = true,
-				read_only = function(): boolean return not review_editable(read()) end,
-				bg = "$surface.raised",
-				color = "$text.primary",
-				font = "$font.sans",
-				text_size = "$font.size.md",
-				line_height = "$font.line.md",
-				px = "$reviu.space.compact",
-				py = "$space.4",
-				rounded = "$radius.lg",
-				border = 1,
-				border_color = "$border",
-				focus = { outline = 2, outline_color = "$focus.ring" },
-			},
+			NoteField { read = read, review = review, dispatch = dispatch },
 		},
 	}
 end

@@ -17,6 +17,7 @@ pub struct FileBrowser {
     pub filter: String,
     pub expanded: BTreeSet<RepoPath>,
     pub rows: Arc<Vec<RepoRow>>,
+    listed_head: Option<crate::domain::workspace::CommitId>,
     pub tabs: Vec<OpenFile>,
     pub active: Option<RepoPath>,
     list_request: Option<u64>,
@@ -29,6 +30,7 @@ impl FileBrowser {
             filter: String::new(),
             expanded: BTreeSet::new(),
             rows: Arc::new(Vec::new()),
+            listed_head: None,
             tabs: Vec::new(),
             active: None,
             list_request: None,
@@ -191,8 +193,8 @@ pub(super) fn enter(state: &mut AppState, snapshot: Snapshot) -> Vec<Effect> {
     enter_inner(state, snapshot, false)
 }
 
-pub(super) fn refresh(state: &mut AppState) -> Vec<Effect> {
-    enter_inner(state, Snapshot::Refresh, true)
+pub(super) fn reload_files(state: &mut AppState, snapshot: Snapshot) -> Vec<Effect> {
+    enter_inner(state, snapshot, true)
 }
 
 fn enter_inner(state: &mut AppState, snapshot: Snapshot, force: bool) -> Vec<Effect> {
@@ -532,16 +534,26 @@ fn apply_listed(
     if request == 0 {
         return false;
     }
-    let Some(browser) = state
+    let checkout = state
         .file_browsers
-        .values_mut()
-        .find(|browser| browser.list_request == Some(request))
-    else {
+        .iter()
+        .find(|(_, browser)| browser.list_request == Some(request))
+        .map(|(path, _)| path.clone());
+    let Some(checkout) = checkout else {
+        return false;
+    };
+    let head = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.path == checkout)
+        .map(|entry| entry.workspace.head.commit.clone());
+    let Some(browser) = state.file_browsers.get_mut(&checkout) else {
         return false;
     };
     browser.list_request = None;
     match result {
         Ok(files) => {
+            browser.listed_head = head;
             if let Load::Ready(old) = &browser.files
                 && old.as_ref() == files.as_ref()
             {
@@ -695,15 +707,27 @@ pub(super) fn background_reads(state: &AppState, snapshotted: bool) -> Vec<Effec
         return Vec::new();
     };
     let workspace = entry.workspace.clone();
-    let mut effects = vec![Effect::ListFiles {
-        workspace: workspace.clone(),
-        request: 0,
-        snapshot: if snapshotted {
-            Snapshot::Skip
-        } else {
-            Snapshot::Refresh
-        },
-    }];
+    let head = workspace.head.commit.clone();
+    let listed = state
+        .file_browsers
+        .get(&workspace.path)
+        .is_some_and(|browser| {
+            matches!(browser.files, Load::Ready(_)) && browser.listed_head.as_ref() == Some(&head)
+        });
+    let mut effects = Vec::new();
+    // A snapshot in this pass can change the tree before the in-memory head does.
+    // Listing still has to run; it just must not snapshot a second time.
+    if !listed || snapshotted {
+        effects.push(Effect::ListFiles {
+            workspace: workspace.clone(),
+            request: 0,
+            snapshot: if snapshotted {
+                Snapshot::Skip
+            } else {
+                Snapshot::Refresh
+            },
+        });
+    }
     if let Some(browser) = state.file_browsers.get(&entry.workspace.path)
         && let Some(active) = browser.active_file()
     {
@@ -733,6 +757,7 @@ pub(super) fn accept_background(state: &mut AppState, msg: FilesMsg) -> Option<V
             let Ok(files) = result else {
                 return None;
             };
+            browser.listed_head = Some(workspace.head.commit.clone());
             if let Load::Ready(old) = &browser.files
                 && old.as_ref() == files.as_ref()
             {

@@ -615,7 +615,7 @@ fn diff_loaded_ready_updates_head_stats_collapsed_rows_tree_and_selection() {
         },
     );
     assert!(effects.iter().any(
-        |effect| matches!(effect, Effect::LoadStack { workspace, request: id } if *id == request && workspace.name == "a")
+        |effect| matches!(effect, Effect::LoadStack { workspace, request: id, .. } if *id == request && workspace.name == "a")
     ));
     let entry = &state.workspaces[0];
     assert_eq!(entry.workspace.head.commit, CommitId::new("new-head"));
