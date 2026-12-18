@@ -44,4 +44,40 @@ return {
 	page = function(): number
 		return measure("reviu.space.10")
 	end,
+	status = function(): number
+		return 14
+	end,
+	chevron = function(): number
+		return 10
+	end,
+	connector = function(): number
+		return 1
+	end,
+	sidebar_row = function(): number
+		return measure("reviu.size.sidebarRow")
+	end,
+	stack_more_height = function(): number
+		return 20
+	end,
+	empty_row = function(): number
+		return 24
+	end,
+	hairline = function(): number
+		return 1
+	end,
+	stack_row = function(): number
+		return measure("reviu.size.bar")
+	end,
+	stack_marker = function(): number
+		return 16
+	end,
+	stack_marker_dot = function(): number
+		return 5
+	end,
+	stack_width = function(): number
+		return 338
+	end,
+	stack_radius = function(): number
+		return 12
+	end,
 }

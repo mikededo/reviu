@@ -15,65 +15,109 @@ type Level = {
 export type Model = { levels: { Level } }
 type Dispatch = (string, any?) -> ()
 
-local ROW = 36
-local CIRCLE = 16
-local CENTER = CIRCLE / 2
+type LevelLayout = {
+	branch: boolean,
+	parent_branch: boolean,
+}
+
 local RING: Styles = { outline = 2, outline_offset = -2, outline_color = "$focus.ring" }
 
-local function indent(): number
-	return Metrics.group() + Metrics.compact()
+local function row_height(): number
+	return Metrics.stack_row()
 end
 
-local function marker(first: boolean, trunk: boolean, branch: boolean): Node
-	local step = if branch then indent() else 0
-	local top = if first then ROW / 2 else 0
-	local bottom = if trunk then ROW / 2 else ROW
-	return ui.div {
-		w = CIRCLE + step,
-		h = ROW,
-		shrink = 0,
-		relative = true,
-		aria_hidden = true,
+local function marker_size(): number
+	return Metrics.stack_marker()
+end
+
+local function indent(): number
+	return marker_size() + Metrics.group()
+end
+
+local function level_layouts(levels: { Level }): { [number]: LevelLayout }
+	local layouts: { [number]: LevelLayout } = {}
+	for _, level in levels do
+		local parent = if level.parent ~= nil then levels[level.parent + 1] else nil
+		layouts[level.index] = {
+			branch = level.branch == true,
+			parent_branch = parent ~= nil and parent.branch == true,
+		}
+	end
+	return layouts
+end
+
+local function marker(level: Level, layout: LevelLayout, first: boolean, trunk: boolean): Node
+	local row = row_height()
+	local circle = marker_size()
+	local line = Metrics.connector()
+	local step = if layout.branch then indent() else 0
+	local top = if first then row / 2 else 0
+	local bottom = if trunk then row / 2 else row
+	local parts: { Node } = {
 		ui.div {
+			id = `stack-spine-{level.index}`,
 			absolute = true,
-			left = CENTER - 0.5,
+			left = circle / 2 - line / 2,
 			top = top,
-			w = 1,
+			w = line,
 			h = bottom - top,
 			bg = "$border.strong",
 		},
-		if branch then ui.div {
+	}
+	if layout.branch and layout.parent_branch then
+		local rows = level.index - (level.parent or level.index)
+		table.insert(parts, ui.div {
+			id = `stack-connector-{level.index}`,
 			absolute = true,
-			left = CENTER,
-			top = ROW / 2 - 0.5,
-			w = step - CENTER,
-			h = 1,
+			left = indent() + circle / 2 - line / 2,
+			top = row / 2,
+			w = line,
+			h = rows * row,
 			bg = "$border.strong",
-		} else nil,
-		ui.div {
+		})
+	elseif layout.branch then
+		table.insert(parts, ui.div {
+			id = `stack-connector-{level.index}`,
 			absolute = true,
-			left = step,
-			top = (ROW - CIRCLE) / 2,
-			size = CIRCLE,
-			rounded = "$radius.full",
-			items = "center",
-			justify = "center",
-			bg = if trunk then "transparent" else "$reviu.accent.soft",
-			border = if trunk then 1 else 0,
-			border_color = "$border.strong",
-			if not trunk then ui.div { size = 5, rounded = "$radius.full", bg = "$reviu.accent.ink" } else nil,
-		},
+			left = circle / 2 - line / 2,
+			top = row / 2 - line / 2,
+			w = indent() - circle / 2 + line / 2,
+			h = line,
+			bg = "$border.strong",
+		})
+	end
+	table.insert(parts, ui.div {
+		id = `stack-marker-{level.index}`,
+		absolute = true,
+		left = step,
+		top = (row - circle) / 2,
+		size = circle,
+		rounded = "$radius.full",
+		items = "center",
+		justify = "center",
+		bg = if trunk then "transparent" else "$reviu.accent.soft",
+		border = if trunk then 1 else 0,
+		border_color = "$border.strong",
+		if not trunk then ui.div { size = Metrics.stack_marker_dot(), rounded = "$radius.full", bg = "$reviu.accent.ink" } else nil,
+	})
+	return ui.div {
+		w = circle + step,
+		h = row,
+		shrink = 0,
+		relative = true,
+		aria_hidden = true,
+		table.unpack(parts),
 	}
 end
 
 local function view(read: () -> Model?, dispatch: Dispatch): Node
-	local function row(level: Level, first: boolean, open: State<boolean>): Node
+	local function row(level: Level, layout: LevelLayout, first: boolean, open: State<boolean>): Node
 		return Button {
 			id = `stack-level-{level.index}`,
 			label = `Nivel {level.index}, {level.title}`,
 			description = if level.active then "Workspace actual" else nil,
 			tooltip = level.title,
-			h = ui.raw(ROW, "timeline row with space for two short connectors"),
+			h = row_height(),
 			w_full = true,
 			shrink = 0,
 			px = "$space.4",
@@ -94,7 +138,7 @@ local function view(read: () -> Model?, dispatch: Dispatch): Node
 					head = level.head,
 				})
 			end,
-			marker(first, false, level.branch),
+			marker(level, layout, first, false),
 			ui.text {
 				level.title,
 				literal = true,
@@ -109,10 +153,10 @@ local function view(read: () -> Model?, dispatch: Dispatch): Node
 		}
 	end
 
-	local function trunk_row(level: Level, first: boolean): Node
+	local function trunk_row(level: Level, layout: LevelLayout, first: boolean): Node
 		return ui.row {
 			id = "stack-trunk",
-			h = ui.raw(ROW, "timeline row with space for two short connectors"),
+			h = row_height(),
 			w_full = true,
 			shrink = 0,
 			px = "$space.4",
@@ -120,7 +164,7 @@ local function view(read: () -> Model?, dispatch: Dispatch): Node
 			items = "center",
 			justify = "start",
 			gap = "$space.4",
-			marker(first, true, false),
+			marker(level, layout, first, true),
 			ui.text {
 				level.title,
 				literal = true,
@@ -161,29 +205,31 @@ local function view(read: () -> Model?, dispatch: Dispatch): Node
 				Icon.view("branch", 14),
 			},
 			placement = { side = "bottom", align = "start", offset = 6 },
-			w = ui.raw(338, "stack timeline and a single-line subject"),
+			w = Metrics.stack_width(),
 			p = "$space.2",
 			bg = "$surface.overlay",
 			border = 1,
 			border_color = "$border",
-			rounded = ui.raw(12, "same radius as the comparison picker"),
+			rounded = Metrics.stack_radius(),
 			build = function(): Node
 				local data = read()
 				local rows: { Node } = {}
 				if data then
+					local layouts = level_layouts(data.levels)
 					for position = #data.levels, 1, -1 do
 						local level = data.levels[position]
+						local layout = layouts[level.index]
 						local first = position == #data.levels
 						if level.index == 0 then
-							table.insert(rows, trunk_row(level, first))
+							table.insert(rows, trunk_row(level, layout, first))
 						else
-							table.insert(rows, row(level, first, open))
+							table.insert(rows, row(level, layout, first, open))
 						end
 					end
 				end
 				return ui.scroll {
 					id = "stack-timeline",
-					h = math.min(#rows, 9) * ROW,
+					h = math.min(#rows, 9) * row_height(),
 					w_full = true,
 					scrollbar = false,
 					ui.column { w_full = true, gap = 0, rows },

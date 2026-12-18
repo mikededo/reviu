@@ -763,6 +763,7 @@ fn sidebar_value(item: &SidebarItem) -> Value {
             }),
         ),
         ("stacked", Value::Bool(item.stacked)),
+        ("parent", optional_text(item.parent.as_deref())),
         ("more", number(item.more)),
         ("open", Value::Bool(item.open)),
     ])

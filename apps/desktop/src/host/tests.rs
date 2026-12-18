@@ -414,6 +414,7 @@ struct FakeVcs {
     repo: Result<Repo, String>,
     workspaces: Result<Vec<Workspace>, String>,
     parents: BTreeMap<String, WorkspaceParent>,
+    stack: Option<StackGraph>,
     diff: DiffFn,
     base_file: Option<String>,
     files: Vec<RepoPath>,
@@ -434,6 +435,9 @@ impl Vcs for FakeVcs {
     }
 
     fn stack_graph(&self, ws: &Workspace) -> Result<Option<StackGraph>, PortError> {
+        if let Some(stack) = &self.stack {
+            return Ok(Some(stack.clone()));
+        }
         if ws.name != "stacked" {
             return Ok(None);
         }
@@ -799,6 +803,7 @@ fn harness() -> Harness {
     Harness {
         vcs: Arc::new(FakeVcs {
             parents: BTreeMap::new(),
+            stack: None,
             base_file: None,
             files: Vec::new(),
             list_error: Mutex::new(None),
@@ -4573,6 +4578,74 @@ fn stack_level_applies_its_range_immediately_and_the_anchor_has_no_text() {
     assert!(app.wait_until(|app| !app.shown("comparison-panel")));
     assert_eq!(displayed(), before);
     assert_eq!(app.error(), None);
+}
+
+#[test]
+fn stack_branch_child_connector_hangs_from_its_branch_marker() {
+    let mut harness = harness();
+    let base = CommitId::new("aaaaaaaaaaaa1111");
+    let node = |commit: &str, parent: &str, label: &str| StackNode {
+        commit: CommitId::new(commit),
+        parents: vec![CommitId::new(parent)],
+        description: format!("feat({label}) change"),
+        refs: vec![label.into()],
+        workspaces: vec![],
+        empty: false,
+    };
+    Arc::get_mut(&mut harness.vcs).expect("unique vcs").stack = Some(StackGraph {
+        base: base.clone(),
+        base_name: "main".into(),
+        head: CommitId::new("bbbbbbbbbbbb2222"),
+        nodes: vec![
+            node("bbbbbbbbbbbb2222", base.as_str(), "layers"),
+            node("2222222222222222", "bbbbbbbbbbbb2222", "Alpha"),
+            node("3333333333333333", "2222222222222222", "alpha-child"),
+            node("4444444444444444", "bbbbbbbbbbbb2222", "beta"),
+        ],
+    });
+    Arc::get_mut(&mut harness.vcs)
+        .expect("unique vcs")
+        .workspaces = Ok(vec![workspace("stacked", "bbbbbbbbbbbb2222")]);
+    let (_, mut app) = mount_shell_at(&harness, Some((760., 500.)));
+    app.ui.scene.borrow_mut().resize(760., 500.);
+    assert!(
+        app.wait_until(|app| app.shown("workspace-stacked")),
+        "{:?}",
+        app.error()
+    );
+    app.click("workspace-stacked");
+    assert!(
+        app.wait_until(|app| app.shown("workspace-stack")),
+        "{:?}",
+        app.error()
+    );
+    app.click("workspace-stack");
+    assert!(app.wait_until(|app| app.shown("stack-level-3")));
+
+    let branch_marker = app.bounds("stack-marker-2");
+    let child_connector = app.bounds("stack-connector-3");
+    let spine = app.bounds("stack-spine-1");
+    let near = |a: f32, b: f32| (a - b).abs() < 0.02;
+    let branch_center_x = branch_marker.x + branch_marker.width / 2.;
+    let spine_center_x = spine.x + spine.width / 2.;
+    assert!(
+        near(
+            child_connector.x + child_connector.width / 2.,
+            branch_center_x
+        ),
+        "the child connector {child_connector:?} hangs from the branch marker {branch_marker:?}, not the spine at {spine_center_x}"
+    );
+    assert!(
+        !near(branch_center_x, spine_center_x),
+        "the branch marker must sit off the main spine"
+    );
+    assert!(
+        near(
+            child_connector.y + child_connector.height,
+            branch_marker.y + branch_marker.height / 2.
+        ),
+        "the child connector {child_connector:?} ends at the branch marker centre {branch_marker:?}"
+    );
 }
 
 #[test]

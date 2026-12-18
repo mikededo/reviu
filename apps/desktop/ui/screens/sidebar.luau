@@ -24,6 +24,7 @@ export type Item = {
 	hidden: boolean,
 	stats: Stats?,
 	stacked: boolean,
+	parent: string?,
 	more: number,
 	open: boolean,
 }
@@ -66,14 +67,9 @@ type Snapshot = {
 	palette: any?,
 }
 
-local TRANSPARENT = "#00000000"
-local SEARCH_BORDER = 1
+local TRANSPARENT = "transparent"
 local HOVER_STYLE: Styles = { bg = "$hover" }
 local PRESSED_STYLE: Styles = { bg = "$pressed" }
-local CIRCLE = 14
-local PROJECT_CHEVRON = 10
-local EMPTY_CHEVRON = 10
-local CONNECTOR = 1.2
 
 local STATUS_LABEL: { [string]: string } = {
 	new = "Sin revisar",
@@ -271,17 +267,135 @@ local function chevron_rotation(open: State<boolean>): any
 end
 
 local function stack_indent(): number
-	return Metrics.group() + Metrics.compact()
+	return Metrics.status() + Metrics.group()
 end
 
-local function connector_path(): string
-	local reach = stack_indent() - CIRCLE / 2
-	return string.format(
-		'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %.2f 30"><path fill="none" stroke="currentColor" stroke-width="%.1f" d="M0.6 0V11A4 4 0 0 0 4.6 15H%.2f"/></svg>',
-		reach + 1,
-		CONNECTOR,
-		reach
-	)
+type Connector = {
+	left: number,
+	top: number,
+	width: number,
+	height: number,
+	stem: number,
+	turn: boolean,
+}
+
+local function connector_geometry(item: WorkspaceItem, rows: { WorkspaceItem }): Connector?
+	if not item.stacked or item.parent == nil then
+		return nil
+	end
+	local index = nil
+	local parent_index = nil
+	for i, row in rows do
+		if row.name == item.name then
+			index = i
+		end
+		if row.name == item.parent then
+			parent_index = i
+		end
+	end
+	if index == nil or parent_index == nil then
+		return nil
+	end
+	local parent = rows[parent_index]
+	local row_h = Metrics.sidebar_row()
+	local marker = Metrics.status()
+	local line = Metrics.connector()
+	local root_left = Metrics.group()
+	local stacked_left = Metrics.group() + stack_indent()
+	local parent_x = (if parent.stacked then stacked_left else root_left) + marker / 2
+	local child_x = stacked_left + marker / 2
+	local parent_bottom = (parent_index - 1) * row_h + (row_h + marker) / 2
+	local child_top = (index - 1) * row_h + (row_h - marker) / 2
+	local child_center = (index - 1) * row_h + row_h / 2
+	if parent.stacked then
+		return {
+			left = child_x - line / 2,
+			top = parent_bottom,
+			width = line,
+			height = child_top - parent_bottom,
+			stem = child_top - parent_bottom,
+			turn = false,
+		}
+	end
+	local left = parent_x - line / 2
+	local rel = child_center - parent_bottom
+	return {
+		left = left,
+		top = parent_bottom,
+		width = stacked_left - left,
+		height = rel + line / 2,
+		stem = rel,
+		turn = true,
+	}
+end
+
+local function connector_row(project: string, row: State<WorkspaceItem>, rows: any): Node
+	local function geometry(): Connector?
+		return connector_geometry(row:get(), rows:get())
+	end
+	local first = row:peek()
+	local suffix = if first.live then first.name else `{project}/{first.name}`
+	return ui.show(function(): boolean
+		local current = row:get()
+		return connector_geometry(current, rows:get()) ~= nil
+	end, function(): Node
+		return ui.div {
+			id = `stack-connector-{suffix}`,
+			absolute = true,
+			left = function(): number
+				local g = geometry()
+				return if g then g.left else 0
+			end,
+			top = function(): number
+				local g = geometry()
+				return if g then g.top else 0
+			end,
+			w = function(): number
+				local g = geometry()
+				return if g then g.width else 0
+			end,
+			h = function(): number
+				local g = geometry()
+				return if g then g.height else 0
+			end,
+			pointer_events = "none",
+			aria_hidden = true,
+			ui.div {
+				absolute = true,
+				left = 0,
+				top = 0,
+				w = function(): number
+					return Metrics.connector()
+				end,
+				h = function(): number
+					local g = geometry()
+					return if g then g.stem else 0
+				end,
+				bg = "$border.strong",
+			},
+			ui.show(function(): boolean
+				local g = geometry()
+				return g ~= nil and g.turn
+			end, function(): Node
+				return ui.div {
+					absolute = true,
+					left = 0,
+					top = function(): number
+						local g = geometry()
+						return if g then g.stem - Metrics.connector() / 2 else 0
+					end,
+					w = function(): number
+						local g = geometry()
+						return if g then g.width else 0
+					end,
+					h = function(): number
+						return Metrics.connector()
+					end,
+					bg = "$border.strong",
+				}
+			end),
+		}
+	end)
 end
 
 local function workspace_row(
@@ -348,27 +462,21 @@ local function workspace_row(
 			return workspace_context_items(row:peek(), project, launch(), dispatch)
 		end,
 		context_menu_style = MENU_STYLE,
-		ui.show(function(): boolean
-			return not empty and row:get().stacked == true
-		end, function(): Node
-			return ui.svg {
-				id = if first.live then `stack-connector-{first.name}` else `stack-connector-{project}/{first.name}`,
-				code = connector_path(),
-				w = stack_indent() - CIRCLE / 2 + 1,
-				h = "$reviu.size.sidebarRow",
-				absolute = true,
-				left = function(): number
-					return Metrics.group() + CIRCLE / 2
-				end,
-				top = 0,
-				color = "$border.strong",
-				tint = "currentColor",
-				pointer_events = "none",
-				aria_hidden = true,
-			}
-		end),
-		StatusCircle.view(key),
+		ui.div {
+			id = if first.live then `workspace-circle-{first.name}` else `workspace-circle-{project}/{first.name}`,
+			w = function(): number
+				return Metrics.status()
+			end,
+			h = function(): number
+				return Metrics.status()
+			end,
+			shrink = 0,
+			items = "center",
+			justify = "center",
+			StatusCircle.view(key, Metrics.status()),
+		},
 		ui.text {
+			id = if first.live then `workspace-label-{first.name}` else `workspace-label-{project}/{first.name}`,
 			function(): string
 				return row:get().name
 			end,
@@ -391,7 +499,7 @@ local function workspace_row(
 				return ui.button {
 					id = if first.live then `stack-more-{first.name}` else `stack-more-{project}/{first.name}`,
 					shrink = 0,
-					h = ui.raw(20, "stack toggle hit height"),
+					h = Metrics.stack_more_height(),
 					px = "$space.1",
 					py = 0,
 					rounded = "$radius.sm",
@@ -508,13 +616,13 @@ local function project_row(
 		end,
 		context_menu_style = MENU_STYLE,
 		ui.div {
-			w = CIRCLE,
-			h = CIRCLE,
+			w = Metrics.status(),
+			h = Metrics.status(),
 			shrink = 0,
 			items = "center",
 			justify = "center",
 			rotate = chevron_rotation(open),
-			Icon.view("chevR", PROJECT_CHEVRON),
+			Icon.view("chevR", Metrics.chevron()),
 		},
 		ui.text {
 			function(): string
@@ -566,12 +674,12 @@ local function empty_group_row(
 	return Button {
 		id = `empty-{project.path}`,
 		w_full = true,
-		h = ui.raw(24, "Sin cambios row height from DESIGN"),
+		h = Metrics.empty_row(),
 		mt = "$space.3",
 		pl = function(): number
-			return Metrics.group() + CIRCLE + Metrics.group()
+			return Metrics.group() + Metrics.status() + Metrics.group()
 		end,
-		pr = "$space.4",
+		pr = 0,
 		py = 0,
 		gap = "$space.4",
 		items = "center",
@@ -589,13 +697,13 @@ local function empty_group_row(
 			dispatch("toggle_empty", project.path)
 		end,
 		ui.div {
-			w = EMPTY_CHEVRON,
-			h = EMPTY_CHEVRON,
+			w = Metrics.chevron(),
+			h = Metrics.chevron(),
 			shrink = 0,
 			items = "center",
 			justify = "center",
 			rotate = chevron_rotation(open),
-			Icon.view("chevR", EMPTY_CHEVRON),
+			Icon.view("chevR", Metrics.chevron()),
 		},
 		ui.text {
 			label,
@@ -605,8 +713,11 @@ local function empty_group_row(
 			shrink = 0,
 		},
 		ui.div {
+			id = `empty-line-{project.path}`,
 			grow = 1,
-			h = ui.raw(1, "Sin cambios trailing hairline"),
+			h = function(): number
+				return Metrics.hairline()
+			end,
 			bg = "$border",
 			aria_hidden = true,
 		},
@@ -682,6 +793,7 @@ local function copy_item(item: Item, live: boolean): WorkspaceItem
 		hidden = item.hidden,
 		stats = item.stats,
 		stacked = item.stacked == true,
+		parent = item.parent,
 		more = item.more or 0,
 		open = item.open == true,
 		live = live,
@@ -729,20 +841,49 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 				w_full = true,
 				gap = 0,
 				items = "stretch",
-				ui.each(items, function(
-					_item: WorkspaceItem,
-					_index: number,
-					row: State<WorkspaceItem>
-				): Node
-					return workspace_row(project.path, row, launch, dispatch)
-				end, {
-					key = function(item: WorkspaceItem): string
-						return item.name
-					end,
-					direction = "column",
+				ui.div {
 					w_full = true,
+					relative = true,
 					gap = 0,
-				}),
+					items = "stretch",
+					ui.div {
+						absolute = true,
+						left = 0,
+						top = 0,
+						right = 0,
+						bottom = 0,
+						pointer_events = "none",
+						aria_hidden = true,
+						ui.each(items, function(
+							_item: WorkspaceItem,
+							_index: number,
+							row: State<WorkspaceItem>
+						): Node
+							return connector_row(project.path, row, items)
+						end, {
+							key = function(item: WorkspaceItem): string
+								return item.name
+							end,
+							direction = "column",
+							w_full = true,
+							gap = 0,
+						}),
+					},
+					ui.each(items, function(
+						_item: WorkspaceItem,
+						_index: number,
+						row: State<WorkspaceItem>
+					): Node
+						return workspace_row(project.path, row, launch, dispatch)
+					end, {
+						key = function(item: WorkspaceItem): string
+							return item.name
+						end,
+						direction = "column",
+						w_full = true,
+						gap = 0,
+					}),
+				},
 				ui.show(function(): boolean
 					return #current:get().empty > 0
 				end, function(): Node
@@ -844,14 +985,14 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 		h = "$control.height",
 		py = 0,
 		pl = function(): number
-			return Metrics.group() - SEARCH_BORDER
+			return Metrics.group() - Metrics.hairline()
 		end,
 		pr = "$space.3",
 		gap = "$space.4",
 		items = "center",
 		justify = "start",
 		shrink = 0,
-		border = SEARCH_BORDER,
+		border = Metrics.hairline(),
 		border_color = "$border",
 		bg = "$hover",
 		color = "$text.tertiary",

@@ -1378,7 +1378,7 @@ fn line_row_and_sidebar_item_json_pin_the_ui_field_names() {
     let sidebar_json = serde_json::to_string(&sidebar_items(&state)[0]).expect("sidebar json");
     assert_eq!(
         sidebar_json,
-        r#"{"name":"a","path":"/repo/a","status":"unreviewed","working":false,"active":false,"hidden":false,"stats":null,"stacked":false,"more":0,"open":false}"#
+        r#"{"name":"a","path":"/repo/a","status":"unreviewed","working":false,"active":false,"hidden":false,"stats":null,"stacked":false,"parent":null,"more":0,"open":false}"#
     );
 
     open_diff(&mut state, "a", rich_diff());

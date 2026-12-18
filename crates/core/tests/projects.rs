@@ -190,6 +190,21 @@ fn sidebar_flattens_only_the_unfolded_branch_and_keeps_project_order() {
             ("second", true, 0, false),
         ]
     );
+    assert_eq!(
+        model[0]
+            .rows
+            .iter()
+            .map(|row| (row.name.as_str(), row.parent.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            ("base", None),
+            ("first", Some("base")),
+            ("middle", Some("base")),
+            ("top", Some("middle")),
+            ("leaf", Some("top")),
+            ("second", Some("base")),
+        ]
+    );
     assert_eq!(rows(&model[1]), folded);
     update(&mut state, toggle);
     assert_eq!(rows(&sidebar(&state)[0]), folded);

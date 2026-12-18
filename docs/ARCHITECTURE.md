@@ -501,6 +501,7 @@ pub struct SidebarItem {
     pub name: String, pub path: PathBuf, pub status: ReviewStatus, pub working: bool, pub active: bool, pub hidden: bool,
     pub stats: Option<DiffStats>,                // None while loading or failed
     pub stacked: bool,                           // indented one level, with a connector
+    pub parent: Option<String>,                  // the row it builds on; None for roots
     pub more: u32,                               // `+N`: workspaces stacked on this row and not shown; 0 when none
     pub open: bool,                              // its `+N` is unfolded
 }

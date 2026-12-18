@@ -51,6 +51,7 @@ pub struct SidebarItem {
     pub hidden: bool,
     pub stats: Option<DiffStats>,
     pub stacked: bool,
+    pub parent: Option<String>,
     pub more: u32,
     pub open: bool,
 }
@@ -153,6 +154,7 @@ fn sidebar_rows(
             hidden,
             stats,
             stacked: false,
+            parent: None,
             more: 0,
             open: false,
         };
@@ -191,13 +193,16 @@ fn sidebar_forest(
         .filter(|(_, row)| in_forest(row))
         .map(|(index, row)| (row.name.as_str(), index))
         .collect();
+    let names: Vec<String> = rows.iter().map(|row| row.name.clone()).collect();
     let mut roots = Vec::new();
+    let mut parent_of = vec![None; rows.len()];
     let mut children = vec![Vec::new(); rows.len()];
     for (index, row) in rows.iter().enumerate() {
         let parent = parents
             .get(&row.name)
             .and_then(|parent| indices.get(parent.name.as_str()));
         if let Some(&parent) = parent.filter(|_| in_forest(row)) {
+            parent_of[index] = Some(parent);
             children[parent].push(index);
         } else {
             roots.push(index);
@@ -209,6 +214,7 @@ fn sidebar_forest(
         for &child in &children[index] {
             let mut row = rows[child].clone();
             row.stacked = true;
+            row.parent = Some(names[index].clone());
             let mut pending = children[child].iter().rev().copied().collect::<Vec<_>>();
             let mut descendants = Vec::new();
             while let Some(next) = pending.pop() {
@@ -226,6 +232,7 @@ fn sidebar_forest(
                 output.extend(descendants.into_iter().map(|index| {
                     let mut row = rows[index].clone();
                     row.stacked = true;
+                    row.parent = parent_of[index].map(|parent| names[parent].clone());
                     row
                 }));
             }

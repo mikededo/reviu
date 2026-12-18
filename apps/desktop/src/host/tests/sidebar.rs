@@ -478,6 +478,7 @@ const STACKED_SNAPSHOT: &str = r#"
 					hidden = false,
 					stats = { files = 1, additions = 2, deletions = 0 },
 					stacked = true,
+					parent = "base",
 					more = 2,
 					open = false,
 				},
@@ -505,4 +506,124 @@ fn stacked_row_shows_a_connector_and_a_stack_toggle() {
 
     app.click("stack-more-feature");
     assert_eq!(app.text("calls"), "toggle_stack|/repo|feature");
+}
+
+const GEOMETRY_SNAPSHOT: &str = r#"
+{
+	theme = "dark",
+	route = "home",
+	home = { reviewed = 0, total = 3 },
+	themes = {},
+	launch = { editor = false, terminal = false },
+	sidebar = {
+		{
+			name = "reviu",
+			path = "/repo",
+			display_path = "~/repo",
+			live = true,
+			folded = false,
+			state = "ready",
+			error = nil,
+			removable = true,
+			reviewed = 0,
+			total = 3,
+			rows = {
+				{
+					name = "base",
+					path = "/repo/base",
+					status = "unreviewed",
+					working = false,
+					active = false,
+					hidden = false,
+					stats = { files = 1, additions = 2, deletions = 1 },
+					stacked = false,
+					parent = nil,
+					more = 0,
+					open = false,
+				},
+				{
+					name = "feature",
+					path = "/repo/feature",
+					status = "unreviewed",
+					working = false,
+					active = false,
+					hidden = false,
+					stats = { files = 1, additions = 2, deletions = 1 },
+					stacked = true,
+					parent = "base",
+					more = 1,
+					open = true,
+				},
+				{
+					name = "detail",
+					path = "/repo/detail",
+					status = "unreviewed",
+					working = false,
+					active = false,
+					hidden = false,
+					stats = { files = 1, additions = 2, deletions = 1 },
+					stacked = true,
+					parent = "feature",
+					more = 0,
+					open = false,
+				},
+			},
+			empty = {
+				{
+					name = "clean",
+					path = "/repo/clean",
+					status = "unreviewed",
+					working = false,
+					active = false,
+					hidden = false,
+					stats = { files = 0, additions = 0, deletions = 0 },
+					stacked = false,
+					parent = nil,
+					more = 0,
+					open = false,
+				},
+			},
+			empty_open = false,
+		},
+	},
+}
+"#;
+
+#[test]
+fn stacked_connectors_follow_the_parent_ring_and_label() {
+    let mut app = mount(GEOMETRY_SNAPSHOT, "dark", false);
+    let near = |a: f32, b: f32| (a - b).abs() < 0.02;
+    let base_circle = app.bounds("workspace-circle-base");
+    let feature_circle = app.bounds("workspace-circle-feature");
+    let detail_circle = app.bounds("workspace-circle-detail");
+    let base_label = app.bounds("workspace-label-base");
+    let feature_connector = app.bounds("stack-connector-feature");
+    let detail_connector = app.bounds("stack-connector-detail");
+
+    assert!(
+        near(feature_connector.y, base_circle.y + base_circle.height),
+        "feature connector {feature_connector:?} starts at the base ring bottom {base_circle:?}"
+    );
+    assert!(
+        near(feature_circle.x, base_label.x),
+        "feature circle {feature_circle:?} starts at the parent label x {base_label:?}"
+    );
+    assert!(
+        near(
+            detail_connector.x + detail_connector.width / 2.,
+            feature_circle.x + feature_circle.width / 2.
+        ),
+        "descendant connector {detail_connector:?} aligns with the feature circle centre {feature_circle:?}"
+    );
+    assert!(
+        near(detail_circle.x, feature_circle.x),
+        "flattened descendants keep the same indent: {detail_circle:?} vs {feature_circle:?}"
+    );
+
+    let empty = app.bounds("empty-/repo");
+    let hairline = app.bounds("empty-line-/repo");
+    assert!(
+        near(hairline.x + hairline.width, empty.x + empty.width),
+        "Sin cambios hairline {hairline:?} ends at the row right edge {empty:?}"
+    );
 }
