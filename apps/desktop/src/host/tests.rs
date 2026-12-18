@@ -1304,6 +1304,25 @@ fn assert_header_layout(app: &mut TestApp, boxes: HeaderBoxes) {
     assert!(boxes.tabs.width < boxes.header.width);
     assert!((center_y(boxes.tab_code) - center_y(boxes.tabs)).abs() <= 0.5);
     assert!(near(boxes.tab_code.height, 26.));
+    let chip = app.find("workspace-status").expect("status chip");
+    let circle = {
+        let scene = app.ui.scene.borrow();
+        scene.bounds(scene.children(chip)[0])
+    };
+    let side = circle.x - boxes.title_chip.x;
+    let top = circle.y - boxes.title_chip.y;
+    assert!(
+        (side - top).abs() < 0.5,
+        "the status circle is not concentric with the chip's end: {side} from the side, {top} from the top"
+    );
+    let label = app.find(r#"#tab-code >> "Cambios""#).expect("tab label");
+    let label = app.ui.scene.borrow().bounds(label);
+    let left = label.x - boxes.tab_code.x;
+    let right = right_edge(boxes.tab_code) - right_edge(label);
+    assert!(
+        (left - right).abs() < 0.5,
+        "the tab's label is off centre: {left} before, {right} after"
+    );
     assert!(near(boxes.tab_guide.height, 26.));
     assert!(near(boxes.tab_guide.x, right_edge(boxes.tab_code) + 2.));
     assert!(near(boxes.tab_dot.width, 6.));
@@ -4493,6 +4512,30 @@ fn stack_level_applies_its_range_immediately_and_the_anchor_has_no_text() {
         "the stack anchor shows no position text: {:?}",
         app.texts()
     );
+    let anchor = app.bounds("workspace-stack");
+    assert!(
+        (anchor.width - anchor.height).abs() < 0.02,
+        "the round stack button is not square: {anchor:?}"
+    );
+    app.hover("workspace-stack");
+    assert!(app.wait_until(|app| app.texts().iter().any(|text| text == "Stack")));
+    let tip = {
+        let scene = app.ui.scene.borrow();
+        let mut stack = vec![scene.root()];
+        let mut found = None;
+        while let Some(n) = stack.pop() {
+            if matches!(scene.kind(n), zgx::scene::NodeKind::Text { text, .. } if text.as_ref() == "Stack")
+            {
+                found = Some(scene.bounds(n));
+            }
+            stack.extend(scene.children(n).iter().rev());
+        }
+        found.expect("tooltip text")
+    };
+    assert!(
+        tip.x >= anchor.x + anchor.width && tip.y + tip.height <= anchor.y + anchor.height,
+        "the tooltip {tip:?} must sit beside the stack button {anchor:?}, clear of the stack below it"
+    );
 
     app.click("workspace-stack");
     assert!(app.wait_until(|app| app.shown("stack-level-3")));
@@ -4601,7 +4644,7 @@ fn stack_branch_child_connector_hangs_from_its_branch_marker() {
 
     let branch_marker = app.bounds("stack-marker-3");
     let child_connector = app.bounds("stack-connector-4");
-    let spine = app.bounds("stack-spine-1");
+    let spine = app.bounds("stack-spine-1-above");
     let near = |a: f32, b: f32| (a - b).abs() < 0.02;
     assert!(
         app.find("stack-spine-4").is_none(),
@@ -4612,17 +4655,42 @@ fn stack_branch_child_connector_hangs_from_its_branch_marker() {
         top_spine.y,
         branch_marker.y + branch_marker.height / 2.
     ));
-    let mut bottom = top_spine.y;
-    for index in (0..=3).rev() {
-        let segment = app.bounds(&format!("stack-spine-{index}"));
+    // Down the spine, every piece starts where the one above ends or, on a row whose
+    // marker sits on the spine, at that ring's bottom: lines never cross a ring.
+    let mut bottom = top_spine.y + top_spine.height;
+    for index in (0..=2).rev() {
+        let through = format!("stack-spine-{index}");
+        if app.find(&through).is_some() {
+            // A branch row: its marker sits off the spine, which runs straight past it.
+            let piece = app.bounds(&through);
+            assert!(
+                near(piece.y, bottom),
+                "spine pieces must tile: {piece:?} after {bottom}"
+            );
+            bottom = piece.y + piece.height;
+            continue;
+        }
+        let marker = app.bounds(&format!("stack-marker-{index}"));
+        let above = app.bounds(&format!("stack-spine-{index}-above"));
         assert!(
-            near(segment.y, bottom),
-            "spine segments must tile without overlapping: {segment:?} after {bottom}"
+            near(above.y, bottom),
+            "spine pieces must tile: {above:?} after {bottom}"
         );
-        bottom = segment.y + segment.height;
+        assert!(
+            near(above.y + above.height, marker.y),
+            "the spine {above:?} runs into the ring {marker:?}"
+        );
+        if index == 0 {
+            assert!(app.find("stack-spine-0-below").is_none());
+            break;
+        }
+        let below = app.bounds(&format!("stack-spine-{index}-below"));
+        assert!(
+            near(below.y, marker.y + marker.height),
+            "the spine {below:?} starts inside the ring {marker:?}"
+        );
+        bottom = below.y + below.height;
     }
-    let trunk = app.bounds("stack-marker-0");
-    assert!(near(bottom, trunk.y + trunk.height / 2.));
     let branch_center_x = branch_marker.x + branch_marker.width / 2.;
     let spine_center_x = spine.x + spine.width / 2.;
     assert!(
@@ -4637,11 +4705,13 @@ fn stack_branch_child_connector_hangs_from_its_branch_marker() {
         "the branch marker must sit off the main spine"
     );
     assert!(
-        near(
-            child_connector.y + child_connector.height,
-            branch_marker.y + branch_marker.height / 2.
-        ),
-        "the child connector {child_connector:?} ends at the branch marker centre {branch_marker:?}"
+        near(child_connector.y + child_connector.height, branch_marker.y),
+        "the child connector {child_connector:?} ends at the branch marker's ring {branch_marker:?}"
+    );
+    let child_marker = app.bounds("stack-marker-4");
+    assert!(
+        near(child_connector.y, child_marker.y + child_marker.height),
+        "the child connector {child_connector:?} starts at its own ring's bottom {child_marker:?}"
     );
 }
 

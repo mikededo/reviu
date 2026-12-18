@@ -160,7 +160,6 @@ end
 type TabProps = {
 	id: string,
 	label: string,
-	icon: Icon.Name,
 	value: "code" | "guide" | "files",
 	active: () -> boolean,
 	dispatch: (kind: string, value: any?) -> (),
@@ -180,9 +179,7 @@ local TabButton = ui.component(function(props: TabProps): Node
 	return ui.row {
 		id = props.id,
 		h = ui.raw(26, "view pill inside the 36 pt bar"),
-		-- The icon's own side bearing makes 8 pt read as the 10 pt after the label.
-		pl = "$space.4",
-		pr = "$reviu.space.compact",
+		px = "$reviu.space.compact",
 		py = 0,
 		gap = "$space.2",
 		shrink = 0,
@@ -217,11 +214,10 @@ local TabButton = ui.component(function(props: TabProps): Node
 			end
 			return false
 		end,
-		Icon.view(props.icon, 14),
 		ui.text {
 			props.label,
 			text_size = "$font.size.md",
-			weight = "$font.weight.medium",
+			weight = "$font.weight.regular",
 			color = ink,
 		},
 		ui.show(props.empty_dot, ui.div {
@@ -241,7 +237,6 @@ end)
 local function tab_button(
 	id: string,
 	label: string,
-	icon_name: Icon.Name,
 	value: "code" | "guide" | "files",
 	active: () -> boolean,
 	dispatch: (kind: string, value: any?) -> (),
@@ -250,7 +245,6 @@ local function tab_button(
 	return TabButton {
 		id = id,
 		label = label,
-		icon = icon_name,
 		value = value,
 		active = active,
 		dispatch = dispatch,
@@ -280,13 +274,13 @@ local function workspace_tabs(
 			shrink = 0,
 			items = "center",
 			gap = "$space.1",
-			tab_button("tab-code", "Cambios", "git-branch", "code", function(): boolean
+			tab_button("tab-code", "Cambios", "code", function(): boolean
 				return current_tab(read) == "code"
 			end, dispatch, false),
-			tab_button("tab-guide", "Guía", "guide", "guide", function(): boolean
+			tab_button("tab-guide", "Guía", "guide", function(): boolean
 				return current_tab(read) == "guide"
 			end, dispatch, true),
-			tab_button("tab-files", "Código", "code", "files", function(): boolean
+			tab_button("tab-files", "Código", "files", function(): boolean
 				return current_tab(read) == "files"
 			end, dispatch, false),
 		},
@@ -426,7 +420,10 @@ local function header_view(
 		items = "center",
 		gap = "$space.3",
 		h = 20,
-		px = "$space.4",
+		-- The circle sits concentric with the pill's round end: as far from its side as from
+		-- its top and bottom.
+		pl = ui.raw(3, "(20 pt pill - 2 pt border - 12 pt circle) / 2"),
+		pr = "$space.4",
 		shrink = 0,
 		border = 1,
 		border_color = "$border",

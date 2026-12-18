@@ -37,30 +37,48 @@ local function marker(level: Level, trunk: boolean): Node
 	local line = Metrics.connector()
 	local step = if level.branch then indent() else 0
 	local parts: { Node } = {}
-	local spine = level.spine
-	if spine then
-		local top = if spine.starts_at_marker then row / 2 else 0
-		local bottom = if spine.ends_at_marker then row / 2 else row
+	local function segment(id: string, left: number, top: number, bottom: number)
+		if bottom - top <= 0 then
+			return
+		end
 		table.insert(parts, ui.div {
-			id = `stack-spine-{level.index}`,
+			id = id,
 			absolute = true,
-			left = circle / 2 - line / 2,
+			left = left - line / 2,
 			top = top,
 			w = line,
 			h = bottom - top,
 			bg = "$reviu.stack.connector",
 		})
 	end
+	-- Lines meet a ring at its edge and never cross it: a hollow trunk or a soft marker
+	-- would show them through.
+	local ring_top = (row - circle) / 2
+	local ring_bottom = ring_top + circle
+	local spine = level.spine
+	if spine then
+		if level.branch then
+			-- The marker sits off the spine: the spine runs on to meet the elbow at the centre.
+			local top = if spine.starts_at_marker then row / 2 else 0
+			local bottom = if spine.ends_at_marker then row / 2 else row
+			segment(`stack-spine-{level.index}`, circle / 2, top, bottom)
+		else
+			if not spine.starts_at_marker then
+				segment(`stack-spine-{level.index}-above`, circle / 2, 0, ring_top)
+			end
+			if not spine.ends_at_marker then
+				segment(`stack-spine-{level.index}-below`, circle / 2, ring_bottom, row)
+			end
+		end
+	end
 	if level.branch_rows > 0 then
-		table.insert(parts, ui.div {
-			id = `stack-connector-{level.index}`,
-			absolute = true,
-			left = indent() + circle / 2 - line / 2,
-			top = row / 2,
-			w = line,
-			h = level.branch_rows * row,
-			bg = "$reviu.stack.connector",
-		})
+		-- From this branch's ring down to its parent's ring, in the same column.
+		segment(
+			`stack-connector-{level.index}`,
+			indent() + circle / 2,
+			ring_bottom,
+			level.branch_rows * row + ring_top
+		)
 	elseif level.elbow then
 		table.insert(parts, ui.div {
 			id = `stack-connector-{level.index}`,
@@ -172,15 +190,19 @@ local function view(read: () -> Model?, dispatch: Dispatch): Node
 			open = open,
 			anchor = Button {
 				id = "workspace-stack",
-				label = "Pila",
-				tooltip = "Pila",
+				label = "Stack",
+				tooltip = "Stack",
+				-- The title bar leaves no room above, and below the tip would cover the open
+				-- stack: beside the button it stays clear of it.
+				tooltip_placement = { side = "right", align = "center", offset = 6 },
 				expanded = open,
+				-- A square of the control height, so the full radius makes a circle.
+				w = "$control.height",
 				h = "$control.height",
 				shrink = 0,
-				px = "$space.3",
-				py = 0,
-				gap = "$space.3",
+				p = 0,
 				items = "center",
+				justify = "center",
 				cursor = "pointer",
 				bg = "transparent",
 				color = "$text.secondary",
