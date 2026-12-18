@@ -435,7 +435,7 @@ pub trait VcsFor: Send + Sync {
 // app/projects.rs
 pub fn project_paths(config: &Config, discovered: &[PathBuf]) -> Vec<(PathBuf, bool)>; // (path, declared)
 pub struct ProjectSlot { pub path: PathBuf, pub declared: bool, pub overview: Load<ProjectOverview> }
-pub struct ProjectOverview { pub repo: Repo, pub workspaces: Vec<WorkspaceEntry>, pub parents: BTreeMap<String, String> }
+pub struct ProjectOverview { pub repo: Repo, pub workspaces: Vec<WorkspaceEntry>, pub parents: BTreeMap<String, WorkspaceParent> }
 // AppState gains:
 pub config: Load<Config>,
 pub projects: Vec<ProjectSlot>,
@@ -443,13 +443,13 @@ pub pending_open: Option<(PathBuf, String)>,       // project root, workspace: o
 pub folded_projects: BTreeSet<PathBuf>,            // session only
 pub open_empty: BTreeSet<PathBuf>,                 // projects whose «Sin cambios» group is unfolded; session only
 pub open_stacks: BTreeSet<(PathBuf, String)>,      // rows whose `+N` is unfolded; session only
-pub parents: BTreeMap<String, String>,             // live project: workspace -> the workspace it is stacked on
+pub parents: BTreeMap<String, WorkspaceParent>,    // live project: workspace -> the workspace it is stacked on
 
 // Msg
 ConfigLoaded(Result<(Config, Vec<PathBuf>), String>),
 OverviewLoaded { path: PathBuf, result: Result<(Repo, Vec<WorkspaceEntry>), String> },
 OverviewStatsLoaded { path: PathBuf, workspace: String, result: Result<Diff, String> },
-ParentsLoaded { root: PathBuf, result: Result<BTreeMap<String, String>, String> },
+ParentsLoaded { root: PathBuf, result: Result<BTreeMap<String, WorkspaceParent>, String> },
 OpenProjectWorkspace { project: PathBuf, workspace: String },
 ProjectSwitchFailed(PathBuf),
 ConfigWritten(Result<(), String>), OpenWithFinished(Result<(), String>),
@@ -474,11 +474,15 @@ OpenWith { app: String, path: PathBuf },
 - `LoadParents` asks `Vcs::workspace_parents`. Late or failed results leave the previous parents. Request it after each successful `RepoLoaded` and overview read.
 
 ```rust
+// domain/workspace.rs
+pub struct WorkspaceParent { pub name: String, pub tip: CommitId } // the workspace stacked on, and its tip
 // Vcs
-fn workspace_parents(&self, repo: &Repo) -> Result<BTreeMap<String, String>, PortError>;
+fn workspace_parents(&self, repo: &Repo) -> Result<BTreeMap<String, WorkspaceParent>, PortError>;
 ```
 
 A workspace's tip is its working-copy commit, or that commit's parent when the working copy is empty and has no bookmark or branch. A workspace is stacked on the other workspace whose tip is its nearest proper ancestor above trunk. Leave out the default jj workspace, workspaces whose tip is trunk, and ambiguous cases: two workspaces sharing that tip, or a merge on the path. Never snapshot; read jj with `--ignore-working-copy`, Git from refs and worktree HEADs.
+
+A stacked workspace shows its own changes: its sidebar stats are `compare(parent.tip, None, Snapshot::Skip)`, not the full task, and opening it starts on `Comparison::Range { base: parent.tip, head: None }` instead of `Task`. Core accepts `parent.tip` as a range endpoint because the port returned it for this workspace. A cold open of a stacked workspace shows `Loading` rather than painting the full-task stats diff first. When parents have not loaded yet, open on `Task` and do not switch once they arrive; the next visit uses the parent. Whether a stacked workspace is empty follows its own stats.
 
 ```rust
 // app/view.rs
@@ -559,12 +563,17 @@ pub struct StackNode {
 fn stack_graph(&self, ws: &Workspace) -> Result<Option<StackGraph>, PortError>;
 ```
 
-Discover the graph for the active workspace without a snapshot or network access. Use the same fork point as the full task. The head is a real commit, even for a dirty Git worktree. The base name identifies trunk. Each node describes one local commit above the base with its actual parent IDs, first description line, local branches or bookmarks and workspace names. Include unnamed intermediate commits, the active path and local descendants so the middle of a stack has a position. Git does not need to detect empty commits. An empty, unbookmarked jj working copy directly above a bookmark can represent that same level. Exclude remote bookmarks and avoid treating conflicting bookmarks as a unique tip. Missing or ambiguous history must never silently change the displayed comparison.
+Discover the graph for the active workspace without a snapshot or network access. Use the same fork point as the full task. The head is a real commit, even for a dirty Git worktree. The base name identifies trunk. Each node describes one local commit above the base with its actual parent IDs, first description line, local branches or bookmarks and workspace names. Include unnamed intermediate commits, the active path, and every local descendant of a commit on the active path that leads to a named tip, so siblings that branch anywhere on the path are part of the tree (jj: `(base..head) | ((base..head):: & ::(bookmarks() | working_copies()))`). Git does not need to detect empty commits. An empty, unbookmarked jj working copy directly above a bookmark can represent that same level. Exclude remote bookmarks and avoid treating conflicting bookmarks as a unique tip. Missing or ambiguous history must never silently change the displayed comparison.
 
 ```rust
 // app/stack.rs
 pub struct Stack { pub checkout: CommitId, pub current: usize, pub levels: Vec<StackLevel> }
-pub struct StackLevel { pub commit: CommitId, pub label: String, pub description: String }
+pub struct StackLevel {
+    pub commit: CommitId, pub label: String, pub description: String,
+    pub parent: Option<usize>,   // index of the level it sits on; None only for trunk at index 0
+    pub branch: bool,            // off the main line: drawn indented one step
+}
+impl Stack { pub fn suggested_range(&self, index: usize) -> (&CommitId, Option<&CommitId>); } // (parent's commit, None for the current level)
 // OpenWorkspace
 pub stack: Option<Stack>,
 // Effect
@@ -573,11 +582,11 @@ LoadStack { workspace: Workspace, request: u64 },
 StackLoaded { request: u64, stack: Option<Stack> },
 ```
 
-Discover local levels off the UI thread after a successful diff load. Discard old responses on navigation or a newer diff request. In core, walk back from the checkout to the task base. Count named tips once per commit, skip unnamed intermediate commits and stop extending upwards at a fork. Keep the base at index zero. Discard incomplete graphs above 4096 commits and reject a task graph if the fork or checkout changed after the diff was read. Keep the actual checkout ID even when folding an empty jj workspace into its parent. Hide the indicator for a single task, gaps or ambiguous merge ancestry. Keep the accepted diff on lookup failure. The header shows the current workspace position, independent of which range the reader chooses.
+Discover local levels off the UI thread after a successful diff load. Discard old responses on navigation or a newer diff request. In core, build the tree of named levels above the task base: a level is a named tip (counted once per commit), and its parent is the nearest named ancestor, or trunk. Skip unnamed intermediate commits. Keep trunk at index zero. The main line is the active path from trunk to the checkout plus the chain above the checkout while each level has exactly one child; every other level is a branch. `levels` keeps trunk at index zero and every level after its parent; siblings are ordered by label without regard to case, and each level's subtree follows it before the next sibling. The view draws them in reverse, newest first. Indent never exceeds one step: a branch's own descendants are branches too. Discard incomplete graphs above 4096 commits and reject a task graph if the fork or checkout changed after the diff was read. Keep the actual checkout ID even when folding an empty jj workspace into its parent. Hide the indicator when the tree has fewer than two levels above trunk or on ambiguous merge ancestry. Keep the accepted diff on lookup failure.
 
-The desktop opens the same comparison picker from a stack level with both endpoints preselected. For the current level the upper endpoint is the working copy. For another level it is that fixed revision. Selecting the trunk row proposes the task base through the working copy. The user can change either endpoint before applying. Accept only IDs in the active stack or the active revision list. Resolve aliases to one row and keep repository text literal. The history limit applies to the log, independently of named stack tips.
+Choosing a level applies `suggested_range` at once with `SelectComparison`, without the comparison dialog: for the current level the upper endpoint is the working copy, for another level that fixed revision, and the base is its parent's commit. Selecting the trunk row is not offered. The revision control in the header still opens the dialog, where the reader can change either endpoint. Accept only IDs in the active stack, the active revision list or the workspace's own parent tip. Resolve aliases to one row and keep repository text literal. The history limit applies to the log, independently of named stack tips. The header control shows only the branch icon; `HeaderModel` carries no position text.
 
-The header follows the anchored `ui.popover` pattern in `.refs/zgx/crates/zgx-script/examples/popups/app.luau` and the placement used in `.refs/zeron/apps/zgx/ui/ds/dropdown.luau`. Use the shared button and comparison dialog for activation and focus.
+The header follows the anchored `ui.popover` pattern in `.refs/zgx/crates/zgx-script/examples/popups/app.luau` and the placement used in `.refs/zeron/apps/zgx/ui/ds/dropdown.luau`. Use the shared button for activation and focus.
 
 ### Local draft comments
 
