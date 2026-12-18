@@ -935,6 +935,12 @@ pub enum Effect {
         request: u64,
         path: RepoPath,
     },
+    Blame {
+        workspace: Workspace,
+        request: u64,
+        path: RepoPath,
+        text: String,
+    },
     LoadStack {
         workspace: Workspace,
         request: u64,
@@ -1146,7 +1152,7 @@ pub fn run_effect(ports: &Ports, effect: Effect) -> Msg {
                 })
                 .map_err(|error| error.to_string()),
         ),
-        effect @ (Effect::ListFiles { .. } | Effect::ReadFile { .. }) => {
+        effect @ (Effect::ListFiles { .. } | Effect::ReadFile { .. } | Effect::Blame { .. }) => {
             files::run_effect(ports, effect)
         }
         effect @ (Effect::LoadGuide { .. }

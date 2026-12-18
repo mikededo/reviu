@@ -19,7 +19,7 @@ use reviu_core::app::state::{
 };
 use reviu_core::app::view;
 use reviu_core::domain::diff::{Diff, LineKind};
-use reviu_core::domain::files::FileContent;
+use reviu_core::domain::files::{FileContent, relative_time};
 use reviu_core::domain::settings::{FileKind, FileRule};
 use reviu_core::domain::theme::{Appearance, ThemeId};
 use reviu_core::domain::workspace::{CommitId, RepoPath};
@@ -144,6 +144,8 @@ pub(crate) fn install(
         syntax_signal: host.shared(syntax::VERSION_KEY, Value::Num(0.)),
         file_syntax_in_flight: RefCell::new(HashMap::new()),
         file_syntax_jobs: Cell::new(0),
+        blame_version: Cell::new(0),
+        blame_signal: host.shared("app.files.blame.version", Value::Num(0.)),
         longest_lines: RefCell::default(),
     });
     desktop.publish();
@@ -165,6 +167,7 @@ pub(crate) fn install(
     });
     host.function("diff.row", call(Desktop::row));
     host.function("files.line", call(Desktop::files_line));
+    host.function("files.blame", call(Desktop::files_blame));
     host.function("guide.syntax", |arg| guide_syntax(&arg));
     host.function("draft.trim", |body| {
         Value::from(as_text(&body).unwrap_or_default().trim())
@@ -226,6 +229,8 @@ pub(crate) struct Desktop {
     syntax_signal: Shared,
     file_syntax_in_flight: RefCell<HashMap<FileKey, u64>>,
     file_syntax_jobs: Cell<u64>,
+    pub(crate) blame_version: Cell<u64>,
+    blame_signal: Shared,
     longest_lines: RefCell<LongestLines>,
 }
 
@@ -682,6 +687,51 @@ impl Desktop {
         Value::record([
             ("text", Value::from(line_text.as_str())),
             ("spans", Value::Nil),
+        ])
+    }
+
+    fn files_blame(&self, arg: Value) -> Value {
+        let Some(path) = arg.field("path").and_then(as_text) else {
+            return Value::Nil;
+        };
+        let Some(line_index) = arg.field("line").and_then(one_based_index) else {
+            return Value::Nil;
+        };
+        let state = self.state.borrow();
+        let Some(browser) = state.file_browser() else {
+            return Value::Nil;
+        };
+        let Some(tab) = browser.tabs.iter().find(|tab| tab.path.as_str() == path) else {
+            return Value::Nil;
+        };
+        let Load::Ready(blame) = &tab.blame else {
+            return Value::Nil;
+        };
+        let Some(line) = blame.line(line_index) else {
+            return Value::Nil;
+        };
+        if line.commit.is_none() {
+            return Value::record([
+                ("author", Value::from("")),
+                ("when", Value::from("")),
+                ("summary", Value::from("")),
+                ("uncommitted", Value::Bool(true)),
+            ]);
+        }
+        let when = line
+            .time
+            .map(|time| {
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |elapsed| elapsed.as_secs() as i64);
+                relative_time(time, now)
+            })
+            .unwrap_or_default();
+        Value::record([
+            ("author", Value::from(line.author.as_str())),
+            ("when", Value::from(when.as_str())),
+            ("summary", Value::from(line.summary.as_str())),
+            ("uncommitted", Value::Bool(false)),
         ])
     }
 
@@ -1211,6 +1261,8 @@ impl Desktop {
             }
         }
         let feedback_edit = msg.edits_feedback();
+        let blame_bumped = matches!(&msg, Msg::Files(FilesMsg::Blamed { .. }))
+            || matches!(&msg, Msg::Files(FilesMsg::Read { request, .. }) if *request != 0);
         if matches!(&msg, Msg::RepoLoaded(_)) {
             self.stats_fanout.borrow_mut().pending.clear();
         }
@@ -1260,6 +1312,11 @@ impl Desktop {
             effects
         };
         self.publish();
+        if blame_bumped {
+            let version = self.blame_version.get().saturating_add(1);
+            self.blame_version.set(version);
+            let _ = self.blame_signal.set(Value::Num(version as f64));
+        }
         self.spawn_effects(effects, feedback_edit);
     }
 
@@ -1867,6 +1924,13 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
             Some(Msg::Files(FilesMsg::Close(RepoPath::new(path))))
         }
         "files_step" => Some(Msg::Files(FilesMsg::Step(as_i32(value?)?))),
+        "files_blame" => {
+            let path = as_text(value?)?;
+            if path.is_empty() {
+                return None;
+            }
+            Some(Msg::Files(FilesMsg::Blame(RepoPath::new(path))))
+        }
         "toggle_seen" => Some(Msg::ToggleSeen(file_arg(state, value?)?)),
         "toggle_collapsed" => Some(Msg::ToggleCollapsed(file_arg(state, value?)?)),
         "set_all_collapsed" => {

@@ -4,15 +4,18 @@
 local Action = require("../ds/action")
 local Empty = require("../ds/empty")
 local Rows = require("../code/rows")
+local RowView = require("../code/row_view")
 local CodePane = require("../code/pane")
 
 export type Dispatch = (kind: string, value: unknown) -> ()
 
 local EMPTY: any = { key = "", state = "loading", error = nil, filter = "", count = 0, rows = {}, tabs = {}, file = nil }
 local LOADING_DELAY = 250
+local BLAME_DELAY = 300
 local INK_Y = 1
 local POSITIONS: { [string]: number } = {}
 local syntax_version = ui.shared("app.syntax.version", 0)
+local blame_version = ui.shared("app.files.blame.version", 0)
 
 local function snapshot_of(read: () -> any): any
 	local snapshot = read()
@@ -41,17 +44,55 @@ local function fetch_line(path: string, line: number): any
 	return payload
 end
 
+local function theme_number(name: string, fallback: number): number
+	local value = ui.theme.get(name)
+	return if type(value) == "number" then value else fallback
+end
+
+local function note_from(payload: any): string?
+	if type(payload) ~= "table" then
+		return nil
+	end
+	if payload.uncommitted == true then
+		return "Sin confirmar"
+	end
+	local author = string.gsub(tostring(payload.author or ""), "[\r\n]+", " ")
+	local when = tostring(payload.when or "")
+	local summary = tostring(payload.summary or "")
+	summary = string.gsub(summary, "[\r\n]+", " ")
+	return `{author}, {when} · {summary}`
+end
+
+local function blame_note(text: string, line: string, offset: number, list_width: number): any
+	local width = ui.measure_text(RowView.expand_tabs(line), {
+		size = theme_number("reviu.font.size.12", 12),
+		font = (ui.theme.get("font.mono") :: string?) or "monospace",
+		weight = theme_number("font.weight.light", 300),
+	}).w
+	local gutter = theme_number("reviu.size.gutter", 36)
+	local pl = theme_number("space.5", 12)
+	local pr = theme_number("space.6", 16)
+	local gap = theme_number("space.8", 24)
+	local left = gutter + pl + width + gap - offset
+	if (offset == 0 and width > list_width - gutter - pl - pr) or left < gutter or left >= list_width then
+		return nil
+	end
+	return { text = text, left = left, offset = offset }
+end
+
 local FileText = ui.component(function(props: {
 	path: string,
 	scope: string,
 	lines: number,
 	columns: number,
 	wrap: boolean,
+	dispatch: Dispatch,
 }): Node
 	local path = props.path
 	local lines = props.lines
 	local columns = props.columns
 	local wrap = props.wrap
+	local dispatch = props.dispatch
 	local position_key = `{props.scope}|{path}`
 	local saved = POSITIONS[position_key]
 	local saved_row: number? = if saved ~= nil and lines > 0 then math.clamp(math.floor(saved), 1, lines) else nil
@@ -61,6 +102,78 @@ local FileText = ui.component(function(props: {
 	local visible: { [number]: boolean } = {}
 	local restoring = saved_row ~= nil and saved_row > 1
 	local tearing_down = false
+	local row_notes: { [number]: State<any> } = {}
+	local hovered: number? = nil
+	local armed: number? = nil
+	local hover_timer: (() -> ())? = nil
+
+	local function clear_hover()
+		if hover_timer ~= nil then
+			local cancel = hover_timer
+			hover_timer = nil
+			cancel()
+		end
+		local index = hovered
+		hovered = nil
+		armed = nil
+		if index ~= nil then
+			local state = row_notes[index]
+			if state ~= nil and state:peek() ~= nil then
+				state:set(nil)
+			end
+		end
+	end
+
+	local function show_note(index: number): boolean
+		local state = row_notes[index]
+		if state == nil then
+			return false
+		end
+		local payload = ui.call_sync("files.blame", { path = path, line = index })
+		local text = note_from(payload)
+		local entry = nil
+		if text ~= nil then
+			local raw = fetch_line(path, index)
+			entry = blame_note(text, tostring(raw.text or ""), if wrap then 0 else across_offset:peek(), list_ref.width or 0)
+		end
+		local old = state:peek()
+		if entry == nil then
+			if old ~= nil then
+				state:set(nil)
+			end
+		elseif old == nil or old.text ~= entry.text or old.left ~= entry.left or old.offset ~= entry.offset then
+			state:set(entry)
+		end
+		return text ~= nil
+	end
+
+	local function arm(index: number)
+		if hovered ~= index then
+			return
+		end
+		armed = index
+		if not show_note(index) then
+			dispatch("files_blame", path)
+		end
+	end
+
+	local function enter_row(index: number)
+		if hovered == index then
+			return
+		end
+		clear_hover()
+		hovered = index
+		hover_timer = ui.after(BLAME_DELAY, function()
+			hover_timer = nil
+			arm(index)
+		end)
+	end
+
+	local function leave_row(index: number)
+		if hovered == index then
+			clear_hover()
+		end
+	end
 
 	local function record_top()
 		if restoring or tearing_down then
@@ -114,6 +227,32 @@ local FileText = ui.component(function(props: {
 		end)
 	end)
 
+	ui.effect(function()
+		local _ = offset:get()
+		if not wrap then
+			local _ = across_offset:get()
+		end
+		clear_hover()
+	end)
+
+	ui.effect(function()
+		local _ = blame_version:get()
+		if armed ~= nil and hovered == armed then
+			show_note(armed)
+		end
+	end)
+
+	ui.on_cleanup(function()
+		if hover_timer ~= nil then
+			local cancel = hover_timer
+			hover_timer = nil
+			cancel()
+		end
+		hovered = nil
+		armed = nil
+		row_notes = {}
+	end)
+
 	local function on_scroll_key(e: any): boolean
 		if e.editing or e.cmd or e.ctrl or e.meta or e.alt then
 			return false
@@ -151,6 +290,8 @@ local FileText = ui.component(function(props: {
 		local resolved = payload.spans
 		local is_resolved = resolved ~= nil
 		local across = if wrap then nil else { offset = across_offset, columns = columns }
+		local note = ui.use_state(nil :: any)
+		row_notes[index] = note
 
 		local function on_visible(visible_now: boolean)
 			if tearing_down then
@@ -169,12 +310,32 @@ local FileText = ui.component(function(props: {
 				visible[index] = nil
 				record_top()
 			end
+			if row_notes[index] == note then
+				row_notes[index] = nil
+			end
+			if hovered == index then
+				if hover_timer ~= nil then
+					local cancel = hover_timer
+					hover_timer = nil
+					cancel()
+				end
+				hovered = nil
+				armed = nil
+			end
 		end)
 
 		return ui.div {
 			id = `files-line-{index}`,
+			relative = true,
 			w_full = true,
 			on_visible = on_visible,
+			on_hover = function(inside: boolean)
+				if inside then
+					enter_row(index)
+				else
+					leave_row(index)
+				end
+			end,
 			ui.presence(function(): string
 				local _ = syntax_version:get()
 				if not is_resolved then
@@ -218,6 +379,42 @@ local FileText = ui.component(function(props: {
 					items = "stretch",
 					number,
 					code,
+				}
+			end),
+			ui.presence(function(): any
+				local entry = note:get()
+				local x_offset = if wrap then 0 else across_offset:get()
+				if entry == nil or entry.offset ~= x_offset or entry.left >= (list_ref.width or 0) then
+					return nil
+				end
+				return entry
+			end, function(entry: any): Node
+				return ui.row {
+					id = `files-blame-{index}`,
+					absolute = true,
+					top = 0,
+					left = entry.left,
+					right = 0,
+					h = Rows.LINE_H,
+					items = "center",
+					overflow = "hidden",
+					pointer_events = "none",
+					selectable = false,
+					ui.text {
+						entry.text,
+						literal = true,
+						truncate = true,
+						min_w = 0,
+						shrink = 1,
+						grow = 1,
+						font = "$font.mono",
+						weight = "$font.weight.light",
+						text_size = Rows.CODE_SIZE,
+						line_height = Rows.LINE_H,
+						color = "$text.tertiary",
+						y = INK_Y,
+						selectable = false,
+					},
 				}
 			end),
 		}
@@ -265,19 +462,21 @@ local FileText = ui.component(function(props: {
 	}
 end)
 
-local TextFile = ui.component(function(props: { read: () -> any, wrap: () -> boolean }): Node
+local TextFile = ui.component(function(props: { read: () -> any, wrap: () -> boolean, dispatch: Dispatch }): Node
 	local read = props.read
 	local wrap = props.wrap
+	local dispatch = props.dispatch
 	local function file(): any
 		local snapshot = snapshot_of(read)
 		local value = snapshot.file
 		return if type(value) == "table" then value else {}
 	end
 	return ui.presence(function(): string
+		local snapshot = snapshot_of(read)
 		local current = file()
 		local path = tostring(current.path or "")
 		local version = tostring(current.version or "")
-		return `{path}|{version}|{if wrap() then "wrap" else "across"}`
+		return `{snapshot.key}|{path}|{version}|{if wrap() then "wrap" else "across"}`
 	end, function(_key: string): Node
 		local snapshot = snapshot_of(read)
 		local current = if type(snapshot.file) == "table" then snapshot.file else {}
@@ -287,6 +486,7 @@ local TextFile = ui.component(function(props: { read: () -> any, wrap: () -> boo
 			lines = tonumber(current.lines) or 0,
 			columns = tonumber(current.columns) or 0,
 			wrap = wrap(),
+			dispatch = dispatch,
 		}
 	end)
 end)
@@ -502,7 +702,7 @@ local Viewer = ui.component(function(props: { read: () -> any, wrap: () -> boole
 				return failed_view(read, dispatch)
 			end,
 			text = function(): Node
-				return TextFile { read = read, wrap = wrap }
+				return TextFile { read = read, wrap = wrap, dispatch = dispatch }
 			end,
 		}),
 	}

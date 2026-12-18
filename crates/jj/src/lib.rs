@@ -1,5 +1,6 @@
 //! Driven adapter: the `jj` CLI behind the `Vcs` port.
 
+use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fs;
 use std::io::{ErrorKind, Read};
@@ -7,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 use reviu_core::domain::diff::{Diff, parse_git_patch};
-use reviu_core::domain::files::{FileContent, MAX_FILE_BYTES};
+use reviu_core::domain::files::{BlameLine, FileBlame, FileContent, MAX_FILE_BYTES};
 use reviu_core::domain::workspace::{
     ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, StackGraph, StackNode, Workspace,
 };
@@ -59,6 +60,17 @@ const STACK_NODES_TEMPLATE: &str = concat!(
     r#" ++ self.local_bookmarks().map(|b| if(b.conflict(), "", "ref\0" ++ b.name() ++ "\0")).join("")"#,
     r#" ++ "end\0""#
 );
+
+const BLAME_TEMPLATE: &str = concat!(
+    r#"self.commit().commit_id() ++ "\0""#,
+    r#" ++ self.commit().author().name().replace("\0", "␀").replace("\n", " ") ++ "\0""#,
+    r#" ++ self.commit().author().timestamp().format("%s") ++ "\0""#,
+    r#" ++ self.commit().description().first_line().replace("\0", "␀") ++ "\0""#,
+    r#" ++ if(self.commit().current_working_copy(), "1", "0") ++ "\0""#,
+    r#" ++ if(self.commit().description().trim() == "", "0", "1") ++ "\0""#,
+    r#" ++ self.line_number() ++ "\0" ++ self.content()"#
+);
+const BLAME_FIELD_COUNT: usize = 8;
 
 #[derive(Debug, Clone)]
 pub struct JjCli {
@@ -112,7 +124,11 @@ impl JjCli {
     }
 
     fn run(&self, args: &[OsString]) -> Result<String, PortError> {
-        let output = self.output(args, None)?;
+        self.run_in(None, args)
+    }
+
+    fn checked_output(&self, cwd: Option<&Path>, args: &[OsString]) -> Result<Output, PortError> {
+        let output = self.output(args, cwd)?;
         if !output.status.success() {
             return Err(PortError::CommandFailed {
                 command: self.command_line(args),
@@ -121,6 +137,11 @@ impl JjCli {
                     .to_string(),
             });
         }
+        Ok(output)
+    }
+
+    fn run_in(&self, cwd: Option<&Path>, args: &[OsString]) -> Result<String, PortError> {
+        let output = self.checked_output(cwd, args)?;
         String::from_utf8(output.stdout).map_err(|error| {
             PortError::InvalidData(format!(
                 "invalid UTF-8 in output of `{}`: {error}",
@@ -482,6 +503,64 @@ impl Vcs for JjCli {
         read_worktree_content(&ws.path, path)
     }
 
+    fn blame(&self, ws: &Workspace, path: &RepoPath, text: &str) -> Result<FileBlame, PortError> {
+        resolve_worktree_entry(&ws.path, path)?;
+        if text.is_empty() {
+            return Ok(FileBlame::uncommitted(text));
+        }
+        let cwd = Some(ws.path.as_path());
+        // Pinning prevents operation merges; op log can still snapshot unless told not to.
+        let op_args = [
+            "--ignore-working-copy",
+            "--at-op=@",
+            "op",
+            "log",
+            "--no-graph",
+            "-n",
+            "1",
+            "-T",
+            "id",
+        ]
+        .map(OsString::from);
+        let operation = self.run_in(cwd, &op_args)?;
+        let at_op = format!("--at-op={operation}");
+
+        let quoted_path = path.as_str().replace('\\', "\\\\").replace('"', "\\\"");
+        let fileset = format!("root-file:\"{quoted_path}\"");
+        let list_args = [
+            "--ignore-working-copy",
+            at_op.as_str(),
+            "file",
+            "list",
+            "-r",
+            "@",
+            "-T",
+            "path",
+            "--",
+            &fileset,
+        ]
+        .map(OsString::from);
+        if self.run_in(cwd, &list_args)?.is_empty() {
+            return Ok(FileBlame::uncommitted(text));
+        }
+
+        let args = [
+            "--ignore-working-copy",
+            at_op.as_str(),
+            "file",
+            "annotate",
+            "-r",
+            "@",
+            "-T",
+            BLAME_TEMPLATE,
+            "--",
+            path.as_str(),
+        ]
+        .map(OsString::from);
+        let output = self.checked_output(cwd, &args)?;
+        parse_jj_blame(&String::from_utf8_lossy(&output.stdout), text)
+    }
+
     fn diff(&self, _repo: &Repo, ws: &Workspace, snapshot: Snapshot) -> Result<Diff, PortError> {
         let range = self.diff_range(&ws.path, snapshot)?;
         self.diff_between(&ws.path, range.base, range.head)
@@ -558,7 +637,7 @@ fn is_gone(error: &std::io::Error) -> bool {
     matches!(error.kind(), ErrorKind::NotFound | ErrorKind::NotADirectory)
 }
 
-fn read_worktree_content(worktree: &Path, path: &RepoPath) -> Result<FileContent, PortError> {
+fn safe_worktree_path(path: &RepoPath) -> Result<PathBuf, PortError> {
     let relative = Path::new(path.as_str());
     if relative.as_os_str().is_empty()
         || !relative
@@ -569,48 +648,148 @@ fn read_worktree_content(worktree: &Path, path: &RepoPath) -> Result<FileContent
             "invalid working tree path `{path}`"
         )));
     }
+    Ok(relative.to_path_buf())
+}
+
+fn parse_jj_blame(stdout: &str, text: &str) -> Result<FileBlame, PortError> {
+    let mismatch =
+        || PortError::InvalidData("jj annotation does not match the displayed text".into());
+    let mut displayed = text.split_inclusive('\n');
+    let mut entries: Vec<BlameLine> = Vec::new();
+    let mut entry_by_commit: BTreeMap<Option<String>, u32> = BTreeMap::new();
+    let mut lines: Vec<u32> = Vec::new();
+    for (index, record) in stdout.split_inclusive('\n').enumerate() {
+        let fields: Vec<&str> = record.splitn(BLAME_FIELD_COUNT, '\0').collect();
+        if fields.len() != BLAME_FIELD_COUNT {
+            return Err(PortError::InvalidData(format!(
+                "jj blame line has {} fields, expected {BLAME_FIELD_COUNT}",
+                fields.len()
+            )));
+        }
+        if displayed.next() != Some(fields[7]) {
+            return Err(mismatch());
+        }
+        let line_number = fields[6].parse::<usize>().map_err(|_| {
+            PortError::InvalidData(format!("invalid jj blame line number `{}`", fields[6]))
+        })?;
+        if line_number != index + 1 {
+            return Err(PortError::InvalidData(format!(
+                "jj blame reported line {line_number} out of order"
+            )));
+        }
+        let commit = fields[0];
+        if !is_full_hex_oid(commit) {
+            return Err(PortError::InvalidData(format!(
+                "jj blame has invalid commit id `{commit}`"
+            )));
+        }
+        let current_working_copy = parse_bool_field(fields[4], "working copy flag")?;
+        let has_description = parse_bool_field(fields[5], "description flag")?;
+        let uncommitted = current_working_copy && !has_description;
+        let key = if uncommitted {
+            None
+        } else {
+            Some(commit.to_string())
+        };
+        let entry = if let Some(&entry) = entry_by_commit.get(&key) {
+            entry
+        } else {
+            let blame_line = if uncommitted {
+                BlameLine {
+                    commit: None,
+                    author: String::new(),
+                    time: None,
+                    summary: String::new(),
+                }
+            } else {
+                let time = if fields[2].is_empty() {
+                    None
+                } else {
+                    Some(fields[2].parse::<i64>().map_err(|_| {
+                        PortError::InvalidData(format!(
+                            "invalid jj blame author time `{}`",
+                            fields[2]
+                        ))
+                    })?)
+                };
+                BlameLine {
+                    commit: Some(CommitId::new(commit)),
+                    author: fields[1].to_string(),
+                    time,
+                    summary: fields[3].to_string(),
+                }
+            };
+            let index = u32::try_from(entries.len())
+                .map_err(|_| PortError::InvalidData("jj blame has too many entries".to_string()))?;
+            entries.push(blame_line);
+            entry_by_commit.insert(key, index);
+            index
+        };
+        lines.push(entry);
+    }
+    if displayed.next().is_some() {
+        return Err(mismatch());
+    }
+    Ok(FileBlame::new(lines, entries))
+}
+
+fn parse_bool_field(value: &str, label: &str) -> Result<bool, PortError> {
+    match value {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => Err(PortError::InvalidData(format!(
+            "invalid jj blame {label} `{value}`"
+        ))),
+    }
+}
+
+enum ResolvedWorktreeEntry {
+    Symlink(PathBuf),
+    File(PathBuf),
+}
+
+fn resolve_worktree_entry(
+    worktree: &Path,
+    path: &RepoPath,
+) -> Result<ResolvedWorktreeEntry, PortError> {
+    let relative_buf = safe_worktree_path(path)?;
+    let relative = relative_buf.as_path();
     let root = fs::canonicalize(worktree)?;
     let outside =
         || PortError::InvalidData(format!("working tree path `{path}` escapes the checkout"));
     let parent = relative.parent().ok_or_else(outside)?;
-    let parent = match fs::canonicalize(root.join(parent)) {
-        Ok(parent) => parent,
-        Err(error) if is_gone(&error) => return Ok(FileContent::Missing),
-        Err(error) => return Err(PortError::Io(error)),
-    };
+    let parent = fs::canonicalize(root.join(parent))?;
     if !parent.starts_with(&root) {
         return Err(outside());
     }
     let file = parent.join(relative.file_name().ok_or_else(outside)?);
-    let metadata = match fs::symlink_metadata(&file) {
-        Ok(metadata) => metadata,
-        Err(error) if is_gone(&error) => return Ok(FileContent::Missing),
-        Err(error) => return Err(PortError::Io(error)),
-    };
-    let kind = metadata.file_type();
+    let kind = fs::symlink_metadata(&file)?.file_type();
     if kind.is_symlink() {
-        let target = fs::read_link(&file)?;
-        let bytes = target.to_string_lossy().into_owned().into_bytes();
-        if bytes.len() as u64 > MAX_FILE_BYTES {
-            return Ok(FileContent::TooLarge {
-                bytes: bytes.len() as u64,
-            });
-        }
-        return Ok(FileContent::from_bytes(bytes));
+        return Ok(ResolvedWorktreeEntry::Symlink(fs::read_link(&file)?));
     }
     if !kind.is_file() {
         return Err(PortError::InvalidData(format!(
             "working tree path `{path}` is not a file"
         )));
     }
-    let resolved = match fs::canonicalize(&file) {
-        Ok(resolved) => resolved,
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(FileContent::Missing),
-        Err(error) => return Err(PortError::Io(error)),
-    };
+    let resolved = fs::canonicalize(&file)?;
     if !resolved.starts_with(&root) {
         return Err(outside());
     }
+    Ok(ResolvedWorktreeEntry::File(resolved))
+}
+
+fn read_worktree_content(worktree: &Path, path: &RepoPath) -> Result<FileContent, PortError> {
+    let resolved = match resolve_worktree_entry(worktree, path) {
+        Ok(ResolvedWorktreeEntry::File(resolved)) => resolved,
+        Ok(ResolvedWorktreeEntry::Symlink(target)) => {
+            return Ok(FileContent::from_bytes(
+                target.to_string_lossy().into_owned().into_bytes(),
+            ));
+        }
+        Err(PortError::Io(error)) if is_gone(&error) => return Ok(FileContent::Missing),
+        Err(error) => return Err(error),
+    };
     let metadata = match fs::metadata(&resolved) {
         Ok(metadata) => metadata,
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(FileContent::Missing),

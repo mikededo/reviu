@@ -5,7 +5,7 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use crate::app::repo_tree::{RepoFiles, RepoRow};
-use crate::domain::files::FileContent;
+use crate::domain::files::{FileBlame, FileContent};
 use crate::domain::workspace::{RepoPath, Workspace};
 use crate::ports::Snapshot;
 
@@ -127,7 +127,9 @@ fn parent_suffix(folder: &str, depth: usize) -> String {
 pub struct OpenFile {
     pub path: RepoPath,
     pub content: Load<Arc<FileContent>>,
+    pub blame: Load<Arc<FileBlame>>,
     request: Option<u64>,
+    blame_request: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -145,6 +147,12 @@ pub enum FilesMsg {
         request: u64,
         path: RepoPath,
         result: Result<FileContent, String>,
+    },
+    Blame(RepoPath),
+    Blamed {
+        request: u64,
+        path: RepoPath,
+        result: Result<FileBlame, String>,
     },
 }
 
@@ -274,7 +282,94 @@ pub(super) fn handle(state: &mut AppState, msg: FilesMsg) -> Vec<Effect> {
             apply_read(state, request, &path, result);
             Vec::new()
         }
+        FilesMsg::Blame(path) => blame_file(state, path),
+        FilesMsg::Blamed {
+            request,
+            path,
+            result,
+        } => {
+            apply_blamed(state, request, &path, result);
+            Vec::new()
+        }
     }
+}
+
+fn blame_file(state: &mut AppState, path: RepoPath) -> Vec<Effect> {
+    let Some((workspace, checkout)) = active_workspace(state) else {
+        return Vec::new();
+    };
+    if state.recovery.contains(&workspace.name) {
+        return Vec::new();
+    }
+    let Some(tab) = state.file_browsers.get(&checkout).and_then(|browser| {
+        browser
+            .tabs
+            .iter()
+            .find(|tab| tab.path == path && matches!(tab.blame, Load::Idle | Load::Failed(_)))
+    }) else {
+        return Vec::new();
+    };
+    let Load::Ready(content) = &tab.content else {
+        return Vec::new();
+    };
+    let FileContent::Text(text) = content.as_ref() else {
+        return Vec::new();
+    };
+    let text = text.as_str().to_owned();
+    let request = next_file_request(state);
+    let browser = state
+        .file_browsers
+        .get_mut(&checkout)
+        .expect("checked browser");
+    let tab = browser
+        .tabs
+        .iter_mut()
+        .find(|tab| tab.path == path)
+        .expect("checked tab");
+    tab.blame = Load::Loading;
+    tab.blame_request = Some(request);
+    vec![Effect::Blame {
+        workspace,
+        request,
+        path,
+        text,
+    }]
+}
+
+fn apply_blamed(
+    state: &mut AppState,
+    request: u64,
+    path: &RepoPath,
+    result: Result<FileBlame, String>,
+) -> bool {
+    if request == 0 {
+        return false;
+    }
+    for browser in state.file_browsers.values_mut() {
+        let Some(tab) = browser
+            .tabs
+            .iter_mut()
+            .find(|tab| tab.blame_request == Some(request))
+        else {
+            continue;
+        };
+        if tab.path != *path {
+            return false;
+        }
+        tab.blame_request = None;
+        tab.blame = match result {
+            Ok(blame)
+                if matches!(&tab.content, Load::Ready(content)
+                if matches!(content.as_ref(), FileContent::Text(text) if text.line_count() == blame.len())) =>
+            {
+                Load::Ready(Arc::new(blame))
+            }
+            Ok(_) => Load::Failed("blame line count does not match the displayed text".into()),
+            Err(error) => Load::Failed(error),
+        };
+        return true;
+    }
+    false
 }
 
 fn open_file(state: &mut AppState, path: RepoPath) -> Vec<Effect> {
@@ -301,7 +396,9 @@ fn open_file(state: &mut AppState, path: RepoPath) -> Vec<Effect> {
         browser.tabs.push(OpenFile {
             path: path.clone(),
             content: Load::Loading,
+            blame: Load::Idle,
             request: None,
+            blame_request: None,
         });
     }
     browser.active = Some(path.clone());
@@ -492,10 +589,13 @@ fn apply_read(
         let tab = &mut browser.tabs[index];
         return match result {
             Ok(content) => {
+                let blame_reset = !matches!(tab.blame, Load::Idle);
+                tab.blame = Load::Idle;
+                tab.blame_request = None;
                 if let Load::Ready(old) = &tab.content
                     && old.as_ref() == &content
                 {
-                    return false;
+                    return blame_reset;
                 }
                 tab.content = Load::Ready(Arc::new(content));
                 true
@@ -539,6 +639,22 @@ pub(super) fn run_effect(ports: &Ports, effect: Effect) -> Msg {
                 .read_file(&workspace, &path)
                 .map_err(|error| error.to_string());
             Msg::Files(FilesMsg::Read {
+                request,
+                path,
+                result,
+            })
+        }
+        Effect::Blame {
+            workspace,
+            request,
+            path,
+            text,
+        } => {
+            let result = ports
+                .vcs
+                .blame(&workspace, &path, &text)
+                .map_err(|error| error.to_string());
+            Msg::Files(FilesMsg::Blamed {
                 request,
                 path,
                 result,
@@ -649,6 +765,8 @@ pub(super) fn accept_background(state: &mut AppState, msg: FilesMsg) -> Option<V
                 return None;
             }
             tab.content = Load::Ready(Arc::new(content));
+            tab.blame = Load::Idle;
+            tab.blame_request = None;
             Some(Vec::new())
         }
         _ => None,

@@ -1,9 +1,9 @@
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use reviu_core::app::state::{Load, Msg, Route};
-use reviu_core::domain::files::{FileContent, FileText};
-use reviu_core::domain::workspace::RepoPath;
+use reviu_core::domain::files::{BlameLine, FileBlame, FileContent, FileText};
+use reviu_core::domain::workspace::{CommitId, RepoPath};
 use zgx::input::{InputEvent, PointerButton};
 use zgx::scene::NodeKind;
 use zgx_script::testing::TestApp;
@@ -32,6 +32,45 @@ fn set_content(harness: &Harness, path: &str, content: FileContent) {
         .lock()
         .expect("contents")
         .insert(path.to_string(), content);
+}
+
+fn set_blame(harness: &Harness, path: &str, blame: FileBlame) {
+    harness
+        .vcs
+        .blame
+        .lock()
+        .expect("blame")
+        .insert(path.to_string(), blame);
+}
+
+fn committed_blame_line(author: &str, seconds_ago: i64, summary: &str) -> BlameLine {
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("clock")
+        .as_secs() as i64;
+    BlameLine {
+        commit: Some(CommitId::new("abcdef0123456789")),
+        author: author.to_string(),
+        time: Some(now - seconds_ago),
+        summary: summary.to_string(),
+    }
+}
+
+fn uncommitted_blame_line() -> BlameLine {
+    BlameLine {
+        commit: None,
+        author: String::new(),
+        time: None,
+        summary: String::new(),
+    }
+}
+
+fn open_viewer_file(harness: &Harness, path: &str) -> (std::rc::Rc<Desktop>, TestApp) {
+    let (desktop, mut app) = mount(harness, 1200., 600.);
+    open_files_tab(&desktop, &mut app);
+    open_path(&desktop, &mut app, path);
+    assert!(app.wait_until(|app| app.find("files-line-1").is_some()));
+    (desktop, app)
 }
 
 fn mount(harness: &Harness, width: f32, height: f32) -> (std::rc::Rc<Desktop>, TestApp) {
@@ -1378,6 +1417,343 @@ fn a_collapsed_sidebar_moves_the_workspace_header_into_the_title_bar() {
     assert!(
         app.shown("workspace-header") && app.bounds("collapsed-titlebar").height < 0.1,
         "the header did not return at once"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn blame_note_appears_after_the_hover_delay_once_blame_is_ready_and_leaves_on_exit() {
+    let mut fixture = harness();
+    set_files(&mut fixture, &[("a.rs", "one\ntwo\n")]);
+    let gate = Arc::new(Gate::default());
+    Arc::get_mut(&mut fixture.vcs)
+        .expect("unique vcs")
+        .blame_gate = Some(gate.clone());
+    set_blame(
+        &fixture,
+        "a.rs",
+        FileBlame::new(
+            vec![0, 1],
+            vec![
+                committed_blame_line("Ana", 5 * 60, "first change"),
+                uncommitted_blame_line(),
+            ],
+        ),
+    );
+    let (desktop, mut app) = open_viewer_file(&fixture, "a.rs");
+    let line_before = app.bounds("files-line-1");
+    let code_before = text_bounds(&mut app, "one");
+
+    app.hover("files-line-1");
+    assert!(app.find("files-blame-1").is_none(), "note appeared at once");
+    app.frames(10);
+    assert!(
+        app.find("files-blame-1").is_none(),
+        "note appeared before the delay"
+    );
+    assert_eq!(
+        fixture.log.count("files.blame"),
+        0,
+        "blame was asked before the hover delay"
+    );
+
+    app.skip_frames(20);
+    app.frames(2);
+    assert!(
+        app.wait_until(|_| fixture.log.contains("files.blame")),
+        "blame was not asked after the hover delay"
+    );
+    assert!(
+        desktop
+            .state
+            .borrow()
+            .file_browser()
+            .and_then(|browser| browser.active_file())
+            .is_some_and(|tab| matches!(tab.blame, Load::Loading)),
+        "blame finished before the gate released"
+    );
+    assert!(
+        app.find("files-blame-1").is_none(),
+        "the note showed while blame was loading"
+    );
+
+    gate.release();
+    assert!(
+        app.wait_until(|app| app.find("files-blame-1").is_some()),
+        "the note did not appear when blame arrived: {:?}",
+        app.error()
+    );
+    assert_eq!(app.text("files-blame-1"), "Ana, hace 5 min · first change");
+    assert_eq!(app.bounds("files-line-1"), line_before, "the row moved");
+    let code_after = text_bounds(&mut app, "one");
+    assert_eq!(code_after, code_before, "the code moved");
+    let note = app.bounds("files-blame-1");
+    let code = app.find(r#"#files-viewer-list >> "one""#).expect("code");
+    let ink = app
+        .ui
+        .scene
+        .borrow()
+        .text_range_area(code, 0..3)
+        .expect("code ink");
+    let gap = note.x - (ink.x + ink.width);
+    assert!(
+        (gap - 24.).abs() <= 1.,
+        "expected a 24 pt gap after the last glyph, got {gap}"
+    );
+
+    app.hover("files-search");
+    assert!(
+        app.find("files-blame-1").is_none(),
+        "the note stayed after the pointer left"
+    );
+
+    app.hover("files-line-1");
+    app.skip_frames(20);
+    app.frames(2);
+    assert!(app.wait_until(|app| app.find("files-blame-1").is_some()));
+    assert_eq!(
+        fixture.log.count("files.blame"),
+        1,
+        "blame was asked again for the same version"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn blame_note_says_sin_confirmar_for_an_uncommitted_line_and_only_one_row_shows_it() {
+    let mut fixture = harness();
+    set_files(&mut fixture, &[("a.rs", "one\ntwo\n")]);
+    set_blame(
+        &fixture,
+        "a.rs",
+        FileBlame::new(
+            vec![0, 1],
+            vec![
+                committed_blame_line("Ana", 5 * 60, "first change"),
+                uncommitted_blame_line(),
+            ],
+        ),
+    );
+    let (_desktop, mut app) = open_viewer_file(&fixture, "a.rs");
+
+    app.hover("files-line-2");
+    app.skip_frames(20);
+    app.frames(2);
+    assert!(app.wait_until(|app| app.find("files-blame-2").is_some()));
+    assert_eq!(app.text("files-blame-2"), "Sin confirmar");
+
+    app.hover("files-line-1");
+    app.skip_frames(20);
+    app.frames(2);
+    assert!(app.wait_until(|app| app.find("files-blame-1").is_some()));
+    assert_eq!(app.text("files-blame-1"), "Ana, hace 5 min · first change");
+    assert!(
+        app.find("files-blame-2").is_none(),
+        "two rows showed a note at once"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_failed_blame_shows_nothing_and_retries_on_the_next_hover() {
+    let mut fixture = harness();
+    set_files(&mut fixture, &[("a.rs", "one\n")]);
+    *fixture.vcs.blame_error.lock().expect("blame error") = Some("sin historial".into());
+    let (desktop, mut app) = open_viewer_file(&fixture, "a.rs");
+
+    app.hover("files-line-1");
+    app.skip_frames(20);
+    app.frames(2);
+    assert!(app.wait_until(|_| matches!(
+        desktop.state.borrow().file_browser().unwrap().active_file().unwrap().blame,
+        Load::Failed(_)
+    )));
+    assert!(app.find("files-blame-1").is_none());
+    assert!(desktop.state.borrow().notice.is_none());
+
+    *fixture.vcs.blame_error.lock().expect("blame error") = None;
+    set_blame(&fixture, "a.rs", FileBlame::uncommitted("one\n"));
+    app.hover("files-search");
+    app.hover("files-line-1");
+    app.skip_frames(20);
+    app.frames(2);
+    assert!(app.wait_until(|app| app.find("files-blame-1").is_some()));
+    assert_eq!(fixture.log.count("files.blame"), 2);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn reload_retires_blame_without_remounting_unchanged_text() {
+    let mut fixture = harness();
+    set_files(&mut fixture, &[("a.rs", "one\n")]);
+    set_blame(&fixture, "a.rs", FileBlame::uncommitted("one\n"));
+    let (desktop, mut app) = open_viewer_file(&fixture, "a.rs");
+    app.hover("files-line-1");
+    app.skip_frames(20);
+    app.frames(2);
+    assert!(app.wait_until(|app| app.find("files-blame-1").is_some()));
+    assert_eq!(app.text("files-blame-1"), "Sin confirmar");
+    let row = app.find("files-line-1").expect("row");
+
+    set_blame(
+        &fixture,
+        "a.rs",
+        FileBlame::new(
+            vec![0],
+            vec![committed_blame_line("Ana", 5 * 60, "committed")],
+        ),
+    );
+    desktop.apply(Msg::Reload);
+    assert!(app.wait_until(|app| app.find("files-blame-1").is_none()));
+    assert_eq!(app.find("files-line-1"), Some(row));
+    assert_eq!(fixture.log.count("files.blame"), 1);
+
+    app.hover("files-search");
+    app.hover("files-line-1");
+    app.skip_frames(20);
+    app.frames(2);
+    assert!(app.wait_until(|app| app.find("files-blame-1").is_some()));
+    assert_eq!(app.text("files-blame-1"), "Ana, hace 5 min · committed");
+    assert_eq!(fixture.log.count("files.blame"), 2);
+}
+
+#[test]
+fn copying_code_does_not_copy_the_blame_note() {
+    let mut fixture = harness();
+    set_files(&mut fixture, &[("a.rs", "line one\nline two\n")]);
+    set_blame(
+        &fixture,
+        "a.rs",
+        FileBlame::new(
+            vec![0, 0],
+            vec![committed_blame_line("Ana", 5 * 60, "first change")],
+        ),
+    );
+    let (_desktop, mut app) = open_viewer_file(&fixture, "a.rs");
+    app.hover("files-line-1");
+    app.skip_frames(20);
+    app.frames(2);
+    assert!(app.wait_until(|app| app.find("files-blame-1").is_some()));
+    assert_eq!(app.text("files-blame-1"), "Ana, hace 5 min · first change");
+
+    app.ui.clear_text_selection();
+    assert!(app.ui.select_all());
+    let mut copied = String::new();
+    assert!(app.ui.copy_selection_from(|content| {
+        copied = content.text.clone();
+        true
+    }));
+    assert!(copied.contains("line one"), "nothing copied: {copied:?}");
+    assert!(copied.contains("line two"), "nothing copied: {copied:?}");
+    assert!(!copied.contains("Ana"), "blame author copied: {copied:?}");
+    assert!(
+        !copied.contains("first change"),
+        "blame summary copied: {copied:?}"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn hovering_a_line_reruns_only_the_rows_involved() {
+    let mut fixture = harness();
+    let content: String = (1..=120)
+        .map(|index| format!("line number code {index}\n"))
+        .collect();
+    set_files(&mut fixture, &[("a.rs", content.as_str())]);
+    let lines: Vec<u32> = vec![0; 120];
+    let entries: Vec<BlameLine> = (0..120)
+        .map(|index| committed_blame_line("Ana", 5 * 60, &format!("change {index}")))
+        .collect();
+    set_blame(&fixture, "a.rs", FileBlame::new(lines, entries));
+    let (desktop, mut app) = open_viewer_file(&fixture, "a.rs");
+    assert!(
+        app.wait_until(|_| desktop.file_syntax_in_flight.borrow().is_empty()),
+        "highlighting did not settle"
+    );
+    app.frames(4);
+    let stable = app.calls();
+    app.frames(2);
+    assert_eq!(app.calls(), stable, "the idle viewer still ran scripts");
+    let list = app.find("files-viewer-list").expect("list");
+    let mounted = zgx_script::driver::rows(&app.ui.scene.borrow(), list).len();
+    assert!(mounted > 5, "only {mounted} rows mounted");
+
+    let baseline = app.calls();
+    app.hover("files-line-1");
+    app.skip_frames(20);
+    app.frames(2);
+    assert!(
+        app.wait_until(|app| app.find("files-blame-1").is_some()),
+        "the note did not show"
+    );
+    let moved = app.calls().saturating_sub(baseline);
+    assert!(
+        moved < mounted as u64,
+        "hovering rebuilt mounted rows: {moved} script calls for {mounted} rows"
+    );
+
+    let row = app.find("files-line-1").expect("hovered row");
+    let before = app.bounds("files-line-1");
+    app.scroll("files-viewer-list", 6.);
+    app.frames(2);
+    assert_eq!(app.find("files-line-1"), Some(row), "the row remounted");
+    assert!(
+        app.bounds("files-line-1").y < before.y,
+        "the viewer did not scroll"
+    );
+    assert!(
+        app.find("files-blame-1").is_none(),
+        "the note stayed after the list scrolled"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn blame_omits_wrapped_lines_and_cannot_scroll_into_the_gutter() {
+    let mut fixture = harness();
+    let long_line = "word ".repeat(120);
+    let content = format!("{long_line}\none\n");
+    set_files(&mut fixture, &[("a.rs", &content)]);
+    set_blame(&fixture, "a.rs", FileBlame::uncommitted(&content));
+    let (desktop, mut app) = open_viewer_file(&fixture, "a.rs");
+    assert!(app.wait_until(|app| app.bounds("files-line-1").height > 25.));
+    app.hover("files-line-1");
+    app.skip_frames(20);
+    app.frames(2);
+    assert!(app.wait_until(|_| matches!(
+        desktop.state.borrow().file_browser().unwrap().active_file().unwrap().blame,
+        Load::Ready(_)
+    )));
+    assert!(app.find("files-blame-1").is_none());
+
+    desktop.apply(Msg::SetWrapCode(false));
+    assert!(app.wait_until(|app| app.bounds("files-line-1").height < 20.));
+    app.hover("files-line-2");
+    app.skip_frames(20);
+    app.frames(2);
+    assert!(app.wait_until(|app| app.find("files-blame-2").is_some()));
+
+    let row = app.find("files-line-2").expect("hovered row");
+    let gutter = app.bounds("files-line-number-2");
+    let before = text_bounds(&mut app, "one");
+    let note_before = app.bounds("files-blame-2");
+    let delta = note_before.x - gutter.x - gutter.width + 8.;
+    zgx_script::driver::wheel(&mut app.ui, row, delta, 0., None);
+    app.frames(3);
+    assert!(before.x - text_bounds(&mut app, "one").x > delta - 1.);
+    assert_eq!(app.find("files-line-2"), Some(row));
+    assert!(
+        app.find("files-blame-2").is_none(),
+        "scroll did not dismiss the note"
+    );
+
+    app.hover("files-search");
+    app.hover("files-line-2");
+    app.skip_frames(20);
+    app.frames(2);
+    assert!(
+        app.find("files-blame-2").is_none(),
+        "the note overpainted the gutter"
     );
     assert_eq!(app.error(), None);
 }

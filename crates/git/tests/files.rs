@@ -38,6 +38,31 @@ fn run_git(cwd: &Path, args: &[&str]) {
     );
 }
 
+fn run_git_as(cwd: &Path, name: &str, email: &str, date: &str, args: &[&str]) {
+    let output = Command::new("git")
+        .current_dir(cwd)
+        .env("GIT_AUTHOR_NAME", name)
+        .env("GIT_AUTHOR_EMAIL", email)
+        .env("GIT_AUTHOR_DATE", date)
+        .env("GIT_COMMITTER_NAME", name)
+        .env("GIT_COMMITTER_EMAIL", email)
+        .env("GIT_COMMITTER_DATE", date)
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+        .env_remove("GIT_CONFIG_COUNT")
+        .stdin(Stdio::null())
+        .args(args)
+        .output()
+        .expect("run git");
+    assert!(
+        output.status.success(),
+        "git {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 fn init_repo(temp: &TempDir) -> PathBuf {
     run_git(temp.path(), &["init", "-q", "-b", "main", "repo"]);
     let root = temp.path().join("repo");
@@ -212,4 +237,174 @@ fn reads_text_binary_large_missing_and_links_as_bytes() {
             .is_err()
     );
     assert!(cli.read_file(&ws, &RepoPath::new("/etc/passwd")).is_err());
+}
+
+#[test]
+fn blame_reports_committed_authors_dates_shared_entries_and_uncommitted_lines() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    run_git(temp.path(), &["init", "-q", "-b", "main", "repo"]);
+    let root = temp.path().join("repo");
+    write_file(&root, "a.txt", b"one\ntwo\n");
+    run_git(&root, &["add", "a.txt"]);
+    run_git_as(
+        &root,
+        "Ana",
+        "ana@example.test",
+        "@1700000000 +0000",
+        &["commit", "-q", "-m", "first line"],
+    );
+    write_file(&root, "a.txt", b"one\nchanged\nthree\n");
+    run_git(&root, &["add", "a.txt"]);
+    run_git_as(
+        &root,
+        "Bob",
+        "bob@example.test",
+        "@1700086400 +0000",
+        &["commit", "-q", "-m", "second line"],
+    );
+    write_file(&root, "a.txt", b"one\nchanged\nthree\nlocal\n");
+
+    let cli = GitCli::new();
+    let ws = workspace(&cli, &root);
+    let index = root.join(".git/index");
+    let before_bytes = fs::read(&index).expect("index bytes");
+    let before_meta = fs::metadata(&index).expect("index metadata");
+    let blame = cli
+        .blame(&ws, &RepoPath::new("a.txt"), "one\nchanged\nthree\nlocal\n")
+        .expect("blame");
+    let after_bytes = fs::read(&index).expect("index bytes");
+    let after_meta = fs::metadata(&index).expect("index metadata");
+    assert_eq!(before_bytes, after_bytes, "blame wrote the index");
+    assert_eq!(
+        before_meta.modified().expect("index mtime"),
+        after_meta.modified().expect("index mtime"),
+        "blame touched the index"
+    );
+
+    assert_eq!(blame.len(), 4);
+    let first = blame.line(0).expect("first line");
+    assert!(first.commit.is_some());
+    assert_eq!(first.author, "Ana");
+    assert_eq!(first.time, Some(1_700_000_000));
+    assert_eq!(first.summary, "first line");
+    let second = blame.line(1).expect("second line");
+    let third = blame.line(2).expect("third line");
+    assert_eq!(second.author, "Bob");
+    assert_eq!(second.time, Some(1_700_086_400));
+    assert_eq!(second.summary, "second line");
+    assert!(
+        std::ptr::eq(second, third),
+        "lines of one commit share an entry"
+    );
+    let local = blame.line(3).expect("local line");
+    assert_eq!(local.commit, None);
+    assert!(blame.line(4).is_none());
+
+    assert!(
+        cli.blame(&ws, &RepoPath::new("../outside/secret.txt"), "text")
+            .is_err()
+    );
+    assert!(
+        cli.blame(&ws, &RepoPath::new("/etc/passwd"), "text")
+            .is_err()
+    );
+    assert!(
+        cli.blame(&ws, &RepoPath::new("dir/../../secret"), "text")
+            .is_err()
+    );
+}
+
+#[test]
+fn blame_marks_every_line_uncommitted_in_a_repository_without_commits() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    run_git(temp.path(), &["init", "-q", "-b", "main", "repo"]);
+    let root = temp.path().join("repo");
+    write_file(&root, "new.txt", b"hola\nmundo\n");
+    let cli = GitCli::new();
+    let ws = workspace(&cli, &root);
+    let blame = cli
+        .blame(&ws, &RepoPath::new("new.txt"), "hola\nmundo\n")
+        .expect("unborn blame");
+    assert_eq!(blame.len(), 2);
+    assert_eq!(blame.line(0).expect("line 1").commit, None);
+    assert_eq!(blame.line(1).expect("line 2").commit, None);
+    assert!(
+        cli.blame(&ws, &RepoPath::new("../outside/secret.txt"), "text")
+            .is_err()
+    );
+}
+
+#[test]
+fn blame_uses_viewer_text_without_running_checkout_filters() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp);
+    write_file(&root, "dir/a.txt", b"first\nsecond\n");
+    write_file(&root, ".gitattributes", b"dir/a.txt filter=probe\n");
+    run_git(&root, &["add", "."]);
+    run_git(&root, &["commit", "-qm", "history"]);
+    let marker = temp.path().join("filter-ran");
+    let filter = format!("touch '{}'; cat", marker.display());
+    run_git(&root, &["config", "filter.probe.clean", &filter]);
+    let cli = GitCli::new();
+    let ws = workspace(&cli, &root);
+    write_file(&root, "dir/a.txt", b"disk edit\nfirst\nsecond\n");
+    let blame = cli
+        .blame(
+            &ws,
+            &RepoPath::new("dir/a.txt"),
+            "first\nviewer edit\nsecond\n",
+        )
+        .expect("blame viewer text");
+    assert_eq!(blame.len(), 3);
+    assert_eq!(blame.line(0).expect("first").summary, "history");
+    assert_eq!(blame.line(1).expect("viewer edit").commit, None);
+    assert_eq!(blame.line(2).expect("second").summary, "history");
+    assert!(!marker.exists());
+
+    #[cfg(unix)]
+    {
+        fs::rename(root.join("dir"), temp.path().join("outside")).expect("move directory");
+        std::os::unix::fs::symlink(temp.path().join("outside"), root.join("dir")).expect("symlink");
+        let err = cli
+            .blame(&ws, &RepoPath::new("dir/a.txt"), "first\nsecond\n")
+            .unwrap_err();
+        assert!(err.to_string().contains("escapes the checkout"), "{err}");
+    }
+}
+
+#[test]
+fn blame_marks_untracked_and_empty_files_uncommitted_and_accepts_lossy_text() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp);
+    write_file(&root, "latin1.txt", b"caf\xe9\nplain\n");
+    write_file(&root, "empty.txt", b"");
+    run_git(&root, &["add", "."]);
+    run_git(&root, &["commit", "-qm", "text"]);
+    write_file(&root, "new.txt", b"new\nmore\n");
+    let cli = GitCli::new();
+    let ws = workspace(&cli, &root);
+    for (path, text, count) in [("new.txt", "new\nmore\n", 2), ("empty.txt", "", 1)] {
+        let blame = cli
+            .blame(&ws, &RepoPath::new(path), text)
+            .expect("uncommitted");
+        assert_eq!(blame.len(), count);
+        assert!((0..count).all(|line| blame.line(line).expect("line").commit.is_none()));
+    }
+    let blame = cli
+        .blame(&ws, &RepoPath::new("latin1.txt"), "caf�\nplain\n")
+        .expect("lossy text");
+    assert_eq!(blame.len(), 2);
+    assert_eq!(blame.line(1).expect("unchanged line").summary, "text");
 }

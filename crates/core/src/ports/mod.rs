@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use thiserror::Error;
 
 use crate::domain::diff::Diff;
-use crate::domain::files::FileContent;
+use crate::domain::files::{FileBlame, FileContent};
 use crate::domain::guide::Guide;
 use crate::domain::review::WorkspaceReview;
 use crate::domain::settings::Settings;
@@ -60,6 +60,14 @@ pub trait Vcs: Send + Sync {
     }
     fn read_file(&self, _ws: &Workspace, _path: &RepoPath) -> Result<FileContent, PortError> {
         Err(PortError::InvalidData("file content unavailable".into()))
+    }
+    fn blame(
+        &self,
+        _ws: &Workspace,
+        _path: &RepoPath,
+        _text: &str,
+    ) -> Result<FileBlame, PortError> {
+        Err(PortError::InvalidData("blame unavailable".into()))
     }
     fn stack_graph(&self, _ws: &Workspace) -> Result<Option<StackGraph>, PortError> {
         Ok(None)

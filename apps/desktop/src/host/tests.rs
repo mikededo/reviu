@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use reviu_core::app::state::{Load, Msg, Ports, WorkspaceEntry};
 use reviu_core::domain::diff::{Diff, parse_git_patch};
-use reviu_core::domain::files::FileContent;
+use reviu_core::domain::files::{FileBlame, FileContent};
 use reviu_core::domain::guide::Guide;
 use reviu_core::domain::review::WorkspaceReview;
 use reviu_core::domain::settings::{FileKind, FileRule, Settings};
@@ -364,6 +364,15 @@ impl Log {
             .any(|(name, _)| name.starts_with(prefix))
     }
 
+    fn count(&self, prefix: &str) -> usize {
+        self.entries
+            .lock()
+            .expect("log lock")
+            .iter()
+            .filter(|(name, _)| name.starts_with(prefix))
+            .count()
+    }
+
     fn threads(&self) -> Vec<ThreadId> {
         self.entries
             .lock()
@@ -407,6 +416,9 @@ struct FakeVcs {
     read_error: Mutex<Option<String>>,
     list_gate: Option<Arc<Gate>>,
     read_gate: Option<Arc<Gate>>,
+    blame: Mutex<HashMap<String, FileBlame>>,
+    blame_error: Mutex<Option<String>>,
+    blame_gate: Option<Arc<Gate>>,
     log: Log,
 }
 
@@ -511,6 +523,23 @@ impl Vcs for FakeVcs {
             .get(path.as_str())
             .cloned()
             .unwrap_or(FileContent::Missing))
+    }
+
+    fn blame(&self, ws: &Workspace, path: &RepoPath, _text: &str) -> Result<FileBlame, PortError> {
+        self.log.push(format!("files.blame:{}:{path}", ws.name));
+        if let Some(gate) = &self.blame_gate {
+            gate.wait();
+        }
+        if let Some(error) = self.blame_error.lock().expect("blame error").as_deref() {
+            return Err(port_err(error.to_string()));
+        }
+        Ok(self
+            .blame
+            .lock()
+            .expect("blame")
+            .get(path.as_str())
+            .cloned()
+            .unwrap_or_else(|| FileBlame::new(Vec::new(), Vec::new())))
     }
 
     fn diff(&self, repo: &Repo, ws: &Workspace, snapshot: Snapshot) -> Result<Diff, PortError> {
@@ -763,6 +792,9 @@ fn harness() -> Harness {
             read_error: Mutex::new(None),
             list_gate: None,
             read_gate: None,
+            blame: Mutex::new(HashMap::new()),
+            blame_error: Mutex::new(None),
+            blame_gate: None,
             repo: Ok(repo()),
             workspaces: Ok(vec![
                 workspace("default", "bbbbbbbbbbbb2222"),

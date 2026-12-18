@@ -6,7 +6,7 @@ use reviu_core::app::state::{
     AppState, Effect, FilesMsg, Load, Msg, Route, Settings, Tab, WorkspaceEntry, update,
 };
 use reviu_core::domain::diff::Diff;
-use reviu_core::domain::files::{FileContent, FileText};
+use reviu_core::domain::files::{BlameLine, FileBlame, FileContent, FileText};
 use reviu_core::domain::review::WorkspaceReview;
 use reviu_core::domain::workspace::{
     ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace,
@@ -892,10 +892,369 @@ fn background_replies_publish_only_changes_and_ignore_foreground_reads_in_flight
     assert_eq!(state.file_browser().expect("browser").rows, before_rows);
 }
 
+fn sample_blame() -> FileBlame {
+    FileBlame::new(
+        vec![0, 1],
+        vec![
+            BlameLine {
+                commit: Some(CommitId::new("aaaa")),
+                author: "Ana".into(),
+                time: Some(10),
+                summary: "first".into(),
+            },
+            BlameLine {
+                commit: None,
+                author: String::new(),
+                time: None,
+                summary: String::new(),
+            },
+        ],
+    )
+}
+
+fn blame_effect(effects: &[Effect]) -> Option<(u64, RepoPath)> {
+    effects.iter().find_map(|effect| match effect {
+        Effect::Blame { request, path, .. } => Some((*request, path.clone())),
+        _ => None,
+    })
+}
+
+#[test]
+fn blame_asks_only_for_open_text_when_idle_or_failed_and_applies_to_its_tab() {
+    let mut state = base_state();
+    open_workspace(&mut state, "a");
+    let effects = update(&mut state, Msg::SetTab(Tab::Files));
+    listed(
+        &mut state,
+        list_effect(&effects).expect("list").0,
+        &["a.rs", "b.rs"],
+    );
+    let effects = update(
+        &mut state,
+        Msg::Files(FilesMsg::Open(RepoPath::new("a.rs"))),
+    );
+    let (read, _) = read_effect(&effects).expect("read");
+    let effects = update(
+        &mut state,
+        Msg::Files(FilesMsg::Blame(RepoPath::new("a.rs"))),
+    );
+    assert!(blame_effect(&effects).is_none(), "content is still loading");
+    read_text(&mut state, read, "a.rs", "one\ntwo\n");
+    assert!(matches!(
+        state
+            .file_browser()
+            .expect("browser")
+            .active_file()
+            .expect("active")
+            .blame,
+        Load::Idle
+    ));
+
+    let effects = update(
+        &mut state,
+        Msg::Files(FilesMsg::Blame(RepoPath::new("b.rs"))),
+    );
+    assert!(blame_effect(&effects).is_none(), "not an open tab");
+    let effects = update(
+        &mut state,
+        Msg::Files(FilesMsg::Blame(RepoPath::new("missing.rs"))),
+    );
+    assert!(blame_effect(&effects).is_none());
+
+    let effects = update(
+        &mut state,
+        Msg::Files(FilesMsg::Blame(RepoPath::new("a.rs"))),
+    );
+    let (request, path) = blame_effect(&effects).expect("blame requested");
+    assert_eq!(path, RepoPath::new("a.rs"));
+    assert!(matches!(&effects[..], [Effect::Blame { text, .. }] if text == "one\ntwo\n"));
+    assert!(request > read);
+    let warning = state.notice.clone();
+    {
+        let tab = state
+            .file_browser()
+            .expect("browser")
+            .active_file()
+            .expect("active");
+        assert_eq!(tab.blame, Load::Loading);
+    }
+    assert!(
+        update(
+            &mut state,
+            Msg::Files(FilesMsg::Blame(RepoPath::new("a.rs")))
+        )
+        .is_empty(),
+        "already loading"
+    );
+
+    update(
+        &mut state,
+        Msg::Files(FilesMsg::Blamed {
+            request: request + 99,
+            path: RepoPath::new("a.rs"),
+            result: Ok(sample_blame()),
+        }),
+    );
+    assert_eq!(
+        state
+            .file_browser()
+            .expect("browser")
+            .active_file()
+            .expect("active")
+            .blame,
+        Load::Loading
+    );
+
+    update(
+        &mut state,
+        Msg::Files(FilesMsg::Blamed {
+            request,
+            path,
+            result: Ok(sample_blame()),
+        }),
+    );
+    let tab = state
+        .file_browser()
+        .expect("browser")
+        .active_file()
+        .expect("active");
+    assert_eq!(tab.blame, Load::Ready(Arc::new(sample_blame())));
+    assert_eq!(state.notice, warning);
+    assert!(
+        update(
+            &mut state,
+            Msg::Files(FilesMsg::Blame(RepoPath::new("a.rs")))
+        )
+        .is_empty(),
+        "ready blame is not asked again"
+    );
+
+    let effects = update(&mut state, Msg::Reload);
+    let (read, _) = read_effect(&effects).expect("reload read");
+    read_text(&mut state, read, "a.rs", "changed\n");
+    let effects = update(
+        &mut state,
+        Msg::Files(FilesMsg::Blame(RepoPath::new("a.rs"))),
+    );
+    let (failed_request, _) = blame_effect(&effects).expect("blame reset by a different text");
+    update(
+        &mut state,
+        Msg::Files(FilesMsg::Blamed {
+            request: failed_request,
+            path: RepoPath::new("a.rs"),
+            result: Err("unavailable".into()),
+        }),
+    );
+    assert_eq!(
+        state
+            .file_browser()
+            .expect("browser")
+            .active_file()
+            .expect("active")
+            .blame,
+        Load::Failed("unavailable".into())
+    );
+    assert!(state.notice.is_none());
+    let effects = update(
+        &mut state,
+        Msg::Files(FilesMsg::Blame(RepoPath::new("a.rs"))),
+    );
+    assert!(
+        blame_effect(&effects).is_some(),
+        "a failed blame can be asked again"
+    );
+}
+
+#[test]
+fn blame_is_not_asked_for_binary_files_and_closing_drops_it() {
+    let mut state = base_state();
+    open_workspace(&mut state, "a");
+    let effects = update(&mut state, Msg::SetTab(Tab::Files));
+    listed(
+        &mut state,
+        list_effect(&effects).expect("list").0,
+        &["b.rs"],
+    );
+    let effects = update(
+        &mut state,
+        Msg::Files(FilesMsg::Open(RepoPath::new("b.rs"))),
+    );
+    let (read, _) = read_effect(&effects).expect("read");
+    update(
+        &mut state,
+        Msg::Files(FilesMsg::Read {
+            request: read,
+            path: RepoPath::new("b.rs"),
+            result: Ok(FileContent::Binary),
+        }),
+    );
+    assert!(
+        update(
+            &mut state,
+            Msg::Files(FilesMsg::Blame(RepoPath::new("b.rs")))
+        )
+        .is_empty()
+    );
+    assert!(matches!(
+        state
+            .file_browser()
+            .expect("browser")
+            .active_file()
+            .expect("active")
+            .blame,
+        Load::Idle
+    ));
+
+    let effects = update(&mut state, Msg::Reload);
+    let (read2, _) = read_effect(&effects).expect("read text");
+    read_text(&mut state, read2, "b.rs", "uno\n");
+    let effects = update(
+        &mut state,
+        Msg::Files(FilesMsg::Blame(RepoPath::new("b.rs"))),
+    );
+    let (request, _) = blame_effect(&effects).expect("blame");
+    update(
+        &mut state,
+        Msg::Files(FilesMsg::Blame(RepoPath::new("b.rs"))),
+    );
+    update(
+        &mut state,
+        Msg::Files(FilesMsg::Close(RepoPath::new("b.rs"))),
+    );
+    assert!(state.file_browser().expect("browser").tabs.is_empty());
+    let reopened = update(
+        &mut state,
+        Msg::Files(FilesMsg::Open(RepoPath::new("b.rs"))),
+    );
+    let (read, _) = read_effect(&reopened).expect("reopen");
+    read_text(&mut state, read, "b.rs", "dos\ntres\n");
+    let retry = update(
+        &mut state,
+        Msg::Files(FilesMsg::Blame(RepoPath::new("b.rs"))),
+    );
+    let (new_request, _) = blame_effect(&retry).expect("new blame");
+    assert_ne!(request, new_request);
+
+    update(
+        &mut state,
+        Msg::Files(FilesMsg::Blamed {
+            request,
+            path: RepoPath::new("b.rs"),
+            result: Ok(sample_blame()),
+        }),
+    );
+    assert_eq!(
+        state.file_browser().unwrap().active_file().unwrap().blame,
+        Load::Loading
+    );
+}
+
+#[test]
+fn equal_background_reads_keep_blame_but_reload_invalidates_it() {
+    let mut state = base_state();
+    open_workspace(&mut state, "a");
+    let effects = update(&mut state, Msg::SetTab(Tab::Files));
+    listed(
+        &mut state,
+        list_effect(&effects).expect("list").0,
+        &["a.rs"],
+    );
+    let effects = update(
+        &mut state,
+        Msg::Files(FilesMsg::Open(RepoPath::new("a.rs"))),
+    );
+    let (read, _) = read_effect(&effects).expect("read");
+    read_text(&mut state, read, "a.rs", "one\ntwo\n");
+    let effects = update(
+        &mut state,
+        Msg::Files(FilesMsg::Blame(RepoPath::new("a.rs"))),
+    );
+    let (request, _) = blame_effect(&effects).expect("blame");
+    update(
+        &mut state,
+        Msg::Files(FilesMsg::Blamed {
+            request,
+            path: RepoPath::new("a.rs"),
+            result: Ok(sample_blame()),
+        }),
+    );
+
+    assert!(
+        state
+            .accept_background(Msg::Files(FilesMsg::Read {
+                request: 0,
+                path: RepoPath::new("a.rs"),
+                result: Ok(FileContent::Text(FileText::new("one\ntwo\n".into()))),
+            }))
+            .is_none()
+    );
+    assert_eq!(
+        state.file_browser().unwrap().active_file().unwrap().blame,
+        Load::Ready(Arc::new(sample_blame()))
+    );
+    let effects = update(&mut state, Msg::Reload);
+    let (reload_read, _) = read_effect(&effects).expect("reload read");
+    read_text(&mut state, reload_read, "a.rs", "one\ntwo\n");
+    assert_eq!(
+        state.file_browser().unwrap().active_file().unwrap().blame,
+        Load::Idle
+    );
+
+    let effects = update(
+        &mut state,
+        Msg::Files(FilesMsg::Blame(RepoPath::new("a.rs"))),
+    );
+    let (request, _) = blame_effect(&effects).expect("blame after reload");
+    assert!(
+        state
+            .accept_background(Msg::Files(FilesMsg::Read {
+                request: 0,
+                path: RepoPath::new("a.rs"),
+                result: Ok(FileContent::Text(FileText::new("changed\ntwo\n".into()))),
+            }))
+            .is_some()
+    );
+    update(
+        &mut state,
+        Msg::Files(FilesMsg::Blamed {
+            request,
+            path: RepoPath::new("a.rs"),
+            result: Ok(sample_blame()),
+        }),
+    );
+    assert_eq!(
+        state
+            .file_browser()
+            .expect("browser")
+            .active_file()
+            .expect("active")
+            .blame,
+        Load::Idle
+    );
+    let effects = update(
+        &mut state,
+        Msg::Files(FilesMsg::Blame(RepoPath::new("a.rs"))),
+    );
+    let (request, path) = blame_effect(&effects).expect("blame for changed text");
+    update(
+        &mut state,
+        Msg::Files(FilesMsg::Blamed {
+            request,
+            path,
+            result: Ok(FileBlame::uncommitted("only one line")),
+        }),
+    );
+    assert!(matches!(
+        state.file_browser().unwrap().active_file().unwrap().blame,
+        Load::Failed(_)
+    ));
+}
+
 struct FakeVcs {
     paths: Vec<RepoPath>,
     content: FileContent,
     snapshots: std::sync::Mutex<Vec<Snapshot>>,
+    blame: FileBlame,
 }
 
 impl reviu_core::ports::Vcs for FakeVcs {
@@ -937,6 +1296,16 @@ impl reviu_core::ports::Vcs for FakeVcs {
         _path: &RepoPath,
     ) -> Result<FileContent, reviu_core::ports::PortError> {
         Ok(self.content.clone())
+    }
+
+    fn blame(
+        &self,
+        _ws: &Workspace,
+        _path: &RepoPath,
+        text: &str,
+    ) -> Result<FileBlame, reviu_core::ports::PortError> {
+        assert_eq!(text, "displayed text\n");
+        Ok(self.blame.clone())
     }
 }
 
@@ -1067,6 +1436,7 @@ fn run_effect_lists_files_and_reads_content() {
         paths: vec![RepoPath::new("b.rs"), RepoPath::new("a.rs")],
         content: content.clone(),
         snapshots: std::sync::Mutex::new(Vec::new()),
+        blame: sample_blame(),
     });
     let store = Arc::new(EmptyStore);
     let ports = Ports {
@@ -1102,7 +1472,7 @@ fn run_effect_lists_files_and_reads_content() {
     let message = run_effect(
         &ports,
         Effect::ReadFile {
-            workspace,
+            workspace: workspace.clone(),
             request: 10,
             path: RepoPath::new("a.rs"),
         },
@@ -1113,6 +1483,23 @@ fn run_effect_lists_files_and_reads_content() {
             request: 10,
             path: RepoPath::new("a.rs"),
             result: Ok(content),
+        })
+    );
+    let message = run_effect(
+        &ports,
+        Effect::Blame {
+            workspace,
+            request: 11,
+            path: RepoPath::new("a.rs"),
+            text: "displayed text\n".into(),
+        },
+    );
+    assert_eq!(
+        message,
+        Msg::Files(FilesMsg::Blamed {
+            request: 11,
+            path: RepoPath::new("a.rs"),
+            result: Ok(sample_blame()),
         })
     );
 }

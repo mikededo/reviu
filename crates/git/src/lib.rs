@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 
 use reviu_core::domain::diff::{Diff, fnv1a_64, parse_git_patch};
-use reviu_core::domain::files::{FileContent, MAX_FILE_BYTES};
+use reviu_core::domain::files::{BlameLine, FileBlame, FileContent, MAX_FILE_BYTES};
 use reviu_core::domain::workspace::{
     ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, StackGraph, StackNode, Workspace,
 };
@@ -257,6 +257,88 @@ impl GitCli {
             return Ok(None);
         }
         Err(self.failed(path, &symbolic_args, &symbolic))
+    }
+
+    fn blame_snapshot(
+        &self,
+        head: &str,
+        common_dir: &Path,
+        path: &RepoPath,
+        text: &str,
+    ) -> Result<FileBlame, PortError> {
+        // Even --contents applies clean filters. A bare repository gives blame
+        // access to history without the checkout's attributes, config or index.
+        let temp = TempIndex::new(common_dir.join("objects"))?;
+        let root = temp.root.path();
+        fs::create_dir(root.join("refs"))?;
+        fs::write(root.join("HEAD"), format!("{head}\n"))?;
+        let format = if head.len() == SHA256_HEX_LEN {
+            "repositoryformatversion = 1\n[extensions]\nobjectformat = sha256\n"
+        } else {
+            ""
+        };
+        fs::write(
+            root.join("config"),
+            format!("[core]\nbare = true\nattributesfile = /dev/null\n{format}"),
+        )?;
+        copy_if_exists(&common_dir.join("shallow"), &root.join("shallow"))?;
+        let options = RunOptions {
+            temp: Some(&temp),
+            ..RunOptions::plain()
+        };
+        let command = |args: &[&str]| {
+            let mut command = self.command(root, args, &options);
+            command
+                .env("GIT_DIR", root)
+                .env("GIT_CONFIG_COUNT", "0")
+                .env("GIT_CONFIG_NOSYSTEM", "1")
+                .env("GIT_CONFIG_GLOBAL", "/dev/null")
+                .env("GIT_ATTR_NOSYSTEM", "1")
+                .env("GIT_NO_REPLACE_OBJECTS", "1")
+                .env_remove("GIT_ATTR_SOURCE")
+                .env_remove("GIT_COMMON_DIR")
+                .env_remove("GIT_SHALLOW_FILE")
+                .env_remove("GIT_WORK_TREE");
+            command
+        };
+        let args = [
+            "--literal-pathspecs",
+            "ls-tree",
+            "-z",
+            "HEAD",
+            "--",
+            path.as_str(),
+        ];
+        let listed = command(&args).output()?;
+        if !listed.status.success() {
+            return Err(self.failed_opts(root, &args, &listed, &options));
+        }
+        let exact_blob = listed.stdout.split(|byte| *byte == 0).any(|entry| {
+            let Some(tab) = entry.iter().position(|byte| *byte == b'\t') else {
+                return false;
+            };
+            &entry[tab + 1..] == path.as_str().as_bytes()
+                && entry[..tab].split(|byte| *byte == b' ').nth(1) == Some(b"blob")
+        });
+        if !exact_blob {
+            return Ok(FileBlame::uncommitted(text));
+        }
+        let input = root.join("blame-input");
+        fs::write(&input, text)?;
+        let args = [
+            "blame",
+            "--no-textconv",
+            "--porcelain",
+            "--contents",
+            "-",
+            "--",
+            path.as_str(),
+        ];
+        let output = command(&args).stdin(fs::File::open(input)?).output()?;
+        if !output.status.success() {
+            return Err(self.failed_opts(root, &args, &output, &options));
+        }
+        parse_git_blame(&String::from_utf8_lossy(&output.stdout), text)
     }
 
     fn require_commit(&self, path: &Path, id: &str) -> Result<(), PortError> {
@@ -990,6 +1072,18 @@ impl Vcs for GitCli {
         read_worktree_content(&ws.path, path)
     }
 
+    fn blame(&self, ws: &Workspace, path: &RepoPath, text: &str) -> Result<FileBlame, PortError> {
+        resolve_worktree_entry(&ws.path, path)?;
+        let Some(head) = self.head_commit(&ws.path)? else {
+            return Ok(FileBlame::uncommitted(text));
+        };
+        if text.is_empty() {
+            return Ok(FileBlame::uncommitted(text));
+        }
+        let (_, common_dir) = self.git_dirs(&ws.path)?;
+        self.blame_snapshot(&head, &common_dir, path, text)
+    }
+
     fn diff(&self, _repo: &Repo, ws: &Workspace, _snapshot: Snapshot) -> Result<Diff, PortError> {
         let context = self.worktree_context(&ws.path)?;
         let head = self.worktree_head(&ws.path, &context)?;
@@ -1308,6 +1402,99 @@ fn safe_worktree_path(path: &RepoPath) -> Result<PathBuf, PortError> {
         )));
     }
     Ok(relative.to_path_buf())
+}
+
+#[derive(Default)]
+struct BlameMeta {
+    author: String,
+    time: Option<i64>,
+    summary: String,
+}
+
+fn parse_git_blame(stdout: &str, text: &str) -> Result<FileBlame, PortError> {
+    let mismatch = || PortError::InvalidData("git blame does not match the displayed text".into());
+    let mut displayed = text.split_terminator('\n');
+    let mut entries: Vec<BlameLine> = Vec::new();
+    let mut entry_by_commit: BTreeMap<Option<String>, u32> = BTreeMap::new();
+    let mut lines: Vec<u32> = Vec::new();
+    let mut header: Option<(String, usize)> = None;
+    let mut meta = BlameMeta::default();
+    for raw in stdout.split('\n') {
+        let line = raw.strip_suffix('\r').unwrap_or(raw);
+        if line.is_empty() {
+            continue;
+        }
+        if let Some(content) = raw.strip_prefix('\t') {
+            if displayed.next() != Some(content) {
+                return Err(mismatch());
+            }
+            let (sha, final_line) = header.take().ok_or_else(|| {
+                PortError::InvalidData("git blame line without a header".to_string())
+            })?;
+            if final_line != lines.len() + 1 {
+                return Err(PortError::InvalidData(format!(
+                    "git blame reported line {final_line} out of order"
+                )));
+            }
+            let key = if is_zero_oid(&sha) { None } else { Some(sha) };
+            let entry = if let Some(&entry) = entry_by_commit.get(&key) {
+                entry
+            } else {
+                let blame_line = match &key {
+                    None => BlameLine {
+                        commit: None,
+                        author: String::new(),
+                        time: None,
+                        summary: String::new(),
+                    },
+                    Some(sha) => BlameLine {
+                        commit: Some(CommitId::new(sha.as_str())),
+                        author: meta.author.clone(),
+                        time: meta.time,
+                        summary: meta.summary.clone(),
+                    },
+                };
+                let index = u32::try_from(entries.len()).map_err(|_| {
+                    PortError::InvalidData("git blame has too many entries".to_string())
+                })?;
+                entries.push(blame_line);
+                entry_by_commit.insert(key, index);
+                index
+            };
+            lines.push(entry);
+            continue;
+        }
+        let tokens: Vec<&str> = line.split_ascii_whitespace().collect();
+        if tokens.len() >= 3
+            && is_full_hex_oid(tokens[0])
+            && tokens[1].parse::<usize>().is_ok()
+            && tokens[2].parse::<usize>().is_ok()
+        {
+            let final_line = tokens[2].parse::<usize>().map_err(|_| {
+                PortError::InvalidData("git blame line number is invalid".to_string())
+            })?;
+            header = Some((tokens[0].to_string(), final_line));
+            meta = BlameMeta::default();
+            continue;
+        }
+        let Some((key, value)) = line.split_once(' ') else {
+            continue;
+        };
+        match key {
+            "author" => meta.author = value.to_string(),
+            "author-time" => {
+                meta.time = Some(value.parse::<i64>().map_err(|_| {
+                    PortError::InvalidData(format!("invalid git blame author time `{value}`"))
+                })?);
+            }
+            "summary" => meta.summary = value.to_string(),
+            _ => {}
+        }
+    }
+    if displayed.next().is_some() {
+        return Err(mismatch());
+    }
+    Ok(FileBlame::new(lines, entries))
 }
 
 fn validated_oid<'a>(id: &'a CommitId, label: &str) -> Result<&'a str, PortError> {
