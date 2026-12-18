@@ -1757,3 +1757,22 @@ fn blame_omits_wrapped_lines_and_cannot_scroll_into_the_gutter() {
     );
     assert_eq!(app.error(), None);
 }
+
+#[test]
+fn the_selected_view_pill_keeps_the_primary_fill_under_the_pointer() {
+    let fixture = harness();
+    let (_desktop, mut app) = mount(&fixture, 1100., 720.);
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.shown("tab-code")));
+    app.hover("tab-guide");
+    app.frames(20);
+    let rest = super::quad_style(&mut app, "tab-code").expect("pill").fill;
+    app.hover("tab-code");
+    app.frames(20);
+    let hovered = super::quad_style(&mut app, "tab-code").expect("pill").fill;
+    let light = |fill: zgx::scene::Color| fill.0.min(fill.1).min(fill.2);
+    assert!(
+        hovered.3 >= rest.3 && light(hovered) >= light(rest),
+        "the selected pill darkened under the pointer: {rest:?} -> {hovered:?}"
+    );
+}

@@ -177,7 +177,8 @@ local TabButton = ui.component(function(props: TabProps): Node
 		end
 		return if hovered:get() then "$text.primary" else "$text.secondary"
 	end
-	return Button {
+	-- A native button darkens under the pointer, which hides the filled pill.
+	return ui.row {
 		id = props.id,
 		h = ui.raw(26, "view pill inside the 36 pt bar"),
 		pl = "$space.3",
@@ -204,8 +205,17 @@ local TabButton = ui.component(function(props: TabProps): Node
 		on_hover = function(inside: boolean)
 			hovered:set(inside)
 		end,
+		focusable = true,
+		active = { opacity = 0.85 },
 		on_click = function()
 			props.dispatch("set_tab", props.value)
+		end,
+		on_key = function(e: KeyEvent): boolean
+			if e.key == "Enter" or e.key == " " then
+				props.dispatch("set_tab", props.value)
+				return true
+			end
+			return false
 		end,
 		Icon.view(props.icon, 14),
 		ui.text {
