@@ -480,12 +480,12 @@ OpenWith { app: String, path: PathBuf },
 
 ```rust
 // domain/workspace.rs
-pub struct WorkspaceParent { pub name: String, pub tip: CommitId } // the workspace stacked on, and its tip
+pub struct WorkspaceParent { pub name: String, pub tip: CommitId } // the workspace stacked on, and the commit of it this one builds on
 // Vcs
 fn workspace_parents(&self, repo: &Repo) -> Result<BTreeMap<String, WorkspaceParent>, PortError>;
 ```
 
-A workspace's tip is its working-copy commit, or that commit's parent when the working copy is empty and has no bookmark or branch. A workspace is stacked on the other workspace whose tip is its nearest proper ancestor above trunk. Leave out the default jj workspace, workspaces whose tip is trunk, and ambiguous cases: two workspaces sharing that tip, or a merge on the path. Never snapshot; read jj with `--ignore-working-copy`, Git from refs and worktree HEADs.
+A workspace's tip is its working-copy commit, or that commit's parent when the working copy is empty and has no bookmark or branch. To find what workspace W is stacked on, walk the ancestors of W's working-copy commit, nearest first, excluding that commit itself, and stop at trunk. The first commit that is another workspace's working-copy commit or tip names the parent, and `WorkspaceParent.tip` is that commit. When two workspaces match the same commit, prefer the one whose working-copy commit it is; if that still ties, leave W out. So a fresh empty workspace created on top of another one is stacked on it and has no changes of its own. Leave out the default jj workspace as a child or a parent, workspaces whose tip is trunk, and a merge on the path. Never snapshot; read jj with `--ignore-working-copy`, Git from refs and worktree HEADs.
 
 A stacked workspace shows its own changes: its sidebar stats are `compare(parent.tip, None, Snapshot::Skip)`, not the full task, and opening it starts on `Comparison::Range { base: parent.tip, head: None }` instead of `Task`. Core accepts `parent.tip` as a range endpoint because the port returned it for this workspace. A cold open of a stacked workspace shows `Loading` rather than painting the full-task stats diff first. When parents have not loaded yet, open on `Task` and do not switch once they arrive; the next visit uses the parent. Whether a stacked workspace is empty follows its own stats.
 
