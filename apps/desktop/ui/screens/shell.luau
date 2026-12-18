@@ -9,6 +9,7 @@ local StatusCircle = require("../ds/status_circle")
 local Sidebar = require("./sidebar")
 local Stack = require("./stack")
 local progress = require("../ds/progress")
+local fade_in = require("../ds/fade_in")
 local Guide = require("./guide")
 local RequestStatus = require("../guide/request_status")
 local Pane = require("../code/pane")
@@ -246,6 +247,19 @@ local function tab_button(
 		empty_dot = empty_dot,
 	}
 end
+
+local Fading = ui.component(function(props: { from: number, grow: boolean, build: () -> Node }): Node
+	return ui.row {
+		w_full = not props.grow,
+		grow = if props.grow then 1 else nil,
+		basis = if props.grow then 0 else nil,
+		min_w = 0,
+		shrink = if props.grow then 1 else 0,
+		items = "center",
+		opacity = fade_in(props.from),
+		props.build(),
+	}
+end)
 
 local function workspace_tabs(
 	read: () -> Model,
@@ -630,7 +644,8 @@ local function workspace_view(
 	read: () -> Model,
 	peek: () -> Model,
 	dispatch: (kind: string, value: any?) -> (),
-	header_in_titlebar: () -> boolean
+	header_in_titlebar: () -> boolean,
+	header_returns: () -> number
 ): Node
 	local function read_code(): any
 		return read().code
@@ -646,7 +661,13 @@ local function workspace_view(
 		ui.show(function(): boolean
 			return not header_in_titlebar()
 		end, function(): Node
-			return header_view(read, peek, dispatch, false)
+			return Fading {
+				from = header_returns(),
+				grow = false,
+				build = function(): Node
+					return header_view(read, peek, dispatch, false)
+				end,
+			}
 		end),
 		ui.row {
 			id = "workspace-body",
@@ -797,6 +818,8 @@ local Shell = ui.component(function(props: ShellProps): Node
 	local read, peek = reader(model)
 	local collapsed = ui.use_state(false)
 	local collapse = ui.use_state(0)
+	-- The header fades back in only after a fold: a workspace that opens shows it at once.
+	local folded_once = false
 	progress(collapse, function(): boolean
 		return collapsed:get()
 	end)
@@ -894,6 +917,7 @@ local Shell = ui.component(function(props: ShellProps): Node
 			Sidebar.view(model, dispatch, {
 				collapse = collapse,
 				on_collapse = function()
+					folded_once = true
 					collapsed:set(true)
 				end,
 			}),
@@ -905,13 +929,24 @@ local Shell = ui.component(function(props: ShellProps): Node
 				h_full = true,
 				gap = 0,
 				ui.show(function(): boolean
-					return collapse:get() > 0
-				end, Sidebar.collapsed_titlebar(collapse, function()
+					return collapse:get() > 0 or collapsed:get()
+				end, Sidebar.collapsed_titlebar(collapse, function(): boolean?
+					if ready() and workspace() then
+						return collapsed:get()
+					end
+					return nil
+				end, function()
 					collapsed:set(false)
 				end, ui.show(function(): boolean
 					return collapsed:get() and ready() and workspace()
 				end, function(): Node
-					return header_view(read, peek, dispatch, true)
+					return Fading {
+						from = 0,
+						grow = true,
+						build = function(): Node
+							return header_view(read, peek, dispatch, true)
+						end,
+					}
 				end))),
 				ui.column {
 					w_full = true,
@@ -943,6 +978,8 @@ local Shell = ui.component(function(props: ShellProps): Node
 								return ui.show(workspace, function(): Node
 									return workspace_view(read, peek, dispatch, function(): boolean
 										return collapsed:get()
+									end, function(): number
+										return if folded_once then 0 else 1
 									end)
 								end, function(): Node
 									return Home.view(model, dispatch)

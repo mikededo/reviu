@@ -247,14 +247,27 @@ local function titlebar_inset(): number
 	return if area then area.x + Metrics.block() else Metrics.inset()
 end
 
-local function collapsed_titlebar(collapse: State<number>, on_reopen: () -> (), content: Node): Node
+-- `pinned` is nil where the bar follows the sidebar's slide. In a workspace it
+-- holds the header, which changes place at once and only fades.
+local function collapsed_titlebar(
+	collapse: State<number>,
+	pinned: () -> boolean?,
+	on_reopen: () -> (),
+	content: Node
+): Node
 	return ui.row {
 		id = "collapsed-titlebar",
 		w_full = true,
 		h = function(): number
-			return 44 * collapse:get()
+			local held = pinned()
+			if held == nil then
+				return 44 * collapse:get()
+			end
+			return if held then 44 else 0
 		end,
-		opacity = collapse,
+		opacity = function(): number
+			return if pinned() == nil then collapse:get() else 1
+		end,
 		overflow = "hidden",
 		shrink = 0,
 		pl = titlebar_inset,

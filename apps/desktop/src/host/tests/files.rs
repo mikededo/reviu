@@ -1347,6 +1347,11 @@ fn a_collapsed_sidebar_moves_the_workspace_header_into_the_title_bar() {
     assert!(app.wait_until(|app| app.shown("workspace-header")));
 
     app.click("sidebar-collapse");
+    app.frames(1);
+    assert!(
+        (app.bounds("collapsed-titlebar").height - 44.).abs() < 0.1,
+        "the title bar slid instead of changing place at once"
+    );
     assert!(
         app.wait_until(|app| {
             app.find("workspace-header").is_none()
@@ -1369,6 +1374,10 @@ fn a_collapsed_sidebar_moves_the_workspace_header_into_the_title_bar() {
     assert!(app.shown("tab-code"), "the tabs stay in the panel");
 
     app.click("sidebar-reopen");
-    assert!(app.wait_until(|app| app.shown("workspace-header")));
+    app.frames(1);
+    assert!(
+        app.shown("workspace-header") && app.bounds("collapsed-titlebar").height < 0.1,
+        "the header did not return at once"
+    );
     assert_eq!(app.error(), None);
 }
