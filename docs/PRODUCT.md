@@ -15,7 +15,7 @@ See [status](STATUS.md) for verification and known limits.
 
 ## Review interactions
 
-- Open a project from Home or with `⌘O` using the system folder picker. Switch in the current window to avoid concurrent writers to the same review and preferences. Cancellation or an invalid folder leaves the current project open. Launch on Home both inside and outside a repository. A project is a local repository, not a workspace. Reviu remembers every project it opened and lists them in the sidebar and, outside a repository, on Home; one click switches to another. Removing one from the list only forgets it. Only the open project is loaded ([ADR 0007](adr/0007-known-projects-switch-in-place.md)).
+- Open Reviu with every project I review. The list lives in `~/.reviu/config.toml`: `projects` names repositories and `roots` names folders whose direct children that hold a jj or Git repository are projects too. Declared projects keep their order, discovered ones follow by name. Reviu appends a repository to `projects` the first time it opens it, from the launch folder, Home or `⌘O`, without touching my comments. *Quitar de la lista* removes a declared project; a discovered one leaves only with its root. The sidebar shows the workspaces of every project. One project is live at a time and the others are overviews, read at start, on reload and when they stop being live ([ADR 0008](adr/0008-one-live-project-the-rest-as-overviews.md)). Opening a workspace of another project switches to it in the current window, after pending writes. Cancellation or an invalid folder leaves the current project open. Launch on Home both inside and outside a repository. A project is a local repository, not a workspace.
 - Keep workspaces with no changes accessible. Explain the empty comparison and offer an option to hide empty workspaces. Loading and failed comparisons are not empty.
 - `⌘,` opens settings. File kinds follow the rules in [Decided](#decided). Following Geld's categories, distinguish dependency lockfiles from generated code and build output. Never mark hidden paths as reviewed.
 - Create, duplicate, edit and delete named themes. Every design token can change: colours, syntax, type, spacing, sizes, radii, shadows and motion. Each theme starts from Zeron Dark or GitHub Light, and System can use a different theme for each appearance. Themes are saved globally, not per project. Importing and exporting themes is outside this feature.
@@ -31,6 +31,8 @@ See [status](STATUS.md) for verification and known limits.
 
 ## Next
 
+- Custom themes as files in `~/.reviu/themes/`, next to the config.
+- Home and the palette across every project; today they cover the live one.
 - Thread state in the header: whether the agent is working, links to the issue and the pull request.
 
 ## Out

@@ -10,9 +10,9 @@ Terms are defined in [GLOSSARY.md](GLOSSARY.md). The guide format is in [GUIDE-M
 crates/core      reviu-core      domain + ports + use cases. No IO, no UI, no async runtime.
 crates/jj        reviu-jj        driven adapter: the `jj` CLI behind the `Vcs` port.
 crates/git       reviu-git       driven adapter: read-only `GitCli` behind the same `Vcs` port.
-crates/store     reviu-store     driven adapter: files behind `ReviewStore`, `GuideStore` and `SettingsStore`.
+crates/store     reviu-store     driven adapter: files behind `ReviewStore`, `GuideStore`, `SettingsStore` and `ConfigStore`.
 crates/t3        reviu-t3        driven adapter: the `t3` and `lim` CLIs behind `Threads`.
-apps/desktop     reviu-desktop   driving adapter: the zgx window. Binary `reviu`, also the `reviu guide` commands. Composition root.
+apps/desktop     reviu-desktop   driving adapter: the zgx window. Binary `reviu`, also the `reviu guide` commands. Composition root. Also implements `Launcher` (macOS `open -a`) and `VcsFor`.
 ```
 
 Dependency rule, checked by the crate graph:
@@ -299,7 +299,7 @@ pub enum Effect {
 
 Behaviour `update` must hold, each with a test:
 
-- `settings.projects` lists every repository Reviu opened, keyed by root, in the order first opened (`app/state/projects.rs`). A ready repository is appended once both it and the settings are loaded, whichever arrives last, and saved. `ForgetProject` removes any project but the open one. Switching goes through the host's `project.switch` action, the same path as the folder picker.
+- Known projects come from the config, not from `settings.projects`; see [Projects](#projects-appprojectsrs). `settings.projects` is read only to seed a config with no `projects` key. `ForgetProject` removes a declared project from the config, never the live one or one found through `roots`. Switching goes through the host's `project.switch` action, the same path as the folder picker.
 - `Started` returns `LoadSettings` and `LoadRepo`. `RepoLoaded` fills the workspaces and returns one `LoadStats` per workspace. Workspaces keep jj's order; the `default` workspace is listed last.
 - `OpenWorkspace` changes the route and restores that workspace's last ready view in the same update. Only a genuinely cold open uses `Loading`. Home already reads each diff with `Snapshot::Skip` for statistics: reuse that result for the first paint. Keep a repo-scoped cache in `AppState` of ready workspaces (including empty diffs). Target eight entries and 64 MiB of parsed diffs, expanded context and view state. Evict unvisited entries first. Protect the most recent visit, active task, recovery and draft work even over budget. Background stats do not count as visits. The desktop runs at most two stats reads at once across initial load and discovery; opening a workspace never waits for a slot. Never show another workspace's data. Revalidate with `LoadDiff` and `Snapshot::Refresh` in the background. Ignore late stats after accepting a newer diff, not when starting a request that the user might interrupt. Clear cached views on repository reload. An unchanged refresh must not replace the displayed rows or disturb scroll, filter, selection or collapsed files. `Reload` does the same and keeps filter, collapsed sets and selection. A `DiffLoaded` whose `request` is not the current one changes nothing.
 - A diff that arrives after the review's head changed updates the entry's `workspace.head` to `diff.range.head`, so the status is computed against what is on screen.
@@ -396,10 +396,9 @@ The desktop publishes the section `files` (nil outside a workspace or before the
 Pure functions from `&AppState` to plain data, one per region, so a view never inspects the domain:
 
 ```rust
-pub struct SidebarItem { pub name: String, pub status: ReviewStatus, pub working: bool, pub active: bool, pub hidden: bool }
-pub fn sidebar(state: &AppState) -> Vec<SidebarItem>;          // workspaces of the open project
-pub struct ProjectItem { pub name: String, pub root: String, pub active: bool }
-pub fn projects(state: &AppState) -> Vec<ProjectItem>;         // known projects, plus the open one if unsaved
+pub fn sidebar(state: &AppState) -> Vec<SidebarProject>;       // every project; see Projects below
+pub struct ProjectItem { pub name: String, pub root: String, pub active: bool, pub removable: bool }
+pub fn projects(state: &AppState) -> Vec<ProjectItem>;         // Home's project list, from the same slots
 pub struct HomeModel { pub reviewed: u32, pub total: u32, pub additions: u32, pub deletions: u32, pub drafts: u32, pub has_hidden: bool, pub next: Option<String>, pub cards: Vec<HomeCard> }
 pub struct HomeCard { pub name: String, pub repo: String, pub title: String, pub status: ReviewStatus, pub working: bool, pub drafts: u32, pub stats: Load<DiffStats> }
 pub fn home(state: &AppState) -> HomeModel;
@@ -408,6 +407,101 @@ pub fn header(state: &AppState) -> Option<HeaderModel>;       // base/head are s
 ```
 
 `HomeCard.title` is the first line of the head's description, or the workspace name when it is empty. `next` is the first workspace that is not reviewed.
+
+### Projects (`app/projects.rs`)
+
+Reviu opens with every configured project. One is live, the rest are overviews ([ADR 0008](adr/0008-one-live-project-the-rest-as-overviews.md)). The live project is what `AppState.repo` and `AppState.workspaces` already hold; nothing in the live machinery changes.
+
+```rust
+// domain/config.rs
+pub enum LaunchApp { Editor, Terminal }
+pub struct Config { pub projects: Vec<PathBuf>, pub roots: Vec<PathBuf>, pub editor: Option<String>, pub terminal: Option<String>, pub has_projects_key: bool }
+
+// ports
+pub trait ConfigStore: Send + Sync {
+    fn load(&self) -> Result<Config, PortError>;                        // missing file = default; `~` expanded; unknown keys ignored
+    fn add_project(&self, path: &Path) -> Result<(), PortError>;        // appends to `projects`, keeps comments, order and formatting; no-op when listed
+    fn remove_project(&self, path: &Path) -> Result<(), PortError>;     // removes it from `projects`; no-op when absent
+    fn discover(&self, roots: &[PathBuf]) -> Result<Vec<PathBuf>, PortError>; // direct children holding `.jj` or `.git`, sorted by name; a missing root is skipped
+}
+pub trait Launcher: Send + Sync {
+    fn open_with(&self, app: &str, path: &Path) -> Result<(), PortError>; // the app name from the config, e.g. "Zed"
+}
+pub trait VcsFor: Send + Sync {
+    fn vcs(&self, path: &Path) -> Arc<dyn Vcs>;                         // jj or Git for that checkout, as the launch picks it
+}
+// Ports gains `config`, `launcher` and `vcs_for`. Overview effects use `vcs_for`; the live project keeps `vcs`.
+
+// app/projects.rs
+pub fn project_paths(config: &Config, discovered: &[PathBuf]) -> Vec<(PathBuf, bool)>; // (path, declared)
+pub struct ProjectSlot { pub path: PathBuf, pub declared: bool, pub overview: Load<ProjectOverview> }
+pub struct ProjectOverview { pub repo: Repo, pub workspaces: Vec<WorkspaceEntry>, pub parents: BTreeMap<String, String> }
+// AppState gains:
+pub config: Load<Config>,
+pub projects: Vec<ProjectSlot>,
+pub pending_open: Option<(PathBuf, String)>,       // project root, workspace: opened once that project is live
+pub folded_projects: BTreeSet<PathBuf>,            // session only
+pub open_empty: BTreeSet<PathBuf>,                 // projects whose «Sin cambios» group is unfolded; session only
+pub open_stacks: BTreeSet<(PathBuf, String)>,      // rows whose `+N` is unfolded; session only
+pub parents: BTreeMap<String, String>,             // live project: workspace -> the workspace it is stacked on
+
+// Msg
+ConfigLoaded(Result<(Config, Vec<PathBuf>), String>),
+OverviewLoaded { path: PathBuf, result: Result<(Repo, Vec<WorkspaceEntry>), String> },
+OverviewStatsLoaded { path: PathBuf, workspace: String, result: Result<Diff, String> },
+ParentsLoaded { root: PathBuf, result: Result<BTreeMap<String, String>, String> },
+OpenProjectWorkspace { project: PathBuf, workspace: String },
+ProjectSwitchFailed(PathBuf),
+ConfigWritten(Result<(), String>),
+ToggleProject(PathBuf), ToggleEmpty(PathBuf), ToggleStack { project: PathBuf, workspace: String },
+SetProjectReviewed { project: PathBuf, workspace: String, reviewed: bool },
+SetProjectHidden { project: PathBuf, workspace: String, hidden: bool },
+OpenIn { project: PathBuf, workspace: String, app: LaunchApp },
+// Effect
+LoadConfig, LoadOverview { path: PathBuf }, LoadOverviewStats { path: PathBuf, repo: Repo, workspace: Workspace },
+LoadParents { path: PathBuf, repo: Repo }, AddProject(PathBuf), RemoveProject(PathBuf), SwitchProject { path: PathBuf },
+OpenWith { app: String, path: PathBuf },
+```
+
+- `project_paths`: declared projects in order, then discovered ones not already declared. Compare paths after `~` expansion and trailing-slash normalization; keep the first occurrence. Pure, with a test.
+- `Started` also returns `LoadConfig`. `ConfigLoaded` builds the slots and returns one `LoadOverview` per slot that is not the live project. The live project's slot reads from `AppState.workspaces`, never from its overview. Without a `projects` key and with a non-empty `settings.projects`, return one `AddProject` per known root, once. A failed config read shows a notice, keeps the live project as the only slot and never writes the config.
+- A ready live repository that no slot lists is added as a declared slot and returns `AddProject`, once both the repository and the config are loaded, whichever arrives last. This replaces appending to `settings.projects`.
+- An overview reads the repository, its workspaces and their reviews with no snapshot, then its stats through the same two-slot fan-out as Home, then `LoadParents`. Overviews are read at start, on a manual reload and when the live project changes: the project that stops being live keeps its last entries as its overview, without a new read. They are not polled.
+- `OpenProjectWorkspace` on the live project behaves as `OpenWorkspace`. On another project it sets `pending_open` and returns `SwitchProject`; the desktop runs its existing switch, which waits for the save barrier and pending feedback. When `RepoLoaded` arrives for that root, core opens the pending workspace if it still exists, or stays on Home with a notice. `ProjectSwitchFailed` clears `pending_open` and keeps the current project. A newer `OpenProjectWorkspace` replaces the pending one.
+- `SetProjectReviewed` and `SetProjectHidden` on the live project behave as `SetReviewed` and `SetHidden`. On an overview they change its entry and return `SaveReview` with the overview's repo, under the same rules: blocked while that entry has a `review_error`.
+- `ForgetProject` on a declared slot that is not live removes the slot and returns `RemoveProject`. ⌘O and Home keep dispatching `project.switch`; the resulting `RepoLoaded` adds the project as above.
+- `OpenIn` resolves the app from the config and returns `OpenWith` with the workspace path. It does nothing when the config does not name that app. A failure shows a notice.
+- `LoadParents` asks `Vcs::workspace_parents`. Late or failed results leave the previous parents. Request it after each successful `RepoLoaded` and overview read.
+
+```rust
+// Vcs
+fn workspace_parents(&self, repo: &Repo) -> Result<BTreeMap<String, String>, PortError>;
+```
+
+A workspace's tip is its working-copy commit, or that commit's parent when the working copy is empty and has no bookmark or branch. A workspace is stacked on the other workspace whose tip is its nearest proper ancestor above trunk. Leave out the default jj workspace, workspaces whose tip is trunk, and ambiguous cases: two workspaces sharing that tip, or a merge on the path. Never snapshot; read jj with `--ignore-working-copy`, Git from refs and worktree HEADs.
+
+```rust
+// app/view.rs
+pub enum ProjectState { Loading, Ready, Failed(String) }
+pub struct SidebarProject {
+    pub path: PathBuf, pub name: String, pub live: bool, pub folded: bool, pub state: ProjectState, pub removable: bool,
+    pub reviewed: u32, pub total: u32,           // over non-empty, non-hidden, non-default workspaces
+    pub rows: Vec<SidebarItem>, pub empty: Vec<SidebarItem>, pub empty_open: bool,
+}
+pub struct SidebarItem {
+    pub name: String, pub path: PathBuf, pub status: ReviewStatus, pub working: bool, pub active: bool, pub hidden: bool,
+    pub stats: Option<DiffStats>,                // None while loading or failed
+    pub stacked: bool,                           // indented one level, with a connector
+    pub more: u32,                               // `+N`: workspaces stacked on this row and not shown; 0 when none
+    pub open: bool,                              // its `+N` is unfolded
+}
+// The model also publishes `launch: { editor: bool, terminal: bool }` so the menu shows only configured apps.
+```
+
+- Rows keep the project's workspace order. Each root is followed by its stacked workspaces, depth first, siblings in that same order. A root's direct children always show. A stacked row with descendants of its own hides them behind `more` unless it is in `open_stacks`; unfolded, all of them follow it, flattened.
+- `empty` holds workspaces whose stats are ready with zero files, in order, outside the stack forest: a child of an empty workspace becomes a root. With `hide_empty` the group is empty and its row is omitted. `hide_empty` keeps its meaning in Home and the palette.
+- Hidden workspaces follow `show_hidden` as today. The active row is the open workspace of the live project.
+- The status circle gains `"empty"` for rows in `empty`; `working` wins over it.
 
 ### Command palette (`app/palette.rs`)
 
