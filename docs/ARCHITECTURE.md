@@ -422,6 +422,8 @@ pub trait ConfigStore: Send + Sync {
     fn load(&self) -> Result<Config, PortError>;                        // missing file = default; `~` expanded; unknown keys ignored
     fn add_project(&self, path: &Path) -> Result<(), PortError>;        // appends to `projects`, keeps comments, order and formatting; no-op when listed
     fn remove_project(&self, path: &Path) -> Result<(), PortError>;     // removes it from `projects`; no-op when absent
+    fn seed_projects(&self, paths: &[PathBuf]) -> Result<bool, PortError>; // writes all of them only when `projects` is missing; false when it already exists
+    // Every write is one read–modify–replace under an exclusive advisory lock on a sibling lock file, so two Reviu processes cannot lose each other's edits.
     fn discover(&self, roots: &[PathBuf]) -> Result<Vec<PathBuf>, PortError>; // direct children holding `.jj` or `.git`, sorted by name; a missing root is skipped
 }
 pub trait Launcher: Send + Sync {
@@ -452,22 +454,23 @@ OverviewStatsLoaded { path: PathBuf, workspace: String, result: Result<Diff, Str
 ParentsLoaded { root: PathBuf, result: Result<BTreeMap<String, WorkspaceParent>, String> },
 OpenProjectWorkspace { project: PathBuf, workspace: String },
 ProjectSwitchFailed(PathBuf),
-ConfigWritten(Result<(), String>), OpenWithFinished(Result<(), String>),
+ConfigWritten(Result<(), String>), ProjectsSeeded(Result<bool, String>), OpenWithFinished(Result<(), String>),
 ToggleProject(PathBuf), ToggleEmpty(PathBuf), ToggleStack { project: PathBuf, workspace: String },
 SetProjectReviewed { project: PathBuf, workspace: String, reviewed: bool },
 SetProjectHidden { project: PathBuf, workspace: String, hidden: bool },
 OpenIn { project: PathBuf, workspace: String, app: LaunchApp },
 // Effect
 LoadConfig, LoadOverview { path: PathBuf }, LoadOverviewStats { path: PathBuf, repo: Repo, workspace: Workspace },
-LoadParents { path: PathBuf, repo: Repo }, AddProject(PathBuf), RemoveProject(PathBuf), SwitchProject { path: PathBuf },
+LoadParents { path: PathBuf, repo: Repo }, AddProject(PathBuf), RemoveProject(PathBuf), SeedProjects(Vec<PathBuf>), SwitchProject { path: PathBuf },
 OpenWith { app: String, path: PathBuf },
 ```
 
 - `project_paths`: declared projects in order, then discovered ones not already declared. Compare paths after `~` expansion and trailing-slash normalization; keep the first occurrence. Pure, with a test.
-- `Started` also returns `LoadConfig`. `ConfigLoaded` builds the slots and returns one `LoadOverview` per slot that is not the live project. The live project's slot reads from `AppState.workspaces`, never from its overview. Without a `projects` key and with a non-empty `settings.projects`, return one `AddProject` per known root, once. A failed config read shows a notice, keeps the live project as the only slot and never writes the config.
+- `Started` also returns `LoadConfig`. `ConfigLoaded` builds the slots and returns one `LoadOverview` per slot that is not the live project. The live project's slot reads from `AppState.workspaces`, never from its overview. Without a `projects` key and with a non-empty `settings.projects`, return one `SeedProjects` with all known roots. When it succeeds, clear `settings.projects` and save the settings; on failure keep them, so the next launch tries again. A failed config read shows a notice, keeps the live project as the only slot and never writes the config.
+- A slot is identified by its repository root once its overview or live read resolves it; the configured spelling is kept only for config edits. Two slots that resolve to the same root (a symlink, `..`) collapse into the first, so one review is never written through two slots. Replies carry the slot's root and are dropped when it no longer matches.
 - A ready live repository that no slot lists is added as a declared slot and returns `AddProject`, once both the repository and the config are loaded, whichever arrives last. This replaces appending to `settings.projects`.
-- An overview reads the repository, its workspaces and their reviews with no snapshot, then its stats through the same two-slot fan-out as Home, then `LoadParents`. Overviews are read at start, on a manual reload and when the live project changes: the project that stops being live keeps its last entries as its overview, without a new read. They are not polled.
-- `OpenProjectWorkspace` on the live project behaves as `OpenWorkspace`. On another project it sets `pending_open` and returns `SwitchProject`; the desktop runs its existing switch, which waits for the save barrier and pending feedback. When `RepoLoaded` arrives for that root, core opens the pending workspace if it still exists, or stays on Home with a notice. `ProjectSwitchFailed` clears `pending_open` and keeps the current project. A newer `OpenProjectWorkspace` replaces the pending one.
+- An overview reads the repository, its workspaces and their reviews with no snapshot, then its stats through the same two-slot fan-out as Home, then `LoadParents`. Overviews are read at start, on a manual reload and when the live project changes: the project that stops being live keeps its last entries as its overview, without a new read; stats still missing or in flight at that moment are requested again as overview reads, and its `working` flags are cleared because nothing refreshes them. They are not polled.
+- `OpenProjectWorkspace` on the live project behaves as `OpenWorkspace`. On another project it sets `pending_open` and returns `SwitchProject`; the desktop runs its existing switch, which waits for the save barrier and pending feedback, through the same single-switch guard as the picker and Home: a newer sidebar request replaces an older sidebar one, but never cancels a picker or Home switch in flight. When `RepoLoaded` arrives for that root, core opens the pending workspace if it still exists, or stays on Home with a notice. `ProjectSwitchFailed` clears `pending_open` and keeps the current project. A newer `OpenProjectWorkspace` replaces the pending one.
 - `SetProjectReviewed` and `SetProjectHidden` on the live project behave as `SetReviewed` and `SetHidden`. On an overview they change its entry and return `SaveReview` with the overview's repo, under the same rules: blocked while that entry has a `review_error`.
 - `ForgetProject` on a declared slot that is not live removes the slot and returns `RemoveProject`. ⌘O and Home keep dispatching `project.switch`; the resulting `RepoLoaded` adds the project as above.
 - `OpenIn` resolves the app from the config and returns `OpenWith` with the workspace path. It does nothing when the config does not name that app. `OpenWithFinished(Err(_))` shows a short Spanish notice naming the app; `Ok` changes nothing.
