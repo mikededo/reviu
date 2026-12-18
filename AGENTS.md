@@ -22,6 +22,8 @@ Reviu is a desktop app (Rust, zgx) to review the code agents wrote in a jj works
 
 Another agent may be building at the same time: wait for the cargo lock, never delete `target/`.
 
+Before you report, clean up what only you made: stop the apps you launched and delete their devtools files (`$TMPDIR/zgx-inspect-$UID/<pid>*`), delete your extra build folders (a separate `CARGO_TARGET_DIR`, devtools builds), then forget your jj workspace and remove its folder.
+
 ## Report
 
 Conclusion first. Then files changed, the output of `./check.sh`, what you did not verify, and anything in the brief or the docs that turned out wrong. Separate what you observed from what you infer.
