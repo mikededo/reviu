@@ -9,6 +9,7 @@ local StatusCircle = require("../ds/status_circle")
 local Sidebar = require("./sidebar")
 local Stack = require("./stack")
 local progress = require("../ds/progress")
+local Width = require("../ds/width")
 local Guide = require("./guide")
 local RequestStatus = require("../guide/request_status")
 local Pane = require("../code/pane")
@@ -803,6 +804,15 @@ local Shell = ui.component(function(props: ShellProps): Node
 	local header_up = function(): boolean
 		return ready() and workspace()
 	end
+	local home_fold: Home.Fold = {
+		progress = collapse,
+		widens = function(): number
+			return Width.sidebar() - Width.rail()
+		end,
+		shortens = function(): number
+			return Sidebar.TITLEBAR_HEIGHT - Metrics.group()
+		end,
+	}
 
 	local notice = ui.show(function(): boolean
 		return notice_text(read, project_error) ~= ""
@@ -929,7 +939,7 @@ local Shell = ui.component(function(props: ShellProps): Node
 						overflow = "hidden",
 						ui.show(failed, function(): Node
 							return ui.show(non_repo, function(): Node
-								return Home.view(model, dispatch, true)
+								return Home.view(model, dispatch, home_fold, true)
 							end, function(): Node
 								return error_view(read, dispatch)
 							end)
@@ -938,7 +948,7 @@ local Shell = ui.component(function(props: ShellProps): Node
 								return ui.show(workspace, function(): Node
 									return workspace_view(read, peek, dispatch)
 								end, function(): Node
-									return Home.view(model, dispatch)
+									return Home.view(model, dispatch, home_fold)
 								end)
 							end, function(): Node
 								return loading_view()

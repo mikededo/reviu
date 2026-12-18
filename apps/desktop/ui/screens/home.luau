@@ -33,6 +33,14 @@ export type HomeModel = {
 	cards: { Card },
 }
 
+-- The sidebar's fold as Home's panel sees it: folded, the panel is `widens`
+-- wider and `shortens` shorter than open.
+export type Fold = {
+	progress: State<number>,
+	widens: () -> number,
+	shortens: () -> number,
+}
+
 type Snapshot = {
 	theme: "dark" | "light",
 	show_hidden: boolean,
@@ -468,7 +476,76 @@ local function section_label(text: string): Node
 	}
 end
 
-local function view(model: any, dispatch: (kind: string, value: any?) -> (), needs_project: boolean?): Node
+type BackdropProps = {
+	fold: Fold,
+	content: Node,
+}
+
+-- The glow and the diff rasterize, and zgx keeps a raster only while the canvas
+-- keeps its exact size. So the canvas is as wide as the folded panel and as tall
+-- as the open one, centred, and folding the sidebar only moves it.
+local Backdrop = ui.component(function(props: BackdropProps): Node
+	local fold = props.fold
+	local settled = ui.use_state(nil :: Size?)
+	-- Mid-fold the insets no longer add up to the same size bit for bit.
+	local function held(): Size?
+		local t = fold.progress:get()
+		return if t > 0 and t < 1 then settled:get() else nil
+	end
+	local function overhang(): number
+		return -fold.widens() * (1 - fold.progress:get()) / 2
+	end
+
+	return ui.column {
+		id = "home",
+		relative = true,
+		w_full = true,
+		grow = 1,
+		basis = 0,
+		min_h = 0,
+		ui.row {
+			absolute = true,
+			left = overhang,
+			right = overhang,
+			top = 0,
+			bottom = function(): number
+				return -fold.shortens() * fold.progress:get()
+			end,
+			justify = "center",
+			items = "start",
+			pointer_events = "none",
+			ui.canvas {
+				id = "home-backdrop",
+				shrink = 0,
+				w = function(): number | string
+					local size = held()
+					return if size == nil then "100%" else size.w
+				end,
+				h = function(): number | string
+					local size = held()
+					return if size == nil then "100%" else size.h
+				end,
+				pointer_events = "none",
+				on_resize = function(size: Size)
+					settled:set({ w = size.w, h = size.h })
+				end,
+				-- Two Retina-sized rasters evict each other from zgx's canvas cache on every hover frame.
+				draw = function(c: Canvas, w: number, h: number)
+					draw_glow(c, w, h)
+					draw_diff(c, w, h)
+				end,
+			},
+		},
+		props.content,
+	}
+end)
+
+local function view(
+	model: any,
+	dispatch: (kind: string, value: any?) -> (),
+	fold: Fold,
+	needs_project: boolean?
+): Node
 	local read = reader(model)
 	local projects = ui.computed(function(): { Sidebar.Project }
 		local list = read().projects
@@ -628,28 +705,9 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 		},
 	}
 
-	local backdrop = ui.column {
-		id = "home",
-		relative = true,
-		w_full = true,
-		grow = 1,
-		basis = 0,
-		min_h = 0,
-		ui.canvas {
-			id = "home-backdrop",
-			absolute = true,
-			left = 0,
-			right = 0,
-			top = 0,
-			bottom = 0,
-			pointer_events = "none",
-			-- Two Retina-sized rasters evict each other from zgx's canvas cache on every hover frame.
-			draw = function(c: Canvas, w: number, h: number)
-				draw_glow(c, w, h)
-				draw_diff(c, w, h)
-			end,
-		},
-		ui.scroll {
+	return Backdrop {
+		fold = fold,
+		content = ui.scroll {
 			id = "home-scroll",
 			w_full = true,
 			grow = 1,
@@ -669,8 +727,6 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 			},
 		},
 	}
-
-	return backdrop
 end
 
 return {

@@ -1555,12 +1555,58 @@ fn home_backdrop_covers_the_viewport_even_when_the_list_scrolls() {
     app.ui.scene.borrow_mut().resize(760., 320.);
     assert!(app.wait_until(|app| app.shown("home-workspace-/repo/a")));
     let viewport = app.bounds("home-scroll");
-    assert_eq!(app.bounds("home-backdrop"), viewport);
+    let backdrop = app.bounds("home-backdrop");
+    assert!(
+        backdrop.x <= viewport.x
+            && backdrop.y <= viewport.y
+            && backdrop.x + backdrop.width >= viewport.x + viewport.width
+            && backdrop.y + backdrop.height >= viewport.y + viewport.height,
+        "the backdrop {backdrop:?} leaves part of {viewport:?} bare"
+    );
     let before = app.bounds("home-copy");
     app.scroll("home-scroll", 120.);
     app.frames(3);
     assert!(app.bounds("home-copy").y < before.y);
-    assert_eq!(app.bounds("home-backdrop"), viewport);
+    assert_eq!(app.bounds("home-backdrop"), backdrop);
+}
+
+#[test]
+fn home_backdrop_keeps_one_size_while_the_sidebar_folds() {
+    fn sizes_until_sidebar_is(app: &mut TestApp, width: f32) -> Vec<(f32, f32)> {
+        let mut sizes = Vec::new();
+        while app.bounds("sidebar").width != width {
+            assert!(sizes.len() < 120, "the sidebar never reached {width}");
+            app.frames(1);
+            let (backdrop, home) = (app.bounds("home-backdrop"), app.bounds("home"));
+            sizes.push((backdrop.width, backdrop.height));
+            assert_eq!(backdrop.y, home.y);
+            assert!(
+                (backdrop.x + backdrop.width / 2. - home.x - home.width / 2.).abs() < 0.5,
+                "the backdrop {backdrop:?} is off the centre of {home:?}"
+            );
+        }
+        sizes
+    }
+    let (_, mut app) = mount_shell_at(&harness(), Some((1100., 720.)));
+    app.ui.scene.borrow_mut().resize(1100., 720.);
+    assert!(app.wait_until(|app| app.shown("home-workspace-/repo/a")));
+    let sidebar = app.bounds("sidebar").width;
+    let open = app.bounds("home");
+
+    app.click("sidebar-collapse");
+    let folding = sizes_until_sidebar_is(&mut app, 46.);
+    let folded = app.bounds("home");
+    assert!(folded.width > open.width && folded.height < open.height);
+    app.click("sidebar-reopen");
+    let opening = sizes_until_sidebar_is(&mut app, sidebar);
+
+    for size in folding.into_iter().chain(opening) {
+        assert_eq!(
+            size,
+            (folded.width, open.height),
+            "each new size is a new raster"
+        );
+    }
 }
 
 #[test]

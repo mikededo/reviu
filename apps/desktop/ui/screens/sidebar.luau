@@ -829,6 +829,7 @@ local function collapsed_inset(): number
 end
 
 local REOPEN_SIZE = 24
+local TITLEBAR_HEIGHT = 44
 local PANEL_BORDER = 1
 
 -- The title bar over the panel. `held` keeps it at full height at once while the
@@ -838,7 +839,7 @@ local function titlebar(collapse: State<number>, held: () -> boolean, on_reopen:
 		id = "titlebar",
 		w_full = true,
 		h = function(): number
-			return if held() then 44 else 44 * collapse:get()
+			return if held() then TITLEBAR_HEIGHT else TITLEBAR_HEIGHT * collapse:get()
 		end,
 		opacity = function(): number
 			return if held() then 1 else collapse:get()
@@ -1123,7 +1124,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 
 	local top_props: { [any]: any } = {
 		w_full = true,
-		h = 44,
+		h = TITLEBAR_HEIGHT,
 		pl = titlebar_inset,
 		pr = "$space.5",
 		gap = "$space.5",
@@ -1295,7 +1296,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 		pointer_events = function(): "none" | "auto"
 			return if is_collapsed() then "auto" else "none"
 		end,
-		ui.div { w_full = true, h = 44, shrink = 0, window_drag = true },
+		ui.div { w_full = true, h = TITLEBAR_HEIGHT, shrink = 0, window_drag = true },
 		IconAction {
 			id = "rail-search",
 			label = "Buscar",
@@ -1386,6 +1387,7 @@ return {
 	STATUS_LABEL = STATUS_LABEL,
 	RING = RING,
 	MENU_STYLE = MENU_STYLE,
+	TITLEBAR_HEIGHT = TITLEBAR_HEIGHT,
 	status_key = status_key,
 	context_items = context_items,
 	titlebar = titlebar,

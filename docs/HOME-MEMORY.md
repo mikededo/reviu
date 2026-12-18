@@ -11,7 +11,10 @@ Scrolling moves only the cards. The pinned API has no static-canvas switch.
 The canvas fills the panel, not the window. At an 1100 × 720 point window
 with the sidebar open, a headless `mount_shell_at` measurement on Reviu
 `9611d0ae` gave `home-backdrop` bounds of 858 × 678 points. At 2×, one
-RGBA8 buffer takes 1716 × 1356 × 4 bytes, about **8.9 MiB**. This is a
+RGBA8 buffer takes 1716 × 1356 × 4 bytes, about **8.9 MiB**. Since then the
+canvas keeps the folded panel's width whether the sidebar is open or not
+(1044 points at that window, about 22% more pixels), so that folding the
+sidebar does not rasterize it again on every frame. This is a
 calculation, not measured savings. zgx reduces the scale for rasters over
 32 MiB.
 
