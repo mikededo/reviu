@@ -402,13 +402,13 @@ pub fn sidebar(state: &AppState) -> Vec<SidebarProject>;       // every project;
 pub struct ProjectItem { pub name: String, pub root: String, pub active: bool, pub removable: bool }
 pub fn projects(state: &AppState) -> Vec<ProjectItem>;         // Home's project list, from the same slots
 pub struct HomeModel { pub reviewed: u32, pub total: u32, pub additions: u32, pub deletions: u32, pub drafts: u32, pub has_hidden: bool, pub next: Option<String>, pub cards: Vec<HomeCard> }
-pub struct HomeCard { pub name: String, pub repo: String, pub title: String, pub status: ReviewStatus, pub working: bool, pub drafts: u32, pub stats: Load<DiffStats> }
+pub struct HomeCard { pub name: String, pub project: PathBuf, pub repo: String, pub title: String, pub status: ReviewStatus, pub working: bool, pub drafts: u32, pub stats: Load<DiffStats> }
 pub fn home(state: &AppState) -> HomeModel;
 pub struct HeaderModel { pub can_review: bool, pub name: String, pub repo: String, pub status: ReviewStatus, pub working: bool, pub base: String, pub head: String, pub files: u32, pub additions: u32, pub deletions: u32, pub drafts: u32 }
 pub fn header(state: &AppState) -> Option<HeaderModel>;       // base/head are short commit ids
 ```
 
-`HomeCard.title` is the first line of the head's description, or the workspace name when it is empty. `next` is the first workspace that is not reviewed.
+`HomeCard.title` is the first line of the head's description, or the workspace name when it is empty. `cards` holds at most five visible workspaces: those in `recent` first, latest first, then the rest of every listed project whose overview is ready, the live project first; `project` is its root and `repo` its name. The totals and `next` stay the live project's: `next` is its first workspace that is not reviewed. The palette lists the same workspaces; another project's uses `Command::OpenProjectWorkspace`, which confirms as `Msg::OpenProjectWorkspace`.
 
 ### Projects (`app/projects.rs`)
 
@@ -445,6 +445,7 @@ pub config: Load<Config>,
 pub projects: Vec<ProjectSlot>,
 pub pending_open: Option<(PathBuf, String)>,       // resolved project root, workspace: waits for its own parents reply
 pub folded_projects: BTreeSet<PathBuf>,            // session only
+pub recent: Vec<(PathBuf, String)>,                // workspaces opened this session (root, name), latest first, at most 20; session only
 pub open_empty: BTreeSet<PathBuf>,                 // projects whose «Sin cambios» group is unfolded; session only
 pub open_stacks: BTreeSet<(PathBuf, String)>,      // rows whose `+N` is unfolded; session only
 pub parents: BTreeMap<String, WorkspaceParent>,    // live project: workspace -> the workspace it is stacked on
@@ -520,7 +521,7 @@ pub struct SidebarItem {
 
 ```rust
 pub enum PaletteGroup { Workspaces, Files, Guide, Actions }
-pub enum Command { OpenWorkspace(String), JumpToFile(usize), GoHome, Reload, SetTab(Tab), SetLayout(DiffLayout), SetWrapCode(bool), SetTheme(ThemeChoice), ToggleReviewed, MarkSelectedSeen, ShowHidden(bool) }
+pub enum Command { OpenWorkspace(String), OpenProjectWorkspace { project: PathBuf, workspace: String }, JumpToFile(usize), GoHome, Reload, SetTab(Tab), SetLayout(DiffLayout), SetWrapCode(bool), SetTheme(ThemeChoice), ToggleReviewed, MarkSelectedSeen, ShowHidden(bool) }
 pub struct PaletteItem { pub group: PaletteGroup, pub title: String, pub detail: String, pub command: Command }
 pub struct PaletteState { pub query: String, pub selected: usize, pub items: Vec<PaletteItem> }
 pub enum PaletteMsg { Open, Close, Query(String), Move(i32), Confirm }

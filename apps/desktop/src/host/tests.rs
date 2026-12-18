@@ -1296,7 +1296,8 @@ fn assert_header_layout(app: &mut TestApp, boxes: HeaderBoxes) {
     assert!(app.find("view-split").is_some());
 
     let panel = app.bounds("main-panel");
-    assert!(near(panel.y, bottom_edge(boxes.header) + 8.), "{panel:?}");
+    // The header's own 44 pt row is the gap: the panel starts right under it.
+    assert!(near(panel.y, bottom_edge(boxes.header)), "{panel:?}");
     assert!(near(boxes.tabs.y, panel.y + 1.));
     assert!(near(boxes.tabs.x, panel.x + 1.));
     assert!(near(boxes.tabs.height, 36.));
@@ -1469,9 +1470,10 @@ fn home_backdrop_covers_the_viewport_even_when_the_list_scrolls() {
         .into_iter()
         .map(|name| workspace(name, "aaaaaaaaaaaa1111"))
         .collect());
-    let (_, mut app) = mount_shell_at(&fixture, Some((760., 500.)));
-    app.ui.scene.borrow_mut().resize(760., 500.);
-    assert!(app.wait_until(|app| app.shown("home-workspace-a")));
+    // Home lists five workspaces at most, so only a short window makes it scroll.
+    let (_, mut app) = mount_shell_at(&fixture, Some((760., 320.)));
+    app.ui.scene.borrow_mut().resize(760., 320.);
+    assert!(app.wait_until(|app| app.shown("home-workspace-/repo/a")));
     let viewport = app.bounds("home-scroll");
     assert_eq!(app.bounds("home-backdrop"), viewport);
     let before = app.bounds("home-copy");
@@ -1485,10 +1487,10 @@ fn home_backdrop_covers_the_viewport_even_when_the_list_scrolls() {
 fn home_lists_workspace_names_in_the_sans_and_projects_in_the_mono() {
     let mut app = mount_real_shell(&harness());
     app.ui.scene.borrow_mut().resize(1100., 720.);
-    assert!(app.wait_until(|app| app.shown("home-workspace-a")));
-    let name = app.find(r#"#home-workspace-a >> "a""#).expect("name");
+    assert!(app.wait_until(|app| app.shown("home-workspace-/repo/a")));
+    let name = app.find(r#"#home-workspace-/repo/a >> "a""#).expect("name");
     let project = app
-        .find(r#"#home-workspace-a >> "reviu""#)
+        .find(r#"#home-workspace-/repo/a >> "reviu""#)
         .expect("project name");
     let scene = app.ui.scene.borrow();
     assert_eq!(scene.font(name).family, "Inter Variable".into());
@@ -4228,7 +4230,10 @@ fn launching_outside_a_repository_keeps_home_and_the_project_picker() {
         Err(PortError::NotARepo("/tmp".into()).to_string());
     let mut app = mount_real_shell(&harness);
     assert!(app.wait_until(|app| app.shown("home") && app.shown("home-open-project")));
-    assert!(!app.shown("home-search"));
+    assert!(
+        app.shown("home-search"),
+        "the palette still reaches the listed projects' workspaces"
+    );
     assert_eq!(app.error(), None);
 }
 

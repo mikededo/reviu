@@ -33,7 +33,7 @@ end
 local function home(): string
 	local out = {}
 	for _, card in model:get().home.cards do
-		table.insert(out, card.name .. ":" .. card.status)
+		table.insert(out, card.repo .. "/" .. card.name .. ":" .. card.status)
 	end
 	return table.concat(out, ",")
 end
@@ -816,7 +816,11 @@ fn switching_project_waits_for_pending_saves_then_loads_with_new_vcs() {
     wait_text(&mut app, "route", "home");
     wait_text(&mut app, "theme_choice", "dark");
     wait_contains(&mut app, "home", "n:unreviewed");
-    assert!(!app.text("home").contains("a:"));
+    assert!(
+        !app.text("home").contains("other/a:"),
+        "the old project's workspaces leaked into the new one: {}",
+        app.text("home")
+    );
 
     let saved = reviews.saved.lock().expect("saved lock").clone();
     assert_eq!(saved.len(), 1);
@@ -971,7 +975,7 @@ fn switching_to_same_repo_goes_home_without_overwriting_review() {
     assert_eq!(app.text("route"), "home");
     assert_eq!(app.text("repo_state"), "ready");
     assert!(app.text("home").contains("a:reviewed"));
-    assert!(!app.text("home").contains("other"));
+    assert!(!app.text("home").contains("/other:"));
     assert!(Arc::ptr_eq(&original_ports, &desktop.ports.borrow()));
     let expected = format!("new:repo:{}", selected.display());
     assert!(

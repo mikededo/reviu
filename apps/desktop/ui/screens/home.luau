@@ -13,6 +13,7 @@ export type Stats = {
 
 export type Card = {
 	name: string,
+	project: string,
 	repo: string,
 	title: string,
 	status: string,
@@ -415,18 +416,18 @@ end
 local function card_row(card: Card, dispatch: (kind: string, value: any?) -> ()): Node
 	local key = Sidebar.status_key(card.status, card.working)
 	return list_row {
-		id = `home-workspace-{card.name}`,
+		id = `home-workspace-{card.project}/{card.name}`,
 		name = card.name,
 		detail = card.repo,
 		dim = key == "done",
 		disabled = card.working,
 		on_click = function()
 			if not card.working then
-				dispatch("open_workspace", card.name)
+				dispatch("open_project_workspace", { project = card.project, workspace = card.name })
 			end
 		end,
 		context_menu = function()
-			return Sidebar.context_items(card.name, card.status, card.working, false, dispatch)
+			return Sidebar.context_items(card.name, card.status, card.working, false, dispatch, card.project)
 		end,
 	}
 end
@@ -484,6 +485,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 		return m.home.cards
 	end)
 
+	-- The launcher is one island over the decoration, so nothing behind competes with the text.
 	local search = Button {
 		id = "home-search",
 		w_full = true,
@@ -493,15 +495,14 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 		gap = "$space.5",
 		items = "center",
 		justify = "start",
-		border = 1,
+		border_sides = { 0, 0, 1, 0 },
 		border_color = "$border",
-		rounded = "$radius.xl",
-		bg = "$surface.raised",
-		shadow = "$shadow.md",
+		rounded = 0,
+		bg = TRANSPARENT,
 		color = "$text.tertiary",
 		cursor = "pointer",
-		hover = { border_color = "$border.strong" },
-		active = { border_color = "$border.strong" },
+		hover = { color = "$text.secondary" },
+		active = { color = "$text.secondary" },
 		focus = Sidebar.RING,
 		label = "Abrir un workspace",
 		on_click = function()
@@ -523,15 +524,14 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 		id = "home-workspaces",
 		w_full = true,
 		gap = 0,
-		mt = "$space.8",
-		section_label("Workspaces"),
+		section_label("Recientes"),
 		ui.show(function(): boolean
 			return #cards:get() > 0
 		end, ui.each(cards, function(card: Card): Node
 			return card_row(card, dispatch)
 		end, {
 			key = function(card: Card): string
-				return card.name
+				return `{card.project}/{card.name}`
 			end,
 			direction = "column",
 			w_full = true,
@@ -546,13 +546,14 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 		}),
 	}
 
+	-- Outside a repository, the projects are how to get into one.
 	local project_list = ui.show(function(): boolean
 		return #projects:get() > 0
 	end, ui.column {
 		id = "home-projects",
 		w_full = true,
 		gap = 0,
-		mt = "$space.8",
+		mt = "$space.6",
 		section_label("Proyectos"),
 		ui.each(projects, function(project: Sidebar.Project): Node
 			return project_row(project, dispatch)
@@ -568,7 +569,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 
 	local open_project = Button {
 		id = "home-open-project",
-		mt = "$space.8",
+		w_full = true,
 		h = ROW_HEIGHT,
 		px = "$space.6",
 		py = 0,
@@ -588,17 +589,10 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 		end,
 		ui.text {
 			"Abrir proyecto…",
+			grow = 1,
 			text_size = "$font.size.lg",
 		},
 		kbd("⌘O"),
-	}
-
-	local intro = ui.text {
-		"La carpeta actual no es un repositorio",
-		w_full = true,
-		px = "$space.6",
-		text_size = "$font.size.lg",
-		color = "$text.secondary",
 	}
 
 	local content = ui.column {
@@ -607,11 +601,31 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 		w = `min({CONTENT_WIDTH}px, 100%)`,
 		mt = "auto",
 		mb = "auto",
-		items = "start",
+		items = "stretch",
 		gap = 0,
-		if needs_project then intro else search,
-		if needs_project then project_list else workspaces,
-		open_project,
+		bg = "$surface.base",
+		border = 1,
+		border_color = "$border",
+		rounded = "$radius.xl",
+		shadow = "$shadow.lg",
+		search,
+		ui.column {
+			w_full = true,
+			gap = 0,
+			px = "$space.3",
+			pt = "$space.5",
+			pb = "$space.3",
+			workspaces,
+			project_list,
+		},
+		ui.column {
+			w_full = true,
+			gap = 0,
+			p = "$space.3",
+			border_sides = { 1, 0, 0, 0 },
+			border_color = "$border",
+			open_project,
+		},
 	}
 
 	local backdrop = ui.column {

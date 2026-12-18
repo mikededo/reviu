@@ -191,6 +191,8 @@ local function build_rows(palette: PaletteState?): { Row }
 end
 
 local function detail_status_key(detail: string): StatusCircle.Status
+	-- Another project's workspace adds " · project" after its status.
+	detail = string.match(detail, "^(.-) · ") or detail
 	if detail == "Revisado" then
 		return "done"
 	elseif detail == "Nuevos cambios" then

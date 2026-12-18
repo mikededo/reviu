@@ -358,6 +358,7 @@ pub struct HomeModel {
 #[derive(Debug, Clone, PartialEq, Serialize)]
 pub struct HomeCard {
     pub name: String,
+    pub project: PathBuf,
     pub repo: String,
     pub title: String,
     pub status: ReviewStatus,
@@ -370,8 +371,48 @@ pub fn needs_project(state: &AppState) -> bool {
     matches!(&state.repo, Load::Failed(message) if message.starts_with("not a repository:"))
 }
 
+/// One listed project's workspaces, for the lists that reach every project.
+pub(crate) struct ProjectWorkspaces<'a> {
+    pub root: &'a Path,
+    pub name: String,
+    pub live: bool,
+    pub entries: &'a [WorkspaceEntry],
+}
+
+/// The open project first, then every other listed project whose overview has loaded, in
+/// the sidebar's order.
+pub(crate) fn project_workspaces(state: &AppState) -> Vec<ProjectWorkspaces<'_>> {
+    let live = state.repo.ready();
+    let mut lists: Vec<ProjectWorkspaces<'_>> = live
+        .map(|repo| ProjectWorkspaces {
+            root: &repo.root,
+            name: repo.name.clone(),
+            live: true,
+            entries: &state.workspaces,
+        })
+        .into_iter()
+        .collect();
+    for slot in &state.projects {
+        let key = state.project_key(slot);
+        if live.is_some_and(|repo| repo.root == key) {
+            continue;
+        }
+        if let Some(overview) = slot.overview.ready() {
+            lists.push(ProjectWorkspaces {
+                root: key,
+                name: project_name(key, Some(&overview.repo)),
+                live: false,
+                entries: &overview.workspaces,
+            });
+        }
+    }
+    lists
+}
+
+/// Home lists only this many workspaces; the palette reaches the rest.
+pub const HOME_RECENT: usize = 5;
+
 pub fn home(state: &AppState) -> HomeModel {
-    let repo_name = repo_name(state);
     let mut reviewed = 0;
     let mut total = 0;
     let mut additions = 0;
@@ -393,16 +434,35 @@ pub fn home(state: &AppState) -> HomeModel {
             deletions += stats.deletions;
         }
         drafts += entry_drafts;
-        cards.push(HomeCard {
-            name: entry.workspace.name.clone(),
-            repo: repo_name.clone(),
-            title: card_title(entry),
-            status,
-            working: working(entry),
-            drafts: entry_drafts,
-            stats: entry.stats.clone(),
-        });
     }
+    for project in project_workspaces(state) {
+        for entry in project
+            .entries
+            .iter()
+            .filter(|entry| workspace_visible(state, entry))
+        {
+            cards.push(HomeCard {
+                name: entry.workspace.name.clone(),
+                project: project.root.to_path_buf(),
+                repo: project.name.clone(),
+                title: card_title(entry),
+                status: status_of(entry),
+                working: working(entry),
+                drafts: drafts_of(entry),
+                stats: entry.stats.clone(),
+            });
+        }
+    }
+    // Opened this session first, latest first; the rest keep the sidebar's order.
+    let recency = |card: &HomeCard| {
+        state
+            .recent
+            .iter()
+            .position(|(project, name)| *project == card.project && *name == card.name)
+            .unwrap_or(usize::MAX)
+    };
+    cards.sort_by_key(recency);
+    cards.truncate(HOME_RECENT);
     HomeModel {
         reviewed,
         total,

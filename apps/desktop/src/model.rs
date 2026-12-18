@@ -281,6 +281,7 @@ fn palette_group_name(group: PaletteGroup) -> &'static str {
 fn command_name(command: &Command) -> &'static str {
     match command {
         Command::OpenWorkspace(_) => "open_workspace",
+        Command::OpenProjectWorkspace { .. } => "open_project_workspace",
         Command::JumpToFile(_) => "jump_to_file",
         Command::GoHome => "go_home",
         Command::Reload => "reload",
@@ -889,6 +890,10 @@ fn home_value(state: &AppState) -> Value {
 fn card_value(card: &HomeCard) -> Value {
     Value::record([
         ("name", Value::from(card.name.as_str())),
+        (
+            "project",
+            Value::from(card.project.to_string_lossy().as_ref()),
+        ),
         ("repo", Value::from(card.repo.as_str())),
         ("title", Value::from(card.title.as_str())),
         ("status", Value::from(status_name(card.status))),

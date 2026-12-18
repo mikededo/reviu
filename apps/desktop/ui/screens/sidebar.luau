@@ -874,10 +874,11 @@ local function rail_project(project: SidebarProject, launch: () -> Launch?, disp
 			dispatch("toggle_project", project.path)
 		end,
 	}
+	-- Folded or open, every project sits in the same full-width column so its icons share one axis.
+	local column: { [any]: any } = { w_full = true, items = "center", gap = "$space.2", folder }
 	if project.folded then
-		return folder
+		return ui.column(column)
 	end
-	local column: { [any]: any } = { items = "center", gap = "$space.2", folder }
 	for _, item in project.rows do
 		table.insert(column, rail_button(project, item, launch, dispatch))
 	end

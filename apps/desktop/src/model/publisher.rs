@@ -751,6 +751,9 @@ struct HomeInput {
     show_hidden: bool,
     hide_empty: bool,
     entries: Vec<HomeEntryInput>,
+    // Home lists every project's workspaces, as the sidebar does.
+    projects: Vec<SidebarSlotInput>,
+    recent: Vec<(PathBuf, String)>,
 }
 
 impl HomeInput {
@@ -775,6 +778,12 @@ impl HomeInput {
                     stats: entry.stats.clone(),
                 })
                 .collect(),
+            projects: state
+                .projects
+                .iter()
+                .map(|slot| SidebarSlotInput::capture(state, slot))
+                .collect(),
+            recent: state.recent.clone(),
         }
     }
 
@@ -784,6 +793,13 @@ impl HomeInput {
             || self.show_hidden != state.show_hidden
             || self.hide_empty != state.settings.hide_empty
             || self.entries.len() != state.workspaces.len()
+            || self.recent != state.recent
+            || self.projects.len() != state.projects.len()
+            || !self
+                .projects
+                .iter()
+                .zip(&state.projects)
+                .all(|(stored, slot)| stored.matches(state, slot))
         {
             return false;
         }

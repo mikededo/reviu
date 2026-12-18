@@ -1389,6 +1389,18 @@ fn the_workspace_header_stays_in_the_title_bar_and_a_collapsed_sidebar_keeps_a_r
     assert!(title.y >= bar.y && title.y + title.height <= bar.y + bar.height);
     assert!(app.find("sidebar-reopen").is_none());
     let expanded_y = title.y;
+    let panel = app.bounds("main-panel");
+    let search = app.bounds("sidebar-search");
+    assert!(
+        (panel.y - search.y).abs() < 1.5,
+        "the panel {panel:?} starts lower than the sidebar's search {search:?}"
+    );
+    let above = title.y - bar.y;
+    let below = panel.y - (title.y + title.height);
+    assert!(
+        (above - below).abs() < 2.,
+        "the header is not centred between the window's top and the panel: {above} above, {below} below"
+    );
 
     app.click("sidebar-collapse");
     app.frames(1);
@@ -1425,6 +1437,30 @@ fn the_workspace_header_stays_in_the_title_bar_and_a_collapsed_sidebar_keeps_a_r
             "`{id}` {button:?} is not in the rail {rail:?}"
         );
     }
+    let axis = rail.x + rail.width / 2.;
+    let centred = |app: &mut TestApp, id: &str| {
+        let button = app.bounds(id);
+        (button.x + button.width / 2. - axis).abs() < 0.5
+    };
+    for id in ["rail-search", "rail-project-/repo", "rail-workspace-a"] {
+        assert!(
+            centred(&mut app, id),
+            "`{id}` {:?} is off the rail's axis {rail:?}",
+            app.bounds(id)
+        );
+    }
+    app.click("rail-project-/repo");
+    assert!(
+        app.wait_until(|app| app.find("rail-workspace-a").is_none()),
+        "the rail did not fold the project"
+    );
+    assert!(
+        centred(&mut app, "rail-project-/repo"),
+        "a folded project leaves the rail's axis: {:?} in {rail:?}",
+        app.bounds("rail-project-/repo")
+    );
+    app.click("rail-project-/repo");
+    assert!(app.wait_until(|app| app.shown("rail-workspace-a")));
 
     app.click("rail-inicio");
     assert!(

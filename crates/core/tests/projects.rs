@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use reviu_core::app::palette::{Command, PaletteGroup, PaletteMsg};
 use reviu_core::app::projects::project_paths;
 use reviu_core::app::state::{
     AppState, Comparison, DiffStats, Effect, Load, Msg, Route, Settings, WorkspaceEntry, update,
@@ -1807,4 +1808,113 @@ fn sidebar_reports_project_state_empty_rows_and_non_empty_review_counts() {
             .any(|row| row.name == "hidden" && row.hidden)
     );
     assert_eq!((groups[0].reviewed, groups[0].total), (1, 1));
+}
+
+#[test]
+fn home_and_the_palette_reach_every_loaded_project_with_the_open_one_first() {
+    let mut state = AppState::new();
+    update(&mut state, loaded_projects(&["other", "live", "cold"], &[]));
+    live(&mut state, "live", vec![entry("live", "mine")]);
+    overview(&mut state, "other", vec![entry("other", "theirs")]);
+
+    let home = reviu_core::app::view::home(&state);
+    let cards: Vec<_> = home
+        .cards
+        .iter()
+        .map(|card| (card.project.clone(), card.repo.as_str(), card.name.as_str()))
+        .collect();
+    assert_eq!(
+        cards,
+        [
+            (path("live"), "live", "mine"),
+            (path("other"), "other", "theirs"),
+        ],
+        "a project still loading has nothing to list yet"
+    );
+    assert_eq!(
+        (home.total, home.next.as_deref()),
+        (1, Some("mine")),
+        "the totals stay the open project's"
+    );
+
+    let workspaces: Vec<_> = reviu_core::app::palette::items(&state, "")
+        .into_iter()
+        .filter(|item| item.group == PaletteGroup::Workspaces)
+        .map(|item| (item.title, item.detail, item.command))
+        .collect();
+    assert_eq!(
+        workspaces,
+        [
+            (
+                "mine".to_string(),
+                "Sin revisar".to_string(),
+                Command::OpenWorkspace("mine".into()),
+            ),
+            (
+                "theirs".to_string(),
+                "Sin revisar · other".to_string(),
+                Command::OpenProjectWorkspace {
+                    project: path("other"),
+                    workspace: "theirs".into(),
+                },
+            ),
+        ]
+    );
+}
+
+#[test]
+fn confirming_another_projects_workspace_in_the_palette_switches_to_it() {
+    let mut state = AppState::new();
+    update(&mut state, loaded_projects(&["live", "other"], &[]));
+    live(&mut state, "live", vec![entry("live", "mine")]);
+    overview(&mut state, "other", vec![entry("other", "theirs")]);
+
+    update(&mut state, Msg::Palette(PaletteMsg::Open));
+    update(&mut state, Msg::Palette(PaletteMsg::Query("theirs".into())));
+    let effects = update(&mut state, Msg::Palette(PaletteMsg::Confirm));
+
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::SwitchProject { path: root } if *root == path("other"))),
+        "{effects:?}"
+    );
+    assert!(state.palette.is_none());
+}
+
+#[test]
+fn home_shows_five_workspaces_with_this_sessions_opens_first() {
+    let mut state = AppState::new();
+    update(&mut state, loaded_projects(&["live", "other"], &[]));
+    let names = ["a", "b", "c", "d", "e", "f"];
+    live(
+        &mut state,
+        "live",
+        names.iter().map(|name| entry("live", name)).collect(),
+    );
+    overview(&mut state, "other", vec![entry("other", "z")]);
+    let listed = |state: &AppState| -> Vec<String> {
+        reviu_core::app::view::home(state)
+            .cards
+            .into_iter()
+            .map(|card| card.name)
+            .collect()
+    };
+    assert_eq!(listed(&state), ["a", "b", "c", "d", "e"]);
+
+    update(&mut state, Msg::OpenWorkspace("f".into()));
+    update(&mut state, Msg::OpenWorkspace("c".into()));
+    update(&mut state, Msg::GoHome);
+    assert_eq!(
+        listed(&state),
+        ["c", "f", "a", "b", "d"],
+        "the latest open leads and the rest keep their order"
+    );
+    assert_eq!(
+        state.recent,
+        [
+            (path("live"), "c".to_string()),
+            (path("live"), "f".to_string())
+        ]
+    );
 }

@@ -180,7 +180,8 @@ local TabButton = ui.component(function(props: TabProps): Node
 	return ui.row {
 		id = props.id,
 		h = ui.raw(26, "view pill inside the 36 pt bar"),
-		pl = "$space.3",
+		-- The icon's own side bearing makes 8 pt read as the 10 pt after the label.
+		pl = "$space.4",
 		pr = "$reviu.space.compact",
 		py = 0,
 		gap = "$space.2",
@@ -910,7 +911,12 @@ local Shell = ui.component(function(props: ShellProps): Node
 					grow = 1,
 					basis = 0,
 					min_h = 0,
-					pt = "$space.4",
+					-- Under the title bar the panel starts where the sidebar's search does, so the
+					-- header sits as far from the panel as from the window's top.
+					pt = function(): number
+						local t = if header_up() then 1 else collapse:get()
+						return Metrics.group() * (1 - t)
+					end,
 					gap = 0,
 					ui.column {
 						id = "main-panel",

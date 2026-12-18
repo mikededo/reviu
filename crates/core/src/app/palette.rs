@@ -1,8 +1,11 @@
+use std::path::PathBuf;
+
 use serde::Serialize;
 
 use crate::app::state::{
     AppState, DiffLayout, GuideLoad, Route, Tab, ThemeChoice, workspace_visible,
 };
+use crate::app::view::project_workspaces;
 use crate::domain::review::ReviewStatus;
 use crate::domain::workspace::RepoPath;
 
@@ -21,6 +24,7 @@ pub enum PaletteGroup {
 #[serde(rename_all = "snake_case")]
 pub enum Command {
     OpenWorkspace(String),
+    OpenProjectWorkspace { project: PathBuf, workspace: String },
     JumpToFile(usize),
     GoHome,
     Reload,
@@ -155,17 +159,32 @@ fn parse_query(query: &str) -> (Filter, &str) {
 
 fn candidates(state: &AppState) -> Vec<PaletteItem> {
     let mut items = Vec::new();
-    for entry in state
-        .workspaces
-        .iter()
-        .filter(|entry| workspace_visible(state, entry))
-    {
-        items.push(PaletteItem {
-            group: PaletteGroup::Workspaces,
-            title: entry.workspace.name.clone(),
-            detail: status_label(entry.review.status(&entry.workspace.head.commit)).to_string(),
-            command: Command::OpenWorkspace(entry.workspace.name.clone()),
-        });
+    for project in project_workspaces(state) {
+        for entry in project
+            .entries
+            .iter()
+            .filter(|entry| workspace_visible(state, entry))
+        {
+            let name = entry.workspace.name.clone();
+            let status = status_label(entry.review.status(&entry.workspace.head.commit));
+            let (detail, command) = if project.live {
+                (status.to_string(), Command::OpenWorkspace(name.clone()))
+            } else {
+                (
+                    format!("{status} · {}", project.name),
+                    Command::OpenProjectWorkspace {
+                        project: project.root.to_path_buf(),
+                        workspace: name.clone(),
+                    },
+                )
+            };
+            items.push(PaletteItem {
+                group: PaletteGroup::Workspaces,
+                title: name,
+                detail,
+                command,
+            });
+        }
     }
     if let Some(open) = state.open.as_ref()
         && let Some(diff) = open.diff.ready()
