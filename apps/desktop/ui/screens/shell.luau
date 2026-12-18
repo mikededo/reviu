@@ -179,7 +179,7 @@ local TabButton = ui.component(function(props: TabProps): Node
 	-- A native button darkens under the pointer, which hides the filled pill.
 	return ui.row {
 		id = props.id,
-		h = ui.raw(26, "view pill inside the 36 pt bar"),
+		h = Metrics.view_pill(),
 		px = "$reviu.space.compact",
 		py = 0,
 		gap = "$space.2",
@@ -265,7 +265,7 @@ local function workspace_tabs(
 		shrink = 0,
 		items = "stretch",
 		gap = 0,
-		pl = "$space.2",
+		pl = function(): number return Metrics.view_pill_inset() end,
 		bg = "$surface.base",
 		border_sides = { 0, 0, 1, 0 },
 		border_color = "$border",
@@ -935,7 +935,7 @@ local Shell = ui.component(function(props: ShellProps): Node
 						bg = "$surface.base",
 						border = 1,
 						border_color = "$border",
-						rounded = "$radius.xl",
+						rounded = function(): number return Metrics.panel_radius() end,
 						overflow = "hidden",
 						ui.show(failed, function(): Node
 							return ui.show(non_repo, function(): Node

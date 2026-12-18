@@ -14,6 +14,21 @@ return {
 	bar = function(): number
 		return measure("reviu.size.bar")
 	end,
+	-- The view pills (Cambios, Guía, Código) inside the 36 pt tab bar.
+	view_pill = function(): number
+		return 26
+	end,
+	-- How far the first view pill sits from the panel's inner edges, on both
+	-- axes, so its round end can share the panel corner's centre. The pill is
+	-- centred above the bar's 1 pt bottom border.
+	view_pill_inset = function(): number
+		return (measure("reviu.size.bar") - 1 - 26) / 2
+	end,
+	-- The main panel's corner, concentric with the first view pill: the pill's
+	-- radius, its inset and the panel's 1 pt border.
+	panel_radius = function(): number
+		return 26 / 2 + (measure("reviu.size.bar") - 1 - 26) / 2 + 1
+	end,
 	row = function(): number
 		return measure("reviu.size.row")
 	end,

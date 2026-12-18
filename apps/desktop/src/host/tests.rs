@@ -1304,6 +1304,20 @@ fn assert_header_layout(app: &mut TestApp, boxes: HeaderBoxes) {
     assert!(boxes.tabs.width < boxes.header.width);
     assert!((center_y(boxes.tab_code) - center_y(boxes.tabs)).abs() <= 0.5);
     assert!(near(boxes.tab_code.height, 26.));
+    // The first pill's round end shares the panel corner's centre: as far from
+    // the panel's left edge as from its top, and the corner's radius is the
+    // pill's plus that inset.
+    let inset = boxes.tab_code.y - panel.y;
+    assert!(
+        near(boxes.tab_code.x - panel.x, inset),
+        "{:?} in {panel:?}",
+        boxes.tab_code
+    );
+    let radius = quad_style(app, "main-panel").expect("panel box").radius;
+    assert!(
+        near(radius, boxes.tab_code.height / 2. + inset),
+        "panel radius {radius}, inset {inset}"
+    );
     let chip = app.find("workspace-status").expect("status chip");
     let circle = {
         let scene = app.ui.scene.borrow();
