@@ -3671,3 +3671,56 @@ fn closing_panel_with_a_scrolled_away_docked_anchor_keeps_the_docked_editor_visi
     assert_eq!(composer_count(&app), 1);
     assert_eq!(app.error(), None);
 }
+
+#[test]
+fn inline_edit_near_the_viewport_bottom_scrolls_with_the_editor_instead_of_jumping() {
+    let mut harness = base_harness(Settings::default(), |_, _| Ok(super::tall_diff("a", 40)));
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(WorkspaceReview {
+        drafts: vec![Comment {
+            id: "deep".to_string(),
+            target: Target::Lines(Anchor {
+                path: RepoPath::new("f09.rs"),
+                side: Side::New,
+                start: 1,
+                end: 1,
+                excerpt: "a9".to_string(),
+            }),
+            body: "Borrador inicial".to_string(),
+            made_at: CommitId::new("bbbbbbbbbbbb2222"),
+        }],
+        ..Default::default()
+    });
+    let (_desktop, mut app) = open_shell(&harness);
+    let card = "comment-card-deep";
+    assert!(app.wait_until(|app| app.shown(card)));
+    let diff = app.bounds("diff-list");
+    let bottom = diff.y + diff.height;
+    let below = app.bounds(card);
+    app.scroll("diff-list", below.y + below.height - (bottom - 30.));
+    settle_motion(&mut app);
+    let mut last = app.bounds(card).y;
+    assert!(last + app.bounds(card).height < bottom);
+
+    app.click("comment-edit-deep");
+    let mut frames = 0;
+    while app.clock.wants_frame() && frames < 40 {
+        app.frame();
+        frames += 1;
+        let y = app.bounds(card).y;
+        assert!(
+            y <= last + 0.05 && last - y < 40.,
+            "the card jumped from {last} to {y} on frame {frames}"
+        );
+        last = y;
+    }
+    assert!(!app.clock.wants_frame());
+    let composer = app.bounds("comment-composer");
+    assert!(
+        composer.y + composer.height <= bottom + 0.05
+            && composer.y + composer.height > bottom - 20.,
+        "the editor {composer:?} was not revealed just enough above {bottom}"
+    );
+    assert_eq!(app.error(), None);
+}

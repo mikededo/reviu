@@ -616,24 +616,31 @@ local function set_review_note(read: () -> any, dispatch: Dispatch, text: string
 	})
 end
 
-local function edit_draft(draft: any, read: () -> any, dispatch: Dispatch)
+local function edit_draft_in_place(draft: any, read: () -> any): any?
 	local snapshot = read()
-	local workspace = workspace_of(snapshot)
 	local key = snapshot_key(snapshot)
-	if type(draft) ~= "table" or type(draft.id) ~= "string" or workspace == "" or key == "" then
-		return
+	if type(draft) ~= "table" or type(draft.id) ~= "string" or workspace_of(snapshot) == "" or key == "" then
+		return nil
 	end
 	activate_scope(key)
 	if type(target_state:peek()) == "table" then
-		return
+		return nil
 	end
 	local current = find_draft(snapshot, draft.id)
 	if not current then
-		return
+		return nil
 	end
 	begin_edit(current, snapshot, key)
+	return current
+end
+
+local function edit_draft(draft: any, read: () -> any, dispatch: Dispatch)
+	local current = edit_draft_in_place(draft, read)
 	local session = composer_session:peek()
-	if session ~= 0 then
+	if current and session ~= 0 then
+		local snapshot = read()
+		local workspace = workspace_of(snapshot)
+		local key = snapshot_key(snapshot)
 		dispatch("scroll_to_draft", {
 			workspace = workspace,
 			workspace_key = key,
@@ -824,7 +831,7 @@ local function inline_card(draft: any, indent: () -> number, actions: InlineActi
 					text = "Editar",
 					color = "$reviu.mine.text",
 					on_click = if actions then function()
-						edit_draft(draft, actions.read, actions.dispatch)
+						edit_draft_in_place(draft, actions.read)
 					end else nil,
 				},
 				Action {
