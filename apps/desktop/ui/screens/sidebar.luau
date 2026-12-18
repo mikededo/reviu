@@ -783,6 +783,9 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 						top = 0,
 						right = 0,
 						bottom = 0,
+						-- Over the rows, so a hovered or selected row's translucent
+						-- fill never tints the opaque connector.
+						z = 1,
 						pointer_events = "none",
 						aria_hidden = true,
 						ui.each(connectors, function(edge: Connector, _index: number, row: State<Connector>): Node
