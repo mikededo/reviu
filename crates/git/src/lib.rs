@@ -11,6 +11,7 @@ use reviu_core::domain::diff::{Diff, fnv1a_64, parse_git_patch};
 use reviu_core::domain::files::{BlameLine, FileBlame, FileContent, MAX_FILE_BYTES};
 use reviu_core::domain::workspace::{
     ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, StackGraph, StackNode, Workspace,
+    WorkspaceParent, workspace_parents,
 };
 use reviu_core::ports::{PortError, Snapshot, Vcs};
 
@@ -1107,6 +1108,61 @@ impl Vcs for GitCli {
         Ok((diff != *previous).then_some(diff))
     }
 
+    fn workspace_parents(
+        &self,
+        repo: &Repo,
+    ) -> Result<BTreeMap<String, WorkspaceParent>, PortError> {
+        let work = tempfile::tempdir()?;
+        let Some(trunk_ref) = self.resolved_history(&repo.root, work.path())?.trunk_ref else {
+            return Ok(BTreeMap::new());
+        };
+        let trunk = self.run(
+            &repo.root,
+            &["rev-parse", &format!("{trunk_ref}^{{commit}}")],
+        )?;
+        let trunk = trunk.trim();
+        let workspaces = self.workspaces(repo)?;
+        let input = work.path().join("workspace-tips");
+        let tips = workspaces
+            .iter()
+            .filter_map(|ws| {
+                let id = ws.head.commit.as_str();
+                (is_full_hex_oid(id) && !is_zero_oid(id)).then_some(id)
+            })
+            .collect::<Vec<_>>();
+        if tips.is_empty() {
+            return Ok(BTreeMap::new());
+        }
+        fs::write(&input, format!("^{trunk}\n{}\n", tips.join("\n")))?;
+        let output = self.run_opts_with_stdin_file(
+            &repo.root,
+            &[
+                "log",
+                "--boundary",
+                "--format=%m%x00%H%x00%P%x00%T",
+                "-z",
+                "--stdin",
+                "--",
+            ],
+            &RunOptions::plain(),
+            &input,
+        )?;
+        let refs = self.run(
+            &repo.root,
+            &[
+                "for-each-ref",
+                "--format=%(refname)%00%(objectname)",
+                "refs/heads",
+            ],
+        )?;
+        let nodes = parse_workspace_nodes(&output, &parse_local_branches(&refs)?)?;
+        Ok(workspace_parents(
+            &CommitId::new(trunk),
+            &workspaces,
+            &nodes,
+        ))
+    }
+
     fn stack_graph(&self, ws: &Workspace) -> Result<Option<StackGraph>, PortError> {
         let work = tempfile::tempdir()?;
         let ResolvedHistory {
@@ -1539,6 +1595,43 @@ struct ResolvedHistory {
     head: Option<String>,
     base: String,
     trunk_ref: Option<&'static str>,
+}
+
+fn parse_workspace_nodes(
+    output: &str,
+    branches: &BTreeMap<String, Vec<String>>,
+) -> Result<Vec<StackNode>, PortError> {
+    let fields = output.split_terminator('\0').collect::<Vec<_>>();
+    let (records, remainder) = fields.as_chunks::<4>();
+    if !remainder.is_empty() {
+        return Err(PortError::InvalidData(
+            "incomplete git workspace history".into(),
+        ));
+    }
+    let trees: BTreeMap<_, _> = records
+        .iter()
+        .map(|[_, id, _, tree]| (*id, *tree))
+        .collect();
+    Ok(records
+        .iter()
+        .filter(|[side, ..]| *side != "-")
+        .map(|[_, id, parents, tree]| {
+            let parents = parents
+                .split_whitespace()
+                .map(CommitId::new)
+                .collect::<Vec<_>>();
+            let empty =
+                matches!(parents.as_slice(), [parent] if trees.get(parent.as_str()) == Some(tree));
+            StackNode {
+                commit: CommitId::new(*id),
+                parents,
+                description: String::new(),
+                refs: branches.get(*id).cloned().unwrap_or_default(),
+                workspaces: Vec::new(),
+                empty,
+            }
+        })
+        .collect())
 }
 
 type StackLog<'a> = BTreeMap<&'a str, (Vec<&'a str>, &'a str)>;

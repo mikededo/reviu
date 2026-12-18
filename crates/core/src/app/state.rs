@@ -35,7 +35,7 @@ use crate::domain::diff::{Diff, FileDiff, Hunk, Line, LineKind};
 use crate::domain::review::{
     Anchor, Comment, GuideRequest, ReviewStatus, Side, Target, WorkspaceReview,
 };
-use crate::domain::workspace::{CommitId, Repo, RepoPath, Revision, Workspace};
+use crate::domain::workspace::{CommitId, Repo, RepoPath, Revision, Workspace, WorkspaceParent};
 use crate::ports::{ReviewStore, Snapshot, ThreadInfo, Threads, Vcs};
 
 pub use crate::domain::settings::{DiffLayout, FileKind, FileRule, Settings, ThemeChoice};
@@ -499,6 +499,9 @@ pub struct AppState {
     pub folded_projects: BTreeSet<PathBuf>,
     pub open_empty: BTreeSet<PathBuf>,
     project_roots: BTreeMap<PathBuf, PathBuf>,
+    pub parents: BTreeMap<String, WorkspaceParent>,
+    pub open_stacks: BTreeSet<(PathBuf, String)>,
+    parent_reads: projects::ParentReads,
     project_seed: Load<()>,
     pub theme_draft: Option<ThemeDraft>,
     pub palette: Option<PaletteState>,
@@ -551,6 +554,9 @@ impl AppState {
             folded_projects: BTreeSet::new(),
             open_empty: BTreeSet::new(),
             project_roots: BTreeMap::new(),
+            parents: BTreeMap::new(),
+            open_stacks: BTreeSet::new(),
+            parent_reads: projects::ParentReads::default(),
             project_seed: Load::Idle,
             theme_draft: None,
             palette: None,
@@ -700,6 +706,16 @@ pub enum Msg {
         path: PathBuf,
         result: Result<(Repo, Vec<WorkspaceEntry>), String>,
     },
+    ParentsLoaded {
+        root: PathBuf,
+        result: Result<BTreeMap<String, WorkspaceParent>, String>,
+    },
+    ParentStatsLoaded {
+        root: PathBuf,
+        workspace: String,
+        request: u64,
+        result: Result<DiffStats, String>,
+    },
     OverviewStatsLoaded {
         path: PathBuf,
         workspace: String,
@@ -715,6 +731,10 @@ pub enum Msg {
     OpenWithFinished(Result<(), String>),
     ToggleProject(PathBuf),
     ToggleEmpty(PathBuf),
+    ToggleStack {
+        project: PathBuf,
+        workspace: String,
+    },
     SetProjectReviewed {
         project: PathBuf,
         workspace: String,
@@ -965,6 +985,16 @@ pub enum Effect {
     LoadOverview {
         path: PathBuf,
     },
+    LoadParents {
+        path: PathBuf,
+        repo: Repo,
+    },
+    LoadParentStats {
+        repo: Repo,
+        workspace: Workspace,
+        base: CommitId,
+        request: u64,
+    },
     LoadOverviewStats {
         path: PathBuf,
         repo: Repo,
@@ -1139,6 +1169,8 @@ pub fn run_effect(ports: &Ports, effect: Effect) -> Msg {
         effect @ (Effect::LoadConfig
         | Effect::LoadOverview { .. }
         | Effect::LoadOverviewStats { .. }
+        | Effect::LoadParents { .. }
+        | Effect::LoadParentStats { .. }
         | Effect::AddProject(_)
         | Effect::RemoveProject(_)
         | Effect::SeedProjects(_)
@@ -1311,6 +1343,8 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             state.file_browsers.clear();
             state.stats_requests.clear();
             state.repo_root = None;
+            state.parents.clear();
+            state.parent_reads = projects::ParentReads::default();
             state.repo = Load::Loading;
             state.settings_load = Load::Loading;
             state.config = Load::Loading;
@@ -1353,7 +1387,9 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::RepoLoaded(Ok((repo, mut workspaces))) => {
             let demoted = projects::retain_live(state, Some(&repo.root));
-            let mut effects = repo_loaded(state, repo, &mut workspaces);
+            projects::prepare_live_parents(state, &repo.root, &workspaces);
+            let mut effects = repo_loaded(state, repo.clone(), &mut workspaces);
+            effects.extend(projects::read_live_parents(state, &repo));
             if let Some(path) = state.repo_load_path.take() {
                 state.resolve_live_project(path);
             }
@@ -1365,6 +1401,8 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         | Msg::ConfigLoaded(_)
         | Msg::OverviewLoaded { .. }
         | Msg::OverviewStatsLoaded { .. }
+        | Msg::ParentsLoaded { .. }
+        | Msg::ParentStatsLoaded { .. }
         | Msg::OpenProjectWorkspace { .. }
         | Msg::ProjectSwitchFailed(_)
         | Msg::ConfigWritten(_)
@@ -1372,6 +1410,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         | Msg::OpenWithFinished(_)
         | Msg::ToggleProject(_)
         | Msg::ToggleEmpty(_)
+        | Msg::ToggleStack { .. }
         | Msg::SetProjectReviewed { .. }
         | Msg::SetProjectHidden { .. }
         | Msg::OpenIn { .. }) => projects::update(state, msg),
@@ -2167,6 +2206,12 @@ pub fn refresh_workspaces(
         });
     }
     state.workspaces = merged;
+    effects.extend(projects::refresh_live_parent_stats(
+        state,
+        repo,
+        &retained_names,
+        &unchanged_stats,
+    ));
     files::retain_browsers(state);
     state
         .ready_cache
@@ -2214,11 +2259,27 @@ fn open_workspace(state: &mut AppState, name: String) -> Vec<Effect> {
     };
     state.next_request += 1;
     let request = state.next_request;
-    if !restore_ready_task(state, &name, request) {
+    let comparison =
+        state
+            .parents
+            .get(&name)
+            .map_or(Comparison::Task, |parent| Comparison::Range {
+                base: parent.tip.clone(),
+                head: None,
+            });
+    if comparison == Comparison::Task {
+        if !restore_ready_task(state, &name, request) {
+            state.open = Some(OpenWorkspace::new(name.clone(), request));
+        }
+    } else if !state.open.as_ref().is_some_and(|open| {
+        open.name == name && open.comparison == comparison && open.diff.ready().is_some()
+    }) {
+        leave_open(state);
         state.open = Some(OpenWorkspace::new(name.clone(), request));
     }
     if let Some(open) = state.open.as_mut() {
-        open.comparison = Comparison::Task;
+        open.request = request;
+        open.comparison = comparison.clone();
         open.pending_comparison = None;
         open.revisions = Load::Idle;
         open.revisions_request = None;
@@ -2237,12 +2298,7 @@ fn open_workspace(state: &mut AppState, name: String) -> Vec<Effect> {
         }
         return Vec::new();
     }
-    vec![Effect::LoadDiff {
-        request,
-        repo,
-        workspace,
-        snapshot: Snapshot::Refresh,
-    }]
+    vec![comparison_effect(comparison, request, repo, workspace)]
 }
 
 fn resume_repo_reload(state: &mut AppState, cwd: PathBuf) -> Vec<Effect> {
@@ -2577,9 +2633,14 @@ fn comparison_available(state: &AppState, name: &str, comparison: &Comparison) -
                 return false;
             };
             let listed = |id: &CommitId| {
-                open.revisions
-                    .ready()
-                    .is_some_and(|revs| revs.iter().any(|rev| &rev.commit == id))
+                state
+                    .parents
+                    .get(name)
+                    .is_some_and(|parent| &parent.tip == id)
+                    || open
+                        .revisions
+                        .ready()
+                        .is_some_and(|revs| revs.iter().any(|rev| &rev.commit == id))
                     || open
                         .stack
                         .as_ref()

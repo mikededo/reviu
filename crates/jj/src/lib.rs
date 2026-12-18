@@ -11,6 +11,7 @@ use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::files::{BlameLine, FileBlame, FileContent, MAX_FILE_BYTES};
 use reviu_core::domain::workspace::{
     ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, StackGraph, StackNode, Workspace,
+    WorkspaceParent, workspace_parents,
 };
 use reviu_core::ports::{PortError, Snapshot, Vcs};
 
@@ -431,6 +432,37 @@ impl Vcs for JjCli {
 
     fn workspaces(&self, repo: &Repo) -> Result<Vec<Workspace>, PortError> {
         self.list_workspaces(&repo.root)
+    }
+
+    fn workspace_parents(
+        &self,
+        repo: &Repo,
+    ) -> Result<BTreeMap<String, WorkspaceParent>, PortError> {
+        let workspaces: Vec<_> = self
+            .list_workspaces(&repo.root)?
+            .into_iter()
+            .filter(|workspace| !workspace.is_default)
+            .collect();
+        let log = |revset: &str, template: &str| {
+            self.run(&[
+                "--ignore-working-copy".into(),
+                "-R".into(),
+                repo.root.as_os_str().to_owned(),
+                "log".into(),
+                "--no-graph".into(),
+                "-r".into(),
+                revset.into(),
+                "-T".into(),
+                template.into(),
+            ])
+        };
+        let trunk = parse_commit_id(log("trunk()", "commit_id")?.trim(), "trunk")?;
+        let revset = format!(
+            "::working_copies() ~ ::{}",
+            Self::exact_commit_revset(trunk.as_str())
+        );
+        let nodes = parse_stack_nodes(&log(&revset, STACK_NODES_TEMPLATE)?, &[])?;
+        Ok(workspace_parents(&trunk, &workspaces, &nodes))
     }
 
     fn stack_graph(&self, ws: &Workspace) -> Result<Option<StackGraph>, PortError> {

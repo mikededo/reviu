@@ -122,6 +122,15 @@ pub struct DiffRange {
     pub head: CommitId,
 }
 
+mod parents;
+pub use parents::workspace_parents;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceParent {
+    pub name: String,
+    pub tip: CommitId,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct StackGraph {
     pub base: CommitId,

@@ -17,7 +17,7 @@ use crate::domain::theme::{
     Appearance, CustomTheme, ThemeId, ThemeNameError, TokenGroup, TokenKind, catalog,
     check_theme_name, resolve_custom, valid_tokens,
 };
-use crate::domain::workspace::{CommitId, Repo};
+use crate::domain::workspace::{CommitId, Repo, WorkspaceParent};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum ProjectState {
@@ -65,17 +65,15 @@ pub fn sidebar(state: &AppState) -> Vec<SidebarProject> {
             if let Some(repo) = live.filter(|repo| repo.root == key) {
                 return live_sidebar(state, repo);
             }
-            let (repo, workspaces, loading) = match &slot.overview {
-                Load::Ready(overview) => (
-                    Some(&overview.repo),
-                    overview.workspaces.as_slice(),
-                    ProjectState::Ready,
-                ),
-                Load::Idle | Load::Loading => (None, &[][..], ProjectState::Loading),
-                Load::Failed(error) => (None, &[][..], ProjectState::Failed(error.clone())),
+            let (repo, loading) = match &slot.overview {
+                Load::Ready(overview) => (Some(&overview.repo), ProjectState::Ready),
+                Load::Idle | Load::Loading => (None, ProjectState::Loading),
+                Load::Failed(error) => (None, ProjectState::Failed(error.clone())),
             };
             let mut project = sidebar_project(state, key, repo, false, loading, slot.declared);
-            sidebar_rows(state, &mut project, workspaces);
+            if let Some(overview) = slot.overview.ready() {
+                sidebar_rows(state, &mut project, &overview.workspaces, &overview.parents);
+            }
             project
         })
         .collect();
@@ -96,7 +94,7 @@ fn live_sidebar(state: &AppState, repo: &Repo) -> SidebarProject {
         ProjectState::Ready,
         false,
     );
-    sidebar_rows(state, &mut project, &state.workspaces);
+    sidebar_rows(state, &mut project, &state.workspaces, &state.parents);
     project
 }
 
@@ -123,14 +121,20 @@ fn sidebar_project(
     }
 }
 
-fn sidebar_rows(state: &AppState, project: &mut SidebarProject, entries: &[WorkspaceEntry]) {
+fn sidebar_rows(
+    state: &AppState,
+    project: &mut SidebarProject,
+    entries: &[WorkspaceEntry],
+    parents: &BTreeMap<String, WorkspaceParent>,
+) {
+    let mut rows = Vec::new();
     for entry in entries {
         let hidden = entry.review.hidden;
         if hidden && !state.show_hidden {
             continue;
         }
         let status = status_of(entry);
-        let stats = entry.stats.ready().copied();
+        let stats = sidebar_stats(state, &project.path, parents, entry);
         let empty = stats.is_some_and(|stats| stats.files == 0);
         if !hidden && !entry.workspace.is_default && stats.is_some_and(|stats| stats.files > 0) {
             project.total += 1;
@@ -153,11 +157,81 @@ fn sidebar_rows(state: &AppState, project: &mut SidebarProject, entries: &[Works
             open: false,
         };
         if !empty || (active && state.settings.hide_empty) {
-            project.rows.push(item);
+            rows.push(item);
         } else if !state.settings.hide_empty {
             project.empty.push(item);
         }
     }
+    project.rows = sidebar_forest(state, &project.path, rows, parents);
+}
+
+pub fn sidebar_stats(
+    state: &AppState,
+    root: &Path,
+    parents: &BTreeMap<String, WorkspaceParent>,
+    entry: &WorkspaceEntry,
+) -> Option<DiffStats> {
+    if parents.contains_key(&entry.workspace.name) {
+        state.parent_stats(root, &entry.workspace.name)
+    } else {
+        entry.stats.ready().copied()
+    }
+}
+
+fn sidebar_forest(
+    state: &AppState,
+    root: &Path,
+    rows: Vec<SidebarItem>,
+    parents: &BTreeMap<String, WorkspaceParent>,
+) -> Vec<SidebarItem> {
+    let in_forest = |row: &SidebarItem| !row.stats.is_some_and(|stats| stats.files == 0);
+    let indices: BTreeMap<_, _> = rows
+        .iter()
+        .enumerate()
+        .filter(|(_, row)| in_forest(row))
+        .map(|(index, row)| (row.name.as_str(), index))
+        .collect();
+    let mut roots = Vec::new();
+    let mut children = vec![Vec::new(); rows.len()];
+    for (index, row) in rows.iter().enumerate() {
+        let parent = parents
+            .get(&row.name)
+            .and_then(|parent| indices.get(parent.name.as_str()));
+        if let Some(&parent) = parent.filter(|_| in_forest(row)) {
+            children[parent].push(index);
+        } else {
+            roots.push(index);
+        }
+    }
+    let mut output = Vec::with_capacity(rows.len());
+    for index in roots {
+        output.push(rows[index].clone());
+        for &child in &children[index] {
+            let mut row = rows[child].clone();
+            row.stacked = true;
+            let mut pending = children[child].iter().rev().copied().collect::<Vec<_>>();
+            let mut descendants = Vec::new();
+            while let Some(next) = pending.pop() {
+                descendants.push(next);
+                pending.extend(children[next].iter().rev().copied());
+            }
+            row.more = descendants.len() as u32;
+            row.open = row.more > 0
+                && state
+                    .open_stacks
+                    .contains(&(root.to_owned(), row.name.clone()));
+            let open = row.open;
+            output.push(row);
+            if open {
+                output.extend(descendants.into_iter().map(|index| {
+                    let mut row = rows[index].clone();
+                    row.stacked = true;
+                    row
+                }));
+            }
+        }
+    }
+    output
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

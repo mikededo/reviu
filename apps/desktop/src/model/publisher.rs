@@ -9,9 +9,9 @@ use reviu_core::domain::diff::Diff;
 use reviu_core::domain::review::WorkspaceReview;
 use reviu_core::domain::settings::FileRules;
 use reviu_core::domain::theme::{CustomTheme, ThemeId, resolve_custom, valid_tokens};
-use reviu_core::domain::workspace::{CommitId, Repo, Revision};
+use reviu_core::domain::workspace::{CommitId, Repo, Revision, WorkspaceParent};
 use reviu_core::ports::ThreadInfo;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -562,6 +562,8 @@ struct SidebarInput {
     hide_empty: bool,
     folded: BTreeSet<PathBuf>,
     open_empty: BTreeSet<PathBuf>,
+    open_stacks: BTreeSet<(PathBuf, String)>,
+    parents: BTreeMap<String, WorkspaceParent>,
     entries: Vec<SidebarEntryInput>,
     projects: Vec<SidebarSlotInput>,
 }
@@ -575,10 +577,12 @@ impl SidebarInput {
             hide_empty: state.settings.hide_empty,
             folded: state.folded_projects.clone(),
             open_empty: state.open_empty.clone(),
+            open_stacks: state.open_stacks.clone(),
+            parents: state.parents.clone(),
             entries: state
                 .workspaces
                 .iter()
-                .map(SidebarEntryInput::capture)
+                .map(|entry| SidebarEntryInput::capture(entry, live_sidebar_stats(state, entry)))
                 .collect(),
             projects: state
                 .projects
@@ -595,7 +599,11 @@ impl SidebarInput {
             && self.hide_empty == state.settings.hide_empty
             && self.folded == state.folded_projects
             && self.open_empty == state.open_empty
-            && sidebar_entries_match(&self.entries, &state.workspaces)
+            && self.open_stacks == state.open_stacks
+            && self.parents == state.parents
+            && sidebar_entries_match(&self.entries, &state.workspaces, |entry| {
+                live_sidebar_stats(state, entry)
+            })
             && self.projects.len() == state.projects.len()
             && self
                 .projects
@@ -613,6 +621,7 @@ struct SidebarSlotInput {
 
 struct SidebarOverviewInput {
     name: String,
+    parents: BTreeMap<String, WorkspaceParent>,
     entries: Vec<SidebarEntryInput>,
 }
 
@@ -623,10 +632,21 @@ impl SidebarSlotInput {
             Load::Failed(error) => Load::Failed(error.clone()),
             Load::Ready(overview) => Load::Ready(SidebarOverviewInput {
                 name: overview.repo.name.clone(),
+                parents: overview.parents.clone(),
                 entries: overview
                     .workspaces
                     .iter()
-                    .map(SidebarEntryInput::capture)
+                    .map(|entry| {
+                        SidebarEntryInput::capture(
+                            entry,
+                            view::sidebar_stats(
+                                state,
+                                &overview.repo.root,
+                                &overview.parents,
+                                entry,
+                            ),
+                        )
+                    })
                     .collect(),
             }),
         };
@@ -640,16 +660,19 @@ impl SidebarSlotInput {
     fn matches(&self, state: &AppState, slot: &ProjectSlot) -> bool {
         self.path == state.project_key(slot)
             && self.declared == slot.declared
-            && self.overview_matches(&slot.overview)
+            && self.overview_matches(state, &slot.overview)
     }
 
-    fn overview_matches(&self, overview: &Load<ProjectOverview>) -> bool {
+    fn overview_matches(&self, state: &AppState, overview: &Load<ProjectOverview>) -> bool {
         match (&self.overview, overview) {
             (Load::Loading, Load::Idle | Load::Loading) => true,
             (Load::Failed(stored), Load::Failed(error)) => stored == error,
             (Load::Ready(stored), Load::Ready(overview)) => {
                 stored.name == overview.repo.name
-                    && sidebar_entries_match(&stored.entries, &overview.workspaces)
+                    && stored.parents == overview.parents
+                    && sidebar_entries_match(&stored.entries, &overview.workspaces, |entry| {
+                        view::sidebar_stats(state, &overview.repo.root, &overview.parents, entry)
+                    })
             }
             _ => false,
         }
@@ -669,7 +692,7 @@ struct SidebarEntryInput {
 }
 
 impl SidebarEntryInput {
-    fn capture(entry: &WorkspaceEntry) -> Self {
+    fn capture(entry: &WorkspaceEntry, stats: Option<DiffStats>) -> Self {
         Self {
             name: entry.workspace.name.clone(),
             path: entry.workspace.path.clone(),
@@ -679,11 +702,11 @@ impl SidebarEntryInput {
             feedback_sent_at: entry.review.feedback_sent_at.clone(),
             hidden: entry.review.hidden,
             working: threads_working(&entry.threads),
-            stats: entry.stats.ready().copied(),
+            stats,
         }
     }
 
-    fn matches(&self, entry: &WorkspaceEntry) -> bool {
+    fn matches(&self, entry: &WorkspaceEntry, stats: Option<DiffStats>) -> bool {
         self.name == entry.workspace.name
             && self.path == entry.workspace.path
             && self.default == entry.workspace.is_default
@@ -692,16 +715,27 @@ impl SidebarEntryInput {
             && self.feedback_sent_at == entry.review.feedback_sent_at
             && self.hidden == entry.review.hidden
             && self.working == threads_working(&entry.threads)
-            && self.stats.as_ref() == entry.stats.ready()
+            && self.stats == stats
     }
 }
 
-fn sidebar_entries_match(stored: &[SidebarEntryInput], entries: &[WorkspaceEntry]) -> bool {
+fn live_sidebar_stats(state: &AppState, entry: &WorkspaceEntry) -> Option<DiffStats> {
+    state
+        .repo
+        .ready()
+        .and_then(|repo| view::sidebar_stats(state, &repo.root, &state.parents, entry))
+}
+
+fn sidebar_entries_match(
+    stored: &[SidebarEntryInput],
+    entries: &[WorkspaceEntry],
+    stats: impl Fn(&WorkspaceEntry) -> Option<DiffStats>,
+) -> bool {
     stored.len() == entries.len()
         && stored
             .iter()
             .zip(entries)
-            .all(|(stored, entry)| stored.matches(entry))
+            .all(|(stored, entry)| stored.matches(entry, stats(entry)))
 }
 
 struct HomeInput {

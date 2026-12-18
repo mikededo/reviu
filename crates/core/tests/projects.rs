@@ -2,13 +2,16 @@ use std::path::{Path, PathBuf};
 
 use reviu_core::app::projects::project_paths;
 use reviu_core::app::state::{
-    AppState, DiffStats, Effect, Load, Msg, Route, Settings, WorkspaceEntry, update,
+    AppState, Comparison, DiffStats, Effect, Load, Msg, Route, Settings, WorkspaceEntry, update,
 };
-use reviu_core::app::view::{ProjectState, sidebar};
+use reviu_core::app::view::{ProjectState, SidebarProject, sidebar};
 use reviu_core::domain::config::{Config, LaunchApp};
 use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::review::{ReviewStatus, WorkspaceReview};
-use reviu_core::domain::workspace::{ChangeId, CommitId, DiffRange, Repo, Revision, Workspace};
+use reviu_core::domain::workspace::{
+    ChangeId, CommitId, DiffRange, Repo, Revision, Workspace, WorkspaceParent,
+};
+use reviu_core::ports::Snapshot;
 
 fn path(name: &str) -> PathBuf {
     PathBuf::from("/src").join(name)
@@ -89,6 +92,358 @@ fn adds(effects: &[Effect]) -> Vec<&Path> {
             _ => None,
         })
         .collect()
+}
+
+fn parents(root: &str, edges: &[(&str, &str, &str)]) -> Msg {
+    Msg::ParentsLoaded {
+        root: path(root),
+        result: Ok(edges
+            .iter()
+            .map(|&(child, parent, base)| {
+                (
+                    child.to_owned(),
+                    WorkspaceParent {
+                        name: parent.to_owned(),
+                        tip: CommitId::new(base),
+                    },
+                )
+            })
+            .collect()),
+    }
+}
+
+fn rows(project: &SidebarProject) -> Vec<(&str, bool, u32, bool)> {
+    project
+        .rows
+        .iter()
+        .map(|row| (row.name.as_str(), row.stacked, row.more, row.open))
+        .collect()
+}
+
+fn files(files: u32) -> DiffStats {
+    DiffStats {
+        files,
+        additions: files,
+        deletions: 0,
+    }
+}
+
+fn task_diff(base: &str) -> Diff {
+    Diff {
+        range: DiffRange {
+            base: CommitId::new(base),
+            head: CommitId::new("head"),
+        },
+        files: parse_git_patch("diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\n")
+            .unwrap(),
+    }
+}
+
+#[test]
+fn sidebar_flattens_only_the_unfolded_branch_and_keeps_project_order() {
+    let mut state = AppState::new();
+    update(&mut state, loaded_projects(&["live", "other"], &[]));
+    let names = ["leaf", "first", "base", "middle", "second", "top"];
+    live(
+        &mut state,
+        "live",
+        names.iter().map(|name| entry("live", name)).collect(),
+    );
+    overview(
+        &mut state,
+        "other",
+        names.iter().map(|name| entry("other", name)).collect(),
+    );
+    let edges = [
+        ("leaf", "top", "tip4"),
+        ("first", "base", "tip1"),
+        ("middle", "base", "tip1"),
+        ("second", "base", "tip1"),
+        ("top", "middle", "tip2"),
+    ];
+    for project in ["live", "other"] {
+        update(&mut state, parents(project, &edges));
+    }
+    let folded = [
+        ("base", false, 0, false),
+        ("first", true, 0, false),
+        ("middle", true, 2, false),
+        ("second", true, 0, false),
+    ];
+    let model = sidebar(&state);
+    assert_eq!(rows(&model[0]), folded);
+    assert_eq!(rows(&model[1]), folded);
+    let toggle = Msg::ToggleStack {
+        project: path("live"),
+        workspace: "middle".into(),
+    };
+    update(&mut state, toggle.clone());
+    let model = sidebar(&state);
+    assert_eq!(
+        rows(&model[0]),
+        [
+            ("base", false, 0, false),
+            ("first", true, 0, false),
+            ("middle", true, 2, true),
+            ("top", true, 0, false),
+            ("leaf", true, 0, false),
+            ("second", true, 0, false),
+        ]
+    );
+    assert_eq!(rows(&model[1]), folded);
+    update(&mut state, toggle);
+    assert_eq!(rows(&sidebar(&state)[0]), folded);
+}
+
+#[test]
+fn empty_and_hidden_parents_promote_their_children_without_counting_them_twice() {
+    let mut state = AppState::new();
+    let mut entries: Vec<_> = ["a", "b", "c", "d", "e"]
+        .iter()
+        .map(|name| entry("live", name))
+        .collect();
+    entries[0].stats = Load::Ready(files(1));
+    entries[3].review.hidden = true;
+    live(&mut state, "live", entries);
+    let effects = update(
+        &mut state,
+        parents(
+            "live",
+            &[
+                ("b", "a", "tip-a"),
+                ("c", "b", "tip-b"),
+                ("e", "d", "tip-d"),
+            ],
+        ),
+    );
+    for effect in effects {
+        let Effect::LoadParentStats {
+            repo,
+            workspace,
+            request,
+            ..
+        } = effect
+        else {
+            panic!("expected a parent stats request")
+        };
+        let stats = files(u32::from(workspace.name != "b"));
+        update(
+            &mut state,
+            Msg::ParentStatsLoaded {
+                root: repo.root,
+                workspace: workspace.name,
+                request,
+                result: Ok(stats),
+            },
+        );
+    }
+    let model = &sidebar(&state)[0];
+    assert_eq!(
+        rows(model),
+        [
+            ("a", false, 0, false),
+            ("c", false, 0, false),
+            ("e", false, 0, false)
+        ]
+    );
+    assert_eq!(
+        model
+            .empty
+            .iter()
+            .map(|row| row.name.as_str())
+            .collect::<Vec<_>>(),
+        ["b"]
+    );
+    assert_eq!(model.total, 3);
+}
+
+#[test]
+fn parent_stats_are_keyed_to_the_resolved_project_and_never_replace_home_stats() {
+    let mut state = AppState::new();
+    update(&mut state, loaded_projects(&["live", "other"], &[]));
+    for root in ["live", "other"] {
+        let mut child = entry(root, "child");
+        child.stats = Load::Ready(files(9));
+        let list = vec![entry(root, "parent"), child];
+        let effects = if root == "live" {
+            live(&mut state, root, list)
+        } else {
+            overview(&mut state, root, list)
+        };
+        assert!(effects.contains(&Effect::LoadParents {
+            path: path(root),
+            repo: repo(root)
+        }));
+    }
+    let live_stats = update(
+        &mut state,
+        parents("live", &[("child", "parent", "live-base")]),
+    );
+    let other_stats = update(
+        &mut state,
+        parents("other", &[("child", "parent", "other-base")]),
+    );
+    for (effects, root, base, count) in [
+        (other_stats, "other", "other-base", 2),
+        (live_stats, "live", "live-base", 3),
+    ] {
+        assert!(
+            matches!(effects.as_slice(), [Effect::LoadParentStats { repo, workspace, base: id, .. }] if repo.root == path(root) && workspace.path == path(&format!("{root}/child")) && id.as_str() == base)
+        );
+        let Effect::LoadParentStats { request, .. } = effects[0] else {
+            unreachable!()
+        };
+        update(
+            &mut state,
+            Msg::ParentStatsLoaded {
+                root: path("unknown"),
+                workspace: "child".into(),
+                request,
+                result: Ok(files(99)),
+            },
+        );
+        assert_eq!(
+            sidebar(&state)
+                .iter()
+                .find(|model| model.path == path(root))
+                .unwrap()
+                .rows[1]
+                .stats,
+            None
+        );
+        update(
+            &mut state,
+            Msg::ParentStatsLoaded {
+                root: path(root),
+                workspace: "child".into(),
+                request,
+                result: Ok(files(count)),
+            },
+        );
+    }
+    let model = sidebar(&state);
+    assert_eq!(model[0].rows[1].stats, Some(files(3)));
+    assert_eq!(model[1].rows[1].stats, Some(files(2)));
+    assert_eq!(state.workspaces[1].stats, Load::Ready(files(9)));
+
+    let workspaces = state.workspaces.clone();
+    let old = live(&mut state, "live", workspaces);
+    let changed = update(
+        &mut state,
+        parents("live", &[("child", "parent", "new-base")]),
+    );
+    let extract = |effects: &[Effect], expected: &str| {
+        effects
+            .iter()
+            .find_map(|effect| match effect {
+                Effect::LoadParentStats { base, request, .. } if base.as_str() == expected => {
+                    Some(*request)
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    for (request, count) in [
+        (extract(&old, "live-base"), 98),
+        (extract(&changed, "new-base"), 4),
+    ] {
+        update(
+            &mut state,
+            Msg::ParentStatsLoaded {
+                root: path("live"),
+                workspace: "child".into(),
+                request,
+                result: Ok(files(count)),
+            },
+        );
+    }
+    assert_eq!(sidebar(&state)[0].rows[1].stats, Some(files(4)));
+    let workspaces = state.workspaces.clone();
+    live(&mut state, "live", workspaces);
+    update(&mut state, open("other", "child"));
+    let switched = live(
+        &mut state,
+        "other",
+        vec![entry("other", "parent"), entry("other", "child")],
+    );
+    assert!(switched.iter().any(|effect| matches!(effect, Effect::LoadComparison { repo, workspace, base, head: None, .. } if repo.root == path("other") && workspace.name == "child" && base.as_str() == "other-base")));
+    assert!(update(&mut state, parents("live", &[("child", "parent", "late")])).is_empty());
+    assert_eq!(state.parents["child"].tip.as_str(), "other-base");
+    assert!(
+        update(
+            &mut state,
+            Msg::ParentsLoaded {
+                root: path("other"),
+                result: Err("failed".into())
+            }
+        )
+        .is_empty()
+    );
+    assert_eq!(state.parents["child"].tip.as_str(), "other-base");
+}
+
+#[test]
+fn opening_on_a_parent_never_reuses_a_full_task_as_the_range() {
+    let mut state = AppState::new();
+    live(
+        &mut state,
+        "live",
+        vec![entry("live", "child"), entry("live", "parent")],
+    );
+    let full = task_diff("trunk");
+    let range = Comparison::Range {
+        base: CommitId::new("parent-tip"),
+        head: None,
+    };
+    let opened = update(&mut state, open("live", "child"));
+    assert!(matches!(opened.as_slice(), [Effect::LoadDiff { .. }]));
+    let task_request = state.open.as_ref().unwrap().request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request: task_request,
+            result: Ok(full.clone()),
+        },
+    );
+    update(
+        &mut state,
+        parents("live", &[("child", "parent", "parent-tip")]),
+    );
+    assert_eq!(state.open.as_ref().unwrap().comparison, Comparison::Task);
+    assert_eq!(
+        state.open.as_ref().unwrap().diff.ready().unwrap().as_ref(),
+        &full
+    );
+    update(&mut state, Msg::GoHome);
+    let effects = update(&mut state, open("live", "child"));
+    assert!(
+        matches!(effects.as_slice(), [Effect::LoadComparison { base, head: None, snapshot: Snapshot::Refresh, .. }] if base.as_str() == "parent-tip")
+    );
+    let opened = state.open.as_ref().unwrap();
+    assert_eq!(opened.comparison, range);
+    assert_eq!(opened.diff, Load::Loading);
+    let request = opened.request;
+    let range_diff = task_diff("parent-tip");
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(range_diff.clone()),
+        },
+    );
+    update(&mut state, Msg::GoHome);
+    update(&mut state, open("live", "child"));
+    assert_eq!(
+        state.open.as_ref().unwrap().diff.ready().unwrap().as_ref(),
+        &range_diff
+    );
+    assert!(update(&mut state, Msg::Reload).iter().any(|effect| matches!(effect, Effect::LoadComparison { base, .. } if base.as_str() == "parent-tip")));
+    assert!(matches!(
+        update(&mut state, Msg::SelectComparison(range.clone())).as_slice(),
+        [Effect::LoadComparison { .. }]
+    ));
+    update(&mut state, open("live", "parent"));
+    assert!(update(&mut state, Msg::SelectComparison(range)).is_empty());
 }
 
 #[test]
@@ -293,7 +648,7 @@ fn aliases_collapse_into_the_first_slot_without_overwriting_its_review() {
     };
     let effects = update(&mut state, listing("second", "root"));
     assert!(
-        matches!(effects.as_slice(), [Effect::LoadOverviewStats { path: key, .. }] if key == &path("root"))
+        matches!(effects.as_slice(), [Effect::LoadOverviewStats { path: key, .. }, Effect::LoadParents { path: parents, .. }] if key == &path("root") && parents == key)
     );
     let mark = Msg::SetProjectReviewed {
         project: path("root"),
@@ -570,11 +925,17 @@ fn overviews_get_stats_and_only_manual_reload_reissues_their_listing() {
     let effects = overview(&mut state, "other", vec![entry("other", "task")]);
     assert_eq!(
         effects,
-        vec![Effect::LoadOverviewStats {
-            path: path("other"),
-            repo: repo("other"),
-            workspace: entry("other", "task").workspace
-        }]
+        vec![
+            Effect::LoadOverviewStats {
+                path: path("other"),
+                repo: repo("other"),
+                workspace: entry("other", "task").workspace
+            },
+            Effect::LoadParents {
+                path: path("other"),
+                repo: repo("other")
+            }
+        ]
     );
     overview(&mut state, "third", vec![entry("third", "task")]);
     let diff = Diff {

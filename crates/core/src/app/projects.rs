@@ -1,9 +1,9 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::app::state::{Load, WorkspaceEntry};
 use crate::domain::config::Config;
-use crate::domain::workspace::Repo;
+use crate::domain::workspace::{Repo, WorkspaceParent};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectSlot {
@@ -16,6 +16,7 @@ pub struct ProjectSlot {
 pub struct ProjectOverview {
     pub repo: Repo,
     pub workspaces: Vec<WorkspaceEntry>,
+    pub parents: BTreeMap<String, WorkspaceParent>,
 }
 
 pub fn project_paths(config: &Config, discovered: &[PathBuf]) -> Vec<(PathBuf, bool)> {

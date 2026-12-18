@@ -111,6 +111,21 @@ fn commit_with_file(root: &Path, file: &str, content: &str, description: &str) -
         .to_string()
 }
 
+fn add_workspace(from: &Path, path: &Path, name: &str, rev: &str) {
+    run_jj(
+        from,
+        &[
+            "workspace",
+            "add",
+            "--name",
+            name,
+            "-r",
+            rev,
+            path.to_str().unwrap(),
+        ],
+    );
+}
+
 fn find_workspace<'a>(workspaces: &'a [Workspace], name: &str) -> &'a Workspace {
     workspaces
         .iter()
@@ -626,6 +641,98 @@ fn stack_graph_uses_fallback_trunk_name_and_active_history_without_bookmarks() {
     assert_eq!(head_node.parents, vec![CommitId::new(base.clone())]);
     assert_eq!(head_node.description, "Feature first line");
     assert_eq!(head_node.workspaces, vec!["default"]);
+}
+
+#[test]
+fn workspace_parents_match_real_working_copies_before_folded_tips() {
+    if !jj_available() {
+        return;
+    }
+    let fixture = setup();
+    let root = &fixture.root;
+    let dir = fixture._temp.path();
+    run_jj(root, &["new", "main"]);
+    let base = dir.join("base");
+    add_workspace(root, &base, "base", "main");
+    let base_commit = commit_with_file(&base, "base-extra.txt", "base\n", "base workspace");
+
+    let middle = dir.join("middle");
+    add_workspace(&base, &middle, "middle", "@");
+    let middle_commit = commit_with_file(&middle, "middle.txt", "middle\n", "middle workspace");
+    run_jj(&middle, &["bookmark", "create", "middle-tip", "-r", "@"]);
+    let child = dir.join("child");
+    add_workspace(&middle, &child, "child", "@");
+    let grandchild = dir.join("grandchild");
+    add_workspace(&child, &grandchild, "grandchild", "@");
+    commit_with_file(
+        &grandchild,
+        "grandchild.txt",
+        "grandchild\n",
+        "grandchild workspace",
+    );
+
+    for name in ["fork-one", "fork-two"] {
+        let fork = dir.join(name);
+        add_workspace(&base, &fork, name, "@");
+        commit_with_file(&fork, name, "fork\n", name);
+    }
+
+    run_jj(root, &["new", &base_commit]);
+    let unattached = commit_with_file(root, "unattached.txt", "unattached\n", "unattached");
+    run_jj(
+        root,
+        &["bookmark", "create", "unattached", "-r", &unattached],
+    );
+    run_jj(root, &["new", &unattached]);
+    let sibling_base = commit_with_file(root, "sibling-base.txt", "siblings\n", "sibling base");
+    run_jj(
+        root,
+        &["bookmark", "create", "sibling-base", "-r", &sibling_base],
+    );
+    run_jj(root, &["new", "main"]);
+    for (name, rev) in [
+        ("left", "sibling-base"),
+        ("right", "sibling-base"),
+        ("single", "unattached"),
+    ] {
+        add_workspace(root, &dir.join(name), name, rev);
+    }
+    // Use a non-snapshotted edit to distinguish a read from a refresh.
+    fs::write(child.join("unrecorded.txt"), "not snapshotted\n").unwrap();
+
+    let cli = JjCli::new();
+    let repo = cli.repo(root).unwrap();
+    let before = cli.workspaces(&repo).unwrap();
+    let child_ws = find_workspace(&before, "child");
+    let parents = cli.workspace_parents(&repo).unwrap();
+    let edges: Vec<_> = parents
+        .iter()
+        .map(|(name, parent)| (name.as_str(), parent.name.as_str(), parent.tip.as_str()))
+        .collect();
+    assert_eq!(
+        edges,
+        [
+            ("child", "middle", middle_commit.as_str()),
+            ("fork-one", "base", base_commit.as_str()),
+            ("fork-two", "base", base_commit.as_str()),
+            ("grandchild", "child", child_ws.head.commit.as_str()),
+            ("middle", "base", base_commit.as_str()),
+            ("single", "base", base_commit.as_str()),
+        ]
+    );
+    for workspace in &before {
+        let mut current = workspace.name.as_str();
+        let mut seen = std::collections::BTreeSet::new();
+        while let Some(parent) = parents.get(current) {
+            assert!(seen.insert(current), "cycle at {current}");
+            current = &parent.name;
+        }
+    }
+    let own = cli
+        .compare(&repo, child_ws, &parents["child"].tip, None, Snapshot::Skip)
+        .unwrap();
+    assert!(own.files.is_empty());
+    assert_eq!(cli.workspaces(&repo).unwrap(), before);
 }
 
 #[test]

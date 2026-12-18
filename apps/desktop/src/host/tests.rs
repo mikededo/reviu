@@ -1,5 +1,5 @@
 use std::cell::RefCell;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -15,6 +15,7 @@ use reviu_core::domain::review::WorkspaceReview;
 use reviu_core::domain::settings::{FileKind, FileRule, Settings};
 use reviu_core::domain::workspace::{
     ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, StackGraph, StackNode, Workspace,
+    WorkspaceParent,
 };
 use reviu_core::ports::{
     GuideStore, PortError, ReviewStore, SettingsStore, Snapshot, Threads, Vcs,
@@ -412,6 +413,7 @@ impl Gate {
 struct FakeVcs {
     repo: Result<Repo, String>,
     workspaces: Result<Vec<Workspace>, String>,
+    parents: BTreeMap<String, WorkspaceParent>,
     diff: DiffFn,
     base_file: Option<String>,
     files: Vec<RepoPath>,
@@ -427,6 +429,10 @@ struct FakeVcs {
 }
 
 impl Vcs for FakeVcs {
+    fn workspace_parents(&self, _: &Repo) -> Result<BTreeMap<String, WorkspaceParent>, PortError> {
+        Ok(self.parents.clone())
+    }
+
     fn stack_graph(&self, ws: &Workspace) -> Result<Option<StackGraph>, PortError> {
         if ws.name != "stacked" {
             return Ok(None);
@@ -792,6 +798,7 @@ fn harness() -> Harness {
     let log = Log::default();
     Harness {
         vcs: Arc::new(FakeVcs {
+            parents: BTreeMap::new(),
             base_file: None,
             files: Vec::new(),
             list_error: Mutex::new(None),
@@ -4375,6 +4382,68 @@ fn the_picker_uses_the_saved_review_and_closes_when_its_workspace_disappears() {
     assert!(app.wait_until(|app| app.shown("comparison-panel")));
     desktop.apply(Msg::GoHome);
     assert!(app.wait_until(|app| !app.shown("comparison-panel") && app.shown("home")));
+}
+
+#[test]
+fn sidebar_more_unfolds_and_refolds_its_descendants() {
+    let mut harness = harness();
+    let vcs = Arc::get_mut(&mut harness.vcs).unwrap();
+    let stack = [
+        ("root", "1111111111111111"),
+        ("middle", "2222222222222222"),
+        ("child", "3333333333333333"),
+        ("top", "4444444444444444"),
+    ];
+    vcs.workspaces = Ok(stack
+        .iter()
+        .map(|(name, head)| workspace(name, head))
+        .collect());
+    vcs.parents = stack
+        .windows(2)
+        .map(|pair| {
+            (
+                pair[1].0.to_owned(),
+                WorkspaceParent {
+                    name: pair[0].0.to_owned(),
+                    tip: CommitId::new(pair[0].1),
+                },
+            )
+        })
+        .collect();
+    let (desktop, mut app) = mount_real_shell_with_desktop(&harness);
+    app.ui.scene.borrow_mut().resize(1100., 720.);
+    assert!(
+        app.wait_until(|app| {
+            let state = desktop.state.borrow();
+            app.shown("stack-more-middle")
+                && state
+                    .workspaces
+                    .iter()
+                    .all(|entry| entry.stats.ready().is_some())
+                && ["middle", "child", "top"]
+                    .into_iter()
+                    .all(|name| state.parent_stats(&repo().root, name).is_some())
+        }),
+        "{:?}",
+        app.error()
+    );
+    assert_eq!(app.text("stack-more-middle"), "+2");
+    assert!(app.shown("workspace-root") && app.shown("workspace-middle"));
+    assert!(!app.shown("workspace-child") && !app.shown("workspace-top"));
+    app.click("stack-more-middle");
+    assert!(
+        app.wait_until(|app| app.shown("workspace-child") && app.shown("workspace-top")),
+        "{:?}; sidebar: {:?}",
+        app.error(),
+        reviu_core::app::view::sidebar(&desktop.state.borrow())
+    );
+    let middle = app.bounds("workspace-middle");
+    let child = app.bounds("workspace-child");
+    let top = app.bounds("workspace-top");
+    assert!(middle.y < child.y && child.y < top.y);
+    app.click("stack-more-middle");
+    assert!(app.wait_until(|app| !app.shown("workspace-child") && !app.shown("workspace-top")));
+    assert!(app.shown("workspace-middle"));
 }
 
 #[test]

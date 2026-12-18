@@ -179,6 +179,10 @@ fn repo_loaded_puts_default_last_and_loads_stats_for_each_workspace() {
                 workspace: ws("default", "default-head"),
                 request: 3,
             },
+            Effect::LoadParents {
+                path: repo().root,
+                repo: repo()
+            },
         ]
     );
     for entry in &state.workspaces {

@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use reviu_core::app::state::{
-    Effect, Load, Msg, Ports, WorkspaceEntry, run_background_effect, run_effect,
+    DiffStats, Effect, Load, Msg, Ports, WorkspaceEntry, run_background_effect, run_effect,
 };
 use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::guide::Guide;
@@ -59,6 +59,23 @@ impl Vcs for FakeVcs {
     fn diff(&self, repo: &Repo, ws: &Workspace, snapshot: Snapshot) -> Result<Diff, PortError> {
         self.log
             .push(format!("diff:{}:{}:{snapshot:?}", repo.name, ws.name));
+        self.diff.clone().map_err(port_err)
+    }
+
+    fn compare(
+        &self,
+        repo: &Repo,
+        ws: &Workspace,
+        base: &CommitId,
+        head: Option<&CommitId>,
+        snapshot: Snapshot,
+    ) -> Result<Diff, PortError> {
+        self.log.push(format!(
+            "compare:{}:{}:{base}:{}:{snapshot:?}",
+            repo.name,
+            ws.name,
+            head.map_or("working-copy", CommitId::as_str)
+        ));
         self.diff.clone().map_err(port_err)
     }
 }
@@ -663,6 +680,36 @@ fn load_repo_returns_error_when_vcs_workspaces_fails() {
     );
     assert_eq!(msg, Msg::RepoLoaded(Err("jj failed".to_string())));
     assert_eq!(harness.calls(), vec!["repo:/work", "workspaces:reviu"]);
+}
+
+#[test]
+fn parent_stats_compare_from_the_matched_tip_without_snapshotting() {
+    let mut harness = new_harness();
+    let diff = diff_of(&["own.rs"], "head");
+    Arc::get_mut(&mut harness.vcs).unwrap().diff = Ok(diff.clone());
+    let repo = repo();
+    let msg = run_effect(
+        &harness.ports(),
+        Effect::LoadParentStats {
+            repo: repo.clone(),
+            workspace: workspace("child"),
+            base: CommitId::new("parent-tip"),
+            request: 12,
+        },
+    );
+    assert_eq!(
+        harness.calls(),
+        ["compare:reviu:child:parent-tip:working-copy:Skip"]
+    );
+    assert_eq!(
+        msg,
+        Msg::ParentStatsLoaded {
+            root: repo.root,
+            workspace: "child".into(),
+            request: 12,
+            result: Ok(DiffStats::of(&diff)),
+        }
+    );
 }
 
 #[test]

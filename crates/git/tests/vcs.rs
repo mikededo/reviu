@@ -1936,6 +1936,89 @@ fn file_at_reads_dirty_worktree_head_while_identity_matches() {
 }
 
 #[test]
+fn workspace_parents_follow_worktree_heads_through_forks_and_chains() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, "trunk.txt", "trunk\n");
+    commit_all(&root, "trunk");
+    let add = |name: &str, from: &str| {
+        let path = temp.path().join(name);
+        run_git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                name,
+                path.to_str().unwrap(),
+                from,
+            ],
+        );
+        write_file(&path, &format!("{name}.txt"), name);
+        let oid = commit_all(&path, name);
+        (path, oid)
+    };
+    let (_, base) = add("base", "main");
+    let (_, middle) = add("middle", "base");
+    add("fork-one", "base");
+    add("fork-two", "base");
+    let (_, child) = add("child", "middle");
+    let (top, _) = add("top", "child");
+    let (merge, _) = add("merge", "child");
+    run_git(
+        &merge,
+        &["merge", "--no-ff", "-m", "merge fork", "fork-one"],
+    );
+
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).unwrap();
+    let parents = cli.workspace_parents(&repo).unwrap();
+    let edges: Vec<_> = parents
+        .iter()
+        .map(|(name, parent)| (name.as_str(), parent.name.as_str(), parent.tip.as_str()))
+        .collect();
+    assert_eq!(
+        edges,
+        [
+            ("child", "middle", middle.as_str()),
+            ("fork-one", "base", base.as_str()),
+            ("fork-two", "base", base.as_str()),
+            ("middle", "base", base.as_str()),
+            ("top", "child", child.as_str()),
+        ]
+    );
+    let workspaces = cli.workspaces(&repo).unwrap();
+    let top = find_workspace(&workspaces, &top);
+    let own = cli
+        .compare(&repo, top, &parents["top"].tip, None, Snapshot::Skip)
+        .unwrap();
+    assert_eq!(own.files.len(), 1);
+    assert_eq!(own.files[0].path.as_str(), "top.txt");
+
+    let same_tip = temp.path().join("same-tip");
+    run_git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            same_tip.to_str().unwrap(),
+            "child",
+        ],
+    );
+    let parents = cli.workspace_parents(&repo).unwrap();
+    assert!(
+        !parents.contains_key("top"),
+        "an ambiguous nearest ancestor must not fall through to middle"
+    );
+}
+
+#[test]
 fn stack_graph_includes_fork_siblings_from_the_base_and_a_child() {
     if !git_available() {
         return;

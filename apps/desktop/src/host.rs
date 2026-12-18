@@ -366,6 +366,7 @@ struct StatsFanout {
 
 enum StatsOwner {
     Live(PathBuf),
+    Parent(PathBuf),
     Overview { path: PathBuf, ticket: u64 },
 }
 
@@ -374,6 +375,7 @@ struct OverviewReads {
     next: u64,
     listings: HashMap<PathBuf, u64>,
     stats: HashMap<PathBuf, u64>,
+    parents: HashMap<PathBuf, u64>,
     adapters: HashMap<PathBuf, Arc<dyn Vcs>>,
 }
 
@@ -381,6 +383,7 @@ impl OverviewReads {
     fn issue_listing(&mut self, key: PathBuf) -> u64 {
         self.next += 1;
         self.stats.remove(&key);
+        self.parents.remove(&key);
         self.listings.insert(key, self.next);
         self.next
     }
@@ -391,9 +394,16 @@ impl OverviewReads {
         self.next
     }
 
+    fn issue_parents(&mut self, root: PathBuf) -> u64 {
+        self.next += 1;
+        self.parents.insert(root, self.next);
+        self.next
+    }
+
     fn forget(&mut self, key: &Path) {
         self.listings.remove(key);
         self.stats.remove(key);
+        self.parents.remove(key);
         self.adapters.remove(key);
     }
 }
@@ -562,6 +572,14 @@ impl Desktop {
                     self.apply(msg);
                 } else {
                     self.pump_stats_fanout();
+                }
+            }
+            Reply::Parents { root, ticket, msg } => {
+                let mut reads = self.overview_reads.borrow_mut();
+                if reads.parents.get(&root) == Some(&ticket) {
+                    reads.parents.remove(&root);
+                    drop(reads);
+                    self.apply(msg);
                 }
             }
             Reply::Overview { ticket, msg, vcs } => {
@@ -1437,11 +1455,15 @@ impl Desktop {
             self.stats_fanout
                 .borrow_mut()
                 .pending
-                .retain(|(_, owner)| matches!(owner, StatsOwner::Overview { .. }));
+                .retain(|(_, owner)| !matches!(owner, StatsOwner::Live(_)));
+            let mut reads = self.overview_reads.borrow_mut();
+            if let Some(old) = self.state.borrow().repo.ready() {
+                reads.parents.remove(&old.root);
+            }
             if let Ok((repo, _)) = result {
-                let mut reads = self.overview_reads.borrow_mut();
                 reads.listings.remove(&repo.root);
                 reads.stats.remove(&repo.root);
+                reads.parents.remove(&repo.root);
                 reads
                     .adapters
                     .insert(repo.root.clone(), self.ports.borrow().vcs.clone());
@@ -1599,7 +1621,22 @@ impl Desktop {
                 self.read_overview(path.clone(), effect);
                 continue;
             }
+            if let Effect::LoadParents { path, .. } = &effect {
+                let root = path.clone();
+                let ticket = self.overview_reads.borrow_mut().issue_parents(root.clone());
+                let ports = self.project_ports(self.project_vcs(&root));
+                let results = self.results.clone();
+                std::thread::spawn(move || {
+                    results.push(Reply::Parents {
+                        root,
+                        ticket,
+                        msg: run_effect(&ports, effect),
+                    })
+                });
+                continue;
+            }
             let stats_owner = match &effect {
+                Effect::LoadParentStats { repo, .. } => Some(StatsOwner::Parent(repo.root.clone())),
                 Effect::LoadStats { repo, .. } => Some(StatsOwner::Live(repo.root.clone())),
                 Effect::LoadOverviewStats { path, .. } => {
                     let ticket = *stats_tickets.entry(path.clone()).or_insert_with(|| {
@@ -1729,7 +1766,9 @@ impl Desktop {
         while let Some((effect, owner)) = self.take_stats_job() {
             let ports = match &owner {
                 StatsOwner::Live(_) => self.ports.borrow().clone(),
-                StatsOwner::Overview { path, .. } => self.project_ports(self.project_vcs(path)),
+                StatsOwner::Overview { path, .. } | StatsOwner::Parent(path) => {
+                    self.project_ports(self.project_vcs(path))
+                }
             };
             let results = self.results.clone();
             std::thread::spawn(move || {
@@ -1747,6 +1786,7 @@ impl Desktop {
                 .repo
                 .ready()
                 .is_some_and(|repo| &repo.root == path),
+            StatsOwner::Parent(_) => true,
             StatsOwner::Overview { path, ticket } => {
                 self.overview_reads.borrow().stats.get(path) == Some(ticket)
             }
@@ -1766,6 +1806,19 @@ impl Desktop {
                 workspace, request, ..
             } = &effect
                 && !self.state.borrow().needs_stats(&workspace.name, *request)
+            {
+                continue;
+            }
+            if let Effect::LoadParentStats {
+                repo,
+                workspace,
+                request,
+                ..
+            } = &effect
+                && !self
+                    .state
+                    .borrow()
+                    .needs_parent_stats(&repo.root, &workspace.name, *request)
             {
                 continue;
             }
@@ -2025,6 +2078,11 @@ enum Reply {
         owner: StatsOwner,
         msg: Msg,
     },
+    Parents {
+        root: PathBuf,
+        ticket: u64,
+        msg: Msg,
+    },
     Overview {
         ticket: u64,
         msg: Msg,
@@ -2089,6 +2147,7 @@ fn parse_project_workspace(kind: &str, value: &Value) -> Option<Msg> {
     let workspace = as_text(value.field("workspace")?)?.to_string();
     match kind {
         "open_project_workspace" => Some(Msg::OpenProjectWorkspace { project, workspace }),
+        "toggle_stack" => Some(Msg::ToggleStack { project, workspace }),
         "set_project_reviewed" => Some(Msg::SetProjectReviewed {
             project,
             workspace,
@@ -2149,9 +2208,11 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "forget_project" => Some(Msg::ForgetProject(PathBuf::from(as_text(value?)?))),
         "toggle_project" => Some(Msg::ToggleProject(PathBuf::from(as_text(value?)?))),
         "toggle_empty" => Some(Msg::ToggleEmpty(PathBuf::from(as_text(value?)?))),
-        "open_project_workspace" | "set_project_reviewed" | "set_project_hidden" | "open_in" => {
-            parse_project_workspace(kind, value?)
-        }
+        "open_project_workspace"
+        | "set_project_reviewed"
+        | "set_project_hidden"
+        | "open_in"
+        | "toggle_stack" => parse_project_workspace(kind, value?),
         "go_home" => Some(Msg::GoHome),
         "reload" => Some(Msg::Reload),
         "set_theme" => Some(Msg::SetTheme(parse_theme(as_text(value?)?)?)),

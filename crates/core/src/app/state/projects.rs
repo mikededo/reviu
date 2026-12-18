@@ -1,16 +1,23 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use crate::app::projects::{ProjectOverview, ProjectSlot, project_paths};
 use crate::domain::config::{Config, LaunchApp};
 use crate::domain::diff::Diff;
-use crate::domain::workspace::Repo;
+use crate::domain::workspace::{Repo, WorkspaceParent};
 
 use super::{
     AppState, DiffStats, Effect, Load, Msg, NoticeKind, Ports, Route, WorkspaceEntry, load_repo,
     open_workspace, set_hidden, set_reviewed,
 };
 use crate::ports::Snapshot;
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(super) struct ParentReads {
+    pending: BTreeSet<PathBuf>,
+    previous: BTreeMap<PathBuf, BTreeMap<String, WorkspaceParent>>,
+    stats: BTreeMap<PathBuf, BTreeMap<String, (u64, Load<DiffStats>)>>,
+}
 
 pub(super) fn run_effect(ports: &Ports, effect: Effect) -> Msg {
     match effect {
@@ -29,6 +36,30 @@ pub(super) fn run_effect(ports: &Ports, effect: Effect) -> Msg {
             let result = load_repo(ports, vcs.as_ref(), &path, |_| Vec::new());
             Msg::OverviewLoaded { path, result }
         }
+        Effect::LoadParents { path, repo } => Msg::ParentsLoaded {
+            result: ports
+                .vcs_for
+                .vcs(&path)
+                .workspace_parents(&repo)
+                .map_err(|error| error.to_string()),
+            root: path,
+        },
+        Effect::LoadParentStats {
+            repo,
+            workspace,
+            base,
+            request,
+        } => Msg::ParentStatsLoaded {
+            result: ports
+                .vcs_for
+                .vcs(&repo.root)
+                .compare(&repo, &workspace, &base, None, Snapshot::Skip)
+                .map(|diff| DiffStats::of(&diff))
+                .map_err(|error| error.to_string()),
+            root: repo.root,
+            workspace: workspace.name,
+            request,
+        },
         Effect::LoadOverviewStats {
             path,
             repo,
@@ -85,6 +116,28 @@ pub(super) fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             overview_stats_loaded(state, &path, &workspace, result);
             Vec::new()
         }
+        Msg::ParentsLoaded { root, result } => parents_loaded(state, &root, result),
+        Msg::ParentStatsLoaded {
+            root,
+            workspace,
+            request,
+            result,
+        } => {
+            if let Some((id, load)) = state
+                .parent_reads
+                .stats
+                .get_mut(&root)
+                .and_then(|stats| stats.get_mut(&workspace))
+                && *id == request
+                && load.is_loading()
+            {
+                *load = match result {
+                    Ok(stats) => Load::Ready(stats),
+                    Err(error) => Load::Failed(error),
+                };
+            }
+            Vec::new()
+        }
         Msg::ForgetProject(path) => forget(state, &path),
         Msg::OpenProjectWorkspace { project, workspace } => open(state, project, workspace),
         Msg::ProjectSwitchFailed(path) => {
@@ -117,6 +170,10 @@ pub(super) fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::ToggleEmpty(path) => {
             toggle(&mut state.open_empty, path);
+            Vec::new()
+        }
+        Msg::ToggleStack { project, workspace } => {
+            toggle(&mut state.open_stacks, (project, workspace));
             Vec::new()
         }
         Msg::SetProjectReviewed {
@@ -156,7 +213,7 @@ pub(super) fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     }
 }
 
-fn toggle(paths: &mut BTreeSet<PathBuf>, path: PathBuf) {
+fn toggle<T: Ord>(paths: &mut BTreeSet<T>, path: T) {
     if !paths.remove(&path) {
         paths.insert(path);
     }
@@ -319,16 +376,20 @@ pub(super) fn retain_live(state: &mut AppState, next_root: Option<&Path>) -> Vec
         return Vec::new();
     };
     let root = repo.root.clone();
+    state.parent_reads.pending.remove(&root);
     let Some(index) = slot_index(state, &root) else {
+        state.parent_reads.stats.remove(&root);
         return Vec::new();
     };
     if matches!(state.config, Load::Failed(_)) {
         state.projects.remove(index);
+        state.parent_reads.stats.remove(&root);
         return Vec::new();
     }
     let mut overview = ProjectOverview {
         repo: repo.clone(),
         workspaces: state.workspaces.clone(),
+        parents: state.parents.clone(),
     };
     for thread in overview
         .workspaces
@@ -337,7 +398,16 @@ pub(super) fn retain_live(state: &mut AppState, next_root: Option<&Path>) -> Vec
     {
         thread.working = false;
     }
-    let effects = request_overview_stats(&mut overview);
+    let mut effects = request_overview_stats(&mut overview);
+    let stats = state.parent_reads.stats.entry(root).or_default();
+    effects.extend(request_parent_stats(
+        &mut state.next_stats,
+        stats,
+        &overview.repo,
+        &overview.workspaces,
+        &overview.parents,
+        |_, load| load.is_none_or(Load::is_loading),
+    ));
     state.projects[index].overview = Load::Ready(overview);
     effects
 }
@@ -388,6 +458,14 @@ fn read_overviews(
             if Some(key) == live || !read(&slot.overview) {
                 return None;
             }
+            if let Load::Ready(overview) = &mut slot.overview {
+                state
+                    .parent_reads
+                    .previous
+                    .insert(key.clone(), std::mem::take(&mut overview.parents));
+            }
+            state.parent_reads.pending.remove(key);
+            state.parent_reads.stats.remove(key);
             slot.overview = Load::Loading;
             Some(Effect::LoadOverview { path: key.clone() })
         })
@@ -458,12 +536,30 @@ fn overview_loaded(
         return Vec::new();
     }
 
-    let mut overview = ProjectOverview { repo, workspaces };
+    let parents = state
+        .parent_reads
+        .previous
+        .remove(&root)
+        .unwrap_or_default();
+    let mut overview = ProjectOverview {
+        repo,
+        workspaces,
+        parents,
+    };
     let review_failed = overview
         .workspaces
         .iter()
         .any(|entry| entry.review_error.is_some());
-    let effects = request_overview_stats(&mut overview);
+    let mut effects = request_overview_stats(&mut overview);
+    effects.extend(request_parent_stats(
+        &mut state.next_stats,
+        state.parent_reads.stats.entry(root).or_default(),
+        &overview.repo,
+        &overview.workspaces,
+        &overview.parents,
+        |_, _| true,
+    ));
+    effects.push(request_parents(&mut state.parent_reads, &overview.repo));
     state.projects[survivor].overview = Load::Ready(overview);
     if review_failed {
         state.set_notice(NoticeKind::ReviewLoad, "No se pudo cargar la revisión");
@@ -511,6 +607,196 @@ fn request_overview_stats(overview: &mut ProjectOverview) -> Vec<Effect> {
             })
         })
         .collect()
+}
+
+type ParentStats = BTreeMap<String, (u64, Load<DiffStats>)>;
+
+fn request_parent_stats(
+    next: &mut u64,
+    stats: &mut ParentStats,
+    repo: &Repo,
+    entries: &[WorkspaceEntry],
+    parents: &BTreeMap<String, WorkspaceParent>,
+    read: impl Fn(&WorkspaceEntry, Option<&Load<DiffStats>>) -> bool,
+) -> Vec<Effect> {
+    entries
+        .iter()
+        .filter_map(|entry| {
+            let name = &entry.workspace.name;
+            let parent = parents.get(name)?;
+            if !read(entry, stats.get(name).map(|(_, load)| load)) {
+                return None;
+            }
+            *next += 1;
+            stats.insert(name.clone(), (*next, Load::Loading));
+            Some(Effect::LoadParentStats {
+                repo: repo.clone(),
+                workspace: entry.workspace.clone(),
+                base: parent.tip.clone(),
+                request: *next,
+            })
+        })
+        .collect()
+}
+
+fn request_parents(reads: &mut ParentReads, repo: &Repo) -> Effect {
+    reads.pending.insert(repo.root.clone());
+    Effect::LoadParents {
+        path: repo.root.clone(),
+        repo: repo.clone(),
+    }
+}
+
+pub(super) fn prepare_live_parents(state: &mut AppState, root: &Path, entries: &[WorkspaceEntry]) {
+    if is_live(state, root) {
+        let retained: BTreeSet<_> = entries
+            .iter()
+            .filter(|entry| {
+                state
+                    .workspaces
+                    .iter()
+                    .any(|old| super::same_checkout(&entry.workspace, &old.workspace))
+            })
+            .map(|entry| &entry.workspace.name)
+            .collect();
+        state
+            .parents
+            .retain(|name, parent| retained.contains(name) && retained.contains(&parent.name));
+    } else {
+        state.parents = overview_mut(state, root)
+            .map(|overview| std::mem::take(&mut overview.parents))
+            .or_else(|| state.parent_reads.previous.remove(root))
+            .unwrap_or_default();
+    }
+    retain_listed_parents(&mut state.parents, entries);
+    state.parent_reads.stats.remove(root);
+}
+
+pub(super) fn read_live_parents(state: &mut AppState, repo: &Repo) -> Vec<Effect> {
+    let mut effects = request_parent_stats(
+        &mut state.next_stats,
+        state
+            .parent_reads
+            .stats
+            .entry(repo.root.clone())
+            .or_default(),
+        repo,
+        &state.workspaces,
+        &state.parents,
+        |entry, _| !state.recovery.contains(&entry.workspace.name),
+    );
+    effects.push(request_parents(&mut state.parent_reads, repo));
+    effects
+}
+
+pub(super) fn refresh_live_parent_stats(
+    state: &mut AppState,
+    repo: &Repo,
+    retained: &BTreeSet<String>,
+    unchanged: &BTreeSet<String>,
+) -> Vec<Effect> {
+    state
+        .parents
+        .retain(|name, parent| retained.contains(name) && retained.contains(&parent.name));
+    let stats = state
+        .parent_reads
+        .stats
+        .entry(repo.root.clone())
+        .or_default();
+    stats.retain(|name, _| state.parents.contains_key(name));
+    request_parent_stats(
+        &mut state.next_stats,
+        stats,
+        repo,
+        &state.workspaces,
+        &state.parents,
+        |entry, _| {
+            !unchanged.contains(&entry.workspace.name)
+                && !state.recovery.contains(&entry.workspace.name)
+        },
+    )
+}
+
+fn retain_listed_parents(
+    parents: &mut BTreeMap<String, WorkspaceParent>,
+    entries: &[WorkspaceEntry],
+) {
+    let names: BTreeSet<_> = entries.iter().map(|entry| &entry.workspace.name).collect();
+    parents.retain(|name, parent| names.contains(name) && names.contains(&parent.name));
+}
+
+fn parents_loaded(
+    state: &mut AppState,
+    root: &Path,
+    result: Result<BTreeMap<String, WorkspaceParent>, String>,
+) -> Vec<Effect> {
+    if !state.parent_reads.pending.remove(root) {
+        return Vec::new();
+    }
+    let Ok(mut parents) = result else {
+        return Vec::new();
+    };
+    if let Some(repo) = state.repo.ready().filter(|repo| repo.root == root) {
+        retain_listed_parents(&mut parents, &state.workspaces);
+        let previous = std::mem::replace(&mut state.parents, parents);
+        let stats = state.parent_reads.stats.entry(root.to_owned()).or_default();
+        stats.retain(|name, _| state.parents.contains_key(name));
+        return request_parent_stats(
+            &mut state.next_stats,
+            stats,
+            repo,
+            &state.workspaces,
+            &state.parents,
+            |entry, _| {
+                let name = &entry.workspace.name;
+                !state.recovery.contains(name) && previous.get(name) != state.parents.get(name)
+            },
+        );
+    }
+    let Some(index) = slot_index(state, root) else {
+        return Vec::new();
+    };
+    let Load::Ready(overview) = &mut state.projects[index].overview else {
+        return Vec::new();
+    };
+    if overview.repo.root != root {
+        return Vec::new();
+    }
+    retain_listed_parents(&mut parents, &overview.workspaces);
+    let previous = std::mem::replace(&mut overview.parents, parents);
+    let stats = state.parent_reads.stats.entry(root.to_owned()).or_default();
+    stats.retain(|name, _| overview.parents.contains_key(name));
+    request_parent_stats(
+        &mut state.next_stats,
+        stats,
+        &overview.repo,
+        &overview.workspaces,
+        &overview.parents,
+        |entry, _| {
+            let name = &entry.workspace.name;
+            previous.get(name) != overview.parents.get(name)
+        },
+    )
+}
+
+impl AppState {
+    pub fn parent_stats(&self, root: &Path, workspace: &str) -> Option<DiffStats> {
+        self.parent_reads
+            .stats
+            .get(root)?
+            .get(workspace)?
+            .1
+            .ready()
+            .copied()
+    }
+
+    pub fn needs_parent_stats(&self, root: &Path, workspace: &str, request: u64) -> bool {
+        self.parent_reads
+            .stats
+            .get(root)
+            .and_then(|stats| stats.get(workspace))
+            .is_some_and(|(id, load)| *id == request && load.is_loading())
+    }
 }
 
 fn overview_stats_loaded(
@@ -579,6 +865,10 @@ fn forget(state: &mut AppState, root: &Path) -> Vec<Effect> {
     let slot = state.projects.remove(index);
     state.folded_projects.remove(root);
     state.open_empty.remove(root);
+    state.open_stacks.retain(|(project, _)| project != root);
+    state.parent_reads.pending.remove(root);
+    state.parent_reads.stats.remove(root);
+    state.parent_reads.previous.remove(root);
 
     let mut effects = Vec::new();
     if let Load::Ready(config) = &mut state.config {

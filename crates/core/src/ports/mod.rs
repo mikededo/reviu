@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -9,7 +10,9 @@ use crate::domain::files::{FileBlame, FileContent};
 use crate::domain::guide::Guide;
 use crate::domain::review::WorkspaceReview;
 use crate::domain::settings::Settings;
-use crate::domain::workspace::{CommitId, Repo, RepoPath, Revision, StackGraph, Workspace};
+use crate::domain::workspace::{
+    CommitId, Repo, RepoPath, Revision, StackGraph, Workspace, WorkspaceParent,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Snapshot {
@@ -38,6 +41,12 @@ pub enum PortError {
 pub trait Vcs: Send + Sync {
     fn repo(&self, cwd: &Path) -> Result<Repo, PortError>;
     fn workspaces(&self, repo: &Repo) -> Result<Vec<Workspace>, PortError>;
+    fn workspace_parents(
+        &self,
+        _repo: &Repo,
+    ) -> Result<BTreeMap<String, WorkspaceParent>, PortError> {
+        Ok(BTreeMap::new())
+    }
     fn diff(&self, repo: &Repo, ws: &Workspace, snapshot: Snapshot) -> Result<Diff, PortError>;
     fn diff_if_changed(
         &self,
