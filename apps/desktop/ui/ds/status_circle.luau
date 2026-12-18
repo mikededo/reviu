@@ -4,7 +4,7 @@
 
 require("./theme")
 
-export type Status = "working" | "new" | "changed" | "sent" | "done"
+export type Status = "working" | "new" | "changed" | "sent" | "done" | "empty"
 
 local SIZE = 14
 
@@ -16,6 +16,9 @@ local OUTLINE = '<circle cx="7" cy="7" r="6" fill="none" stroke="currentColor" s
 
 local SVGS: { [Status]: string } = {
 	working = drawing(
+		'<path fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" d="M11.24 2.76A6 6 0 1 1 2.76 2.76"/>'
+	),
+	empty = drawing(
 		'<circle cx="7" cy="7" r="6" fill="none" stroke="currentColor" stroke-width="1.5" stroke-dasharray="1.57 1.57"/>'
 	),
 	new = drawing(OUTLINE),
@@ -28,6 +31,7 @@ local SVGS: { [Status]: string } = {
 
 local INK: { [Status]: string } = {
 	working = "$text.tertiary",
+	empty = "$text.tertiary",
 	new = "$text.secondary",
 	changed = "$warning",
 	sent = "$reviu.hue.blue",
@@ -54,6 +58,7 @@ function M.view(status: () -> Status, size: number?): Node
 	local px = size or SIZE
 	return ui.switch(status, {
 		working = circle("working", px),
+		empty = circle("empty", px),
 		new = circle("new", px),
 		changed = circle("changed", px),
 		sent = circle("sent", px),

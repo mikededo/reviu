@@ -1,0 +1,508 @@
+use std::path::Path;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use zgx::input::{InputEvent, PointerButton};
+use zgx_script::ScriptHost;
+use zgx_script::testing::TestApp;
+
+const FIXTURE: &str = r#"
+local Theme = require("@ui/ds/theme")
+ui.theme.set(Theme.for_mode("{mode}"))
+local Sidebar = require("@ui/screens/sidebar")
+
+local snapshot = ui.state("fixture.snapshot", __SNAPSHOT__)
+local calls = ui.state("fixture.calls", "")
+local collapse = ui.state("fixture.collapse", 0)
+
+local function update_project(path: string, change: (any) -> ())
+	local current = snapshot:peek()
+	local projects = {}
+	for _, project in current.sidebar do
+		local copy = {}
+		for key, value in project do
+			copy[key] = value
+		end
+		if copy.path == path then
+			local rows = {}
+			for _, row in copy.rows do
+				local row_copy = {}
+				for key, value in row do
+					row_copy[key] = value
+				end
+				table.insert(rows, row_copy)
+			end
+			copy.rows = rows
+			change(copy)
+		end
+		table.insert(projects, copy)
+	end
+	local next = {}
+	for key, value in current do
+		next[key] = value
+	end
+	next.sidebar = projects
+	snapshot:set(next)
+end
+
+local function record(kind: string, value: any)
+	local parts = { kind }
+	if type(value) == "table" then
+		table.insert(parts, tostring(value.project or ""))
+		table.insert(parts, tostring(value.workspace or ""))
+		if value.reviewed ~= nil then
+			table.insert(parts, tostring(value.reviewed))
+		end
+		if value.hidden ~= nil then
+			table.insert(parts, tostring(value.hidden))
+		end
+		if value.app ~= nil then
+			table.insert(parts, tostring(value.app))
+		end
+	elseif value ~= nil then
+		table.insert(parts, tostring(value))
+	end
+	local line = table.concat(parts, "|")
+	local before = calls:peek()
+	calls:set(if before == "" then line else before .. ";" .. line)
+end
+
+local function dispatch(kind: string, value: any?)
+	record(kind, value)
+	if kind == "toggle_project" and type(value) == "string" then
+		update_project(value, function(project)
+			project.folded = not project.folded
+		end)
+	elseif kind == "toggle_empty" and type(value) == "string" then
+		update_project(value, function(project)
+			project.empty_open = not project.empty_open
+		end)
+	elseif kind == "toggle_stack" and type(value) == "table" then
+		update_project(value.project, function(project)
+			for _, row in project.rows do
+				if row.name == value.workspace then
+					row.open = not row.open
+				end
+			end
+		end)
+	end
+end
+
+local sidebar = Sidebar.view(function(): any
+	return snapshot:get()
+end, dispatch, { collapse = collapse })
+
+return ui.overlay {
+	w_full = true,
+	h_full = true,
+	sidebar,
+	ui.text {
+		id = "calls",
+		absolute = true,
+		left = 0,
+		top = 0,
+		function(): string
+			return calls:get()
+		end,
+	},
+}
+"#;
+
+static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+fn mount(snapshot: &str, mode: &str, desktop: bool) -> TestApp {
+    let script = FIXTURE
+        .replace("{mode}", mode)
+        .replace("__SNAPSHOT__", snapshot);
+    let dir = std::env::temp_dir().join(format!(
+        "reviu-sidebar-test-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    ));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    let path = dir.join("main.luau");
+    std::fs::write(&path, script).expect("fixture script");
+    let ui_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
+    let host = move |runtime: &zgx::reactive::Runtime| {
+        let host = ScriptHost::new(runtime, path.clone()).package("ui", ui_dir);
+        host.window_size(runtime.signal((1100., 720.)));
+        host
+    };
+    let app = if desktop {
+        TestApp::with_desktop(host)
+    } else {
+        TestApp::new(host)
+    };
+    app.ui.scene.borrow_mut().resize(1100., 720.);
+    app.frames(2);
+    assert_eq!(app.error(), None, "fixture failed to render");
+    app
+}
+
+fn right_click(app: &mut TestApp, id: &str) {
+    let bounds = app.bounds(id);
+    let x = bounds.x + bounds.width / 2.;
+    let y = bounds.y + bounds.height / 2.;
+    app.ui.dispatch(InputEvent::PointerMove { x, y });
+    app.ui.dispatch(InputEvent::PointerDown {
+        x,
+        y,
+        button: PointerButton::Secondary,
+    });
+    app.ui.dispatch(InputEvent::PointerUp {
+        x,
+        y,
+        button: PointerButton::Secondary,
+    });
+    app.settle();
+    app.frames(1);
+}
+
+const PROJECT_STATES: &str = r#"
+{
+	theme = "dark",
+	route = "home",
+	home = { reviewed = 0, total = 0 },
+	themes = {},
+	launch = { editor = false, terminal = false },
+	sidebar = {
+		{
+			name = "ready",
+			path = "/ready",
+			display_path = "/ready",
+			live = true,
+			folded = false,
+			state = "ready",
+			error = nil,
+			removable = true,
+			reviewed = 1,
+			total = 3,
+			rows = {},
+			empty = {},
+			empty_open = false,
+		},
+		{
+			name = "loading",
+			path = "/loading",
+			display_path = "/loading",
+			live = false,
+			folded = false,
+			state = "loading",
+			error = nil,
+			removable = true,
+			reviewed = 0,
+			total = 0,
+			rows = {},
+			empty = {},
+			empty_open = false,
+		},
+		{
+			name = "failed",
+			path = "/failed",
+			display_path = "/failed",
+			live = false,
+			folded = false,
+			state = "failed",
+			error = "permission denied",
+			removable = false,
+			reviewed = 0,
+			total = 0,
+			rows = {},
+			empty = {},
+			empty_open = false,
+		},
+	},
+}
+"#;
+
+#[test]
+fn project_rows_show_the_ready_count_and_the_loading_and_failed_states() {
+    let mut app = mount(PROJECT_STATES, "dark", false);
+    assert_eq!(app.text("project-count-/ready"), "1/3 revisados");
+    assert!(
+        app.find("project-count-/loading").is_none(),
+        "a loading project shows no count: {}",
+        app.tree()
+    );
+    assert_eq!(
+        app.text("project-count-/failed"),
+        "No disponible",
+        "a failed project names its state"
+    );
+    assert!(
+        !app.texts().iter().any(|text| text == "0/0 revisados"),
+        "unloaded projects must not show a count"
+    );
+
+    app.click("project-/loading");
+    assert_eq!(app.text("calls"), "toggle_project|/loading");
+}
+
+const EMPTY_SNAPSHOT: &str = r#"
+{
+	theme = "dark",
+	route = "home",
+	home = { reviewed = 0, total = 1 },
+	themes = {},
+	launch = { editor = false, terminal = false },
+	sidebar = {
+		{
+			name = "reviu",
+			path = "/repo",
+			display_path = "~/repo",
+			live = true,
+			folded = false,
+			state = "ready",
+			error = nil,
+			removable = true,
+			reviewed = 0,
+			total = 1,
+			rows = {
+				{
+					name = "main",
+					path = "/repo/main",
+					status = "unreviewed",
+					working = false,
+					active = false,
+					hidden = false,
+					stats = { files = 1, additions = 2, deletions = 1 },
+					stacked = false,
+					more = 0,
+					open = false,
+				},
+			},
+			empty = {
+				{
+					name = "clean",
+					path = "/repo/clean",
+					status = "unreviewed",
+					working = false,
+					active = false,
+					hidden = false,
+					stats = { files = 0, additions = 0, deletions = 0 },
+					stacked = false,
+					more = 0,
+					open = false,
+				},
+			},
+			empty_open = false,
+		},
+	},
+}
+"#;
+
+#[test]
+fn empty_group_is_folded_until_clicked_and_lists_the_empty_rows() {
+    let mut app = mount(EMPTY_SNAPSHOT, "dark", false);
+    assert_eq!(app.text("empty-/repo"), "Sin cambios · 1");
+    assert!(app.find("workspace-clean").is_none());
+    assert_eq!(app.text("workspace-main"), "main");
+
+    app.click("empty-/repo");
+    let opened = app.wait_until(|app| app.find("workspace-clean").is_some());
+    assert!(
+        opened,
+        "clicking Sin cambios unfolds its rows: {}",
+        app.tree()
+    );
+    assert_eq!(app.text("calls"), "toggle_empty|/repo");
+    assert_eq!(app.text("workspace-clean"), "clean");
+
+    app.click("empty-/repo");
+    let folded = app.wait_until(|app| app.find("workspace-clean").is_none());
+    assert!(folded, "clicking Sin cambios folds its rows again");
+    assert_eq!(app.text("calls"), "toggle_empty|/repo;toggle_empty|/repo");
+}
+
+#[test]
+fn empty_group_is_hidden_when_the_project_has_no_empty_rows() {
+    let snapshot = EMPTY_SNAPSHOT.replace(
+        r#"			empty = {
+				{
+					name = "clean",
+					path = "/repo/clean",
+					status = "unreviewed",
+					working = false,
+					active = false,
+					hidden = false,
+					stats = { files = 0, additions = 0, deletions = 0 },
+					stacked = false,
+					more = 0,
+					open = false,
+				},
+			},"#,
+        "			empty = {},",
+    );
+    assert_ne!(snapshot, EMPTY_SNAPSHOT);
+    let mut app = mount(&snapshot, "light", false);
+    assert!(app.find("empty-/repo").is_none());
+    assert!(
+        !app.texts()
+            .iter()
+            .any(|text| text.starts_with("Sin cambios ·"))
+    );
+    assert!(app.find("workspace-main").is_some());
+}
+
+fn menu_snapshot(editor: bool, terminal: bool) -> String {
+    format!(
+        r#"{{
+	theme = "dark",
+	route = "home",
+	home = {{ reviewed = 0, total = 1 }},
+	themes = {{}},
+	launch = {{ editor = {editor}, terminal = {terminal} }},
+	sidebar = {{
+		{{
+			name = "reviu",
+			path = "/repo",
+			display_path = "~/repo",
+			live = true,
+			folded = false,
+			state = "ready",
+			error = nil,
+			removable = true,
+			reviewed = 0,
+			total = 1,
+			rows = {{
+				{{
+					name = "alpha",
+					path = "/repo/alpha",
+					status = "unreviewed",
+					working = false,
+					active = false,
+					hidden = false,
+					stats = {{ files = 2, additions = 3, deletions = 1 }},
+					stacked = false,
+					more = 0,
+					open = false,
+				}},
+			}},
+			empty = {{}},
+			empty_open = false,
+		}},
+	}},
+}}"#
+    )
+}
+
+#[test]
+fn workspace_menu_lists_launch_items_only_for_configured_apps() {
+    for (editor, terminal) in [(false, false), (true, false), (false, true), (true, true)] {
+        let mut app = mount(&menu_snapshot(editor, terminal), "dark", true);
+        right_click(&mut app, "workspace-alpha");
+        for label in [
+            "Abrir revisión",
+            "Marcar como revisado",
+            "Ocultar",
+            "Copiar nombre",
+            "Copiar ruta del workspace",
+        ] {
+            assert!(
+                app.find(&format!(r#"role:menuitem "{label}""#)).is_some(),
+                "missing menu item {label} (editor={editor}, terminal={terminal}): {}",
+                app.tree()
+            );
+        }
+        assert_eq!(
+            app.find(r#"role:menuitem "Abrir en el editor""#).is_some(),
+            editor,
+            "editor item with editor={editor}"
+        );
+        assert_eq!(
+            app.find(r#"role:menuitem "Abrir en la terminal""#)
+                .is_some(),
+            terminal,
+            "terminal item with terminal={terminal}"
+        );
+        assert!(
+            app.find(r#"role:menuitem "Marcar como sin revisar""#)
+                .is_none(),
+            "an unreviewed row offers marking reviewed"
+        );
+    }
+}
+
+#[test]
+fn workspace_menu_copies_the_name_and_the_workspace_path() {
+    let mut app = mount(&menu_snapshot(false, false), "dark", true);
+    right_click(&mut app, "workspace-alpha");
+    app.click(r#"role:menuitem "Copiar nombre""#);
+    assert_eq!(app.desktop.as_ref().expect("desktop").clipboard(), "alpha");
+
+    right_click(&mut app, "workspace-alpha");
+    app.click(r#"role:menuitem "Copiar ruta del workspace""#);
+    assert_eq!(
+        app.desktop.as_ref().expect("desktop").clipboard(),
+        "/repo/alpha"
+    );
+}
+
+const STACKED_SNAPSHOT: &str = r#"
+{
+	theme = "dark",
+	route = "home",
+	home = { reviewed = 0, total = 2 },
+	themes = {},
+	launch = { editor = false, terminal = false },
+	sidebar = {
+		{
+			name = "reviu",
+			path = "/repo",
+			display_path = "~/repo",
+			live = true,
+			folded = false,
+			state = "ready",
+			error = nil,
+			removable = true,
+			reviewed = 0,
+			total = 2,
+			rows = {
+				{
+					name = "base",
+					path = "/repo/base",
+					status = "unreviewed",
+					working = false,
+					active = true,
+					hidden = false,
+					stats = { files = 2, additions = 5, deletions = 1 },
+					stacked = false,
+					more = 0,
+					open = false,
+				},
+				{
+					name = "feature",
+					path = "/repo/feature",
+					status = "new_changes",
+					working = false,
+					active = false,
+					hidden = false,
+					stats = { files = 1, additions = 2, deletions = 0 },
+					stacked = true,
+					more = 2,
+					open = false,
+				},
+			},
+			empty = {},
+			empty_open = false,
+		},
+	},
+}
+"#;
+
+#[test]
+fn stacked_row_shows_a_connector_and_a_stack_toggle() {
+    let mut app = mount(STACKED_SNAPSHOT, "dark", false);
+    assert!(app.find("stack-connector-feature").is_some());
+    assert!(app.find("stack-connector-base").is_none());
+    assert_eq!(app.text("stack-more-feature"), "+2");
+
+    let base = app.bounds(r#"#workspace-base >> "base""#);
+    let feature = app.bounds(r#"#workspace-feature >> "feature""#);
+    assert!(
+        feature.x > base.x + 10.,
+        "a stacked row is indented one level: {base:?} vs {feature:?}"
+    );
+
+    app.click("stack-more-feature");
+    assert_eq!(app.text("calls"), "toggle_stack|/repo|feature");
+}

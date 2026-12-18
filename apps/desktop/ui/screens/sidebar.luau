@@ -9,12 +9,23 @@ local Width = require("../ds/width")
 local Tooltip = require("../ds/tooltip")
 local Model = require("./settings/model")
 
+export type Stats = {
+	files: number,
+	additions: number,
+	deletions: number,
+}
+
 export type Item = {
 	name: string,
+	path: string,
 	status: string,
 	working: boolean,
 	active: boolean,
 	hidden: boolean,
+	stats: Stats?,
+	stacked: boolean,
+	more: number,
+	open: boolean,
 }
 
 export type Project = {
@@ -31,9 +42,14 @@ type SidebarProject = {
 	display_path: string,
 	live: boolean,
 	folded: boolean,
+	state: string,
+	error: string?,
 	removable: boolean,
+	reviewed: number,
+	total: number,
 	rows: { Item },
 	empty: { Item },
+	empty_open: boolean,
 }
 
 export type Options = {
@@ -45,6 +61,7 @@ type Snapshot = {
 	theme: "dark" | "light",
 	route: string,
 	sidebar: { SidebarProject }?,
+	launch: { editor: boolean?, terminal: boolean? }?,
 	home: { reviewed: number, total: number },
 	palette: any?,
 }
@@ -53,6 +70,10 @@ local TRANSPARENT = "#00000000"
 local SEARCH_BORDER = 1
 local HOVER_STYLE: Styles = { bg = "$hover" }
 local PRESSED_STYLE: Styles = { bg = "$pressed" }
+local CIRCLE = 14
+local PROJECT_CHEVRON = 10
+local EMPTY_CHEVRON = 10
+local CONNECTOR = 1.2
 
 local STATUS_LABEL: { [string]: string } = {
 	new = "Sin revisar",
@@ -60,6 +81,7 @@ local STATUS_LABEL: { [string]: string } = {
 	sent = "Feedback enviado",
 	working = "Trabajando",
 	done = "Revisado",
+	empty = "Sin cambios",
 }
 
 local RING: Styles = {
@@ -78,9 +100,12 @@ local MENU_STYLE: Styles = {
 	shadow = "$shadow.md",
 }
 
-local function status_key(status: string, working: boolean): StatusCircle.Status
+local function status_key(status: string, working: boolean, empty: boolean?): StatusCircle.Status
 	if working then
 		return "working"
+	end
+	if empty then
+		return "empty"
 	end
 	if status == "unreviewed" then
 		return "new"
@@ -153,49 +178,277 @@ local function reader(model: any): () -> Snapshot
 end
 
 type WorkspaceItem = Item & { live: boolean }
+type Launch = { editor: boolean?, terminal: boolean? }
 
-local function workspace_row(project: string, item: WorkspaceItem, dispatch: (kind: string, value: any?) -> ()): Node
-	local key = status_key(item.status, item.working)
-	local click: (() -> ())? = nil
-	if not item.working then
-		click = function()
-			dispatch("open_project_workspace", { project = project, workspace = item.name })
+local function workspace_context_items(
+	item: Item,
+	project: string,
+	launch: Launch?,
+	dispatch: (kind: string, value: any?) -> ()
+): { Node }
+	local reviewed = item.status == "reviewed"
+	local toggle = if reviewed then "Marcar como sin revisar" else "Marcar como revisado"
+	local hide = if item.hidden then "Mostrar" else "Ocultar"
+	local items: { Node } = {
+		ui.menu_item {
+			"Abrir revisión",
+			rounded = "$radius.sm",
+			on_click = function()
+				dispatch("open_project_workspace", { project = project, workspace = item.name })
+			end,
+		},
+		ui.menu_item {
+			toggle,
+			disabled = item.working,
+			rounded = "$radius.sm",
+			on_click = function()
+				dispatch(
+					"set_project_reviewed",
+					{ project = project, workspace = item.name, reviewed = not reviewed }
+				)
+			end,
+		},
+		ui.menu_item {
+			hide,
+			rounded = "$radius.sm",
+			on_click = function()
+				dispatch("set_project_hidden", { project = project, workspace = item.name, hidden = not item.hidden })
+			end,
+		},
+	}
+	local editor = launch ~= nil and launch.editor == true
+	local terminal = launch ~= nil and launch.terminal == true
+	if editor or terminal then
+		table.insert(items, ui.separator {})
+		if editor then
+			table.insert(items, ui.menu_item {
+				"Abrir en el editor",
+				rounded = "$radius.sm",
+				on_click = function()
+					dispatch("open_in", { project = project, workspace = item.name, app = "editor" })
+				end,
+			})
+		end
+		if terminal then
+			table.insert(items, ui.menu_item {
+				"Abrir en la terminal",
+				rounded = "$radius.sm",
+				on_click = function()
+					dispatch("open_in", { project = project, workspace = item.name, app = "terminal" })
+				end,
+			})
 		end
 	end
-	local hover: Styles? = if item.working then nil elseif item.active then PRESSED_STYLE else HOVER_STYLE
-	local active: Styles? = if item.working then nil else PRESSED_STYLE
+	table.insert(items, ui.separator {})
+	table.insert(items, ui.menu_item {
+		"Copiar nombre",
+		rounded = "$radius.sm",
+		on_click = function()
+			ui.clipboard.write(item.name)
+		end,
+	})
+	table.insert(items, ui.menu_item {
+		"Copiar ruta del workspace",
+		rounded = "$radius.sm",
+		on_click = function()
+			ui.clipboard.write(tostring(item.path or ""))
+		end,
+	})
+	return items
+end
+
+local function chevron_rotation(open: State<boolean>): any
+	local angle = ui.computed(function(): number
+		return if open:get() then 90 else 0
+	end)
+	if ui.prefers.reduced_motion:get() then
+		return angle
+	end
+	return ui.tween(angle, {
+		duration = (ui.theme.get("motion.duration.fast") :: number?) or 120,
+		ease = (ui.theme.get("motion.ease.standard") :: string?) or "out(3)",
+	})
+end
+
+local function stack_indent(): number
+	return Metrics.group() + Metrics.compact()
+end
+
+local function connector_path(): string
+	local reach = stack_indent() - CIRCLE / 2
+	return string.format(
+		'<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 %.2f 30"><path fill="none" stroke="currentColor" stroke-width="%.1f" d="M0.6 0V11A4 4 0 0 0 4.6 15H%.2f"/></svg>',
+		reach + 1,
+		CONNECTOR,
+		reach
+	)
+end
+
+local function workspace_row(
+	project: string,
+	row: State<WorkspaceItem>,
+	launch: () -> Launch?,
+	dispatch: (kind: string, value: any?) -> (),
+	empty: boolean?
+): Node
+	local first = row:peek()
+	local function key(): StatusCircle.Status
+		local item = row:get()
+		return status_key(item.status, item.working, empty)
+	end
+	local id = if first.live then `workspace-{first.name}` else `workspace-{project}/{first.name}`
+	local function stats_content(prefix: string, field: "additions" | "deletions"): () -> string
+		return function(): string
+			local stats = row:get().stats
+			if stats == nil then
+				return ""
+			end
+			return `{prefix}{stats[field] or 0}`
+		end
+	end
 	return Button {
-		id = if item.live then `workspace-{item.name}` else `workspace-{project}/{item.name}`,
+		id = id,
 		w_full = true,
 		h = "$reviu.size.sidebarRow",
-		px = "$space.4",
+		pl = function(): number
+			local stacked = not empty and row:get().stacked == true
+			return Metrics.group() + (if stacked then stack_indent() else 0)
+		end,
+		pr = "$space.4",
 		py = 0,
 		gap = "$space.4",
 		items = "center",
 		justify = "start",
+		relative = true,
 		rounded = "$radius.md",
-		bg = if item.active then "$selection.item" else TRANSPARENT,
-		cursor = if item.working then "default" else "pointer",
-		opacity = if item.working then 0.5 elseif item.hidden then 0.55 else 1,
-		hover = hover,
-		active = active,
+		bg = function(): string
+			local item = row:get()
+			return if item.active then "$selection.item" else TRANSPARENT
+		end,
+		cursor = function(): string
+			return if row:get().working then "default" else "pointer"
+		end,
+		opacity = function(): number
+			local item = row:get()
+			return if item.working then 0.5 elseif item.hidden then 0.55 else 1
+		end,
+		hover = if first.working then nil else HOVER_STYLE,
+		active = if first.working then nil else PRESSED_STYLE,
 		focus = RING,
-		description = STATUS_LABEL[key],
-		on_click = click,
+		description = function(): string
+			return STATUS_LABEL[key()]
+		end,
+		on_click = function()
+			local item = row:peek()
+			if not item.working then
+				dispatch("open_project_workspace", { project = project, workspace = item.name })
+			end
+		end,
 		context_menu = function()
-			return context_items(item.name, item.status, item.working, item.hidden, dispatch, project)
+			return workspace_context_items(row:peek(), project, launch(), dispatch)
 		end,
 		context_menu_style = MENU_STYLE,
-		StatusCircle.view(function(): StatusCircle.Status
-			return key
+		ui.show(function(): boolean
+			return not empty and row:get().stacked == true
+		end, function(): Node
+			return ui.svg {
+				id = if first.live then `stack-connector-{first.name}` else `stack-connector-{project}/{first.name}`,
+				code = connector_path(),
+				w = stack_indent() - CIRCLE / 2 + 1,
+				h = "$reviu.size.sidebarRow",
+				absolute = true,
+				left = function(): number
+					return Metrics.group() + CIRCLE / 2
+				end,
+				top = 0,
+				color = "$border.strong",
+				tint = "currentColor",
+				pointer_events = "none",
+				aria_hidden = true,
+			}
 		end),
+		StatusCircle.view(key),
 		ui.text {
-			item.name,
+			function(): string
+				return row:get().name
+			end,
 			literal = true,
-			text_size = "$reviu.font.size.12",
-			color = if key == "done" then "$text.secondary" else "$text.primary",
-			truncate = true,
+			grow = 1,
 			min_w = 0,
+			text_size = "$reviu.font.size.12",
+			color = function(): string
+				return if key() == "done" then "$text.secondary" else "$text.primary"
+			end,
+			truncate = true,
+		},
+		ui.row {
+			shrink = 0,
+			items = "center",
+			gap = "$space.3",
+			ui.show(function(): boolean
+				return (row:get().more or 0) > 0
+			end, function(): Node
+				return ui.button {
+					id = if first.live then `stack-more-{first.name}` else `stack-more-{project}/{first.name}`,
+					shrink = 0,
+					h = ui.raw(20, "stack toggle hit height"),
+					px = "$space.1",
+					py = 0,
+					rounded = "$radius.sm",
+					bg = TRANSPARENT,
+					color = "$text.tertiary",
+					cursor = "pointer",
+					hover = { bg = "$hover" },
+					active = { bg = "$pressed" },
+					focus = RING,
+					label = function(): string
+						return `+{row:get().more or 0}`
+					end,
+					on_click = function()
+						dispatch("toggle_stack", { project = project, workspace = row:peek().name })
+					end,
+					ui.text {
+						function(): string
+							return `+{row:get().more or 0}`
+						end,
+						literal = true,
+						font = "$font.mono",
+						weight = "$font.weight.light",
+						text_size = "$font.size.sm",
+						color = "$text.tertiary",
+						tabular = true,
+					},
+				}
+			end),
+			ui.show(function(): boolean
+				return row:get().stats ~= nil
+			end, function(): Node
+				return ui.row {
+					shrink = 0,
+					items = "center",
+					gap = "$space.3",
+					ui.text {
+						stats_content("+", "additions"),
+						literal = true,
+						font = "$font.mono",
+						weight = "$font.weight.light",
+						text_size = "$font.size.sm",
+						color = "$success",
+						tabular = true,
+						shrink = 0,
+					},
+					ui.text {
+						stats_content("−", "deletions"),
+						literal = true,
+						font = "$font.mono",
+						weight = "$font.weight.light",
+						text_size = "$font.size.sm",
+						color = "$danger",
+						tabular = true,
+						shrink = 0,
+					},
+				}
+			end),
 		},
 	}
 end
@@ -221,6 +474,9 @@ local function project_row(
 	local function live(): boolean
 		return current:get().live
 	end
+	local open = ui.computed(function(): boolean
+		return not current:get().folded
+	end)
 	return Button {
 		id = `project-{project.path}`,
 		w_full = true,
@@ -237,7 +493,13 @@ local function project_row(
 		hover = HOVER_STYLE,
 		active = PRESSED_STYLE,
 		focus = RING,
-		tooltip = project.display_path,
+		tooltip = Tooltip.view(function(): string
+			local p = current:get()
+			if p.state == "failed" and p.error ~= nil and p.error ~= "" then
+				return p.error
+			end
+			return p.display_path
+		end),
 		on_click = function()
 			dispatch("toggle_project", project.path)
 		end,
@@ -245,12 +507,22 @@ local function project_row(
 			return project_menu(current:get(), dispatch)
 		end,
 		context_menu_style = MENU_STYLE,
-		ui.show(live, Icon.view("folder-open", 14), Icon.view("folder", 14)),
+		ui.div {
+			w = CIRCLE,
+			h = CIRCLE,
+			shrink = 0,
+			items = "center",
+			justify = "center",
+			rotate = chevron_rotation(open),
+			Icon.view("chevR", PROJECT_CHEVRON),
+		},
 		ui.text {
 			function(): string
 				return current:get().name
 			end,
 			literal = true,
+			grow = 1,
+			min_w = 0,
 			font = "$font.mono",
 			weight = "$font.weight.light",
 			text_size = "$reviu.font.size.12",
@@ -258,7 +530,85 @@ local function project_row(
 				return if live() then "$text.primary" else "$text.secondary"
 			end,
 			truncate = true,
-			min_w = 0,
+		},
+		ui.show(function(): boolean
+			return current:get().state ~= "loading"
+		end, function(): Node
+			return ui.text {
+				id = `project-count-{project.path}`,
+				function(): string
+					local p = current:get()
+					if p.state == "failed" then
+						return "No disponible"
+					end
+					return `{p.reviewed}/{p.total} revisados`
+				end,
+				literal = true,
+				text_size = "$reviu.font.size.12",
+				color = "$text.tertiary",
+				shrink = 0,
+			}
+		end),
+	}
+end
+
+local function empty_group_row(
+	project: SidebarProject,
+	current: State<SidebarProject>,
+	dispatch: (kind: string, value: any?) -> ()
+): Node
+	local open = ui.computed(function(): boolean
+		return current:get().empty_open
+	end)
+	local function label(): string
+		return `Sin cambios · {#current:get().empty}`
+	end
+	return Button {
+		id = `empty-{project.path}`,
+		w_full = true,
+		h = ui.raw(24, "Sin cambios row height from DESIGN"),
+		mt = "$space.3",
+		pl = function(): number
+			return Metrics.group() + CIRCLE + Metrics.group()
+		end,
+		pr = "$space.4",
+		py = 0,
+		gap = "$space.4",
+		items = "center",
+		justify = "start",
+		rounded = "$radius.md",
+		bg = TRANSPARENT,
+		color = "$text.tertiary",
+		cursor = "pointer",
+		hover = HOVER_STYLE,
+		active = PRESSED_STYLE,
+		focus = RING,
+		expanded = open,
+		label = label,
+		on_click = function()
+			dispatch("toggle_empty", project.path)
+		end,
+		ui.div {
+			w = EMPTY_CHEVRON,
+			h = EMPTY_CHEVRON,
+			shrink = 0,
+			items = "center",
+			justify = "center",
+			rotate = chevron_rotation(open),
+			Icon.view("chevR", EMPTY_CHEVRON),
+		},
+		ui.text {
+			label,
+			literal = true,
+			text_size = "$font.size.sm",
+			color = "$text.tertiary",
+			shrink = 0,
+		},
+		ui.div {
+			grow = 1,
+			h = ui.raw(1, "Sin cambios trailing hairline"),
+			bg = "$border",
+			aria_hidden = true,
 		},
 	}
 end
@@ -322,11 +672,30 @@ local function restore_focus()
 	end)
 end
 
+local function copy_item(item: Item, live: boolean): WorkspaceItem
+	return {
+		name = item.name,
+		path = item.path,
+		status = item.status,
+		working = item.working,
+		active = item.active,
+		hidden = item.hidden,
+		stats = item.stats,
+		stacked = item.stacked == true,
+		more = item.more or 0,
+		open = item.open == true,
+		live = live,
+	}
+end
+
 local function view(model: any, dispatch: (kind: string, value: any?) -> (), opts: Options): Node
 	local read = reader(model)
 	local on_collapse = opts.on_collapse
 	local function is_collapsed(): boolean
 		return opts.collapse:get() >= 1
+	end
+	local function launch(): Launch?
+		return read().launch
 	end
 
 	local projects = ui.computed(function(): { SidebarProject }
@@ -337,18 +706,16 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 		local items = ui.computed(function(): { WorkspaceItem }
 			local data = current:get()
 			local visible: { WorkspaceItem } = {}
-			-- Stats are not drawn yet; a stats-only reply must keep the mounted row.
-			for _, group in { data.rows, data.empty } do
-				for _, item in group do
-					table.insert(visible, {
-						name = item.name,
-						status = item.status,
-						working = item.working,
-						active = item.active,
-						hidden = item.hidden,
-						live = data.live,
-					})
-				end
+			for _, item in data.rows do
+				table.insert(visible, copy_item(item, data.live))
+			end
+			return visible
+		end)
+		local empty_items = ui.computed(function(): { WorkspaceItem }
+			local data = current:get()
+			local visible: { WorkspaceItem } = {}
+			for _, item in data.empty do
+				table.insert(visible, copy_item(item, data.live))
 			end
 			return visible
 		end)
@@ -358,16 +725,53 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 			project_row(project, current, dispatch),
 			ui.show(function(): boolean
 				return not current:get().folded
-			end, ui.each(items, function(item: WorkspaceItem): Node
-				return workspace_row(project.path, item, dispatch)
-			end, {
-				key = function(item: WorkspaceItem): string
-					return item.name
-				end,
-				direction = "column",
+			end, ui.column {
 				w_full = true,
 				gap = 0,
-			})),
+				items = "stretch",
+				ui.each(items, function(
+					_item: WorkspaceItem,
+					_index: number,
+					row: State<WorkspaceItem>
+				): Node
+					return workspace_row(project.path, row, launch, dispatch)
+				end, {
+					key = function(item: WorkspaceItem): string
+						return item.name
+					end,
+					direction = "column",
+					w_full = true,
+					gap = 0,
+				}),
+				ui.show(function(): boolean
+					return #current:get().empty > 0
+				end, function(): Node
+					return ui.column {
+						w_full = true,
+						gap = 0,
+						items = "stretch",
+						empty_group_row(project, current, dispatch),
+						ui.show(function(): boolean
+							return current:get().empty_open
+						end, function(): Node
+							return ui.each(empty_items, function(
+								_item: WorkspaceItem,
+								_index: number,
+								row: State<WorkspaceItem>
+							): Node
+								return workspace_row(project.path, row, launch, dispatch, true)
+							end, {
+								key = function(item: WorkspaceItem): string
+									return item.name
+								end,
+								direction = "column",
+								w_full = true,
+								gap = 0,
+							})
+						end),
+					}
+				end),
+			}),
 		}
 	end
 
@@ -485,7 +889,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 			end,
 			direction = "column",
 			w_full = true,
-			gap = "$space.4",
+			gap = "$reviu.space.compact",
 		}),
 	}
 

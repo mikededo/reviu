@@ -2095,6 +2095,9 @@ fn header_geometry_stays_fixed_across_loading_ready_empty_failed_and_long_names(
 
     app.click("inicio");
     assert!(app.wait_until(|app| app.error().is_none() && app.find("home").is_some()));
+    assert!(app.find("workspace-empty").is_none());
+    app.click("empty-/repo");
+    assert!(app.wait_until(|app| app.find("workspace-empty").is_some()));
     app.click("workspace-empty");
     assert!(app.wait_until(|app| {
         app.error().is_none()
@@ -4219,6 +4222,8 @@ mod guide;
 mod model;
 #[path = "tests/settings.rs"]
 mod settings;
+#[path = "tests/sidebar.rs"]
+mod sidebar;
 #[path = "tests/syntax.rs"]
 mod syntax;
 #[path = "tests/theme_tokens.rs"]
