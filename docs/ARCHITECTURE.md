@@ -496,6 +496,7 @@ pub struct SidebarProject {
     pub path: PathBuf, pub name: String, pub live: bool, pub folded: bool, pub state: ProjectState, pub removable: bool,
     pub reviewed: u32, pub total: u32,           // over non-empty, non-hidden, non-default workspaces
     pub rows: Vec<SidebarItem>, pub empty: Vec<SidebarItem>, pub empty_open: bool,
+    pub rail: Vec<usize>,                        // body indices that hang from the project line, in order
 }
 pub struct SidebarItem {
     pub name: String, pub path: PathBuf, pub status: ReviewStatus, pub working: bool, pub active: bool, pub hidden: bool,
@@ -513,6 +514,7 @@ pub struct SidebarItem {
 - Hidden workspaces follow `show_hidden` as today. The active row is the open workspace of the live project.
 - The status circle gains `"empty"` for rows in `empty`; `working` wins over it.
 - `SidebarConnectors` caches the connector layout per resolved project by the visible rows' names, order, parents and indents. The desktop publishes `connectors`: each segment has the child `name` and zero-based `row`, a zero-based `start_row` and `start` (`ring_bottom`, `ring_top` or `elbow_bottom`), and `turn` for an elbow. Shared vertical spans tile without overlap. Stats changes that leave the topology intact reuse the layout.
+- `rail` indexes the group's body as drawn: `rows`, then the *Sin cambios* row when shown, then `empty` while `empty_open`. It lists the roots (`!stacked`), the *Sin cambios* row and the unfolded empty rows; the project line ends at the last one and is absent when the list is empty or the project is folded.
 
 ### Command palette (`app/palette.rs`)
 
