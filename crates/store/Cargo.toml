@@ -13,3 +13,4 @@ reviu-core = { path = "../core" }
 serde_json = "1"
 tempfile = "3"
 time = { version = "0.3", features = ["formatting", "parsing"] }
+toml_edit = "0.25.21"

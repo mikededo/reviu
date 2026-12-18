@@ -206,10 +206,7 @@ fn refresh_does_not_evict_a_workspace_with_a_failed_draft_write() {
     let ports = desktop.ports.borrow().clone();
     desktop.ports.replace(Arc::new(Ports {
         vcs: vcs(vec![workspace("new", "new-head")]),
-        reviews: ports.reviews.clone(),
-        guides: ports.guides.clone(),
-        threads: ports.threads.clone(),
-        settings: ports.settings.clone(),
+        ..ports.as_ref().clone()
     }));
     refresh(&desktop, &mut app);
     let state = desktop.state.borrow();

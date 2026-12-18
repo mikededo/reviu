@@ -144,6 +144,9 @@ impl Harness {
             guides: Arc::new(FakeGuides) as Arc<dyn GuideStore>,
             threads: Arc::new(NoThreads) as Arc<dyn crate::host::Threads>,
             settings: self.settings.clone(),
+            config: Arc::new(crate::project::NoConfig),
+            launcher: Arc::new(crate::project::MacLauncher),
+            vcs_for: Arc::new(crate::repository::PathVcs),
         }
     }
 
@@ -2603,12 +2606,12 @@ fn menu_use_included_works_while_settings_is_open_and_when_a_theme_is_unreadable
         assert_eq!(state.settings.themes[0].id.as_str(), "theme-1");
     }
     assert!(app.wait_until(|app| main_panel_fill(app) == Color(0x16, 0x16, 0x17, 255)));
-    assert!(
+    assert!(app.wait_until(|_| {
         harness
             .saved()
             .last()
             .is_some_and(|s| s.dark_theme.is_none() && s.light_theme.is_none())
-    );
+    }));
     assert_eq!(app.error(), None);
 
     // A saved value zgx cannot read is dropped without losing the rest of the

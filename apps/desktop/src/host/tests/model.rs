@@ -5,6 +5,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use reviu_core::app::state::{Load, Msg, Route, ThemeMsg, ThemeSource, WorkspaceEntry};
+use reviu_core::domain::config::Config;
 use reviu_core::domain::review::{Side, WorkspaceReview};
 use reviu_core::domain::theme::{Appearance, ThemeId};
 use reviu_core::domain::workspace::Repo;
@@ -369,7 +370,7 @@ fn background_stats_for_another_workspace_skip_code_projection() {
         "home should rebuild for stats: {before:?} -> {after:?}"
     );
     assert_eq!(after[0], before[0], "scalars");
-    assert_eq!(after[1], before[1], "sidebar");
+    assert!(after[1] > before[1], "sidebar publishes workspace stats");
     assert_eq!(after[3], before[3], "header");
     assert_eq!(after[4], before[4], "comparison");
     assert_eq!(after[5], before[5], "code, tree and drafts");
@@ -689,13 +690,33 @@ fn projects_section_follows_the_known_list_only() {
     desktop.apply(Msg::ShowHidden(true));
     assert_eq!(builds(), initial, "unrelated changes keep the projects");
 
-    let mut settings = desktop.state.borrow().settings.clone();
-    settings.projects.push(Repo {
-        root: PathBuf::from("/src/lim"),
-        name: "lim".to_string(),
-    });
-    desktop.apply(Msg::SettingsLoaded(Ok(settings)));
+    assert!(app.wait_until(|_| desktop.state.borrow().config.ready().is_some()));
+    let initial = builds();
+    desktop.state.borrow_mut().config = Load::Loading;
+    desktop.apply(Msg::ConfigLoaded(Ok((
+        Config {
+            projects: vec![PathBuf::from("/repo"), PathBuf::from("/src/lim")],
+            has_projects_key: true,
+            editor: Some("Zed".into()),
+            ..Config::default()
+        },
+        Vec::new(),
+    ))));
     assert_eq!(builds(), initial + 1);
+    assert_matches_full(&desktop, true);
+    assert_eq!(
+        published(&desktop)
+            .field("launch")
+            .and_then(|launch| launch.field("editor")),
+        Some(&zgx_script::Value::Bool(true))
+    );
+
+    desktop.apply(Msg::ToggleProject(PathBuf::from("/src/lim")));
+    assert_eq!(
+        builds(),
+        initial + 1,
+        "folding does not change Home projects"
+    );
     assert_matches_full(&desktop, true);
 
     desktop.apply(Msg::ForgetProject(PathBuf::from("/src/lim")));

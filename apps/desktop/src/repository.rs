@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use reviu_core::domain::diff::Diff;
 use reviu_core::domain::workspace::{Repo, Workspace};
-use reviu_core::ports::{PortError, Snapshot, Vcs};
+use reviu_core::ports::{PortError, Snapshot, Vcs, VcsFor};
 use reviu_git::GitCli;
 use reviu_jj::JjCli;
 
@@ -13,6 +13,14 @@ enum Selection {
     Jj,
     Git,
     None,
+}
+
+pub(crate) struct PathVcs;
+
+impl VcsFor for PathVcs {
+    fn vcs(&self, path: &Path) -> Arc<dyn Vcs> {
+        vcs(path)
+    }
 }
 
 pub(crate) fn vcs(cwd: &Path) -> Arc<dyn Vcs> {

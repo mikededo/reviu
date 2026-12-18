@@ -542,6 +542,7 @@ local function project_row(project: ListedProject, dispatch: (kind: string, valu
 			return {
 				ui.menu_item {
 					"Quitar de la lista",
+					disabled = not project.removable,
 					rounded = "$radius.sm",
 					on_click = function()
 						dispatch("forget_project", project.root)
@@ -588,6 +589,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), nee
 				root = project.root,
 				path = project.path,
 				active = project.active,
+				removable = project.removable,
 				first = index == 1,
 			})
 		end

@@ -1,4 +1,8 @@
-//! Driven adapter: JSON files behind the `ReviewStore`, `GuideStore` and `SettingsStore` ports.
+//! Driven adapter for Reviu's JSON state and TOML project config.
+
+mod config;
+
+pub use config::FileConfigStore;
 
 use std::collections::BTreeSet;
 use std::env;

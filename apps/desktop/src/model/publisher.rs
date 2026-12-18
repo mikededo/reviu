@@ -1,6 +1,7 @@
 use super::*;
 use reviu_core::app::file_tree::TreeRow;
 use reviu_core::app::palette::PaletteState;
+use reviu_core::app::projects::{ProjectOverview, ProjectSlot};
 use reviu_core::app::stack::Stack;
 use reviu_core::app::state::OpenWorkspace;
 use reviu_core::app::state::{Comparison, ScrollRequest, ThemeDraft, WorkspaceEntry};
@@ -8,8 +9,9 @@ use reviu_core::domain::diff::Diff;
 use reviu_core::domain::review::WorkspaceReview;
 use reviu_core::domain::settings::FileRules;
 use reviu_core::domain::theme::{CustomTheme, ThemeId, resolve_custom, valid_tokens};
-use reviu_core::domain::workspace::{CommitId, Revision};
+use reviu_core::domain::workspace::{CommitId, Repo, Revision};
 use reviu_core::ports::ThreadInfo;
+use std::collections::BTreeSet;
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -266,11 +268,6 @@ impl ThemeCache {
     }
 }
 
-fn sidebar_projection(state: &AppState) -> Value {
-    let items: Vec<Value> = view::sidebar(state).iter().map(sidebar_value).collect();
-    Value::List(items.into())
-}
-
 impl Publisher {
     pub(crate) fn publish(
         &mut self,
@@ -289,7 +286,7 @@ impl Publisher {
                 scalar_builds: 1,
                 sidebar: Cached::new(SidebarInput::capture(state), sidebar_projection(state)),
                 projects: {
-                    let items = super::projects(state);
+                    let items = view::projects(state);
                     let value = projects_value(&items);
                     Cached::new(items, value)
                 },
@@ -333,7 +330,7 @@ impl Publisher {
             changed = true;
         }
         // A handful of rows: projecting them is cheaper than tracking their inputs.
-        let projects = super::projects(state);
+        let projects = view::projects(state);
         if model.projects.input != projects {
             let value = projects_value(&projects);
             model.projects.replace(projects, value);
@@ -482,6 +479,7 @@ impl CachedModel {
             ),
             ("sidebar", self.sidebar.value.clone()),
             ("projects", self.projects.value.clone()),
+            ("launch", launch_value(input.launch)),
             ("home", self.home.value.clone()),
             ("header", self.header.value.clone()),
             ("comparison", self.comparison.value.clone()),
@@ -510,6 +508,7 @@ struct ScalarInput {
     guide_rail_open: bool,
     guide_rules: String,
     repo_guide_rules: Option<reviu_core::app::state::RepoGuideRulesView>,
+    launch: (bool, bool),
 }
 
 impl ScalarInput {
@@ -531,6 +530,7 @@ impl ScalarInput {
             guide_rail_open: state.settings.guide_rail_open,
             guide_rules: state.guide_rules.general.clone(),
             repo_guide_rules: reviu_core::app::state::repo_guide_rules_view(state),
+            launch: launch_apps(state),
         }
     }
 
@@ -551,73 +551,157 @@ impl ScalarInput {
             && self.guide_rail_open == state.settings.guide_rail_open
             && self.guide_rules == state.guide_rules.general
             && self.repo_guide_rules == reviu_core::app::state::repo_guide_rules_view(state)
+            && self.launch == launch_apps(state)
     }
 }
 
 struct SidebarInput {
+    live: Option<Repo>,
     active: Option<String>,
     show_hidden: bool,
     hide_empty: bool,
+    folded: BTreeSet<PathBuf>,
+    open_empty: BTreeSet<PathBuf>,
     entries: Vec<SidebarEntryInput>,
+    projects: Vec<SidebarSlotInput>,
 }
 
 impl SidebarInput {
     fn capture(state: &AppState) -> Self {
         Self {
+            live: state.repo.ready().cloned(),
             active: active_workspace(state).map(str::to_string),
             show_hidden: state.show_hidden,
             hide_empty: state.settings.hide_empty,
+            folded: state.folded_projects.clone(),
+            open_empty: state.open_empty.clone(),
             entries: state
                 .workspaces
                 .iter()
-                .map(|entry| SidebarEntryInput {
-                    name: entry.workspace.name.clone(),
-                    head: entry.workspace.head.commit.clone(),
-                    reviewed_at: entry.review.reviewed_at.clone(),
-                    feedback_sent_at: entry.review.feedback_sent_at.clone(),
-                    hidden: entry.review.hidden,
-                    working: threads_working(&entry.threads),
-                    empty: stats_empty(&entry.stats),
-                })
+                .map(SidebarEntryInput::capture)
+                .collect(),
+            projects: state
+                .projects
+                .iter()
+                .map(SidebarSlotInput::capture)
                 .collect(),
         }
     }
 
     fn matches(&self, state: &AppState) -> bool {
-        if self.active.as_deref() != active_workspace(state)
-            || self.show_hidden != state.show_hidden
-            || self.hide_empty != state.settings.hide_empty
-            || self.entries.len() != state.workspaces.len()
-        {
-            return false;
+        self.live.as_ref() == state.repo.ready()
+            && self.active.as_deref() == active_workspace(state)
+            && self.show_hidden == state.show_hidden
+            && self.hide_empty == state.settings.hide_empty
+            && self.folded == state.folded_projects
+            && self.open_empty == state.open_empty
+            && sidebar_entries_match(&self.entries, &state.workspaces)
+            && self.projects.len() == state.projects.len()
+            && self
+                .projects
+                .iter()
+                .zip(&state.projects)
+                .all(|(stored, slot)| stored.matches(slot))
+    }
+}
+
+struct SidebarSlotInput {
+    path: PathBuf,
+    declared: bool,
+    overview: Load<SidebarOverviewInput>,
+}
+
+struct SidebarOverviewInput {
+    name: String,
+    entries: Vec<SidebarEntryInput>,
+}
+
+impl SidebarSlotInput {
+    fn capture(slot: &ProjectSlot) -> Self {
+        let overview = match &slot.overview {
+            Load::Idle | Load::Loading => Load::Loading,
+            Load::Failed(error) => Load::Failed(error.clone()),
+            Load::Ready(overview) => Load::Ready(SidebarOverviewInput {
+                name: overview.repo.name.clone(),
+                entries: overview
+                    .workspaces
+                    .iter()
+                    .map(SidebarEntryInput::capture)
+                    .collect(),
+            }),
+        };
+        Self {
+            path: slot.path.clone(),
+            declared: slot.declared,
+            overview,
         }
-        self.entries
-            .iter()
-            .zip(&state.workspaces)
-            .all(|(stored, entry)| stored.matches(entry, self.hide_empty))
+    }
+
+    fn matches(&self, slot: &ProjectSlot) -> bool {
+        self.path == slot.path
+            && self.declared == slot.declared
+            && self.overview_matches(&slot.overview)
+    }
+
+    fn overview_matches(&self, overview: &Load<ProjectOverview>) -> bool {
+        match (&self.overview, overview) {
+            (Load::Loading, Load::Idle | Load::Loading) => true,
+            (Load::Failed(stored), Load::Failed(error)) => stored == error,
+            (Load::Ready(stored), Load::Ready(overview)) => {
+                stored.name == overview.repo.name
+                    && sidebar_entries_match(&stored.entries, &overview.workspaces)
+            }
+            _ => false,
+        }
     }
 }
 
 struct SidebarEntryInput {
     name: String,
+    path: PathBuf,
+    default: bool,
     head: CommitId,
     reviewed_at: Option<CommitId>,
     feedback_sent_at: Option<CommitId>,
     hidden: bool,
     working: bool,
-    empty: bool,
+    stats: Option<DiffStats>,
 }
 
 impl SidebarEntryInput {
-    fn matches(&self, entry: &reviu_core::app::state::WorkspaceEntry, hide_empty: bool) -> bool {
+    fn capture(entry: &WorkspaceEntry) -> Self {
+        Self {
+            name: entry.workspace.name.clone(),
+            path: entry.workspace.path.clone(),
+            default: entry.workspace.is_default,
+            head: entry.workspace.head.commit.clone(),
+            reviewed_at: entry.review.reviewed_at.clone(),
+            feedback_sent_at: entry.review.feedback_sent_at.clone(),
+            hidden: entry.review.hidden,
+            working: threads_working(&entry.threads),
+            stats: entry.stats.ready().copied(),
+        }
+    }
+
+    fn matches(&self, entry: &WorkspaceEntry) -> bool {
         self.name == entry.workspace.name
+            && self.path == entry.workspace.path
+            && self.default == entry.workspace.is_default
             && self.head == entry.workspace.head.commit
             && self.reviewed_at == entry.review.reviewed_at
             && self.feedback_sent_at == entry.review.feedback_sent_at
             && self.hidden == entry.review.hidden
             && self.working == threads_working(&entry.threads)
-            && (!hide_empty || self.empty == stats_empty(&entry.stats))
+            && self.stats.as_ref() == entry.stats.ready()
     }
+}
+
+fn sidebar_entries_match(stored: &[SidebarEntryInput], entries: &[WorkspaceEntry]) -> bool {
+    stored.len() == entries.len()
+        && stored
+            .iter()
+            .zip(entries)
+            .all(|(stored, entry)| stored.matches(entry))
 }
 
 struct HomeInput {
@@ -1049,8 +1133,4 @@ fn active_workspace(state: &AppState) -> Option<&str> {
 
 fn threads_working(threads: &[ThreadInfo]) -> bool {
     threads.iter().any(|thread| thread.working)
-}
-
-fn stats_empty(stats: &Load<DiffStats>) -> bool {
-    stats.ready().is_some_and(|stats| stats.files == 0)
 }

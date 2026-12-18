@@ -18,6 +18,7 @@ use reviu_core::app::state::{
     ThemeMsg, ThemeSource, run_effect, update,
 };
 use reviu_core::app::view;
+use reviu_core::domain::config::LaunchApp;
 use reviu_core::domain::diff::{Diff, LineKind};
 use reviu_core::domain::files::{FileContent, relative_time};
 use reviu_core::domain::settings::{FileKind, FileRule};
@@ -121,6 +122,7 @@ pub(crate) fn install(
         system_dark: Box::new(system_dark),
         results: Queue::new(),
         stats_fanout: RefCell::new(StatsFanout::default()),
+        overview_reads: RefCell::new(OverviewReads::default()),
         repo_generation: Arc::new(AtomicU64::new(0)),
         project_generation: Cell::new(0),
         saver: RefCell::new(None),
@@ -207,6 +209,7 @@ pub(crate) struct Desktop {
     system_dark: Box<dyn Fn() -> bool>,
     results: Arc<Queue<Reply>>,
     stats_fanout: RefCell<StatsFanout>,
+    overview_reads: RefCell<OverviewReads>,
     repo_generation: Arc<AtomicU64>,
     project_generation: Cell<u64>,
     saver: RefCell<Option<SaveWorker>>,
@@ -342,7 +345,7 @@ struct TrackedReviewWrite {
 }
 
 enum WorkerJob {
-    Effect(Box<Effect>, Option<Arc<Mutex<ReviewWrite>>>),
+    Effect(Arc<Ports>, Box<Effect>, Option<Arc<Mutex<ReviewWrite>>>),
     Barrier(mpsc::Sender<()>),
 }
 
@@ -355,8 +358,36 @@ const STATS_FANOUT_WORKERS: usize = 2;
 
 #[derive(Default)]
 struct StatsFanout {
-    pending: VecDeque<Effect>,
+    pending: VecDeque<(Effect, StatsOwner)>,
     active: usize,
+}
+
+enum StatsOwner {
+    Live(PathBuf),
+    Overview { path: PathBuf, ticket: u64 },
+}
+
+#[derive(Default)]
+struct OverviewReads {
+    next: u64,
+    tickets: HashMap<PathBuf, u64>,
+}
+
+impl OverviewReads {
+    fn issue(&mut self, path: PathBuf) -> u64 {
+        self.next += 1;
+        self.tickets.insert(path, self.next);
+        self.next
+    }
+
+    fn accepts(&self, path: &Path, ticket: u64) -> bool {
+        self.tickets.get(path) == Some(&ticket)
+    }
+}
+
+struct ProjectReply {
+    sender: LatestSender<Result<bool, String>>,
+    workspace_root: Option<PathBuf>,
 }
 
 impl Desktop {
@@ -370,42 +401,70 @@ impl Desktop {
     }
 
     pub(crate) fn switch_project(&self, cwd: PathBuf) -> LatestReceiver<Result<bool, String>> {
-        let vcs = crate::repository::vcs(&cwd);
-        self.switch_project_with_vcs(cwd, vcs)
+        let vcs = self.ports.borrow().vcs_for.vcs(&cwd);
+        self.begin_project_switch(cwd, vcs, None)
     }
 
+    #[cfg(test)]
     pub(crate) fn switch_project_with_vcs(
         &self,
         cwd: PathBuf,
         vcs: Arc<dyn Vcs>,
     ) -> LatestReceiver<Result<bool, String>> {
+        self.begin_project_switch(cwd, vcs, None)
+    }
+
+    fn switch_to_workspace(&self, cwd: PathBuf) {
+        let root = self
+            .state
+            .borrow()
+            .pending_open
+            .as_ref()
+            .map(|(root, _)| root.clone());
+        if let Some(root) = root {
+            let vcs = self.ports.borrow().vcs_for.vcs(&cwd);
+            self.begin_project_switch(cwd, vcs, Some(root));
+        }
+    }
+
+    fn begin_project_switch(
+        &self,
+        cwd: PathBuf,
+        vcs: Arc<dyn Vcs>,
+        workspace_root: Option<PathBuf>,
+    ) -> LatestReceiver<Result<bool, String>> {
         let (sender, receiver) = zgx::task::latest::<Result<bool, String>>();
-        self.state.borrow_mut().abandon_repo_reload();
+        let mut state = self.state.borrow_mut();
+        if workspace_root.is_none() {
+            state.pending_open = None;
+        }
+        state.abandon_repo_reload();
+        drop(state);
         self.repo_generation.fetch_add(1, Ordering::SeqCst);
         self.retry_failed_feedback();
         let generation = self.project_generation.get().saturating_add(1);
         self.project_generation.set(generation);
-        let current = self.ports.borrow().clone();
         let candidate = Arc::new(Ports {
             vcs,
-            reviews: current.reviews.clone(),
-            guides: current.guides.clone(),
-            threads: current.threads.clone(),
-            settings: current.settings.clone(),
+            ..self.ports.borrow().as_ref().clone()
         });
-        self.read_project(generation, candidate, cwd, sender);
+        self.read_project(
+            generation,
+            candidate,
+            cwd,
+            ProjectReply {
+                sender,
+                workspace_root,
+            },
+        );
         receiver
     }
 
-    fn read_project(
-        &self,
-        generation: u64,
-        ports: Arc<Ports>,
-        cwd: PathBuf,
-        reply: LatestSender<Result<bool, String>>,
-    ) {
-        if generation != self.project_generation.get() || self.shutting_down.get() {
-            let _ = reply.send(Err("the project switch was superseded".to_string()));
+    fn read_project(&self, generation: u64, ports: Arc<Ports>, cwd: PathBuf, reply: ProjectReply) {
+        if self.project_superseded(generation, &reply) {
+            let _ = reply
+                .sender
+                .send(Err("the project switch was superseded".to_string()));
             return;
         }
         if !self.deliveries.borrow().is_empty() {
@@ -445,11 +504,21 @@ impl Desktop {
 
     fn apply_reply(&self, reply: Reply) {
         match reply {
-            Reply::Msg(msg) => {
-                if matches!(&msg, Msg::StatsLoaded { .. }) {
-                    self.stats_fanout.borrow_mut().active -= 1;
+            Reply::Msg(msg) => self.apply(msg),
+            Reply::Stats { owner, msg } => {
+                self.stats_fanout.borrow_mut().active -= 1;
+                if self.accepts_stats(&owner) {
+                    self.apply(msg);
+                } else {
+                    self.pump_stats_fanout();
                 }
-                self.apply(msg);
+            }
+            Reply::Overview { ticket, msg } => {
+                if let Msg::OverviewLoaded { path, .. } = &msg
+                    && self.overview_reads.borrow().accepts(path, ticket)
+                {
+                    self.apply(msg);
+                }
             }
             Reply::Repo {
                 generation,
@@ -513,12 +582,14 @@ impl Desktop {
         generation: u64,
         ports: Arc<Ports>,
         msg: Msg,
-        reply: LatestSender<Result<bool, String>>,
+        reply: ProjectReply,
         cwd: PathBuf,
         write_seq: u64,
     ) {
-        if generation != self.project_generation.get() || self.shutting_down.get() {
-            let _ = reply.send(Err("the project switch was superseded".to_string()));
+        if self.project_superseded(generation, &reply) {
+            let _ = reply
+                .sender
+                .send(Err("the project switch was superseded".to_string()));
             return;
         }
         let (pending, failed) = self.feedback_write_state();
@@ -533,62 +604,79 @@ impl Desktop {
             });
             return;
         }
-        if failed {
-            self.restart_load_after_failed_switch();
-            let _ = reply.send(Err(UNSAVED_FEEDBACK.into()));
-            return;
-        }
-        if self.feedback_seq.load(Ordering::SeqCst) != write_seq {
+        if !failed && self.feedback_seq.load(Ordering::SeqCst) != write_seq {
             self.read_project(generation, ports, cwd, reply);
             return;
         }
-        self.finish_project(ports, msg, reply);
+        let result = if failed {
+            Err(UNSAVED_FEEDBACK.into())
+        } else {
+            self.finish_project(ports, msg, reply.workspace_root.as_deref())
+        };
+        if result.is_err() {
+            self.restart_load_after_failed_switch();
+            if let Some(path) = reply.workspace_root {
+                self.apply(Msg::ProjectSwitchFailed(path));
+            }
+        }
+        let _ = reply.sender.send(result);
+    }
+
+    fn project_superseded(&self, generation: u64, reply: &ProjectReply) -> bool {
+        if generation != self.project_generation.get() || self.shutting_down.get() {
+            return true;
+        }
+        let abandoned = reply.workspace_root.as_ref().is_some_and(|expected| {
+            self.state
+                .borrow()
+                .pending_open
+                .as_ref()
+                .is_none_or(|(path, _)| path != expected)
+        });
+        if abandoned {
+            self.restart_load_after_failed_switch();
+        }
+        abandoned
     }
 
     fn finish_project(
         &self,
         ports: Arc<Ports>,
         msg: Msg,
-        reply: LatestSender<Result<bool, String>>,
-    ) {
-        match msg {
-            Msg::RepoLoaded(Ok((repo, workspaces))) => {
-                let same_ready_repo = self
-                    .state
-                    .borrow()
-                    .repo
-                    .ready()
-                    .is_some_and(|current| current.root == repo.root);
-                if same_ready_repo {
-                    // A linked Git worktree and a colocated jj workspace can share a root.
-                    // Keep the adapter that produced the retained workspace list.
-                    self.apply(Msg::GoHome);
-                } else {
-                    if self.has_unsaved_feedback() {
-                        self.restart_load_after_failed_switch();
-                        let _ = reply.send(Err(UNSAVED_FEEDBACK.into()));
-                        return;
-                    }
-                    self.ports.replace(ports);
-                    self.repo_generation.fetch_add(1, Ordering::SeqCst);
-                    let cleared = self.state.borrow_mut().clear_stale_project_notice();
-                    if cleared {
-                        self.publish();
-                    }
-                    let msg = self.guard_reload_listing(Msg::RepoLoaded(Ok((repo, workspaces))));
-                    self.apply(msg);
-                }
-                let _ = reply.send(Ok(true));
-            }
-            Msg::RepoLoaded(Err(error)) => {
-                self.restart_load_after_failed_switch();
-                let _ = reply.send(Err(error));
-            }
-            _ => {
-                self.restart_load_after_failed_switch();
-                let _ = reply.send(Err("unexpected project load result".to_string()));
-            }
+        expected_root: Option<&Path>,
+    ) -> Result<bool, String> {
+        let (repo, workspaces) = match msg {
+            Msg::RepoLoaded(Ok(value)) => value,
+            Msg::RepoLoaded(Err(error)) => return Err(error),
+            _ => return Err("unexpected project load result".to_string()),
+        };
+        if expected_root.is_some_and(|root| root != repo.root) {
+            return Err("the project root changed".to_string());
         }
+        let same_ready_repo = self
+            .state
+            .borrow()
+            .repo
+            .ready()
+            .is_some_and(|current| current.root == repo.root);
+        if same_ready_repo {
+            // A linked Git worktree and a colocated jj workspace can share a root.
+            // Keep the adapter that produced the retained workspace list.
+            self.apply(Msg::GoHome);
+        } else {
+            if self.has_unsaved_feedback() {
+                return Err(UNSAVED_FEEDBACK.into());
+            }
+            self.ports.replace(ports);
+            self.repo_generation.fetch_add(1, Ordering::SeqCst);
+            let cleared = self.state.borrow_mut().clear_stale_project_notice();
+            if cleared {
+                self.publish();
+            }
+            let msg = self.guard_reload_listing(Msg::RepoLoaded(Ok((repo, workspaces))));
+            self.apply(msg);
+        }
+        Ok(true)
     }
 
     fn restart_load_after_failed_switch(&self) {
@@ -1263,12 +1351,19 @@ impl Desktop {
         let feedback_edit = msg.edits_feedback();
         let blame_bumped = matches!(&msg, Msg::Files(FilesMsg::Blamed { .. }))
             || matches!(&msg, Msg::Files(FilesMsg::Read { request, .. }) if *request != 0);
-        if matches!(&msg, Msg::RepoLoaded(_)) {
-            self.stats_fanout.borrow_mut().pending.clear();
+        if let Msg::RepoLoaded(result) = &msg {
+            self.stats_fanout
+                .borrow_mut()
+                .pending
+                .retain(|(_, owner)| matches!(owner, StatsOwner::Overview { .. }));
+            if let Ok((repo, _)) = result {
+                self.overview_reads.borrow_mut().tickets.remove(&repo.root);
+            }
         }
         let effects = {
             let mut state = self.state.borrow_mut();
             let previous = state.route.clone();
+            let root_changed = matches!(&msg, Msg::RepoLoaded(Ok((repo, _))) if !state.retains_repo_root(&repo.root));
             let historical = state
                 .open
                 .as_ref()
@@ -1305,7 +1400,7 @@ impl Desktop {
                 }
                 _ => true,
             };
-            if workspace_changed {
+            if workspace_changed || root_changed {
                 self.performance.reset();
                 self.diff_started.set(None);
             }
@@ -1387,16 +1482,48 @@ impl Desktop {
             {
                 self.diff_started.set(Some((*request, Instant::now())));
             }
+            if let Effect::SwitchProject { path } = effect {
+                self.switch_to_workspace(path);
+                continue;
+            }
+            if let Effect::RemoveProject(path) = &effect {
+                self.overview_reads.borrow_mut().tickets.remove(path);
+            }
             if is_save(&effect) {
+                let config = matches!(&effect, Effect::AddProject(_) | Effect::RemoveProject(_));
                 if !self.enqueue_save(effect, feedback_edit) {
-                    self.results.push(Reply::Msg(Msg::Saved(Err(
-                        "the save worker is not running".to_string(),
-                    ))));
+                    let result = Err("the save worker is not running".to_string());
+                    let msg = if config {
+                        Msg::ConfigWritten(result)
+                    } else {
+                        Msg::Saved(result)
+                    };
+                    self.results.push(Reply::Msg(msg));
                 }
                 continue;
             }
-            if matches!(&effect, Effect::LoadStats { .. }) {
-                self.stats_fanout.borrow_mut().pending.push_back(effect);
+            if let Effect::LoadOverview { path } = &effect {
+                self.read_overview(path.clone(), effect);
+                continue;
+            }
+            let stats_owner = match &effect {
+                Effect::LoadStats { repo, .. } => Some(StatsOwner::Live(repo.root.clone())),
+                Effect::LoadOverviewStats { path, .. } => {
+                    let Some(&ticket) = self.overview_reads.borrow().tickets.get(path) else {
+                        continue;
+                    };
+                    Some(StatsOwner::Overview {
+                        path: path.clone(),
+                        ticket,
+                    })
+                }
+                _ => None,
+            };
+            if let Some(owner) = stats_owner {
+                self.stats_fanout
+                    .borrow_mut()
+                    .pending
+                    .push_back((effect, owner));
                 continue;
             }
             let ports = self.ports.borrow().clone();
@@ -1483,36 +1610,69 @@ impl Desktop {
         self.pump_stats_fanout();
     }
 
+    fn read_overview(&self, path: PathBuf, effect: Effect) {
+        let ticket = self.overview_reads.borrow_mut().issue(path);
+        let ports = self.ports.borrow().clone();
+        let results = self.results.clone();
+        let barrier = self.save_barrier();
+        std::thread::spawn(move || {
+            if let Some(done) = barrier {
+                let _ = done.recv();
+            }
+            results.push(Reply::Overview {
+                ticket,
+                msg: run_effect(&ports, effect),
+            });
+        });
+    }
+
     fn pump_stats_fanout(&self) {
         if self.shutting_down.get() {
             self.stats_fanout.borrow_mut().pending.clear();
             return;
         }
-        while let Some(effect) = self.take_stats_job() {
+        while let Some((effect, owner)) = self.take_stats_job() {
             let ports = self.ports.borrow().clone();
             let results = self.results.clone();
             std::thread::spawn(move || {
                 let msg = run_effect(&ports, effect);
-                results.push(Reply::Msg(msg));
+                results.push(Reply::Stats { owner, msg });
             });
         }
     }
 
-    fn take_stats_job(&self) -> Option<Effect> {
+    fn accepts_stats(&self, owner: &StatsOwner) -> bool {
+        match owner {
+            StatsOwner::Live(path) => self
+                .state
+                .borrow()
+                .repo
+                .ready()
+                .is_some_and(|repo| &repo.root == path),
+            StatsOwner::Overview { path, ticket } => {
+                self.overview_reads.borrow().accepts(path, *ticket)
+            }
+        }
+    }
+
+    fn take_stats_job(&self) -> Option<(Effect, StatsOwner)> {
         let mut fanout = self.stats_fanout.borrow_mut();
         if fanout.active >= STATS_FANOUT_WORKERS {
             return None;
         }
-        while let Some(effect) = fanout.pending.pop_front() {
-            // A foreground open or a new listing can supersede a queued read.
+        while let Some((effect, owner)) = fanout.pending.pop_front() {
+            if !self.accepts_stats(&owner) {
+                continue;
+            }
             if let Effect::LoadStats {
                 workspace, request, ..
             } = &effect
-                && self.state.borrow().needs_stats(&workspace.name, *request)
+                && !self.state.borrow().needs_stats(&workspace.name, *request)
             {
-                fanout.active += 1;
-                return Some(effect);
+                continue;
             }
+            fanout.active += 1;
+            return Some((effect, owner));
         }
         None
     }
@@ -1666,7 +1826,11 @@ impl Desktop {
         });
         let sent = worker
             .sender
-            .send(WorkerJob::Effect(Box::new(effect), write_status.clone()))
+            .send(WorkerJob::Effect(
+                self.ports.borrow().clone(),
+                Box::new(effect),
+                write_status.clone(),
+            ))
             .is_ok();
         if !sent && let Some(status) = write_status {
             *lock(&status) = ReviewWrite::Failed;
@@ -1689,14 +1853,13 @@ impl Desktop {
 
     fn start_saver(&self) -> SaveWorker {
         let (sender, receiver) = mpsc::channel::<WorkerJob>();
-        let ports = self.ports.borrow().clone();
         let results = self.results.clone();
         let thread = std::thread::spawn(move || {
             for job in receiver {
                 match job {
-                    WorkerJob::Effect(effect, status) => {
+                    WorkerJob::Effect(ports, effect, status) => {
                         let msg = run_effect(&ports, *effect);
-                        let saved = matches!(msg, Msg::Saved(Ok(())));
+                        let saved = matches!(msg, Msg::Saved(Ok(())) | Msg::ConfigWritten(Ok(())));
                         if let Some(status) = status {
                             *lock(&status) = if saved {
                                 ReviewWrite::Saved
@@ -1760,6 +1923,14 @@ struct FileSyntaxCompletion {
 
 enum Reply {
     Msg(Msg),
+    Stats {
+        owner: StatsOwner,
+        msg: Msg,
+    },
+    Overview {
+        ticket: u64,
+        msg: Msg,
+    },
     Repo {
         generation: u64,
         msg: Msg,
@@ -1770,7 +1941,7 @@ enum Reply {
         generation: u64,
         ports: Arc<Ports>,
         msg: Msg,
-        reply: LatestSender<Result<bool, String>>,
+        reply: ProjectReply,
         cwd: PathBuf,
         write_seq: u64,
     },
@@ -1783,7 +1954,7 @@ enum Reply {
         generation: u64,
         ports: Arc<Ports>,
         cwd: PathBuf,
-        reply: LatestSender<Result<bool, String>>,
+        reply: ProjectReply,
     },
     FeedbackReady(u64),
     Syntax(SyntaxCompletion),
@@ -1794,6 +1965,8 @@ fn is_save(effect: &Effect) -> bool {
     matches!(
         effect,
         Effect::SaveSettings(_)
+            | Effect::AddProject(_)
+            | Effect::RemoveProject(_)
             | Effect::SaveReview { .. }
             | Effect::SaveGuideRequest { .. }
             | Effect::SaveGuideRules { .. }
@@ -1808,6 +1981,37 @@ fn row_file(row: &Row) -> usize {
         | Row::Line { file, .. }
         | Row::SplitLine { file, .. }
         | Row::Note { file, .. } => *file,
+    }
+}
+
+fn parse_project_workspace(kind: &str, value: &Value) -> Option<Msg> {
+    let project = PathBuf::from(as_text(value.field("project")?)?);
+    let workspace = as_text(value.field("workspace")?)?.to_string();
+    match kind {
+        "open_project_workspace" => Some(Msg::OpenProjectWorkspace { project, workspace }),
+        "set_project_reviewed" => Some(Msg::SetProjectReviewed {
+            project,
+            workspace,
+            reviewed: as_bool(value.field("reviewed")?)?,
+        }),
+        "set_project_hidden" => Some(Msg::SetProjectHidden {
+            project,
+            workspace,
+            hidden: as_bool(value.field("hidden")?)?,
+        }),
+        "open_in" => {
+            let app = match as_text(value.field("app")?)? {
+                "editor" => LaunchApp::Editor,
+                "terminal" => LaunchApp::Terminal,
+                _ => return None,
+            };
+            Some(Msg::OpenIn {
+                project,
+                workspace,
+                app,
+            })
+        }
+        _ => None,
     }
 }
 
@@ -1843,6 +2047,11 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         }
         "open_workspace" => Some(Msg::OpenWorkspace(as_text(value?)?.to_string())),
         "forget_project" => Some(Msg::ForgetProject(PathBuf::from(as_text(value?)?))),
+        "toggle_project" => Some(Msg::ToggleProject(PathBuf::from(as_text(value?)?))),
+        "toggle_empty" => Some(Msg::ToggleEmpty(PathBuf::from(as_text(value?)?))),
+        "open_project_workspace" | "set_project_reviewed" | "set_project_hidden" | "open_in" => {
+            parse_project_workspace(kind, value?)
+        }
         "go_home" => Some(Msg::GoHome),
         "reload" => Some(Msg::Reload),
         "set_theme" => Some(Msg::SetTheme(parse_theme(as_text(value?)?)?)),

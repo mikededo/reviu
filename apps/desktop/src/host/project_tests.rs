@@ -13,7 +13,7 @@ use reviu_core::domain::review::WorkspaceReview;
 use reviu_core::domain::settings::Settings;
 use reviu_core::domain::workspace::{ChangeId, CommitId, DiffRange, Repo, Revision, Workspace};
 use reviu_core::ports::{
-    GuideStore, PortError, ReviewStore, SettingsStore, Snapshot, Threads, Vcs,
+    ConfigStore, GuideStore, PortError, ReviewStore, SettingsStore, Snapshot, Threads, Vcs,
 };
 use zgx_script::ScriptHost;
 use zgx_script::testing::TestApp;
@@ -398,6 +398,22 @@ fn mount(
     settings: Arc<RecordingSettings>,
     cwd: &Path,
 ) -> (Rc<Desktop>, TestApp) {
+    mount_with_config(
+        vcs,
+        reviews,
+        settings,
+        cwd,
+        Arc::new(crate::project::NoConfig),
+    )
+}
+
+fn mount_with_config(
+    vcs: Arc<dyn Vcs>,
+    reviews: Arc<FakeReviews>,
+    settings: Arc<RecordingSettings>,
+    cwd: &Path,
+    config: Arc<dyn ConfigStore>,
+) -> (Rc<Desktop>, TestApp) {
     let slot: Rc<RefCell<Option<Rc<Desktop>>>> = Rc::new(RefCell::new(None));
     let set = slot.clone();
     let ports = Ports {
@@ -406,6 +422,9 @@ fn mount(
         guides: Arc::new(FakeGuides) as Arc<dyn GuideStore>,
         threads: Arc::new(NoThreads) as Arc<dyn Threads>,
         settings: settings as Arc<dyn SettingsStore>,
+        config,
+        launcher: Arc::new(crate::project::MacLauncher),
+        vcs_for: Arc::new(crate::repository::PathVcs),
     };
     let cwd = cwd.to_path_buf();
     let app = TestApp::new(move |runtime| {
@@ -482,6 +501,65 @@ fn wait_switch(
     let settled = app.wait_until(|_| done.borrow().is_some());
     assert!(settled, "project switch did not settle");
     done.borrow().clone().expect("switch result")
+}
+
+#[test]
+fn a_failed_sidebar_switch_clears_the_intent_without_leaving_the_live_workspace() {
+    let dir = TempDir::new();
+    let target = dir.path.join("missing");
+    let config = reviu_store::FileConfigStore::new(dir.path.join("config.toml"));
+    config.add_project(&target).unwrap();
+    let old_root = dir.path.join("live");
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let old_vcs = Arc::new(RecordingVcs::new(
+        "live",
+        Repo {
+            root: old_root.clone(),
+            name: "live".into(),
+        },
+        vec![workspace("a", "a-head")],
+        events.clone(),
+    ));
+    let reviews = Arc::new(FakeReviews::new(WorkspaceReview::default(), events, None));
+    let (desktop, mut app) = mount_with_config(
+        old_vcs,
+        reviews,
+        Arc::new(RecordingSettings::default()),
+        &old_root,
+        Arc::new(config),
+    );
+    wait_text(&mut app, "repo_state", "ready");
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .projects
+            .iter()
+            .any(|slot| slot.path == target)
+    }));
+    app.click("open-a");
+    wait_text(&mut app, "route", "workspace");
+    desktop.dispatch(zgx_script::Value::record([
+        ("kind", zgx_script::Value::from("open_project_workspace")),
+        (
+            "value",
+            zgx_script::Value::record([
+                ("project", zgx_script::Value::from(target.to_str().unwrap())),
+                ("workspace", zgx_script::Value::from("a")),
+            ]),
+        ),
+    ]));
+    assert_eq!(
+        desktop.state.borrow().pending_open,
+        Some((target, "a".into()))
+    );
+    wait_text(&mut app, "notice", "No se pudo abrir el proyecto");
+    let state = desktop.state.borrow();
+    assert!(state.pending_open.is_none());
+    assert_eq!(state.repo.ready().unwrap().root, old_root);
+    assert!(
+        matches!(state.route, reviu_core::app::state::Route::Workspace { ref name, .. } if name == "a")
+    );
 }
 
 #[test]
@@ -1006,10 +1084,7 @@ fn home_reload_keeps_composer_checkout_until_the_composer_closes() {
     let ports = desktop.ports.borrow().clone();
     desktop.ports.replace(Arc::new(Ports {
         vcs: new_vcs,
-        reviews: ports.reviews.clone(),
-        guides: ports.guides.clone(),
-        threads: ports.threads.clone(),
-        settings: ports.settings.clone(),
+        ..ports.as_ref().clone()
     }));
     app.click("reload");
     assert!(
@@ -1098,10 +1173,7 @@ fn replaced_checkout_scopes_the_reading_key_to_its_path() {
     let ports = desktop.ports.borrow().clone();
     desktop.ports.replace(Arc::new(Ports {
         vcs: new_vcs,
-        reviews: ports.reviews.clone(),
-        guides: ports.guides.clone(),
-        threads: ports.threads.clone(),
-        settings: ports.settings.clone(),
+        ..ports.as_ref().clone()
     }));
     app.click("reload");
     assert!(
@@ -1419,10 +1491,7 @@ fn home_reload_guard_uses_the_retained_repo_after_a_listing_failure() {
     let ports = desktop.ports.borrow().clone();
     desktop.ports.replace(Arc::new(Ports {
         vcs: replacement_vcs.clone(),
-        reviews: ports.reviews.clone(),
-        guides: ports.guides.clone(),
-        threads: ports.threads.clone(),
-        settings: ports.settings.clone(),
+        ..ports.as_ref().clone()
     }));
     replacement_vcs.fail_repo(true);
     app.click("reload");
@@ -1495,10 +1564,7 @@ fn blocked_reload_resumes_its_repository_request_after_opening_a_workspace() {
     let ports = desktop.ports.borrow().clone();
     desktop.ports.replace(Arc::new(Ports {
         vcs: reload_vcs,
-        reviews: ports.reviews.clone(),
-        guides: ports.guides.clone(),
-        threads: ports.threads.clone(),
-        settings: ports.settings.clone(),
+        ..ports.as_ref().clone()
     }));
     desktop.apply(Msg::Reload);
     desktop.apply(Msg::OpenWorkspace("a".into()));

@@ -6,16 +6,24 @@ use reviu_core::app::state::{
 };
 use reviu_core::app::view::{
     COMPOSER_MAX_WIDTH, COMPOSER_MIN_WIDTH, ComposerAnchor, ComposerLayout, RowView, SideLine,
-    TreeProgress, composer_layout, composer_reveal_delta, composer_row, header, hidden_files, home,
-    longest_line, needs_project, projects, row_count, row_view, seen_count, sidebar, tilde_path,
-    tree, tree_progress,
+    SidebarItem, TreeProgress, composer_layout, composer_reveal_delta, composer_row, header,
+    hidden_files, home, longest_line, needs_project, projects, row_count, row_view, seen_count,
+    sidebar, tilde_path, tree, tree_progress,
 };
+use reviu_core::domain::config::Config;
 use reviu_core::domain::diff::{Diff, LineKind, parse_git_patch};
 use reviu_core::domain::review::{Comment, ReviewStatus, Side, Target, WorkspaceReview};
 use reviu_core::domain::workspace::{
     ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace,
 };
 use reviu_core::ports::ThreadInfo;
+
+fn sidebar_items(state: &AppState) -> Vec<SidebarItem> {
+    sidebar(state)
+        .into_iter()
+        .flat_map(|project| project.rows.into_iter().chain(project.empty))
+        .collect()
+}
 
 fn added_patch(path: &str) -> String {
     added_patch_with(path, "x")
@@ -279,7 +287,10 @@ fn hide_empty_omits_known_empty_non_active_workspaces_from_sidebar_and_home() {
     let mut state = state_with_entries(entries);
     update(&mut state, Msg::SetHideEmpty(true));
 
-    let names: Vec<String> = sidebar(&state).into_iter().map(|item| item.name).collect();
+    let names: Vec<String> = sidebar_items(&state)
+        .into_iter()
+        .map(|item| item.name)
+        .collect();
     assert_eq!(
         names,
         vec![
@@ -303,7 +314,10 @@ fn hide_empty_omits_known_empty_non_active_workspaces_from_sidebar_and_home() {
     );
 
     update(&mut state, Msg::OpenWorkspace("empty".to_string()));
-    let names: Vec<String> = sidebar(&state).into_iter().map(|item| item.name).collect();
+    let names: Vec<String> = sidebar_items(&state)
+        .into_iter()
+        .map(|item| item.name)
+        .collect();
     assert_eq!(
         names,
         vec![
@@ -314,11 +328,11 @@ fn hide_empty_omits_known_empty_non_active_workspaces_from_sidebar_and_home() {
             "idle".to_string()
         ]
     );
-    assert!(sidebar(&state)[0].active);
+    assert!(sidebar_items(&state)[0].active);
     assert_eq!(home(&state).total, 5);
 
     update(&mut state, Msg::SetHideEmpty(false));
-    assert_eq!(sidebar(&state).len(), 5);
+    assert_eq!(sidebar_items(&state).len(), 5);
 }
 
 #[test]
@@ -343,8 +357,8 @@ fn sidebar_respects_hidden_flag_and_route_and_reports_status_and_working() {
             stats: Load::Idle,
         },
     ]);
-    assert_eq!(sidebar(&state).len(), 1);
-    let item = &sidebar(&state)[0];
+    assert_eq!(sidebar_items(&state).len(), 1);
+    let item = &sidebar_items(&state)[0];
     assert_eq!(item.name, "a");
     assert_eq!(item.status, ReviewStatus::Unreviewed);
     assert!(item.working);
@@ -353,16 +367,16 @@ fn sidebar_respects_hidden_flag_and_route_and_reports_status_and_working() {
 
     let mut showing = state.clone();
     update(&mut showing, Msg::ShowHidden(true));
-    let items = sidebar(&showing);
+    let items = sidebar_items(&showing);
     assert_eq!(items.len(), 2);
     assert_eq!(items[1].name, "hidden");
     assert!(items[1].hidden);
 
     let mut open = state.clone();
     open_diff(&mut open, "a", diff_of(&["a.rs"], "a-head"));
-    assert!(sidebar(&open)[0].active);
+    assert!(sidebar_items(&open)[0].active);
     update(&mut open, Msg::GoHome);
-    assert!(!sidebar(&open)[0].active);
+    assert!(!sidebar_items(&open)[0].active);
 }
 
 #[test]
@@ -608,7 +622,7 @@ fn header_totals_and_status_follow_the_accepted_range_while_home_and_sidebar_kee
     assert_eq!(task_header.additions, 2);
     assert_eq!(task_header.deletions, 0);
     assert_eq!(task_header.status, ReviewStatus::NewChanges);
-    assert_eq!(sidebar(&state)[0].status, ReviewStatus::NewChanges);
+    assert_eq!(sidebar_items(&state)[0].status, ReviewStatus::NewChanges);
     assert_eq!(home(&state).cards[0].status, ReviewStatus::NewChanges);
     assert_eq!(home(&state).additions, 2);
 
@@ -653,7 +667,7 @@ fn header_totals_and_status_follow_the_accepted_range_while_home_and_sidebar_kee
     assert_eq!(range_header.additions, 1);
     assert_eq!(range_header.deletions, 1);
     assert_eq!(range_header.status, ReviewStatus::Reviewed);
-    assert_eq!(sidebar(&state)[0].status, ReviewStatus::NewChanges);
+    assert_eq!(sidebar_items(&state)[0].status, ReviewStatus::NewChanges);
     let home_model = home(&state);
     assert_eq!(home_model.cards[0].status, ReviewStatus::NewChanges);
     assert_eq!(home_model.additions, 2);
@@ -1361,10 +1375,10 @@ fn line_row_and_sidebar_item_json_pin_the_ui_field_names() {
         threads: Vec::new(),
         stats: Load::Idle,
     }]);
-    let sidebar_json = serde_json::to_string(&sidebar(&state)[0]).expect("sidebar json");
+    let sidebar_json = serde_json::to_string(&sidebar_items(&state)[0]).expect("sidebar json");
     assert_eq!(
         sidebar_json,
-        r#"{"name":"a","status":"unreviewed","working":false,"active":false,"hidden":false}"#
+        r#"{"name":"a","path":"/repo/a","status":"unreviewed","working":false,"active":false,"hidden":false,"stats":null,"stacked":false,"more":0,"open":false}"#
     );
 
     open_diff(&mut state, "a", rich_diff());
@@ -1407,37 +1421,39 @@ fn the_longest_line_leaves_room_for_tabs_and_wide_characters() {
 }
 
 #[test]
-fn projects_mark_the_open_one_and_keep_it_when_the_settings_failed() {
-    let lim = Repo {
-        root: PathBuf::from("/lim"),
-        name: "lim".to_string(),
-    };
+fn projects_show_removability_and_keep_the_live_repo_on_config_failure() {
     let mut state = AppState::new();
     update(
         &mut state,
-        Msg::SettingsLoaded(Ok(Settings {
-            projects: vec![lim.clone()],
-            ..Settings::default()
-        })),
+        Msg::ConfigLoaded(Ok((
+            Config {
+                projects: vec![PathBuf::from("/lim")],
+                has_projects_key: true,
+                ..Config::default()
+            },
+            vec![PathBuf::from("/discovered")],
+        ))),
     );
     update(&mut state, Msg::RepoLoaded(Ok((repo(), Vec::new()))));
-    let listed: Vec<(String, bool)> = projects(&state, None)
-        .into_iter()
-        .map(|item| (item.name, item.active))
-        .collect();
+    let fields = |state: &AppState| {
+        projects(state)
+            .into_iter()
+            .map(|item| (item.name, item.active, item.removable))
+            .collect::<Vec<_>>()
+    };
     assert_eq!(
-        listed,
-        vec![("lim".to_string(), false), ("reviu".to_string(), true)]
+        fields(&state),
+        vec![
+            ("lim".into(), false, true),
+            ("reviu".into(), true, false),
+            ("discovered".into(), false, false),
+        ]
     );
 
-    let mut unsaved = AppState::new();
-    update(&mut unsaved, Msg::SettingsLoaded(Err("broken".to_string())));
-    update(&mut unsaved, Msg::RepoLoaded(Ok((repo(), Vec::new()))));
-    let listed: Vec<(String, bool)> = projects(&unsaved, None)
-        .into_iter()
-        .map(|item| (item.name, item.active))
-        .collect();
-    assert_eq!(listed, vec![("reviu".to_string(), true)]);
+    let mut failed = AppState::new();
+    update(&mut failed, Msg::ConfigLoaded(Err("broken".to_string())));
+    update(&mut failed, Msg::RepoLoaded(Ok((repo(), Vec::new()))));
+    assert_eq!(fields(&failed), vec![("reviu".into(), true, false)]);
 }
 
 #[test]

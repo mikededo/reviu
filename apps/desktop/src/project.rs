@@ -1,7 +1,9 @@
 use std::cell::Cell;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+use std::process::Command;
 use std::rc::{Rc, Weak};
 
+use reviu_core::ports::{Launcher, PortError};
 use zgx_desktop::{FileDialogOptions, FileDialogs};
 use zgx_script::{ScriptHost, Value};
 
@@ -14,6 +16,44 @@ const NOT_A_REPOSITORY: &str = "La carpeta elegida no es un repositorio";
 const NO_LONGER_A_REPOSITORY: &str = "La carpeta del proyecto ya no es un repositorio";
 const DIALOG_FAILED: &str = "No se pudo abrir el selector de carpetas";
 const OPEN_FAILED: &str = "No se pudo abrir el proyecto";
+
+pub(crate) struct MacLauncher;
+
+impl Launcher for MacLauncher {
+    fn open_with(&self, app: &str, path: &Path) -> Result<(), PortError> {
+        let output = Command::new("open").arg("-a").arg(app).arg(path).output()?;
+        if output.status.success() {
+            Ok(())
+        } else {
+            Err(PortError::CommandFailed {
+                command: "open".to_string(),
+                stderr: String::from_utf8_lossy(&output.stderr).into_owned(),
+            })
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) struct NoConfig;
+
+#[cfg(test)]
+impl reviu_core::ports::ConfigStore for NoConfig {
+    fn load(&self) -> Result<reviu_core::domain::config::Config, PortError> {
+        Ok(reviu_core::domain::config::Config::default())
+    }
+
+    fn discover(&self, _roots: &[PathBuf]) -> Result<Vec<PathBuf>, PortError> {
+        Ok(Vec::new())
+    }
+
+    fn add_project(&self, _path: &Path) -> Result<(), PortError> {
+        Ok(())
+    }
+
+    fn remove_project(&self, _path: &Path) -> Result<(), PortError> {
+        Ok(())
+    }
+}
 
 pub(crate) fn install(host: &ScriptHost, dialogs: FileDialogs, desktop: &Rc<Desktop>) {
     // The desktop keeps the host: the host must not keep the desktop.

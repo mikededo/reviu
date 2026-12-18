@@ -5,6 +5,7 @@ pub mod guide_author;
 pub mod guide_view;
 pub mod palette;
 pub mod performance;
+pub mod projects;
 pub mod repo_tree;
 pub mod stack;
 pub mod state;

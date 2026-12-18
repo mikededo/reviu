@@ -7,7 +7,6 @@ use reviu_core::domain::guide::{
     GuideDraft, GuideImage, GuideSource, ImagesVisual, Question, Stop, Tone, Visual,
 };
 use reviu_core::domain::review::{Side, Target};
-use reviu_core::domain::settings::Settings;
 use reviu_core::domain::workspace::{CommitId, RepoPath};
 use reviu_core::ports::{GuideStore, PortError, ThreadInfo, ThreadMessage, Threads};
 use zgx_script::driver::first_value;
@@ -232,14 +231,6 @@ fn harness(guide: Option<Guide>) -> Harness {
     let vcs = Arc::get_mut(&mut harness.vcs).expect("unique vcs");
     vcs.workspaces = Ok(vec![super::workspace("a", "bbbbbbbbbbbb2222")]);
     vcs.diff = Box::new(|_, _| Ok(super::code_diff()));
-    Arc::get_mut(&mut harness.settings)
-        .expect("unique settings")
-        // A known project saves no settings at startup, so the save worker starts
-        // only when a test has swapped in its own review store.
-        .load = Ok(Settings {
-        projects: vec![super::repo()],
-        ..Settings::default()
-    });
     harness.guides = Some(Arc::new(FakeGuides {
         guide: Mutex::new(guide),
         ..FakeGuides::default()

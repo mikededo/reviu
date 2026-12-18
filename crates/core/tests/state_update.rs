@@ -126,15 +126,20 @@ fn new_state_has_documented_defaults_and_load_helpers() {
 }
 
 #[test]
-fn started_sets_repo_loading_and_requests_settings_and_repo() {
+fn started_requests_settings_repository_and_project_config() {
     let mut state = AppState::new();
     let cwd = PathBuf::from("/work/repo");
     let effects = update(&mut state, Msg::Started { cwd: cwd.clone() });
     assert_eq!(state.repo, Load::Loading);
     assert_eq!(state.settings_load, Load::Loading);
+    assert_eq!(state.config, Load::Loading);
     assert_eq!(
         effects,
-        vec![Effect::LoadSettings, Effect::LoadRepo { cwd }]
+        vec![
+            Effect::LoadSettings,
+            Effect::LoadRepo { cwd },
+            Effect::LoadConfig
+        ]
     );
 }
 
@@ -929,7 +934,6 @@ fn hiding_files_filters_diff_tree_palette_jumps_selection_and_review_but_keeps_r
                 lockfiles: FileRule::Show,
                 ..FileRules::default()
             },
-            projects: vec![repo()],
             ..Settings::default()
         })]
     );
@@ -949,7 +953,6 @@ fn hiding_files_filters_diff_tree_palette_jumps_selection_and_review_but_keeps_r
                 lockfiles: FileRule::Apart,
                 ..FileRules::default()
             },
-            projects: vec![repo()],
             ..Settings::default()
         })]
     );
@@ -1221,7 +1224,6 @@ fn set_layout_updates_settings_rebuilds_rows_and_saves() {
     let effects = update(&mut state, Msg::SetLayout(DiffLayout::Split));
     let expected = Settings {
         layout: DiffLayout::Split,
-        projects: vec![repo()],
         ..Settings::default()
     };
     assert_eq!(state.settings, expected);
@@ -1440,7 +1442,6 @@ fn set_theme_updates_settings_and_saves_without_rebuilding_rows() {
     let effects = update(&mut state, Msg::SetTheme(ThemeChoice::Dark));
     let expected = Settings {
         theme: ThemeChoice::Dark,
-        projects: vec![repo()],
         ..Settings::default()
     };
     assert_eq!(state.settings, expected);

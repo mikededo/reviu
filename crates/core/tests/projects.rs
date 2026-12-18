@@ -1,0 +1,535 @@
+use std::path::{Path, PathBuf};
+
+use reviu_core::app::projects::project_paths;
+use reviu_core::app::state::{
+    AppState, DiffStats, Effect, Load, Msg, Route, Settings, WorkspaceEntry, update,
+};
+use reviu_core::app::view::{ProjectState, sidebar};
+use reviu_core::domain::config::{Config, LaunchApp};
+use reviu_core::domain::diff::{Diff, parse_git_patch};
+use reviu_core::domain::review::{ReviewStatus, WorkspaceReview};
+use reviu_core::domain::workspace::{ChangeId, CommitId, DiffRange, Repo, Revision, Workspace};
+
+fn path(name: &str) -> PathBuf {
+    PathBuf::from("/src").join(name)
+}
+
+fn repo(name: &str) -> Repo {
+    Repo {
+        name: name.into(),
+        root: path(name),
+    }
+}
+
+fn entry(project: &str, name: &str) -> WorkspaceEntry {
+    WorkspaceEntry {
+        workspace: Workspace {
+            name: name.into(),
+            path: path(project).join(name),
+            head: Revision {
+                commit: CommitId::new(format!("{project}-head")),
+                change: ChangeId::new("change"),
+                description: String::new(),
+            },
+            is_default: name == "default",
+        },
+        review: WorkspaceReview::default(),
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    }
+}
+
+fn loaded_projects(declared: &[&str], discovered: &[&str]) -> Msg {
+    Msg::ConfigLoaded(Ok((
+        Config {
+            projects: declared.iter().map(|name| path(name)).collect(),
+            has_projects_key: true,
+            editor: Some("Zed".into()),
+            ..Config::default()
+        },
+        discovered.iter().map(|name| path(name)).collect(),
+    )))
+}
+
+fn live(state: &mut AppState, project: &str, entries: Vec<WorkspaceEntry>) -> Vec<Effect> {
+    update(state, Msg::RepoLoaded(Ok((repo(project), entries))))
+}
+
+fn overview(state: &mut AppState, project: &str, entries: Vec<WorkspaceEntry>) -> Vec<Effect> {
+    update(
+        state,
+        Msg::OverviewLoaded {
+            path: path(project),
+            result: Ok((repo(project), entries)),
+        },
+    )
+}
+
+fn open(project: &str, workspace: &str) -> Msg {
+    Msg::OpenProjectWorkspace {
+        project: path(project),
+        workspace: workspace.into(),
+    }
+}
+
+fn project_slots(state: &AppState) -> Vec<(&Path, bool)> {
+    state
+        .projects
+        .iter()
+        .map(|slot| (slot.path.as_path(), slot.declared))
+        .collect()
+}
+
+fn adds(effects: &[Effect]) -> Vec<&Path> {
+    effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::AddProject(path) => Some(path.as_path()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn declared_paths_win_and_discovered_paths_keep_their_order() {
+    let config = Config {
+        projects: vec![path("z/"), path("a"), path("z")],
+        ..Config::default()
+    };
+    assert_eq!(
+        project_paths(&config, &[path("a/"), path("c"), path("b/"), path("c/")]),
+        vec![
+            (path("z"), true),
+            (path("a"), true),
+            (path("c"), false),
+            (path("b"), false),
+        ]
+    );
+}
+
+#[test]
+fn config_requests_overviews_for_every_slot_except_the_live_one() {
+    let mut state = AppState::new();
+    live(&mut state, "live", vec![entry("live", "task")]);
+    let effects = update(
+        &mut state,
+        loaded_projects(&["other", "live"], &["found", "other"]),
+    );
+    assert_eq!(
+        effects,
+        vec![
+            Effect::LoadOverview {
+                path: path("other")
+            },
+            Effect::LoadOverview {
+                path: path("found")
+            }
+        ]
+    );
+    assert_eq!(
+        project_slots(&state),
+        vec![
+            (Path::new("/src/other"), true),
+            (Path::new("/src/live"), true),
+            (Path::new("/src/found"), false)
+        ]
+    );
+    assert_eq!(sidebar(&state)[1].rows[0].name, "task");
+    assert_eq!(state.projects[1].overview, Load::Idle);
+    assert!(overview(&mut state, "live", vec![entry("other", "task")]).is_empty());
+    assert_eq!(state.workspaces[0].workspace.path, path("live/task"));
+}
+
+#[test]
+fn legacy_settings_seed_missing_key_once_even_when_settings_finish_last() {
+    let mut state = AppState::new();
+    update(
+        &mut state,
+        Msg::Started {
+            cwd: path("not-a-repo"),
+        },
+    );
+    let config = Msg::ConfigLoaded(Ok((Config::default(), vec![path("found")])));
+    let settings = Msg::SettingsLoaded(Ok(Settings {
+        projects: vec![repo("legacy"), repo("found"), repo("legacy")],
+        ..Settings::default()
+    }));
+    let effects = update(&mut state, config.clone());
+    assert!(adds(&effects).is_empty());
+    let effects = update(&mut state, settings.clone());
+    assert_eq!(
+        adds(&effects),
+        [Path::new("/src/legacy"), Path::new("/src/found")]
+    );
+    assert_eq!(
+        project_slots(&state),
+        [
+            (Path::new("/src/legacy"), true),
+            (Path::new("/src/found"), true)
+        ]
+    );
+    assert!(adds(&update(&mut state, settings)).is_empty());
+    assert!(adds(&update(&mut state, config)).is_empty());
+    assert_eq!(
+        state.settings.projects,
+        vec![repo("legacy"), repo("found"), repo("legacy")]
+    );
+}
+
+#[test]
+fn explicit_empty_projects_key_does_not_restore_forgotten_legacy_roots() {
+    let mut state = AppState::new();
+    update(
+        &mut state,
+        Msg::SettingsLoaded(Ok(Settings {
+            projects: vec![repo("old")],
+            ..Settings::default()
+        })),
+    );
+    let effects = update(&mut state, loaded_projects(&[], &[]));
+    assert!(effects.is_empty());
+    assert!(state.projects.is_empty());
+}
+
+#[test]
+fn new_live_repo_is_added_once_regardless_of_load_order() {
+    for config_first in [true, false] {
+        let mut state = AppState::new();
+        let config = loaded_projects(&["first"], &["found"]);
+        let repo = Msg::RepoLoaded(Ok((repo("new"), Vec::new())));
+        let (first, last) = if config_first {
+            (config, repo)
+        } else {
+            (repo, config)
+        };
+        assert!(adds(&update(&mut state, first)).is_empty());
+        assert_eq!(adds(&update(&mut state, last)), [Path::new("/src/new")]);
+        assert_eq!(
+            project_slots(&state),
+            [
+                (Path::new("/src/first"), true),
+                (Path::new("/src/new"), true),
+                (Path::new("/src/found"), false)
+            ]
+        );
+        assert!(adds(&live(&mut state, "new", Vec::new())).is_empty());
+        assert!(state.settings.projects.is_empty());
+    }
+}
+
+#[test]
+fn failed_config_keeps_only_the_live_repo_and_never_writes() {
+    let mut state = AppState::new();
+    update(
+        &mut state,
+        Msg::SettingsLoaded(Ok(Settings {
+            projects: vec![repo("legacy")],
+            ..Settings::default()
+        })),
+    );
+    live(&mut state, "live", Vec::new());
+    assert!(update(&mut state, Msg::ConfigLoaded(Err("bad TOML".into()))).is_empty());
+    assert!(state.notice.is_some());
+    assert_eq!(project_slots(&state), [(Path::new("/src/live"), false)]);
+    assert!(adds(&live(&mut state, "next", Vec::new())).is_empty());
+    assert_eq!(project_slots(&state), [(Path::new("/src/next"), false)]);
+}
+
+#[test]
+fn a_switch_opens_only_the_latest_matching_target_and_keeps_old_live_entries() {
+    let mut state = AppState::new();
+    update(&mut state, loaded_projects(&["a", "b", "c"], &[]));
+    live(&mut state, "a", vec![entry("a", "kept")]);
+    assert_eq!(
+        update(&mut state, open("b", "one")),
+        vec![Effect::SwitchProject { path: path("b") }]
+    );
+    assert_eq!(state.pending_open, Some((path("b"), "one".into())));
+    assert_eq!(
+        update(&mut state, open("c", "two")),
+        vec![Effect::SwitchProject { path: path("c") }]
+    );
+    update(&mut state, Msg::ProjectSwitchFailed(path("b")));
+    assert_eq!(state.pending_open, Some((path("c"), "two".into())));
+    let effects = live(&mut state, "c", vec![entry("c", "two")]);
+    assert!(effects.iter().any(|effect| matches!(effect, Effect::LoadDiff { repo, workspace, .. } if repo.root == path("c") && workspace.path == path("c/two"))));
+    assert!(state.pending_open.is_none());
+    assert!(matches!(state.route, Route::Workspace { ref name, .. } if name == "two"));
+    assert_eq!(
+        state.projects[0].overview.ready().unwrap().workspaces[0]
+            .workspace
+            .path,
+        path("a/kept")
+    );
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::LoadOverview { .. }))
+    );
+}
+
+#[test]
+fn switch_failure_keeps_the_live_view_and_another_open_cancels_the_intent() {
+    let mut state = AppState::new();
+    update(&mut state, loaded_projects(&["live", "other"], &[]));
+    live(&mut state, "live", vec![entry("live", "task")]);
+    update(&mut state, open("live", "task"));
+    let current = state.route.clone();
+    update(&mut state, open("other", "task"));
+    update(&mut state, Msg::ProjectSwitchFailed(path("other")));
+    assert_eq!(state.route, current);
+    assert_eq!(state.repo.ready(), Some(&repo("live")));
+    assert!(state.pending_open.is_none());
+    assert!(state.notice.is_some());
+
+    update(&mut state, open("other", "task"));
+    update(&mut state, Msg::OpenWorkspace("task".into()));
+    assert!(state.pending_open.is_none());
+}
+
+#[test]
+fn a_workspace_that_disappeared_before_the_switch_finishes_leaves_home() {
+    let mut state = AppState::new();
+    update(&mut state, loaded_projects(&["next"], &[]));
+    update(&mut state, open("next", "gone"));
+    let effects = live(&mut state, "next", Vec::new());
+    assert!(state.pending_open.is_none());
+    assert_eq!(state.route, Route::Home);
+    assert!(state.notice.is_some());
+    assert!(
+        !effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::LoadDiff { .. }))
+    );
+}
+
+#[test]
+fn overviews_get_stats_and_only_manual_reload_reissues_their_listing() {
+    let mut state = AppState::new();
+    live(&mut state, "live", vec![entry("live", "task")]);
+    update(
+        &mut state,
+        loaded_projects(&["other", "live", "third"], &[]),
+    );
+    let effects = overview(&mut state, "other", vec![entry("other", "task")]);
+    assert_eq!(
+        effects,
+        vec![Effect::LoadOverviewStats {
+            path: path("other"),
+            repo: repo("other"),
+            workspace: entry("other", "task").workspace
+        }]
+    );
+    overview(&mut state, "third", vec![entry("third", "task")]);
+    let diff = Diff {
+        range: DiffRange {
+            base: CommitId::new("base"),
+            head: CommitId::new("new-head"),
+        },
+        files: parse_git_patch("diff --git a/a b/a\n--- a/a\n+++ b/a\n@@ -1 +1 @@\n-x\n+y\n")
+            .unwrap(),
+    };
+    update(
+        &mut state,
+        Msg::OverviewStatsLoaded {
+            path: path("other"),
+            workspace: "task".into(),
+            result: Ok(diff),
+        },
+    );
+    let sidebar = sidebar(&state);
+    assert_eq!(sidebar[0].rows[0].stats.unwrap().files, 1);
+    assert_eq!(sidebar[1].rows[0].stats, None);
+    assert_eq!(sidebar[2].rows[0].stats, None);
+    assert!(state.workspaces[0].stats.ready().is_none());
+    assert_eq!(
+        state.workspaces[0].workspace.head.commit,
+        CommitId::new("live-head")
+    );
+    let effects = update(&mut state, Msg::Reload);
+    assert!(effects.contains(&Effect::LoadOverview {
+        path: path("other")
+    }));
+    assert!(effects.contains(&Effect::LoadOverview {
+        path: path("third")
+    }));
+    assert!(!effects.contains(&Effect::LoadOverview { path: path("live") }));
+}
+
+#[test]
+fn overview_review_writes_target_their_repo_and_unreadable_reviews_are_not_overwritten() {
+    let mut state = AppState::new();
+    live(&mut state, "live", vec![entry("live", "task")]);
+    update(&mut state, loaded_projects(&["live", "other"], &[]));
+    let mut unreadable = entry("other", "unreadable");
+    unreadable.review_error = Some("broken".into());
+    overview(
+        &mut state,
+        "other",
+        vec![entry("other", "task"), unreadable.clone()],
+    );
+    let review = |workspace: &str| Msg::SetProjectReviewed {
+        project: path("other"),
+        workspace: workspace.into(),
+        reviewed: true,
+    };
+    let hide = |workspace: &str| Msg::SetProjectHidden {
+        project: path("other"),
+        workspace: workspace.into(),
+        hidden: true,
+    };
+    let reviewed = WorkspaceReview {
+        reviewed_at: Some(CommitId::new("other-head")),
+        ..WorkspaceReview::default()
+    };
+    assert_eq!(
+        update(&mut state, review("task")),
+        vec![Effect::SaveReview {
+            repo: repo("other"),
+            workspace: "task".into(),
+            review: reviewed.clone()
+        }]
+    );
+    assert_eq!(
+        update(&mut state, hide("task")),
+        vec![Effect::SaveReview {
+            repo: repo("other"),
+            workspace: "task".into(),
+            review: WorkspaceReview {
+                hidden: true,
+                ..reviewed
+            }
+        }]
+    );
+    assert!(update(&mut state, review("unreadable")).is_empty());
+    assert!(update(&mut state, hide("unreadable")).is_empty());
+    assert_eq!(state.workspaces[0].review, WorkspaceReview::default());
+    assert_eq!(
+        state.projects[1].overview.ready().unwrap().workspaces[1].review,
+        unreadable.review
+    );
+}
+
+#[test]
+fn only_declared_non_live_projects_can_be_removed() {
+    let mut state = AppState::new();
+    live(&mut state, "live", Vec::new());
+    update(&mut state, loaded_projects(&["live", "other"], &["found"]));
+    assert!(update(&mut state, Msg::ForgetProject(path("live"))).is_empty());
+    assert!(update(&mut state, Msg::ForgetProject(path("found"))).is_empty());
+    update(&mut state, open("other", "task"));
+    assert_eq!(
+        update(&mut state, Msg::ForgetProject(path("other"))),
+        vec![Effect::RemoveProject(path("other"))]
+    );
+    assert!(overview(&mut state, "other", vec![entry("other", "task")]).is_empty());
+    assert_eq!(state.projects.len(), 2);
+    assert!(state.pending_open.is_none());
+}
+
+#[test]
+fn launcher_uses_the_named_app_and_the_chosen_overview_checkout() {
+    let mut state = AppState::new();
+    live(&mut state, "live", vec![entry("live", "task")]);
+    update(&mut state, loaded_projects(&["live", "other"], &[]));
+    overview(&mut state, "other", vec![entry("other", "task")]);
+    let msg = |app| Msg::OpenIn {
+        project: path("other"),
+        workspace: "task".into(),
+        app,
+    };
+    assert_eq!(
+        update(&mut state, msg(LaunchApp::Editor)),
+        vec![Effect::OpenWith {
+            app: "Zed".into(),
+            path: path("other/task")
+        }]
+    );
+    assert!(update(&mut state, msg(LaunchApp::Terminal)).is_empty());
+}
+
+#[test]
+fn a_launch_failure_explains_which_app_failed() {
+    let mut state = AppState::new();
+    update(&mut state, Msg::OpenWithFinished(Ok(())));
+    assert!(state.notice.is_none());
+    let failure = "No se pudo abrir en Zed";
+    let effects = update(&mut state, Msg::OpenWithFinished(Err(failure.into())));
+    assert!(effects.is_empty());
+    assert_eq!(state.notice.unwrap().text, failure);
+}
+
+#[test]
+fn sidebar_reports_project_state_empty_rows_and_non_empty_review_counts() {
+    let mut state = AppState::new();
+    let mut marked = entry("live", "marked");
+    marked.review.mark_reviewed(&marked.workspace.head.commit);
+    let mut hidden = entry("live", "hidden");
+    hidden.review.hidden = true;
+    let mut default = entry("live", "default");
+    for entry in [&mut marked, &mut hidden, &mut default] {
+        entry.stats = Load::Ready(DiffStats {
+            files: 2,
+            additions: 3,
+            deletions: 1,
+        });
+    }
+    let mut empty = entry("live", "empty");
+    empty.stats = Load::Ready(DiffStats::default());
+    live(
+        &mut state,
+        "live",
+        vec![marked, empty, hidden, default, entry("live", "unknown")],
+    );
+    update(
+        &mut state,
+        loaded_projects(&["live", "loading", "failed"], &[]),
+    );
+    update(
+        &mut state,
+        Msg::OverviewLoaded {
+            path: path("failed"),
+            result: Err("missing".into()),
+        },
+    );
+    update(&mut state, Msg::ToggleProject(path("loading")));
+    update(&mut state, Msg::ToggleEmpty(path("live")));
+    let groups = sidebar(&state);
+    assert_eq!(groups[1].state, ProjectState::Loading);
+    assert!(groups[1].folded);
+    assert_eq!(groups[2].state, ProjectState::Failed("missing".into()));
+    let live_group = &groups[0];
+    assert_eq!(live_group.state, ProjectState::Ready);
+    assert_eq!((live_group.reviewed, live_group.total), (1, 1));
+    assert!(live_group.live && live_group.empty_open);
+    assert_eq!(live_group.empty[0].name, "empty");
+    assert_eq!(live_group.rows[0].status, ReviewStatus::Reviewed);
+    assert_eq!(
+        live_group
+            .rows
+            .iter()
+            .map(|item| item.name.as_str())
+            .collect::<Vec<_>>(),
+        ["marked", "unknown", "default"]
+    );
+    assert!(
+        live_group
+            .rows
+            .iter()
+            .chain(&live_group.empty)
+            .all(|item| !item.stacked && item.more == 0 && !item.open)
+    );
+
+    update(&mut state, Msg::SetHideEmpty(true));
+    update(&mut state, Msg::ShowHidden(true));
+    let groups = sidebar(&state);
+    assert!(groups[0].empty.is_empty());
+    assert!(
+        groups[0]
+            .rows
+            .iter()
+            .any(|row| row.name == "hidden" && row.hidden)
+    );
+    assert_eq!((groups[0].reviewed, groups[0].total), (1, 1));
+}

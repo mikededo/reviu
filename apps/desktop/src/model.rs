@@ -11,8 +11,10 @@ use reviu_core::app::state::{
     AppState, DiffLayout, DiffStats, Load, RepoGuideRulesView, Route, ScrollAlign, Tab, ThemeChoice,
 };
 use reviu_core::app::view::{
-    self, HomeCard, ProjectItem, RowView, SideLine, SidebarItem, TreeRowView,
+    self, HomeCard, ProjectItem, ProjectState, RowView, SideLine, SidebarItem, SidebarProject,
+    TreeRowView,
 };
+use reviu_core::domain::config::LaunchApp;
 use reviu_core::domain::diff::{FileStatus, LineKind};
 use reviu_core::domain::review::ReviewStatus;
 use reviu_core::domain::settings::{FileRule, FileRules};
@@ -46,7 +48,6 @@ pub(crate) fn full_value_with_images(
     let (repo_state, error, needs_project) = repo_projection(state);
     let notice = state.notice.as_ref().map(|notice| notice.text.as_str());
     let tab = tab_name(state);
-    let sidebar: Vec<Value> = view::sidebar(state).iter().map(sidebar_value).collect();
     Value::record([
         (
             "theme",
@@ -78,8 +79,9 @@ pub(crate) fn full_value_with_images(
             "repo_guide_rules",
             repo_guide_rules_value(reviu_core::app::state::repo_guide_rules_view(state)),
         ),
-        ("sidebar", Value::List(sidebar.into())),
-        ("projects", projects_value(&projects(state))),
+        ("sidebar", sidebar_projection(state)),
+        ("projects", projects_value(&view::projects(state))),
+        ("launch", launch_value(launch_apps(state))),
         ("home", home_value(state)),
         ("header", header_value(state)),
         ("comparison", comparison_value(state)),
@@ -709,35 +711,98 @@ fn file_note_name(note: FileNote) -> &'static str {
     }
 }
 
+fn sidebar_projection(state: &AppState) -> Value {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    let groups = view::sidebar(state)
+        .iter()
+        .map(|project| sidebar_project_value(project, home.as_deref()))
+        .collect::<Vec<_>>();
+    Value::List(groups.into())
+}
+
+fn sidebar_project_value(project: &SidebarProject, home: Option<&Path>) -> Value {
+    let (state, error) = match &project.state {
+        ProjectState::Loading => ("loading", None),
+        ProjectState::Ready => ("ready", None),
+        ProjectState::Failed(error) => ("failed", Some(error.as_str())),
+    };
+    let rows = |items: &[SidebarItem]| {
+        Value::List(items.iter().map(sidebar_value).collect::<Vec<_>>().into())
+    };
+    Value::record([
+        ("path", Value::from(project.path.to_string_lossy().as_ref())),
+        (
+            "display_path",
+            Value::from(view::tilde_path(&project.path, home).as_str()),
+        ),
+        ("name", Value::from(project.name.as_str())),
+        ("live", Value::Bool(project.live)),
+        ("folded", Value::Bool(project.folded)),
+        ("state", Value::from(state)),
+        ("error", optional_text(error)),
+        ("removable", Value::Bool(project.removable)),
+        ("reviewed", number(project.reviewed)),
+        ("total", number(project.total)),
+        ("rows", rows(&project.rows)),
+        ("empty", rows(&project.empty)),
+        ("empty_open", Value::Bool(project.empty_open)),
+    ])
+}
+
 fn sidebar_value(item: &SidebarItem) -> Value {
     Value::record([
         ("name", Value::from(item.name.as_str())),
+        ("path", Value::from(item.path.to_string_lossy().as_ref())),
         ("status", Value::from(status_name(item.status))),
         ("working", Value::Bool(item.working)),
         ("active", Value::Bool(item.active)),
         ("hidden", Value::Bool(item.hidden)),
+        (
+            "stats",
+            item.stats.map_or(Value::Nil, |stats| {
+                Value::record([
+                    ("files", number(stats.files)),
+                    ("additions", number(stats.additions)),
+                    ("deletions", number(stats.deletions)),
+                ])
+            }),
+        ),
+        ("stacked", Value::Bool(item.stacked)),
+        ("more", number(item.more)),
+        ("open", Value::Bool(item.open)),
     ])
 }
 
-/// The known projects, their paths shown under the home folder as `~`.
-fn projects(state: &AppState) -> Vec<ProjectItem> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    view::projects(state, home.as_deref())
-}
-
 fn projects_value(items: &[ProjectItem]) -> Value {
+    let home = std::env::var_os("HOME").map(PathBuf::from);
     let items: Vec<Value> = items
         .iter()
         .map(|item| {
+            let path = view::tilde_path(Path::new(&item.root), home.as_deref());
             Value::record([
                 ("name", Value::from(item.name.as_str())),
                 ("root", Value::from(item.root.as_str())),
-                ("path", Value::from(item.path.as_str())),
+                ("path", Value::from(path.as_str())),
                 ("active", Value::Bool(item.active)),
+                ("removable", Value::Bool(item.removable)),
             ])
         })
         .collect();
     Value::List(items.into())
+}
+
+fn launch_apps(state: &AppState) -> (bool, bool) {
+    (
+        view::can_launch(state, LaunchApp::Editor),
+        view::can_launch(state, LaunchApp::Terminal),
+    )
+}
+
+fn launch_value((editor, terminal): (bool, bool)) -> Value {
+    Value::record([
+        ("editor", Value::Bool(editor)),
+        ("terminal", Value::Bool(terminal)),
+    ])
 }
 
 fn home_value(state: &AppState) -> Value {

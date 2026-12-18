@@ -37,19 +37,23 @@ end
 
 local function sidebar(): string
 	local out = {}
-	for _, item in model:get().sidebar do
-		table.insert(
-			out,
-			item.name
-				.. ":"
-				.. item.status
-				.. ":"
-				.. tostring(item.working)
-				.. ":"
-				.. tostring(item.active)
-				.. ":"
-				.. tostring(item.hidden)
-		)
+	for _, project in model:get().sidebar do
+		for _, rows in { project.rows, project.empty } do
+			for _, item in rows do
+				table.insert(
+					out,
+					item.name
+						.. ":"
+						.. item.status
+						.. ":"
+						.. tostring(item.working)
+						.. ":"
+						.. tostring(item.active)
+						.. ":"
+						.. tostring(item.hidden)
+				)
+			end
+		end
 	end
 	return table.concat(out, ",")
 end
@@ -673,6 +677,9 @@ impl Harness {
                 .clone()
                 .unwrap_or_else(|| Arc::new(NoThreads) as Arc<dyn Threads>),
             settings: self.settings.clone(),
+            config: Arc::new(crate::project::NoConfig),
+            launcher: Arc::new(crate::project::MacLauncher),
+            vcs_for: Arc::new(crate::repository::PathVcs),
         }
     }
 }

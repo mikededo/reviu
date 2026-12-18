@@ -1,3 +1,8 @@
+#[path = "support/project_ports.rs"]
+mod project_ports;
+
+use project_ports::{NoConfig, NoLauncher, SameVcs};
+
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -1445,6 +1450,9 @@ fn run_effect_lists_files_and_reads_content() {
         guides: store.clone(),
         threads: store.clone(),
         settings: store,
+        config: Arc::new(NoConfig),
+        launcher: Arc::new(NoLauncher),
+        vcs_for: Arc::new(SameVcs(vcs.clone())),
     };
     let workspace = ws("a", "/repo/a");
     let message = run_effect(

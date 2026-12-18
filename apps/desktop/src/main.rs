@@ -1,12 +1,13 @@
 #[cfg(debug_assertions)]
 use std::path::Path;
+use std::path::PathBuf;
 use std::sync::Arc;
 #[cfg(debug_assertions)]
 use std::time::Duration;
 
 use reviu_core::app::state::{Msg, Ports};
 use reviu_core::ports::{GuideStore, ReviewStore, SettingsStore, Threads};
-use reviu_store::FsStore;
+use reviu_store::{FileConfigStore, FsStore};
 use reviu_t3::T3Threads;
 use zgx::theme::Appearance;
 use zgx_desktop::{Application, Titlebar, WindowOptions};
@@ -39,12 +40,17 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
     let args: Vec<std::ffi::OsString> = std::env::args_os().collect();
     let vcs_dir = cli::workspace_directory(&args, &cwd);
     let store = Arc::new(FsStore::default_location()?);
+    let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
+    let config = FileConfigStore::new(PathBuf::from(home).join(".reviu/config.toml"));
     let ports = Ports {
         vcs: repository::vcs(&vcs_dir),
         reviews: store.clone() as Arc<dyn ReviewStore>,
         guides: store.clone() as Arc<dyn GuideStore>,
         threads: Arc::new(T3Threads::new()) as Arc<dyn Threads>,
         settings: store as Arc<dyn SettingsStore>,
+        config: Arc::new(config),
+        launcher: Arc::new(project::MacLauncher),
+        vcs_for: Arc::new(repository::PathVcs),
     };
 
     if args.get(1).is_some_and(|arg| arg == "guide") {

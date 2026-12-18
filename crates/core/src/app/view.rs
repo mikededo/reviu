@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::Serialize;
 
@@ -10,6 +10,7 @@ pub use crate::app::guide_view::*;
 use crate::app::state::{
     AppState, DiffStats, Load, Route, ThemeDraft, WorkspaceEntry, workspace_visible,
 };
+use crate::domain::config::LaunchApp;
 use crate::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
 use crate::domain::review::{Anchor, Comment, ReviewStatus, Side, Target};
 use crate::domain::theme::{
@@ -18,60 +19,206 @@ use crate::domain::theme::{
 };
 use crate::domain::workspace::{CommitId, Repo};
 
-#[derive(Debug, Clone, PartialEq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub enum ProjectState {
+    Loading,
+    Ready,
+    Failed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SidebarProject {
+    pub path: PathBuf,
+    pub name: String,
+    pub live: bool,
+    pub folded: bool,
+    pub state: ProjectState,
+    pub removable: bool,
+    pub reviewed: u32,
+    pub total: u32,
+    pub rows: Vec<SidebarItem>,
+    pub empty: Vec<SidebarItem>,
+    pub empty_open: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SidebarItem {
     pub name: String,
+    pub path: PathBuf,
     pub status: ReviewStatus,
     pub working: bool,
     pub active: bool,
     pub hidden: bool,
+    pub stats: Option<DiffStats>,
+    pub stacked: bool,
+    pub more: u32,
+    pub open: bool,
 }
 
-pub fn sidebar(state: &AppState) -> Vec<SidebarItem> {
-    let active = match &state.route {
-        Route::Workspace { name, .. } => Some(name.as_str()),
-        Route::Home => None,
-    };
-    state
-        .workspaces
+pub fn sidebar(state: &AppState) -> Vec<SidebarProject> {
+    let live = state.repo.ready();
+    let mut projects: Vec<_> = state
+        .projects
         .iter()
-        .filter(|entry| workspace_visible(state, entry))
-        .map(|entry| SidebarItem {
-            name: entry.workspace.name.clone(),
-            status: status_of(entry),
-            working: working(entry),
-            active: active == Some(entry.workspace.name.as_str()),
-            hidden: entry.review.hidden,
+        .map(|slot| {
+            if let Some(repo) = live.filter(|repo| repo.root == slot.path) {
+                return live_sidebar(state, repo);
+            }
+            let (repo, workspaces, loading) = match &slot.overview {
+                Load::Ready(overview) => (
+                    Some(&overview.repo),
+                    overview.workspaces.as_slice(),
+                    ProjectState::Ready,
+                ),
+                Load::Idle | Load::Loading => (None, &[][..], ProjectState::Loading),
+                Load::Failed(error) => (None, &[][..], ProjectState::Failed(error.clone())),
+            };
+            let mut project =
+                sidebar_project(state, &slot.path, repo, false, loading, slot.declared);
+            sidebar_rows(state, &mut project, workspaces);
+            project
         })
-        .collect()
+        .collect();
+    if let Some(repo) = live
+        && !projects.iter().any(|project| project.live)
+    {
+        projects.push(live_sidebar(state, repo));
+    }
+    projects
+}
+
+fn live_sidebar(state: &AppState, repo: &Repo) -> SidebarProject {
+    let mut project = sidebar_project(
+        state,
+        &repo.root,
+        Some(repo),
+        true,
+        ProjectState::Ready,
+        false,
+    );
+    sidebar_rows(state, &mut project, &state.workspaces);
+    project
+}
+
+fn sidebar_project(
+    state: &AppState,
+    path: &Path,
+    repo: Option<&Repo>,
+    live: bool,
+    loading: ProjectState,
+    removable: bool,
+) -> SidebarProject {
+    SidebarProject {
+        path: path.to_path_buf(),
+        name: project_name(path, repo),
+        live,
+        folded: state.folded_projects.contains(path),
+        state: loading,
+        removable,
+        reviewed: 0,
+        total: 0,
+        rows: Vec::new(),
+        empty: Vec::new(),
+        empty_open: state.open_empty.contains(path),
+    }
+}
+
+fn sidebar_rows(state: &AppState, project: &mut SidebarProject, entries: &[WorkspaceEntry]) {
+    for entry in entries {
+        let hidden = entry.review.hidden;
+        if hidden && !state.show_hidden {
+            continue;
+        }
+        let status = status_of(entry);
+        let stats = entry.stats.ready().copied();
+        let empty = stats.is_some_and(|stats| stats.files == 0);
+        if !hidden && !entry.workspace.is_default && stats.is_some_and(|stats| stats.files > 0) {
+            project.total += 1;
+            if status == ReviewStatus::Reviewed {
+                project.reviewed += 1;
+            }
+        }
+        let active =
+            project.live && crate::app::state::workspace_active(state, &entry.workspace.name);
+        let item = SidebarItem {
+            name: entry.workspace.name.clone(),
+            path: entry.workspace.path.clone(),
+            status,
+            working: working(entry),
+            active,
+            hidden,
+            stats,
+            stacked: false,
+            more: 0,
+            open: false,
+        };
+        if !empty || (active && state.settings.hide_empty) {
+            project.rows.push(item);
+        } else if !state.settings.hide_empty {
+            project.empty.push(item);
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ProjectItem {
     pub name: String,
     pub root: String,
-    /// The root as it is shown, with the home folder written `~`.
-    pub path: String,
     pub active: bool,
+    pub removable: bool,
 }
 
-/// The known projects in the order they were first opened. The open one is
-/// listed even when the settings could not record it.
-pub fn projects(state: &AppState, home: Option<&Path>) -> Vec<ProjectItem> {
-    let open = state.repo.ready();
-    let item = |repo: &Repo| ProjectItem {
-        name: repo.name.clone(),
-        root: repo.root.display().to_string(),
-        path: tilde_path(&repo.root, home),
-        active: open.is_some_and(|open| open.root == repo.root),
-    };
-    let mut items: Vec<ProjectItem> = state.settings.projects.iter().map(item).collect();
-    if let Some(open) = open
-        && !items.iter().any(|known| known.active)
+pub fn projects(state: &AppState) -> Vec<ProjectItem> {
+    let live = state.repo.ready();
+    let mut items: Vec<_> = state
+        .projects
+        .iter()
+        .map(|slot| {
+            let active = live.is_some_and(|repo| repo.root == slot.path);
+            let repo = if active {
+                live
+            } else {
+                slot.overview.ready().map(|overview| &overview.repo)
+            };
+            ProjectItem {
+                name: project_name(&slot.path, repo),
+                root: slot.path.display().to_string(),
+                active,
+                removable: slot.declared && !active,
+            }
+        })
+        .collect();
+    if let Some(repo) = live
+        && !items.iter().any(|project| project.active)
     {
-        items.push(item(open));
+        items.push(ProjectItem {
+            name: repo.name.clone(),
+            root: repo.root.display().to_string(),
+            active: true,
+            removable: false,
+        });
     }
     items
+}
+
+fn project_name(path: &Path, repo: Option<&Repo>) -> String {
+    repo.map_or_else(
+        || {
+            path.file_name()
+                .unwrap_or(path.as_os_str())
+                .to_string_lossy()
+                .into_owned()
+        },
+        |repo| repo.name.clone(),
+    )
+}
+
+pub fn can_launch(state: &AppState, app: LaunchApp) -> bool {
+    state
+        .config
+        .ready()
+        .and_then(|config| config.app(app))
+        .is_some()
 }
 
 /// `path` with the home folder written `~`, as a shell prompt shows it. A

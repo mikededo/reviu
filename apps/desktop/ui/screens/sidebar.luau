@@ -20,9 +20,20 @@ export type Item = {
 export type Project = {
 	name: string,
 	root: string,
-	-- The root as shown, with the home folder written `~`.
 	path: string,
 	active: boolean,
+	removable: boolean,
+}
+
+type SidebarProject = {
+	name: string,
+	path: string,
+	display_path: string,
+	live: boolean,
+	folded: boolean,
+	removable: boolean,
+	rows: { Item },
+	empty: { Item },
 }
 
 export type Options = {
@@ -33,8 +44,7 @@ export type Options = {
 type Snapshot = {
 	theme: "dark" | "light",
 	route: string,
-	sidebar: { Item },
-	projects: { Project }?,
+	sidebar: { SidebarProject }?,
 	home: { reviewed: number, total: number },
 	palette: any?,
 }
@@ -89,7 +99,8 @@ local function context_items(
 	status: string,
 	working: boolean,
 	hidden: boolean,
-	dispatch: (kind: string, value: any?) -> ()
+	dispatch: (kind: string, value: any?) -> (),
+	project: string?
 ): { Node }
 	local reviewed = status == "reviewed"
 	local toggle = if reviewed then "No revisado" else "Revisado"
@@ -100,14 +111,16 @@ local function context_items(
 			disabled = working,
 			rounded = "$radius.sm",
 			on_click = function()
-				dispatch("set_reviewed", { workspace = name, reviewed = not reviewed })
+				local kind = if project then "set_project_reviewed" else "set_reviewed"
+				dispatch(kind, { project = project, workspace = name, reviewed = not reviewed })
 			end,
 		},
 		ui.menu_item {
 			hide,
 			rounded = "$radius.sm",
 			on_click = function()
-				dispatch("set_hidden", { workspace = name, hidden = not hidden })
+				local kind = if project then "set_project_hidden" else "set_hidden"
+				dispatch(kind, { project = project, workspace = name, hidden = not hidden })
 			end,
 		},
 	}
@@ -139,18 +152,20 @@ local function reader(model: any): () -> Snapshot
 	return same
 end
 
-local function workspace_row(item: Item, dispatch: (kind: string, value: any?) -> ()): Node
+type WorkspaceItem = Item & { live: boolean }
+
+local function workspace_row(project: string, item: WorkspaceItem, dispatch: (kind: string, value: any?) -> ()): Node
 	local key = status_key(item.status, item.working)
 	local click: (() -> ())? = nil
 	if not item.working then
 		click = function()
-			dispatch("open_workspace", item.name)
+			dispatch("open_project_workspace", { project = project, workspace = item.name })
 		end
 	end
 	local hover: Styles? = if item.working then nil elseif item.active then PRESSED_STYLE else HOVER_STYLE
 	local active: Styles? = if item.working then nil else PRESSED_STYLE
 	return Button {
-		id = `workspace-{item.name}`,
+		id = if item.live then `workspace-{item.name}` else `workspace-{project}/{item.name}`,
 		w_full = true,
 		h = "$reviu.size.sidebarRow",
 		px = "$space.4",
@@ -168,7 +183,7 @@ local function workspace_row(item: Item, dispatch: (kind: string, value: any?) -
 		description = STATUS_LABEL[key],
 		on_click = click,
 		context_menu = function()
-			return context_items(item.name, item.status, item.working, item.hidden, dispatch)
+			return context_items(item.name, item.status, item.working, item.hidden, dispatch, project)
 		end,
 		context_menu_style = MENU_STYLE,
 		StatusCircle.view(function(): StatusCircle.Status
@@ -185,23 +200,29 @@ local function workspace_row(item: Item, dispatch: (kind: string, value: any?) -
 	}
 end
 
-local function project_menu(project: Project, dispatch: (kind: string, value: any?) -> ()): { Node }
+local function project_menu(project: SidebarProject, dispatch: (kind: string, value: any?) -> ()): { Node }
 	return {
 		ui.menu_item {
 			"Quitar de la lista",
-			disabled = project.active,
+			disabled = not project.removable,
 			rounded = "$radius.sm",
 			on_click = function()
-				dispatch("forget_project", project.root)
+				dispatch("forget_project", project.path)
 			end,
 		},
 	}
 end
 
--- The open project leads to its Home; another one opens in this window.
-local function project_row(project: Project, dispatch: (kind: string, value: any?) -> ()): Node
+local function project_row(
+	project: SidebarProject,
+	current: State<SidebarProject>,
+	dispatch: (kind: string, value: any?) -> ()
+): Node
+	local function live(): boolean
+		return current:get().live
+	end
 	return Button {
-		id = `project-{project.root}`,
+		id = `project-{project.path}`,
 		w_full = true,
 		h = "$reviu.size.sidebarRow",
 		px = "$space.4",
@@ -216,26 +237,26 @@ local function project_row(project: Project, dispatch: (kind: string, value: any
 		hover = HOVER_STYLE,
 		active = PRESSED_STYLE,
 		focus = RING,
-		tooltip = project.path,
+		tooltip = project.display_path,
 		on_click = function()
-			if project.active then
-				dispatch("go_home")
-			else
-				dispatch("switch_project", project.root)
-			end
+			dispatch("toggle_project", project.path)
 		end,
 		context_menu = function()
-			return project_menu(project, dispatch)
+			return project_menu(current:get(), dispatch)
 		end,
 		context_menu_style = MENU_STYLE,
-		Icon.view(if project.active then "folder-open" else "folder", 14),
+		ui.show(live, Icon.view("folder-open", 14), Icon.view("folder", 14)),
 		ui.text {
-			project.name,
+			function(): string
+				return current:get().name
+			end,
 			literal = true,
 			font = "$font.mono",
 			weight = "$font.weight.light",
 			text_size = "$reviu.font.size.12",
-			color = if project.active then "$text.primary" else "$text.secondary",
+			color = function(): string
+				return if live() then "$text.primary" else "$text.secondary"
+			end,
 			truncate = true,
 			min_w = 0,
 		},
@@ -308,38 +329,45 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 		return opts.collapse:get() >= 1
 	end
 
-	local items = ui.computed(function(): { Item }
-		local m = read()
-		local list: { Item } = if m.sidebar then m.sidebar else {}
-		return list
+	local projects = ui.computed(function(): { SidebarProject }
+		return read().sidebar or {}
 	end)
 
-	local projects = ui.computed(function(): { Project }
-		local m = read()
-		local list: { Project } = if m.projects then m.projects else {}
-		return list
-	end)
-
-	local function row(item: Item): Node
-		return workspace_row(item, dispatch)
-	end
-
-	local function project_group(project: Project): Node
-		if not project.active then
-			return project_row(project, dispatch)
-		end
+	local function project_group(project: SidebarProject, _index: number, current: State<SidebarProject>): Node
+		local items = ui.computed(function(): { WorkspaceItem }
+			local data = current:get()
+			local visible: { WorkspaceItem } = {}
+			-- Stats are not drawn yet; a stats-only reply must keep the mounted row.
+			for _, group in { data.rows, data.empty } do
+				for _, item in group do
+					table.insert(visible, {
+						name = item.name,
+						status = item.status,
+						working = item.working,
+						active = item.active,
+						hidden = item.hidden,
+						live = data.live,
+					})
+				end
+			end
+			return visible
+		end)
 		return ui.column {
 			w_full = true,
 			gap = 0,
-			project_row(project, dispatch),
-			ui.each(items, row, {
-				key = function(item: Item): string
+			project_row(project, current, dispatch),
+			ui.show(function(): boolean
+				return not current:get().folded
+			end, ui.each(items, function(item: WorkspaceItem): Node
+				return workspace_row(project.path, item, dispatch)
+			end, {
+				key = function(item: WorkspaceItem): string
 					return item.name
 				end,
 				direction = "column",
 				w_full = true,
 				gap = 0,
-			}),
+			})),
 		}
 	end
 
@@ -452,8 +480,8 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 		pb = "$space.5",
 		scrollbar = false,
 		ui.each(projects, project_group, {
-			key = function(project: Project): string
-				return project.root
+			key = function(project: SidebarProject): string
+				return project.path
 			end,
 			direction = "column",
 			w_full = true,

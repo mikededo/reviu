@@ -1,7 +1,9 @@
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use thiserror::Error;
 
+use crate::domain::config::Config;
 use crate::domain::diff::Diff;
 use crate::domain::files::{FileBlame, FileContent};
 use crate::domain::guide::Guide;
@@ -174,6 +176,21 @@ pub trait Threads: Send + Sync {
     /// Start a thread in the repository's project. Once it has the message this succeeds,
     /// even if its url cannot be read.
     fn start(&self, repo: &Repo, title: &str, message: &str) -> Result<ThreadInfo, PortError>;
+}
+
+pub trait ConfigStore: Send + Sync {
+    fn load(&self) -> Result<Config, PortError>;
+    fn add_project(&self, path: &Path) -> Result<(), PortError>;
+    fn remove_project(&self, path: &Path) -> Result<(), PortError>;
+    fn discover(&self, roots: &[PathBuf]) -> Result<Vec<PathBuf>, PortError>;
+}
+
+pub trait Launcher: Send + Sync {
+    fn open_with(&self, app: &str, path: &Path) -> Result<(), PortError>;
+}
+
+pub trait VcsFor: Send + Sync {
+    fn vcs(&self, path: &Path) -> Arc<dyn Vcs>;
 }
 
 pub trait SettingsStore: Send + Sync {

@@ -28,7 +28,9 @@ use crate::app::context::{self, ExpandedFile};
 use crate::app::diff_rows::{DiffRows, Row};
 use crate::app::file_tree::{TreeKind, TreeRow, file_tree_filtered};
 use crate::app::palette::{self, Command, PaletteMsg, PaletteState};
+use crate::app::projects::ProjectSlot;
 use crate::app::stack::Stack;
+use crate::domain::config::{Config, LaunchApp};
 use crate::domain::diff::{Diff, FileDiff, Hunk, Line, LineKind};
 use crate::domain::review::{
     Anchor, Comment, GuideRequest, ReviewStatus, Side, Target, WorkspaceReview,
@@ -470,6 +472,10 @@ enum NoticeKind {
     SaveFailure,
     DraftRejected,
     GuideLoad,
+    ConfigLoad,
+    ConfigWrite,
+    ProjectSwitch,
+    OpenWith,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -487,6 +493,11 @@ pub struct AppState {
     pub open: Option<OpenWorkspace>,
     pub settings: Settings,
     pub settings_load: Load<()>,
+    pub config: Load<Config>,
+    pub projects: Vec<ProjectSlot>,
+    pub pending_open: Option<(PathBuf, String)>,
+    pub folded_projects: BTreeSet<PathBuf>,
+    pub open_empty: BTreeSet<PathBuf>,
     pub theme_draft: Option<ThemeDraft>,
     pub palette: Option<PaletteState>,
     pub notice: Option<Notice>,
@@ -531,6 +542,11 @@ impl AppState {
             open: None,
             settings: Settings::default(),
             settings_load: Load::Idle,
+            config: Load::Idle,
+            projects: Vec::new(),
+            pending_open: None,
+            folded_projects: BTreeSet::new(),
+            open_empty: BTreeSet::new(),
             theme_draft: None,
             palette: None,
             notice: None,
@@ -664,6 +680,40 @@ pub enum Msg {
     SettingsLoaded(Result<Settings, String>),
     RepoLoaded(Result<(Repo, Vec<WorkspaceEntry>), String>),
     ForgetProject(PathBuf),
+    ConfigLoaded(Result<(Config, Vec<PathBuf>), String>),
+    OverviewLoaded {
+        path: PathBuf,
+        result: Result<(Repo, Vec<WorkspaceEntry>), String>,
+    },
+    OverviewStatsLoaded {
+        path: PathBuf,
+        workspace: String,
+        result: Result<Diff, String>,
+    },
+    OpenProjectWorkspace {
+        project: PathBuf,
+        workspace: String,
+    },
+    ProjectSwitchFailed(PathBuf),
+    ConfigWritten(Result<(), String>),
+    OpenWithFinished(Result<(), String>),
+    ToggleProject(PathBuf),
+    ToggleEmpty(PathBuf),
+    SetProjectReviewed {
+        project: PathBuf,
+        workspace: String,
+        reviewed: bool,
+    },
+    SetProjectHidden {
+        project: PathBuf,
+        workspace: String,
+        hidden: bool,
+    },
+    OpenIn {
+        project: PathBuf,
+        workspace: String,
+        app: LaunchApp,
+    },
     StatsLoaded {
         workspace: String,
         request: u64,
@@ -895,6 +945,24 @@ impl Msg {
 pub enum Effect {
     Feedback(FeedbackEffect),
     LoadSettings,
+    LoadConfig,
+    LoadOverview {
+        path: PathBuf,
+    },
+    LoadOverviewStats {
+        path: PathBuf,
+        repo: Repo,
+        workspace: Workspace,
+    },
+    AddProject(PathBuf),
+    RemoveProject(PathBuf),
+    SwitchProject {
+        path: PathBuf,
+    },
+    OpenWith {
+        app: String,
+        path: PathBuf,
+    },
     SaveSettings(Settings),
     LoadGuideRules {
         repo: Repo,
@@ -1006,12 +1074,16 @@ pub enum Effect {
     },
 }
 
+#[derive(Clone)]
 pub struct Ports {
     pub vcs: Arc<dyn Vcs>,
     pub reviews: Arc<dyn ReviewStore>,
     pub guides: Arc<dyn crate::ports::GuideStore>,
     pub threads: Arc<dyn Threads>,
     pub settings: Arc<dyn crate::ports::SettingsStore>,
+    pub config: Arc<dyn crate::ports::ConfigStore>,
+    pub launcher: Arc<dyn crate::ports::Launcher>,
+    pub vcs_for: Arc<dyn crate::ports::VcsFor>,
 }
 
 pub fn run_effect(ports: &Ports, effect: Effect) -> Msg {
@@ -1039,7 +1111,21 @@ pub fn run_effect(ports: &Ports, effect: Effect) -> Msg {
                 .save(&settings)
                 .map_err(|error| error.to_string()),
         ),
-        Effect::LoadRepo { cwd } => load_repo(ports, &cwd),
+        Effect::LoadRepo { cwd } => {
+            Msg::RepoLoaded(load_repo(ports, ports.vcs.as_ref(), &cwd, |workspace| {
+                ports
+                    .threads
+                    .for_workspace(&workspace.path)
+                    .unwrap_or_default()
+            }))
+        }
+        effect @ (Effect::LoadConfig
+        | Effect::LoadOverview { .. }
+        | Effect::LoadOverviewStats { .. }
+        | Effect::AddProject(_)
+        | Effect::RemoveProject(_)
+        | Effect::SwitchProject { .. }
+        | Effect::OpenWith { .. }) => projects::run_effect(ports, effect),
         Effect::LoadStats {
             repo,
             workspace,
@@ -1164,15 +1250,14 @@ pub fn run_effect(ports: &Ports, effect: Effect) -> Msg {
     }
 }
 
-fn load_repo(ports: &Ports, cwd: &Path) -> Msg {
-    let repo = match ports.vcs.repo(cwd) {
-        Ok(repo) => repo,
-        Err(error) => return Msg::RepoLoaded(Err(error.to_string())),
-    };
-    let workspaces = match ports.vcs.workspaces(&repo) {
-        Ok(workspaces) => workspaces,
-        Err(error) => return Msg::RepoLoaded(Err(error.to_string())),
-    };
+fn load_repo(
+    ports: &Ports,
+    vcs: &dyn Vcs,
+    cwd: &Path,
+    threads: impl Fn(&Workspace) -> Vec<ThreadInfo>,
+) -> Result<(Repo, Vec<WorkspaceEntry>), String> {
+    let repo = vcs.repo(cwd).map_err(|error| error.to_string())?;
+    let workspaces = vcs.workspaces(&repo).map_err(|error| error.to_string())?;
     let entries = workspaces
         .into_iter()
         .map(|workspace| {
@@ -1180,20 +1265,16 @@ fn load_repo(ports: &Ports, cwd: &Path) -> Msg {
                 Ok(review) => (review, None),
                 Err(error) => (WorkspaceReview::default(), Some(error.to_string())),
             };
-            let threads = ports
-                .threads
-                .for_workspace(&workspace.path)
-                .unwrap_or_default();
             WorkspaceEntry {
+                threads: threads(&workspace),
                 workspace,
                 review,
                 review_error,
-                threads,
                 stats: Load::Idle,
             }
         })
         .collect();
-    Msg::RepoLoaded(Ok((repo, entries)))
+    Ok((repo, entries))
 }
 
 pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
@@ -1214,8 +1295,10 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             state.repo_root = None;
             state.repo = Load::Loading;
             state.settings_load = Load::Loading;
+            state.config = Load::Loading;
             let mut effects = vec![Effect::LoadSettings];
             effects.extend(start_repo_load(state, cwd));
+            effects.push(Effect::LoadConfig);
             effects
         }
         Msg::SettingsLoaded(result) => {
@@ -1247,16 +1330,30 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 }
             }
             let mut effects = guide::settle_all(state);
-            effects.extend(projects::remember_open(state));
+            effects.extend(projects::settings_ready(state));
             effects
         }
         Msg::RepoLoaded(Ok((repo, mut workspaces))) => {
+            projects::retain_live(state, Some(&repo.root));
             let mut effects = repo_loaded(state, repo, &mut workspaces);
-            effects.extend(projects::remember_open(state));
+            effects.extend(projects::repo_ready(state));
             effects
         }
-        Msg::ForgetProject(root) => projects::forget(state, &root),
+        msg @ (Msg::ForgetProject(_)
+        | Msg::ConfigLoaded(_)
+        | Msg::OverviewLoaded { .. }
+        | Msg::OverviewStatsLoaded { .. }
+        | Msg::OpenProjectWorkspace { .. }
+        | Msg::ProjectSwitchFailed(_)
+        | Msg::ConfigWritten(_)
+        | Msg::OpenWithFinished(_)
+        | Msg::ToggleProject(_)
+        | Msg::ToggleEmpty(_)
+        | Msg::SetProjectReviewed { .. }
+        | Msg::SetProjectHidden { .. }
+        | Msg::OpenIn { .. }) => projects::update(state, msg),
         Msg::RepoLoaded(Err(text)) => {
+            projects::retain_live(state, None);
             let effects = guide_rules::repo_failed(state);
             state.stats_requests.clear();
             state.review_edits.clear();
@@ -1271,6 +1368,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             result,
         } => stats_loaded(state, workspace, request, result),
         Msg::GoHome => {
+            state.pending_open = None;
             leave_open(state);
             if let Some(open) = state.open.as_mut() {
                 open.pending_comparison = None;
@@ -1280,7 +1378,11 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             Vec::new()
         }
         Msg::OpenWorkspace(name) => open_workspace(state, name),
-        Msg::Reload => reload(state),
+        Msg::Reload => {
+            let mut effects = reload(state);
+            effects.extend(projects::reload_overviews(state));
+            effects
+        }
         Msg::ResumeRepoReload { cwd } => resume_repo_reload(state, cwd),
         Msg::DiffLoaded { request, result } => diff_loaded(state, request, result),
         Msg::StackLoaded { request, stack } => {
@@ -2073,6 +2175,7 @@ fn restore_ready_task(state: &mut AppState, name: &str, request: u64) -> bool {
 }
 
 fn open_workspace(state: &mut AppState, name: String) -> Vec<Effect> {
+    state.pending_open = None;
     let Some(workspace) = state
         .workspaces
         .iter()

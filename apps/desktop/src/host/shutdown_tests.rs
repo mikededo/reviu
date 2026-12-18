@@ -248,6 +248,9 @@ fn shutdown_drains_pending_saves_in_order_and_stops_enqueuing() {
         settings: Arc::new(FakeSettingsStore {
             completed: completed.clone(),
         }),
+        config: Arc::new(crate::project::NoConfig),
+        launcher: Arc::new(crate::project::MacLauncher),
+        vcs_for: Arc::new(crate::repository::PathVcs),
     };
     let (mut app, desktop) = mount(ports);
 
