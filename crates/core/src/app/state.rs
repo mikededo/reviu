@@ -500,8 +500,6 @@ pub struct AppState {
     pub projects: Vec<ProjectSlot>,
     pub pending_open: Option<(PathBuf, String)>,
     pub folded_projects: BTreeSet<PathBuf>,
-    /// Workspaces opened this session as (project root, name), the latest first.
-    pub recent: Vec<(PathBuf, String)>,
     pub open_empty: BTreeSet<PathBuf>,
     project_roots: BTreeMap<PathBuf, PathBuf>,
     pub parents: BTreeMap<String, WorkspaceParent>,
@@ -561,7 +559,6 @@ impl AppState {
             projects: Vec::new(),
             pending_open: None,
             folded_projects: BTreeSet::new(),
-            recent: Vec::new(),
             open_empty: BTreeSet::new(),
             project_roots: BTreeMap::new(),
             parents: BTreeMap::new(),
@@ -2372,7 +2369,6 @@ fn open_workspace_with_comparison(
         open.revisions_request = None;
         open.stack = None;
     }
-    remember_recent(state, &repo.root, &name);
     state.route = Route::Workspace {
         name,
         tab: Tab::Code,
@@ -2387,18 +2383,6 @@ fn open_workspace_with_comparison(
         return Vec::new();
     }
     vec![comparison_effect(comparison, request, repo, workspace)]
-}
-
-const RECENT_LIMIT: usize = 20;
-
-fn remember_recent(state: &mut AppState, root: &Path, name: &str) {
-    state
-        .recent
-        .retain(|(project, workspace)| !(project == root && workspace == name));
-    state
-        .recent
-        .insert(0, (root.to_path_buf(), name.to_string()));
-    state.recent.truncate(RECENT_LIMIT);
 }
 
 fn resume_repo_reload(state: &mut AppState, cwd: PathBuf) -> Vec<Effect> {

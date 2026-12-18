@@ -273,6 +273,8 @@ pub struct ProjectItem {
     pub removable: bool,
 }
 
+/// Every known project, the latest active first: a project is as active as its most recently
+/// written workspace. Projects whose workspaces have not loaded keep the config's order after them.
 pub fn projects(state: &AppState) -> Vec<ProjectItem> {
     let live = state.repo.ready();
     let mut items: Vec<_> = state
@@ -281,30 +283,44 @@ pub fn projects(state: &AppState) -> Vec<ProjectItem> {
         .map(|slot| {
             let key = state.project_key(slot);
             let active = live.is_some_and(|repo| repo.root == key);
-            let repo = if active {
-                live
+            let (repo, entries) = if active {
+                (live, Some(state.workspaces.as_slice()))
             } else {
-                slot.overview.ready().map(|overview| &overview.repo)
+                let overview = slot.overview.ready();
+                (
+                    overview.map(|overview| &overview.repo),
+                    overview.map(|overview| overview.workspaces.as_slice()),
+                )
             };
-            ProjectItem {
+            let item = ProjectItem {
                 name: project_name(key, repo),
                 root: key.display().to_string(),
                 active,
                 removable: slot.declared && !active,
-            }
+            };
+            (item, entries.and_then(latest_activity))
         })
         .collect();
     if let Some(repo) = live
-        && !items.iter().any(|project| project.active)
+        && !items.iter().any(|(project, _)| project.active)
     {
-        items.push(ProjectItem {
+        let item = ProjectItem {
             name: repo.name.clone(),
             root: repo.root.display().to_string(),
             active: true,
             removable: false,
-        });
+        };
+        items.push((item, latest_activity(&state.workspaces)));
     }
-    items
+    items.sort_by_key(|(_, active_at)| std::cmp::Reverse(*active_at));
+    items.into_iter().map(|(item, _)| item).collect()
+}
+
+fn latest_activity(entries: &[WorkspaceEntry]) -> Option<i64> {
+    entries
+        .iter()
+        .filter_map(|entry| entry.workspace.active_at)
+        .max()
 }
 
 fn project_name(path: &Path, repo: Option<&Repo>) -> String {
@@ -366,6 +382,7 @@ pub struct HomeCard {
     pub working: bool,
     pub drafts: u32,
     pub stats: Load<DiffStats>,
+    pub active_at: Option<i64>,
 }
 
 pub fn needs_project(state: &AppState) -> bool {
@@ -451,18 +468,12 @@ pub fn home(state: &AppState) -> HomeModel {
                 working: working(entry),
                 drafts: drafts_of(entry),
                 stats: entry.stats.clone(),
+                active_at: entry.workspace.active_at,
             });
         }
     }
-    // Opened this session first, latest first; the rest keep the sidebar's order.
-    let recency = |card: &HomeCard| {
-        state
-            .recent
-            .iter()
-            .position(|(project, name)| *project == card.project && *name == card.name)
-            .unwrap_or(usize::MAX)
-    };
-    cards.sort_by_key(recency);
+    // Latest activity first; workspaces without a known time keep the sidebar's order after them.
+    cards.sort_by_key(|card| std::cmp::Reverse(card.active_at));
     cards.truncate(HOME_RECENT);
     HomeModel {
         reviewed,

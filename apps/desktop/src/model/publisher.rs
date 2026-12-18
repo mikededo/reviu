@@ -692,6 +692,8 @@ struct SidebarEntryInput {
     path: PathBuf,
     default: bool,
     head: CommitId,
+    // Orders Home's workspaces and projects; it can change while the head stays.
+    active_at: Option<i64>,
     reviewed_at: Option<CommitId>,
     feedback_sent_at: Option<CommitId>,
     hidden: bool,
@@ -706,6 +708,7 @@ impl SidebarEntryInput {
             path: entry.workspace.path.clone(),
             default: entry.workspace.is_default,
             head: entry.workspace.head.commit.clone(),
+            active_at: entry.workspace.active_at,
             reviewed_at: entry.review.reviewed_at.clone(),
             feedback_sent_at: entry.review.feedback_sent_at.clone(),
             hidden: entry.review.hidden,
@@ -719,6 +722,7 @@ impl SidebarEntryInput {
             && self.path == entry.workspace.path
             && self.default == entry.workspace.is_default
             && self.head == entry.workspace.head.commit
+            && self.active_at == entry.workspace.active_at
             && self.reviewed_at == entry.review.reviewed_at
             && self.feedback_sent_at == entry.review.feedback_sent_at
             && self.hidden == entry.review.hidden
@@ -754,7 +758,6 @@ struct HomeInput {
     entries: Vec<HomeEntryInput>,
     // Home lists every project's workspaces, as the sidebar does.
     projects: Vec<SidebarSlotInput>,
-    recent: Vec<(PathBuf, String)>,
 }
 
 impl HomeInput {
@@ -770,6 +773,7 @@ impl HomeInput {
                 .map(|entry| HomeEntryInput {
                     name: entry.workspace.name.clone(),
                     head: entry.workspace.head.commit.clone(),
+                    active_at: entry.workspace.active_at,
                     description: entry.workspace.head.description.clone(),
                     reviewed_at: entry.review.reviewed_at.clone(),
                     feedback_sent_at: entry.review.feedback_sent_at.clone(),
@@ -784,7 +788,6 @@ impl HomeInput {
                 .iter()
                 .map(|slot| SidebarSlotInput::capture(state, slot))
                 .collect(),
-            recent: state.recent.clone(),
         }
     }
 
@@ -794,7 +797,6 @@ impl HomeInput {
             || self.show_hidden != state.show_hidden
             || self.hide_empty != state.settings.hide_empty
             || self.entries.len() != state.workspaces.len()
-            || self.recent != state.recent
             || self.projects.len() != state.projects.len()
             || !self
                 .projects
@@ -810,6 +812,7 @@ impl HomeInput {
             .all(|(stored, entry)| {
                 stored.name == entry.workspace.name
                     && stored.head == entry.workspace.head.commit
+                    && stored.active_at == entry.workspace.active_at
                     && stored.description == entry.workspace.head.description
                     && stored.reviewed_at == entry.review.reviewed_at
                     && stored.feedback_sent_at == entry.review.feedback_sent_at
@@ -824,6 +827,8 @@ impl HomeInput {
 struct HomeEntryInput {
     name: String,
     head: CommitId,
+    // Orders Home; it can change while the head stays.
+    active_at: Option<i64>,
     description: String,
     reviewed_at: Option<CommitId>,
     feedback_sent_at: Option<CommitId>,

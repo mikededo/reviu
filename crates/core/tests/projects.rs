@@ -36,6 +36,7 @@ fn entry(project: &str, name: &str) -> WorkspaceEntry {
                 description: String::new(),
             },
             is_default: name == "default",
+            active_at: None,
         },
         review: WorkspaceReview::default(),
         review_error: None,
@@ -1883,38 +1884,48 @@ fn confirming_another_projects_workspace_in_the_palette_switches_to_it() {
 }
 
 #[test]
-fn home_shows_five_workspaces_with_this_sessions_opens_first() {
+fn home_shows_the_five_latest_active_workspaces_and_orders_projects_by_activity() {
     let mut state = AppState::new();
-    update(&mut state, loaded_projects(&["live", "other"], &[]));
-    let names = ["a", "b", "c", "d", "e", "f"];
+    update(&mut state, loaded_projects(&["live", "other", "idle"], &[]));
+    let active = |project: &str, name: &str, at: Option<i64>| {
+        let mut entry = entry(project, name);
+        entry.workspace.active_at = at;
+        entry
+    };
     live(
         &mut state,
         "live",
-        names.iter().map(|name| entry("live", name)).collect(),
+        vec![active("live", "a", Some(10)), active("live", "b", None)],
     );
-    overview(&mut state, "other", vec![entry("other", "z")]);
-    let listed = |state: &AppState| -> Vec<String> {
-        reviu_core::app::view::home(state)
-            .cards
-            .into_iter()
-            .map(|card| card.name)
-            .collect()
-    };
-    assert_eq!(listed(&state), ["a", "b", "c", "d", "e"]);
+    // The first and oldest of "other" is older than anything in "live": only its latest counts.
+    overview(
+        &mut state,
+        "other",
+        vec![
+            active("other", "y", Some(5)),
+            active("other", "z", Some(40)),
+        ],
+    );
+    overview(&mut state, "idle", vec![active("idle", "q", None)]);
 
-    update(&mut state, Msg::OpenWorkspace("f".into()));
-    update(&mut state, Msg::OpenWorkspace("c".into()));
-    update(&mut state, Msg::GoHome);
+    let cards: Vec<String> = reviu_core::app::view::home(&state)
+        .cards
+        .into_iter()
+        .map(|card| card.name)
+        .collect();
     assert_eq!(
-        listed(&state),
-        ["c", "f", "a", "b", "d"],
-        "the latest open leads and the rest keep their order"
+        cards,
+        ["z", "a", "y", "b", "q"],
+        "the latest active lead, across projects; unknown times keep the sidebar's order after them"
     );
+
+    let projects: Vec<String> = reviu_core::app::view::projects(&state)
+        .into_iter()
+        .map(|project| project.name)
+        .collect();
     assert_eq!(
-        state.recent,
-        [
-            (path("live"), "c".to_string()),
-            (path("live"), "f".to_string())
-        ]
+        projects,
+        ["other", "live", "idle"],
+        "a project is as active as its latest workspace"
     );
 }

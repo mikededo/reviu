@@ -196,6 +196,11 @@ fn workspaces_lists_both_with_paths_and_heads_without_snapshotting() {
     assert_eq!(default.head.description, r#"task with "quotes" and spaces"#);
     assert_eq!(default.head.commit.as_str().len(), 40);
     assert!(!default.head.change.as_str().is_empty());
+    assert!(
+        default.active_at.is_some_and(|at| at > 1_600_000_000),
+        "the working copy's committer time: {:?}",
+        default.active_at
+    );
 
     let second = find_workspace(&workspaces, "second");
     assert!(!second.is_default);

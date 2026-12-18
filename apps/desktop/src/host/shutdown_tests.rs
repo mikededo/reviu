@@ -73,6 +73,7 @@ impl Vcs for FakeVcs {
                 description: "a description".to_string(),
             },
             is_default: false,
+            active_at: None,
         }])
     }
 

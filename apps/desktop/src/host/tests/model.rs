@@ -723,3 +723,31 @@ fn projects_section_follows_the_known_list_only() {
     assert_eq!(builds(), initial + 2);
     assert_matches_full(&desktop, true);
 }
+
+#[test]
+fn home_follows_workspace_activity_on_unchanged_heads() {
+    let harness = code_diff_harness();
+    let (desktop, mut app) = mount(&harness);
+    wait_repo_ready(&desktop, &mut app);
+    assert_matches_full(&desktop, true);
+
+    // A refresh can learn a head's time without the head moving: a Git read that failed once,
+    // or jj's snapshot time arriving with the same commit.
+    let last = {
+        let mut state = desktop.state.borrow_mut();
+        let last = state.workspaces.last_mut().expect("a workspace");
+        last.workspace.active_at = Some(1_700_000_000);
+        last.workspace.name.clone()
+    };
+    desktop.apply(Msg::ForgetProject(PathBuf::from("/never-known")));
+    assert_matches_full(&desktop, true);
+    let first = published(&desktop)
+        .field("home")
+        .and_then(|home| home.field("cards"))
+        .and_then(|cards| match cards {
+            zgx_script::Value::List(cards) => cards.first().cloned(),
+            _ => None,
+        })
+        .and_then(|card| card.field("name").cloned());
+    assert_eq!(first, Some(zgx_script::Value::from(last.as_str())));
+}

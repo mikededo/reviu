@@ -595,6 +595,41 @@ impl GitCli {
         Ok((git_dir, common_dir))
     }
 
+    /// Every head's committer time, in one read for the whole listing. It only
+    /// orders Home, so a failed read leaves the times unknown instead of
+    /// failing the listing.
+    fn fill_active_at(&self, root: &Path, workspaces: &mut [Workspace]) {
+        let heads: Vec<&str> = workspaces
+            .iter()
+            .map(|workspace| workspace.head.commit.as_str())
+            .filter(|head| *head != "unborn")
+            .collect();
+        if heads.is_empty() {
+            return;
+        }
+        let mut args = vec![
+            "log",
+            "--no-walk=unsorted",
+            "--no-show-signature",
+            "--format=%H %ct",
+        ];
+        args.extend(heads);
+        args.push("--");
+        let Ok(stdout) = self.run(root, &args) else {
+            return;
+        };
+        let times: BTreeMap<&str, i64> = stdout
+            .lines()
+            .filter_map(|line| {
+                let (commit, time) = line.split_once(' ')?;
+                Some((commit, time.parse().ok()?))
+            })
+            .collect();
+        for workspace in workspaces {
+            workspace.active_at = times.get(workspace.head.commit.as_str()).copied();
+        }
+    }
+
     fn worktree_name(&self, path: &Path) -> Result<String, PortError> {
         let (git_dir, common_dir) = self.git_dirs(path)?;
         if git_dir == common_dir {
@@ -1013,8 +1048,10 @@ impl Vcs for GitCli {
                     description,
                 },
                 is_default,
+                active_at: None,
             });
         }
+        self.fill_active_at(&repo.root, &mut workspaces);
         Ok(workspaces)
     }
 

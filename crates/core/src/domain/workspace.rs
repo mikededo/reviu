@@ -114,6 +114,11 @@ pub struct Workspace {
     pub path: PathBuf,
     pub head: Revision,
     pub is_default: bool,
+    /// When its head was last written, in Unix seconds: the committer time,
+    /// which jj moves on every snapshot of the working copy and Git on each
+    /// commit. `None` when the backend could not say.
+    #[serde(default)]
+    pub active_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

@@ -22,10 +22,11 @@ const WORKSPACES_TEMPLATE: &str = concat!(
     r#" ++ self.root() ++ "\0""#,
     r#" ++ self.target().commit_id() ++ "\0""#,
     r#" ++ self.target().change_id() ++ "\0""#,
-    r#" ++ self.target().description() ++ "\0""#
+    r#" ++ self.target().description() ++ "\0""#,
+    r#" ++ self.target().committer().timestamp().format("%s") ++ "\0""#
 );
 
-const FIELD_COUNT: usize = 5;
+const FIELD_COUNT: usize = 6;
 const REVISION_LIMIT: usize = 100;
 const REVISION_FIELD_COUNT: usize = 3;
 const SHA1_HEX_LEN: usize = 40;
@@ -859,6 +860,8 @@ fn parse_workspaces(stdout: &str) -> Result<Vec<Workspace>, PortError> {
         let commit = required_field(chunk[2], "workspace commit id")?;
         let change = required_field(chunk[3], "workspace change id")?;
         let description = chunk[4].lines().next().unwrap_or("").to_string();
+        // A timestamp jj cannot format only loses the ordering, not the workspace.
+        let active_at = chunk[5].parse().ok();
         workspaces.push(Workspace {
             name: name.to_string(),
             path: PathBuf::from(path),
@@ -868,6 +871,7 @@ fn parse_workspaces(stdout: &str) -> Result<Vec<Workspace>, PortError> {
                 description,
             },
             is_default: name == "default",
+            active_at,
         });
     }
     Ok(workspaces)

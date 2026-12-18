@@ -97,6 +97,7 @@ fn workspace_at(name: &str, head: &str, path: &str) -> Workspace {
             description: format!("{name} description"),
         },
         is_default: false,
+        active_at: None,
     }
 }
 

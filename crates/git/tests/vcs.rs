@@ -284,6 +284,15 @@ fn linked_worktrees_share_repo_identity_and_have_stable_names() {
     assert_eq!(detached_ws.head.description, "detached");
     assert_eq!(detached_ws.head.commit.as_str(), base_sha);
     assert_eq!(detached_ws.head.change.as_str(), base_sha);
+    assert!(
+        default.active_at.is_some_and(|at| at > 1_600_000_000),
+        "the head's committer time: {:?}",
+        default.active_at
+    );
+    assert_eq!(
+        detached_ws.active_at, default.active_at,
+        "two worktrees on one commit share its time"
+    );
 
     let canonical_pruned = fs::canonicalize(temp.path())
         .expect("canonical temp")

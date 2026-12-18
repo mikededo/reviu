@@ -402,7 +402,6 @@ local function list_row(props: {
 			grow = 1,
 			min_w = 0,
 			text_size = "$font.size.lg",
-			weight = "$font.weight.medium",
 			color = if props.dim then "$text.secondary" else "$text.primary",
 			truncate = true,
 		},

@@ -51,6 +51,7 @@ fn ws(name: &str) -> Workspace {
             description: "desc".into(),
         },
         is_default: name == "default",
+        active_at: None,
     }
 }
 
