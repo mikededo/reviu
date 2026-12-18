@@ -452,7 +452,7 @@ OverviewStatsLoaded { path: PathBuf, workspace: String, result: Result<Diff, Str
 ParentsLoaded { root: PathBuf, result: Result<BTreeMap<String, String>, String> },
 OpenProjectWorkspace { project: PathBuf, workspace: String },
 ProjectSwitchFailed(PathBuf),
-ConfigWritten(Result<(), String>),
+ConfigWritten(Result<(), String>), OpenWithFinished(Result<(), String>),
 ToggleProject(PathBuf), ToggleEmpty(PathBuf), ToggleStack { project: PathBuf, workspace: String },
 SetProjectReviewed { project: PathBuf, workspace: String, reviewed: bool },
 SetProjectHidden { project: PathBuf, workspace: String, hidden: bool },
@@ -470,7 +470,7 @@ OpenWith { app: String, path: PathBuf },
 - `OpenProjectWorkspace` on the live project behaves as `OpenWorkspace`. On another project it sets `pending_open` and returns `SwitchProject`; the desktop runs its existing switch, which waits for the save barrier and pending feedback. When `RepoLoaded` arrives for that root, core opens the pending workspace if it still exists, or stays on Home with a notice. `ProjectSwitchFailed` clears `pending_open` and keeps the current project. A newer `OpenProjectWorkspace` replaces the pending one.
 - `SetProjectReviewed` and `SetProjectHidden` on the live project behave as `SetReviewed` and `SetHidden`. On an overview they change its entry and return `SaveReview` with the overview's repo, under the same rules: blocked while that entry has a `review_error`.
 - `ForgetProject` on a declared slot that is not live removes the slot and returns `RemoveProject`. ⌘O and Home keep dispatching `project.switch`; the resulting `RepoLoaded` adds the project as above.
-- `OpenIn` resolves the app from the config and returns `OpenWith` with the workspace path. It does nothing when the config does not name that app. A failure shows a notice.
+- `OpenIn` resolves the app from the config and returns `OpenWith` with the workspace path. It does nothing when the config does not name that app. `OpenWithFinished(Err(_))` shows a short Spanish notice naming the app; `Ok` changes nothing.
 - `LoadParents` asks `Vcs::workspace_parents`. Late or failed results leave the previous parents. Request it after each successful `RepoLoaded` and overview read.
 
 ```rust
