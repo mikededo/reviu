@@ -31,6 +31,8 @@ export type HomeModel = {
 	has_hidden: boolean,
 	next: string?,
 	cards: { Card },
+	settled: boolean,
+	recent_limit: number,
 }
 
 -- The sidebar's fold as Home's panel sees it: folded, the panel is `widens`
@@ -561,6 +563,21 @@ local function view(
 		end
 		return m.home.cards
 	end)
+	local settled = ui.computed(function(): boolean
+		local m = read()
+		return m.home ~= nil and m.home.settled == true
+	end)
+	-- The rows *Recientes* leaves free. The island sits as if it held all of
+	-- them and grows down into this space, so rows that arrive never move it.
+	local reserved = ui.computed(function(): number
+		local m = read()
+		local limit = if m.home ~= nil then m.home.recent_limit or 0 else 0
+		local shown = #cards:get()
+		if shown == 0 and settled:get() then
+			shown = 1
+		end
+		return math.max(limit - shown, 0) * ROW_HEIGHT
+	end)
 
 	-- The launcher is one island over the decoration, so nothing behind competes with the text.
 	local search = Button {
@@ -603,7 +620,7 @@ local function view(
 		gap = 0,
 		section_label("Recientes"),
 		ui.show(function(): boolean
-			return #cards:get() > 0
+			return #cards:get() > 0 or not settled:get()
 		end, ui.each(cards, function(card: Card): Node
 			return card_row(card, dispatch)
 		end, {
@@ -677,7 +694,6 @@ local function view(
 		relative = true,
 		w = `min({CONTENT_WIDTH}px, 100%)`,
 		mt = "auto",
-		mb = "auto",
 		items = "stretch",
 		gap = 0,
 		bg = "$surface.base",
@@ -724,6 +740,16 @@ local function view(
 				pt = "$reviu.space.10",
 				pb = "$reviu.space.10",
 				content,
+				ui.div {
+					id = "home-reserve",
+					w = 0,
+					h = function(): number
+						return reserved:get()
+					end,
+					shrink = 0,
+					mb = "auto",
+					aria_hidden = true,
+				},
 			},
 		},
 	}

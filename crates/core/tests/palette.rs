@@ -346,66 +346,62 @@ fn files_and_workspaces_respect_visibility_settings() {
             .map(|item| item.title)
             .collect::<Vec<_>>()
     };
-    assert_eq!(
-        workspace_names(&empty_state),
-        vec!["full", "loading", "failed"]
-    );
+    assert_eq!(workspace_names(&empty_state), vec!["full", "failed"]);
     update(&mut empty_state, Msg::OpenWorkspace("empty".to_string()));
     assert_eq!(
         workspace_names(&empty_state),
-        vec!["empty", "full", "loading", "failed"]
+        vec!["empty", "full", "failed"]
     );
 }
 
 #[test]
-fn empty_stats_arrival_refreshes_an_open_palette_for_hide_empty() {
+fn stats_arrival_refreshes_an_open_palette_for_hide_empty() {
     let mut state = AppState::new();
     update(&mut state, Msg::SettingsLoaded(Ok(Settings::default())));
+    update(&mut state, Msg::SetHideEmpty(true));
     let effects = update(
         &mut state,
-        Msg::RepoLoaded(Ok((repo(), vec![entry("a"), entry("b")]))),
+        Msg::RepoLoaded(Ok((repo(), vec![entry("a"), entry("b"), entry("c")]))),
     );
-    let request = effects
-        .iter()
-        .find_map(|effect| match effect {
-            reviu_core::app::state::Effect::LoadStats {
-                workspace, request, ..
-            } if workspace.name == "a" => Some(*request),
-            _ => None,
-        })
-        .expect("stats request for a");
-    update(&mut state, Msg::SetHideEmpty(true));
+    let answer = |state: &mut AppState, name: &str, paths: &[&str]| {
+        let request = effects
+            .iter()
+            .find_map(|effect| match effect {
+                reviu_core::app::state::Effect::LoadStats {
+                    workspace, request, ..
+                } if workspace.name == name => Some(*request),
+                _ => None,
+            })
+            .expect("a stats request");
+        update(
+            state,
+            Msg::StatsLoaded {
+                workspace: name.to_string(),
+                request,
+                result: Ok(diff_of(paths, &format!("{name}-head"))),
+            },
+        );
+    };
+    answer(&mut state, "b", &["b.rs"]);
+    answer(&mut state, "c", &["c.rs"]);
     update(&mut state, Msg::Palette(PaletteMsg::Open));
     update(&mut state, Msg::Palette(PaletteMsg::Move(1)));
     assert_eq!(
         state.palette.as_ref().expect("palette").items[1].command,
-        Command::OpenWorkspace("b".to_string())
+        Command::OpenWorkspace("c".to_string()),
+        "a has no stats yet, so it is not listed"
     );
 
-    update(
-        &mut state,
-        Msg::StatsLoaded {
-            workspace: "a".to_string(),
-            request,
-            result: Ok(Diff {
-                range: DiffRange {
-                    base: CommitId::new("base"),
-                    head: CommitId::new("a-head"),
-                },
-                files: Vec::new(),
-            }),
-        },
-    );
-    let palette = state.palette.as_ref().expect("palette stays open on b");
+    answer(&mut state, "a", &["a.rs"]);
+
+    let palette = state.palette.as_ref().expect("palette stays open on c");
     assert_eq!(
         palette.items[palette.selected].command,
-        Command::OpenWorkspace("b".to_string())
+        Command::OpenWorkspace("c".to_string())
     );
-    assert!(
-        !palette
-            .items
-            .iter()
-            .any(|item| item.command == Command::OpenWorkspace("a".to_string()))
+    assert_eq!(
+        palette.items[0].command,
+        Command::OpenWorkspace("a".to_string())
     );
 }
 

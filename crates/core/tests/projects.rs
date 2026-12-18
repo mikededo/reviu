@@ -348,7 +348,6 @@ fn empty_and_hidden_parents_promote_their_children_without_counting_them_twice()
             .collect::<Vec<_>>(),
         ["b"]
     );
-    assert_eq!(model.total, 3);
 }
 
 #[test]
@@ -1737,7 +1736,7 @@ fn a_launch_failure_explains_which_app_failed() {
 }
 
 #[test]
-fn sidebar_reports_project_state_empty_rows_and_non_empty_review_counts() {
+fn sidebar_reports_project_state_and_empty_rows() {
     let mut state = AppState::new();
     let mut marked = entry("live", "marked");
     marked.review.mark_reviewed(&marked.workspace.head.commit);
@@ -1777,7 +1776,6 @@ fn sidebar_reports_project_state_empty_rows_and_non_empty_review_counts() {
     assert_eq!(groups[2].state, ProjectState::Failed("missing".into()));
     let live_group = &groups[0];
     assert_eq!(live_group.state, ProjectState::Ready);
-    assert_eq!((live_group.reviewed, live_group.total), (1, 1));
     assert!(live_group.live && live_group.empty_open);
     assert_eq!(live_group.empty[0].name, "empty");
     assert_eq!(live_group.rows[0].status, ReviewStatus::Reviewed);
@@ -1807,7 +1805,6 @@ fn sidebar_reports_project_state_empty_rows_and_non_empty_review_counts() {
             .iter()
             .any(|row| row.name == "hidden" && row.hidden)
     );
-    assert_eq!((groups[0].reviewed, groups[0].total), (1, 1));
 }
 
 #[test]
@@ -2212,4 +2209,106 @@ fn a_discarded_alias_listing_keeps_the_live_fallback() {
         live_groups(&state),
         (vec!["feature".into()], vec!["default".into()])
     );
+}
+
+fn overview_stats(project: &str, workspace: &str, count: u32) -> Msg {
+    Msg::OverviewStatsLoaded {
+        path: path(project),
+        workspace: workspace.into(),
+        result: Ok(stats_diff(&CommitId::new(format!("{project}-head")), count)),
+    }
+}
+
+fn hiding_empty() -> Msg {
+    Msg::SettingsLoaded(Ok(Settings {
+        hide_empty: true,
+        ..Settings::default()
+    }))
+}
+
+#[test]
+fn a_project_with_nothing_to_list_is_inert_and_sorts_after_projects_with_rows() {
+    let mut state = AppState::new();
+    update(&mut state, hiding_empty());
+    update(
+        &mut state,
+        loaded_projects(&["quiet", "cleaned", "live", "loading", "failed"], &[]),
+    );
+    let mut task = entry("live", "task");
+    task.stats = Load::Ready(files(1));
+    live(&mut state, "live", vec![task]);
+    overview(&mut state, "quiet", Vec::new());
+    overview(&mut state, "cleaned", vec![entry("cleaned", "done")]);
+    update(
+        &mut state,
+        Msg::OverviewLoaded {
+            path: path("failed"),
+            result: Err("missing".into()),
+        },
+    );
+    let order = |state: &AppState| -> Vec<(String, bool)> {
+        sidebar(state)
+            .into_iter()
+            .map(|project| (project.name, project.inert))
+            .collect()
+    };
+    let named = |rows: &[(&str, bool)]| -> Vec<(String, bool)> {
+        rows.iter()
+            .map(|(name, inert)| (name.to_string(), *inert))
+            .collect()
+    };
+    assert_eq!(
+        order(&state),
+        named(&[
+            ("cleaned", false),
+            ("live", false),
+            ("loading", false),
+            ("failed", false),
+            ("quiet", true),
+        ]),
+        "a project whose only workspace is unread keeps its place"
+    );
+
+    update(&mut state, overview_stats("cleaned", "done", 0));
+    assert_eq!(
+        order(&state),
+        named(&[
+            ("live", false),
+            ("loading", false),
+            ("failed", false),
+            ("quiet", true),
+            ("cleaned", true),
+        ]),
+        "once its read says it has nothing to list, it moves once, keeping config order"
+    );
+
+    update(&mut state, Msg::SetHideEmpty(false));
+    let cleaned = sidebar(&state)
+        .into_iter()
+        .find(|project| project.name == "cleaned")
+        .expect("cleaned project");
+    assert!(
+        !cleaned.inert && cleaned.empty[0].name == "done",
+        "with hide_empty off its Sin cambios group gives it something to list"
+    );
+}
+
+#[test]
+fn home_settles_once_every_listing_and_every_first_read_has_answered() {
+    let settled = |state: &AppState| reviu_core::app::view::home(state).settled;
+    let mut state = AppState::new();
+    update(&mut state, hiding_empty());
+    update(&mut state, loaded_projects(&["live", "other"], &[]));
+    live(&mut state, "live", Vec::new());
+    assert!(!settled(&state), "another project's overview is still due");
+
+    overview(&mut state, "other", vec![entry("other", "task")]);
+    assert!(
+        !settled(&state),
+        "a workspace still waits for its first read"
+    );
+
+    update(&mut state, overview_stats("other", "task", 0));
+    assert!(settled(&state));
+    assert!(reviu_core::app::view::home(&state).cards.is_empty());
 }

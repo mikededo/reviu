@@ -62,6 +62,10 @@ impl<T> Load<T> {
     pub fn is_loading(&self) -> bool {
         matches!(self, Load::Loading)
     }
+
+    pub fn is_settled(&self) -> bool {
+        matches!(self, Load::Ready(_) | Load::Failed(_))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1834,16 +1838,29 @@ pub fn workspace_active(state: &AppState, name: &str) -> bool {
     matches!(&state.route, Route::Workspace { name: route, .. } if route == name)
 }
 
-pub fn workspace_visible(state: &AppState, entry: &WorkspaceEntry) -> bool {
+/// With `hide_empty`, a workspace is listed only once a read says it has
+/// changes, so a list never shows a row that its first read then removes.
+pub fn workspace_visible(state: &AppState, root: &Path, entry: &WorkspaceEntry) -> bool {
     let hidden_by_review = !state.show_hidden && entry.review.hidden;
-    let hidden_empty = state.settings.hide_empty
-        && state
-            .repo
-            .ready()
-            .and_then(|repo| state.known_stats(&repo.root, entry))
-            .is_some_and(|stats| stats.files == 0)
-        && !workspace_active(state, &entry.workspace.name);
-    !hidden_by_review && !hidden_empty
+    let known_empty = state
+        .known_stats(root, entry)
+        .is_some_and(|stats| stats.files == 0);
+    let hidden_by_stats =
+        hides_by_stats(state, root, entry) && (known_empty || state.awaits_stats(root, entry));
+    !hidden_by_review && !hidden_by_stats
+}
+
+/// Left out of the lists only until its stats arrive: whether it is shown is
+/// not decided yet.
+pub fn workspace_pending(state: &AppState, root: &Path, entry: &WorkspaceEntry) -> bool {
+    let hidden_by_review = !state.show_hidden && entry.review.hidden;
+    !hidden_by_review && hides_by_stats(state, root, entry) && state.awaits_stats(root, entry)
+}
+
+fn hides_by_stats(state: &AppState, root: &Path, entry: &WorkspaceEntry) -> bool {
+    let active = state.repo.ready().is_some_and(|repo| repo.root == root)
+        && workspace_active(state, &entry.workspace.name);
+    state.settings.hide_empty && !active
 }
 
 fn start_repo_load(state: &mut AppState, cwd: PathBuf) -> Vec<Effect> {

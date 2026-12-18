@@ -11,7 +11,7 @@ use reviu_core::app::palette::{Command as PaletteCommand, items as palette_items
 use reviu_core::app::state::{
     AppState, DiffLayout, DiffStats, Effect, FileKind, FileRule, Load, Msg, Notice, Route,
     ScrollAlign, ScrollRequest, Settings, Tab, ThemeChoice, WorkspaceEntry, refresh_workspaces,
-    update,
+    update, workspace_visible,
 };
 use reviu_core::app::view::{all_collapsed, hidden_files};
 use reviu_core::domain::diff::{Diff, parse_git_patch};
@@ -4017,6 +4017,26 @@ fn home_reload_recovery_guard_retains_the_checkout_and_suppresses_its_reads() {
 }
 
 #[test]
+fn hide_empty_keeps_a_recovery_entry_listed_since_no_read_will_decide_it() {
+    let mut state = state_with_entries(vec![entry("a")]);
+    state.settings.hide_empty = true;
+    let mut replacement = entry("a");
+    replacement.workspace.path = PathBuf::from("/repo/replacement");
+    let mut entries = vec![replacement, entry("b")];
+    state.retain_compositions(&mut entries, |name| name == "a");
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
+
+    let shown: Vec<_> = state
+        .workspaces
+        .iter()
+        .inspect(|entry| assert!(!entry.stats.is_settled(), "no read has answered yet"))
+        .filter(|entry| workspace_visible(&state, Path::new("/repo"), entry))
+        .map(|entry| entry.workspace.name.as_str())
+        .collect();
+    assert_eq!(shown, ["a"], "only the entry whose read is due waits");
+}
+
+#[test]
 fn retained_repo_root_survives_a_listing_failure() {
     let mut state = state_with_workspaces(&["a"]);
     let root = PathBuf::from("/repo");
@@ -5408,7 +5428,7 @@ fn a_head_moved_by_a_poll_gets_no_fallback_on_the_next_reload() {
         Msg::RepoLoaded(Ok((repo(), vec![moved("a"), entry("b")]))),
     );
 
-    assert_eq!(shown(&state), ["a", "b"]);
+    assert_eq!(state.known_stats(&repo().root, &state.workspaces[0]), None);
 }
 
 #[test]

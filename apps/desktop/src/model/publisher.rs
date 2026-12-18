@@ -6,7 +6,7 @@ use reviu_core::app::stack::Stack;
 use reviu_core::app::state::OpenWorkspace;
 use reviu_core::app::state::guide::{GuideLoad, ResolvedGuide};
 use reviu_core::app::state::{
-    Comparison, ScrollRequest, ThemeDraft, WorkspaceEntry, workspace_visible,
+    Comparison, ScrollRequest, ThemeDraft, WorkspaceEntry, workspace_pending, workspace_visible,
 };
 use reviu_core::domain::diff::Diff;
 use reviu_core::domain::review::WorkspaceReview;
@@ -592,7 +592,7 @@ impl SidebarInput {
             entries: state
                 .workspaces
                 .iter()
-                .map(|entry| SidebarEntryInput::capture(entry, live_sidebar_stats(state, entry)))
+                .map(|entry| SidebarEntryInput::capture(entry, live_sidebar_listing(state, entry)))
                 .collect(),
             projects: state
                 .projects
@@ -612,7 +612,7 @@ impl SidebarInput {
             && self.open_stacks == state.open_stacks
             && self.parents == state.parents
             && sidebar_entries_match(&self.entries, &state.workspaces, |entry| {
-                live_sidebar_stats(state, entry)
+                live_sidebar_listing(state, entry)
             })
             && self.projects.len() == state.projects.len()
             && self
@@ -649,12 +649,7 @@ impl SidebarSlotInput {
                     .map(|entry| {
                         SidebarEntryInput::capture(
                             entry,
-                            view::sidebar_stats(
-                                state,
-                                &overview.repo.root,
-                                &overview.parents,
-                                entry,
-                            ),
+                            sidebar_listing(state, &overview.repo.root, &overview.parents, entry),
                         )
                     })
                     .collect(),
@@ -681,7 +676,7 @@ impl SidebarSlotInput {
                 stored.name == overview.repo.name
                     && stored.parents == overview.parents
                     && sidebar_entries_match(&stored.entries, &overview.workspaces, |entry| {
-                        view::sidebar_stats(state, &overview.repo.root, &overview.parents, entry)
+                        sidebar_listing(state, &overview.repo.root, &overview.parents, entry)
                     })
             }
             _ => false,
@@ -698,11 +693,19 @@ struct SidebarEntryInput {
     feedback_sent_at: Option<CommitId>,
     hidden: bool,
     working: bool,
+    listing: SidebarListing,
+}
+
+// A failed read and one still due both show no stats, but only the second
+// keeps the row out under `hide_empty`.
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SidebarListing {
     stats: Option<DiffStats>,
+    pending: bool,
 }
 
 impl SidebarEntryInput {
-    fn capture(entry: &WorkspaceEntry, stats: Option<DiffStats>) -> Self {
+    fn capture(entry: &WorkspaceEntry, listing: SidebarListing) -> Self {
         Self {
             name: entry.workspace.name.clone(),
             path: entry.workspace.path.clone(),
@@ -712,11 +715,11 @@ impl SidebarEntryInput {
             feedback_sent_at: entry.review.feedback_sent_at.clone(),
             hidden: entry.review.hidden,
             working: threads_working(&entry.threads),
-            stats,
+            listing,
         }
     }
 
-    fn matches(&self, entry: &WorkspaceEntry, stats: Option<DiffStats>) -> bool {
+    fn matches(&self, entry: &WorkspaceEntry, listing: SidebarListing) -> bool {
         self.name == entry.workspace.name
             && self.path == entry.workspace.path
             && self.default == entry.workspace.is_default
@@ -725,27 +728,42 @@ impl SidebarEntryInput {
             && self.feedback_sent_at == entry.review.feedback_sent_at
             && self.hidden == entry.review.hidden
             && self.working == threads_working(&entry.threads)
-            && self.stats == stats
+            && self.listing == listing
     }
 }
 
-fn live_sidebar_stats(state: &AppState, entry: &WorkspaceEntry) -> Option<DiffStats> {
-    state
-        .repo
-        .ready()
-        .and_then(|repo| view::sidebar_stats(state, &repo.root, &state.parents, entry))
+fn sidebar_listing(
+    state: &AppState,
+    root: &Path,
+    parents: &BTreeMap<String, WorkspaceParent>,
+    entry: &WorkspaceEntry,
+) -> SidebarListing {
+    SidebarListing {
+        stats: view::sidebar_stats(state, root, parents, entry),
+        pending: workspace_pending(state, root, entry),
+    }
+}
+
+fn live_sidebar_listing(state: &AppState, entry: &WorkspaceEntry) -> SidebarListing {
+    state.repo.ready().map_or(
+        SidebarListing {
+            stats: None,
+            pending: false,
+        },
+        |repo| sidebar_listing(state, &repo.root, &state.parents, entry),
+    )
 }
 
 fn sidebar_entries_match(
     stored: &[SidebarEntryInput],
     entries: &[WorkspaceEntry],
-    stats: impl Fn(&WorkspaceEntry) -> Option<DiffStats>,
+    listing: impl Fn(&WorkspaceEntry) -> SidebarListing,
 ) -> bool {
     stored.len() == entries.len()
         && stored
             .iter()
             .zip(entries)
-            .all(|(stored, entry)| stored.matches(entry, stats(entry)))
+            .all(|(stored, entry)| stored.matches(entry, listing(entry)))
 }
 
 struct HomeInput {
@@ -756,7 +774,9 @@ struct HomeInput {
     entries: Vec<HomeEntryInput>,
     // Home lists every project's workspaces, as the sidebar does.
     projects: Vec<SidebarSlotInput>,
+    overview_visible: Vec<bool>,
     recent: Vec<(PathBuf, String)>,
+    settled: bool,
 }
 
 impl HomeInput {
@@ -779,7 +799,7 @@ impl HomeInput {
                     drafts: entry.review.drafts.len(),
                     working: threads_working(&entry.threads),
                     stats: entry.stats.clone(),
-                    visible: workspace_visible(state, entry),
+                    visible: live_visible(state, entry),
                 })
                 .collect(),
             projects: state
@@ -787,7 +807,9 @@ impl HomeInput {
                 .iter()
                 .map(|slot| SidebarSlotInput::capture(state, slot))
                 .collect(),
+            overview_visible: overview_visible(state),
             recent: state.recent.clone(),
+            settled: view::home_settled(state),
         }
     }
 
@@ -798,6 +820,8 @@ impl HomeInput {
             || self.hide_empty != state.settings.hide_empty
             || self.entries.len() != state.workspaces.len()
             || self.recent != state.recent
+            || self.settled != view::home_settled(state)
+            || self.overview_visible != overview_visible(state)
             || self.projects.len() != state.projects.len()
             || !self
                 .projects
@@ -820,9 +844,32 @@ impl HomeInput {
                     && stored.drafts == entry.review.drafts.len()
                     && stored.working == threads_working(&entry.threads)
                     && stored.stats == entry.stats
-                    && stored.visible == workspace_visible(state, entry)
+                    && stored.visible == live_visible(state, entry)
             })
     }
+}
+
+fn live_visible(state: &AppState, entry: &WorkspaceEntry) -> bool {
+    state
+        .repo
+        .ready()
+        .is_some_and(|repo| workspace_visible(state, &repo.root, entry))
+}
+
+// The sidebar's input holds each entry's sidebar stats, which for a stacked
+// workspace are not the task stats Home's visibility follows.
+fn overview_visible(state: &AppState) -> Vec<bool> {
+    state
+        .projects
+        .iter()
+        .filter_map(|slot| Some((state.project_key(slot), slot.overview.ready()?)))
+        .flat_map(|(root, overview)| {
+            overview
+                .workspaces
+                .iter()
+                .map(move |entry| workspace_visible(state, root, entry))
+        })
+        .collect()
 }
 
 struct HomeEntryInput {

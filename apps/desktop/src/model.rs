@@ -781,8 +781,7 @@ fn sidebar_project_value(
         ("state", Value::from(state)),
         ("error", optional_text(error)),
         ("removable", Value::Bool(project.removable)),
-        ("reviewed", number(project.reviewed)),
-        ("total", number(project.total)),
+        ("inert", Value::Bool(project.inert)),
         ("rows", rows(&project.rows)),
         (
             "connectors",
@@ -898,6 +897,8 @@ fn home_value(state: &AppState) -> Value {
             model.next.as_deref().map_or(Value::Nil, Value::from),
         ),
         ("cards", Value::List(cards.into())),
+        ("settled", Value::Bool(model.settled)),
+        ("recent_limit", count(view::HOME_RECENT)),
     ])
 }
 

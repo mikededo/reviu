@@ -1330,6 +1330,15 @@ impl AppState {
             Load::Failed(_) => None,
         }
     }
+
+    /// A read is still due to tell whether the entry has changes. A failed
+    /// read is settled, and a live recovery entry is never read, so neither
+    /// waits.
+    pub(super) fn awaits_stats(&self, root: &Path, entry: &WorkspaceEntry) -> bool {
+        matches!(entry.stats, Load::Idle | Load::Loading)
+            && !(is_live(self, root) && self.recovery.contains(&entry.workspace.name))
+            && self.last_stats.fallback(root, &entry.workspace).is_none()
+    }
 }
 
 fn is_live(state: &AppState, path: &Path) -> bool {

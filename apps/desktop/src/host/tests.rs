@@ -4348,6 +4348,8 @@ fn returning_to_the_full_task_restores_the_reading_position_after_hiding_a_file(
 mod comments;
 mod feedback;
 mod guide;
+#[path = "tests/home.rs"]
+mod home;
 #[path = "tests/model.rs"]
 mod model;
 #[path = "tests/settings.rs"]

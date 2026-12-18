@@ -163,7 +163,7 @@ fn candidates(state: &AppState) -> Vec<PaletteItem> {
         for entry in project
             .entries
             .iter()
-            .filter(|entry| workspace_visible(state, entry))
+            .filter(|entry| workspace_visible(state, project.root, entry))
         {
             let name = entry.workspace.name.clone();
             let status = status_label(entry.review.status(&entry.workspace.head.commit));
