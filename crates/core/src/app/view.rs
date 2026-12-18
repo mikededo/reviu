@@ -61,7 +61,8 @@ pub fn sidebar(state: &AppState) -> Vec<SidebarProject> {
         .projects
         .iter()
         .map(|slot| {
-            if let Some(repo) = live.filter(|repo| repo.root == slot.path) {
+            let key = state.project_key(slot);
+            if let Some(repo) = live.filter(|repo| repo.root == key) {
                 return live_sidebar(state, repo);
             }
             let (repo, workspaces, loading) = match &slot.overview {
@@ -73,8 +74,7 @@ pub fn sidebar(state: &AppState) -> Vec<SidebarProject> {
                 Load::Idle | Load::Loading => (None, &[][..], ProjectState::Loading),
                 Load::Failed(error) => (None, &[][..], ProjectState::Failed(error.clone())),
             };
-            let mut project =
-                sidebar_project(state, &slot.path, repo, false, loading, slot.declared);
+            let mut project = sidebar_project(state, key, repo, false, loading, slot.declared);
             sidebar_rows(state, &mut project, workspaces);
             project
         })
@@ -174,15 +174,16 @@ pub fn projects(state: &AppState) -> Vec<ProjectItem> {
         .projects
         .iter()
         .map(|slot| {
-            let active = live.is_some_and(|repo| repo.root == slot.path);
+            let key = state.project_key(slot);
+            let active = live.is_some_and(|repo| repo.root == key);
             let repo = if active {
                 live
             } else {
                 slot.overview.ready().map(|overview| &overview.repo)
             };
             ProjectItem {
-                name: project_name(&slot.path, repo),
-                root: slot.path.display().to_string(),
+                name: project_name(key, repo),
+                root: key.display().to_string(),
                 active,
                 removable: slot.declared && !active,
             }

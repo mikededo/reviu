@@ -6,7 +6,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
 use std::time::Duration;
 
-use reviu_core::app::state::Ports;
+use reviu_core::app::state::{Load, Msg, Ports};
 use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::guide::Guide;
 use reviu_core::domain::review::WorkspaceReview;
@@ -47,6 +47,7 @@ return ui.column {
 		ui.button { id = "reload", "reload", on_click = function() dispatch("reload") end },
 		ui.button { id = "review-on", "on", on_click = function() dispatch("set_reviewed", { workspace = "a", reviewed = true }) end },
 		ui.button { id = "theme-dark", "dark", on_click = function() dispatch("set_theme", "dark") end },
+		ui.button { id = "switch-from-home", "switch", on_click = function() ui.call("project.switch", "/work/other") end },
 	},
 	ui.text { id = "route", function() return model:get().route end },
 	ui.text { id = "repo_state", function() return model:get().repo_state end },
@@ -129,6 +130,7 @@ struct RecordingVcs {
     events: Arc<Mutex<Vec<String>>>,
     fail_repo: AtomicBool,
     listing_gate: Mutex<Option<ListingGate>>,
+    diff_gate: Mutex<Option<(ListingGate, Diff)>>,
 }
 
 impl RecordingVcs {
@@ -145,6 +147,7 @@ impl RecordingVcs {
             events,
             fail_repo: AtomicBool::new(false),
             listing_gate: Mutex::new(None),
+            diff_gate: Mutex::new(None),
         }
     }
 
@@ -157,6 +160,19 @@ impl RecordingVcs {
             entered: Mutex::new(entered),
             release: Mutex::new(release),
         });
+    }
+
+    fn gate_next_diff(&self, head: &str) -> (mpsc::Receiver<()>, mpsc::Sender<()>) {
+        let (entered, started) = mpsc::channel();
+        let (resume, release) = mpsc::channel();
+        *self.diff_gate.lock().expect("diff gate lock") = Some((
+            ListingGate {
+                entered: Mutex::new(entered),
+                release: Mutex::new(release),
+            },
+            diff_of("a.rs", head),
+        ));
+        (started, resume)
     }
 
     fn record(&self, event: String) {
@@ -196,6 +212,20 @@ impl Vcs for RecordingVcs {
 
     fn diff(&self, _repo: &Repo, ws: &Workspace, snapshot: Snapshot) -> Result<Diff, PortError> {
         self.record(format!("diff:{}:{snapshot:?}", ws.name));
+        let gate = self.diff_gate.lock().expect("diff gate lock").take();
+        if let Some((gate, diff)) = gate {
+            gate.entered
+                .lock()
+                .expect("diff gate entered")
+                .send(())
+                .expect("signal diff start");
+            gate.release
+                .lock()
+                .expect("diff gate release")
+                .recv()
+                .expect("wait for diff release");
+            return Ok(diff);
+        }
         Ok(diff_of("a.rs", ws.head.commit.as_str()))
     }
 }
@@ -403,7 +433,7 @@ fn mount(
         reviews,
         settings,
         cwd,
-        Arc::new(crate::project::NoConfig),
+        Arc::new(crate::project::MemoryConfig::default()),
     )
 }
 
@@ -430,6 +460,7 @@ fn mount_with_config(
     let app = TestApp::new(move |runtime| {
         let host = ScriptHost::inline(runtime, "fixture", FIXTURE);
         let desktop = install(&host, ports, cwd, || false);
+        crate::project::install_switch(&host, Rc::downgrade(&desktop));
         *set.borrow_mut() = Some(desktop);
         host
     });
@@ -559,6 +590,154 @@ fn a_failed_sidebar_switch_clears_the_intent_without_leaving_the_live_workspace(
     assert_eq!(state.repo.ready().unwrap().root, old_root);
     assert!(
         matches!(state.route, reviu_core::app::state::Route::Workspace { ref name, .. } if name == "a")
+    );
+}
+
+#[test]
+fn sidebar_switch_is_dropped_while_home_is_opening_a_project() {
+    let dir = TempDir::new();
+    let sidebar_root = dir.path.join("sidebar");
+    let config = reviu_store::FileConfigStore::new(dir.path.join("config.toml"));
+    config.add_project(&sidebar_root).unwrap();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let root = PathBuf::from("/work/repo");
+    let live_vcs = Arc::new(RecordingVcs::new(
+        "live",
+        Repo {
+            root: root.clone(),
+            name: "live".into(),
+        },
+        vec![workspace("a", "head")],
+        events.clone(),
+    ));
+    let reviews = Arc::new(FakeReviews::new(
+        WorkspaceReview::default(),
+        events.clone(),
+        None,
+    ));
+    let (desktop, mut app) =
+        mount_with_config(live_vcs, reviews, Arc::default(), &root, Arc::new(config));
+    assert!(app.wait_until(|_| {
+        let state = desktop.state.borrow();
+        state.repo.ready().is_some() && state.projects.iter().any(|slot| slot.path == sidebar_root)
+    }));
+    let home_root = PathBuf::from("/work/other");
+    let home_vcs = Arc::new(RecordingVcs::new(
+        "home",
+        Repo {
+            root: home_root.clone(),
+            name: "home".into(),
+        },
+        vec![workspace("other", "home-head")],
+        events,
+    ));
+    let (started_tx, started_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    home_vcs.gate_next_listing(started_tx, release_rx);
+    desktop
+        .overview_reads
+        .borrow_mut()
+        .adapters
+        .insert(home_root.clone(), home_vcs);
+    app.click("switch-from-home");
+    assert!(app.wait_until(|_| started_rx.try_recv().is_ok()));
+
+    desktop.apply(Msg::OpenProjectWorkspace {
+        project: sidebar_root,
+        workspace: "sidebar".into(),
+    });
+    assert!(desktop.state.borrow().pending_open.is_none());
+    release_tx.send(()).unwrap();
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .repo
+            .ready()
+            .is_some_and(|repo| repo.root == home_root)
+    }));
+    wait_text(&mut app, "route", "home");
+}
+
+#[test]
+fn a_b_a_switch_drops_a_reply_from_the_previous_overview_of_b() {
+    let dir = TempDir::new();
+    let a = dir.path.join("a");
+    let b = dir.path.join("b");
+    let config = reviu_store::FileConfigStore::new(dir.path.join("config.toml"));
+    config.add_project(&b).unwrap();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let a_vcs = Arc::new(RecordingVcs::new(
+        "a",
+        Repo {
+            root: a.clone(),
+            name: "a".into(),
+        },
+        vec![workspace("task", "a-head")],
+        events.clone(),
+    ));
+    let b_vcs = Arc::new(RecordingVcs::new(
+        "b",
+        Repo {
+            root: b.clone(),
+            name: "b".into(),
+        },
+        vec![workspace("task", "b-head")],
+        events.clone(),
+    ));
+    let reviews = Arc::new(FakeReviews::new(WorkspaceReview::default(), events, None));
+    let (desktop, mut app) =
+        mount_with_config(a_vcs.clone(), reviews, Arc::default(), &a, Arc::new(config));
+    assert!(app.wait_until(|_| {
+        let state = desktop.state.borrow();
+        state.repo.ready().is_some()
+            && state
+                .projects
+                .iter()
+                .any(|slot| slot.path == b && matches!(slot.overview, Load::Failed(_)))
+    }));
+
+    desktop
+        .overview_reads
+        .borrow_mut()
+        .adapters
+        .insert(b.clone(), b_vcs.clone());
+    let (old_started, old_resume) = b_vcs.gate_next_diff("old-b-overview");
+    desktop.apply(Msg::Reload);
+    assert!(app.wait_until(|_| old_started.try_recv().is_ok()));
+    let (live_started, live_resume) = b_vcs.gate_next_diff("old-b-live");
+    let to_b = start_switch_with(&app, &desktop, b.clone(), b_vcs.clone());
+    assert_eq!(wait_switch(&mut app, &to_b), Ok(true));
+    assert!(app.wait_until(|_| live_started.try_recv().is_ok()));
+
+    let (fresh_started, fresh_resume) = b_vcs.gate_next_diff("fresh-b-overview");
+    let to_a = start_switch_with(&app, &desktop, a.clone(), a_vcs);
+    assert_eq!(wait_switch(&mut app, &to_a), Ok(true));
+    let b_entry = || {
+        let state = desktop.state.borrow();
+        state
+            .projects
+            .iter()
+            .find(|slot| slot.path == b)
+            .unwrap()
+            .overview
+            .ready()
+            .unwrap()
+            .workspaces[0]
+            .clone()
+    };
+    old_resume.send(()).unwrap();
+    assert!(app.wait_until(|_| fresh_started.try_recv().is_ok()));
+    assert!(
+        b_entry().stats.is_loading(),
+        "accepted the old B overview reply while waiting for the fresh one"
+    );
+    live_resume.send(()).unwrap();
+    fresh_resume.send(()).unwrap();
+    assert!(app.wait_until(|_| b_entry().stats.ready().is_some()));
+    assert_eq!(
+        b_entry().workspace.head.commit,
+        CommitId::new("fresh-b-overview")
     );
 }
 

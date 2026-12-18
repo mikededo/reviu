@@ -182,6 +182,7 @@ pub trait ConfigStore: Send + Sync {
     fn load(&self) -> Result<Config, PortError>;
     fn add_project(&self, path: &Path) -> Result<(), PortError>;
     fn remove_project(&self, path: &Path) -> Result<(), PortError>;
+    fn seed_projects(&self, paths: &[PathBuf]) -> Result<bool, PortError>;
     fn discover(&self, roots: &[PathBuf]) -> Result<Vec<PathBuf>, PortError>;
 }
 

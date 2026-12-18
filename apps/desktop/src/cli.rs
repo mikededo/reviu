@@ -631,7 +631,7 @@ mod tests {
             guides: store.clone() as Arc<dyn GuideStore>,
             threads: Arc::new(NoThreads) as Arc<dyn Threads>,
             settings: store.clone() as Arc<dyn SettingsStore>,
-            config: Arc::new(crate::project::NoConfig),
+            config: Arc::new(crate::project::MemoryConfig::default()),
             launcher: Arc::new(crate::project::MacLauncher),
             vcs_for: Arc::new(crate::repository::PathVcs),
         }

@@ -34,51 +34,77 @@ impl Launcher for MacLauncher {
 }
 
 #[cfg(test)]
-pub(crate) struct NoConfig;
+#[derive(Default)]
+pub(crate) struct MemoryConfig(std::sync::Mutex<reviu_core::domain::config::Config>);
 
 #[cfg(test)]
-impl reviu_core::ports::ConfigStore for NoConfig {
+impl MemoryConfig {
+    pub(crate) fn with_projects(projects: Vec<PathBuf>) -> Self {
+        Self(std::sync::Mutex::new(reviu_core::domain::config::Config {
+            projects,
+            has_projects_key: true,
+            ..Default::default()
+        }))
+    }
+}
+
+#[cfg(test)]
+impl reviu_core::ports::ConfigStore for MemoryConfig {
     fn load(&self) -> Result<reviu_core::domain::config::Config, PortError> {
-        Ok(reviu_core::domain::config::Config::default())
+        Ok(self.0.lock().expect("config lock").clone())
     }
 
     fn discover(&self, _roots: &[PathBuf]) -> Result<Vec<PathBuf>, PortError> {
         Ok(Vec::new())
     }
 
-    fn add_project(&self, _path: &Path) -> Result<(), PortError> {
+    fn add_project(&self, path: &Path) -> Result<(), PortError> {
+        let mut config = self.0.lock().expect("config lock");
+        if !config.projects.iter().any(|project| project == path) {
+            config.projects.push(path.to_path_buf());
+            config.has_projects_key = true;
+        }
         Ok(())
     }
 
-    fn remove_project(&self, _path: &Path) -> Result<(), PortError> {
+    fn remove_project(&self, path: &Path) -> Result<(), PortError> {
+        self.0
+            .lock()
+            .expect("config lock")
+            .projects
+            .retain(|project| project != path);
         Ok(())
+    }
+
+    fn seed_projects(&self, paths: &[PathBuf]) -> Result<bool, PortError> {
+        let mut config = self.0.lock().expect("config lock");
+        if config.has_projects_key {
+            return Ok(false);
+        }
+        config.projects = paths.to_vec();
+        config.has_projects_key = true;
+        Ok(true)
     }
 }
 
 pub(crate) fn install(host: &ScriptHost, dialogs: FileDialogs, desktop: &Rc<Desktop>) {
     // The desktop keeps the host: the host must not keep the desktop.
     let desktop = Rc::downgrade(desktop);
-    // One switch at a time, whether it started from the picker or the list.
-    let opening = Rc::new(Cell::new(false));
-    install_open(host, dialogs, desktop.clone(), opening.clone());
-    install_switch(host, desktop, opening);
+    install_open(host, dialogs, desktop.clone());
+    install_switch(host, desktop);
 }
 
-fn install_open(
-    host: &ScriptHost,
-    dialogs: FileDialogs,
-    desktop: Weak<Desktop>,
-    opening: Rc<Cell<bool>>,
-) {
+fn install_open(host: &ScriptHost, dialogs: FileDialogs, desktop: Weak<Desktop>) {
     host.async_action(OPEN_PROJECT, move |_arg| {
         let dialogs = dialogs.clone();
-        let opening = opening.clone();
         let desktop = desktop.clone();
         async move {
-            if opening.replace(true) {
+            let Some(_guard) = desktop
+                .upgrade()
+                .and_then(|desktop| desktop.begin_interactive_open())
+            else {
                 return Ok(Value::Bool(false));
-            }
-            let _guard = OpeningGuard(opening);
+            };
             let chosen = dialogs
                 .open_folder(FileDialogOptions::new(DIALOG_TITLE))
                 .await
@@ -86,42 +112,40 @@ fn install_open(
             let Some(path) = chosen else {
                 return Ok(Value::Bool(false));
             };
-            switch(&desktop, path, NOT_A_REPOSITORY).await
+            let Some(desktop) = desktop.upgrade() else {
+                return Ok(Value::Bool(false));
+            };
+            let result = desktop.switch_picked_project(path);
+            drop(desktop);
+            switch_result(result, NOT_A_REPOSITORY).await
         }
     });
 }
 
-pub(crate) fn install_switch(host: &ScriptHost, desktop: Weak<Desktop>, opening: Rc<Cell<bool>>) {
+pub(crate) fn install_switch(host: &ScriptHost, desktop: Weak<Desktop>) {
     host.async_action(SWITCH_PROJECT, move |arg| {
-        let opening = opening.clone();
         let desktop = desktop.clone();
         async move {
             let Value::Str(root) = arg else {
                 return Err(OPEN_FAILED.to_string());
             };
-            if opening.replace(true) {
+            let Some(desktop) = desktop.upgrade() else {
                 return Ok(Value::Bool(false));
-            }
-            let _guard = OpeningGuard(opening);
-            switch(
-                &desktop,
-                PathBuf::from(root.as_ref()),
-                NO_LONGER_A_REPOSITORY,
-            )
-            .await
+            };
+            let Some(_guard) = desktop.begin_interactive_open() else {
+                return Ok(Value::Bool(false));
+            };
+            let result = desktop.switch_project(PathBuf::from(root.as_ref()));
+            drop(desktop);
+            switch_result(result, NO_LONGER_A_REPOSITORY).await
         }
     });
 }
 
-async fn switch(
-    desktop: &Weak<Desktop>,
-    path: PathBuf,
+async fn switch_result(
+    mut result: zgx::task::LatestReceiver<Result<bool, String>>,
     not_a_repository: &str,
 ) -> Result<Value, String> {
-    let Some(desktop) = desktop.upgrade() else {
-        return Ok(Value::Bool(false));
-    };
-    let mut result = desktop.switch_project(path);
     let outcome = result.recv().await;
     match outcome {
         Some(Ok(switched)) => Ok(Value::Bool(switched)),
@@ -135,7 +159,17 @@ async fn switch(
     }
 }
 
-struct OpeningGuard(Rc<Cell<bool>>);
+pub(crate) struct OpeningGuard(Rc<Cell<bool>>);
+
+impl OpeningGuard {
+    pub(crate) fn acquire(opening: Rc<Cell<bool>>) -> Option<Self> {
+        if opening.replace(true) {
+            None
+        } else {
+            Some(Self(opening))
+        }
+    }
+}
 
 impl Drop for OpeningGuard {
     fn drop(&mut self) {

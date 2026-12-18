@@ -144,7 +144,9 @@ impl Harness {
             guides: Arc::new(FakeGuides) as Arc<dyn GuideStore>,
             threads: Arc::new(NoThreads) as Arc<dyn crate::host::Threads>,
             settings: self.settings.clone(),
-            config: Arc::new(crate::project::NoConfig),
+            config: Arc::new(crate::project::MemoryConfig::with_projects(vec![
+                PathBuf::from("/work/repo"),
+            ])),
             launcher: Arc::new(crate::project::MacLauncher),
             vcs_for: Arc::new(crate::repository::PathVcs),
         }
@@ -237,12 +239,7 @@ diff --git a/src/a.rs b/src/a.rs
     )
 }
 
-fn harness_with(mut initial: Settings) -> Harness {
-    // These tests count saves: a project Reviu already knows adds none at startup.
-    initial.projects.push(Repo {
-        root: PathBuf::from("/work/repo"),
-        name: "reviu".to_string(),
-    });
+fn harness_with(initial: Settings) -> Harness {
     Harness {
         vcs: Arc::new(FakeVcs {
             diff: Box::new(|ws, _| match ws.name.as_str() {

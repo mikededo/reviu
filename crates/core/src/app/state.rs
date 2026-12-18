@@ -498,6 +498,8 @@ pub struct AppState {
     pub pending_open: Option<(PathBuf, String)>,
     pub folded_projects: BTreeSet<PathBuf>,
     pub open_empty: BTreeSet<PathBuf>,
+    project_roots: BTreeMap<PathBuf, PathBuf>,
+    project_seed: Load<()>,
     pub theme_draft: Option<ThemeDraft>,
     pub palette: Option<PaletteState>,
     pub notice: Option<Notice>,
@@ -505,6 +507,7 @@ pub struct AppState {
     pub next_request: u64,
     pub next_scroll: u64,
     cwd: Option<PathBuf>,
+    repo_load_path: Option<PathBuf>,
     next_stats: u64,
     recovery: BTreeSet<String>,
     stack_refresh: Option<u64>,
@@ -547,6 +550,8 @@ impl AppState {
             pending_open: None,
             folded_projects: BTreeSet::new(),
             open_empty: BTreeSet::new(),
+            project_roots: BTreeMap::new(),
+            project_seed: Load::Idle,
             theme_draft: None,
             palette: None,
             notice: None,
@@ -554,6 +559,7 @@ impl AppState {
             next_request: 0,
             next_scroll: 0,
             cwd: None,
+            repo_load_path: None,
             next_stats: 0,
             recovery: BTreeSet::new(),
             stack_refresh: None,
@@ -628,6 +634,15 @@ impl AppState {
     pub fn abandon_repo_reload(&mut self) {
         self.review_edits.clear();
         self.review_load_mark = None;
+        self.repo_load_path = None;
+    }
+
+    pub fn record_repo_load_path(&mut self, path: PathBuf) {
+        self.repo_load_path = Some(path);
+    }
+
+    pub fn project_key<'a>(&'a self, slot: &'a ProjectSlot) -> &'a Path {
+        self.project_roots.get(&slot.path).unwrap_or(&slot.path)
     }
 
     pub fn retains_repo_root(&self, root: &Path) -> bool {
@@ -696,6 +711,7 @@ pub enum Msg {
     },
     ProjectSwitchFailed(PathBuf),
     ConfigWritten(Result<(), String>),
+    ProjectsSeeded(Result<bool, String>),
     OpenWithFinished(Result<(), String>),
     ToggleProject(PathBuf),
     ToggleEmpty(PathBuf),
@@ -956,6 +972,7 @@ pub enum Effect {
     },
     AddProject(PathBuf),
     RemoveProject(PathBuf),
+    SeedProjects(Vec<PathBuf>),
     SwitchProject {
         path: PathBuf,
     },
@@ -1124,6 +1141,7 @@ pub fn run_effect(ports: &Ports, effect: Effect) -> Msg {
         | Effect::LoadOverviewStats { .. }
         | Effect::AddProject(_)
         | Effect::RemoveProject(_)
+        | Effect::SeedProjects(_)
         | Effect::SwitchProject { .. }
         | Effect::OpenWith { .. }) => projects::run_effect(ports, effect),
         Effect::LoadStats {
@@ -1334,9 +1352,13 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             effects
         }
         Msg::RepoLoaded(Ok((repo, mut workspaces))) => {
-            projects::retain_live(state, Some(&repo.root));
+            let demoted = projects::retain_live(state, Some(&repo.root));
             let mut effects = repo_loaded(state, repo, &mut workspaces);
+            if let Some(path) = state.repo_load_path.take() {
+                state.resolve_live_project(path);
+            }
             effects.extend(projects::repo_ready(state));
+            effects.extend(demoted);
             effects
         }
         msg @ (Msg::ForgetProject(_)
@@ -1346,6 +1368,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         | Msg::OpenProjectWorkspace { .. }
         | Msg::ProjectSwitchFailed(_)
         | Msg::ConfigWritten(_)
+        | Msg::ProjectsSeeded(_)
         | Msg::OpenWithFinished(_)
         | Msg::ToggleProject(_)
         | Msg::ToggleEmpty(_)
@@ -1353,8 +1376,9 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         | Msg::SetProjectHidden { .. }
         | Msg::OpenIn { .. }) => projects::update(state, msg),
         Msg::RepoLoaded(Err(text)) => {
-            projects::retain_live(state, None);
-            let effects = guide_rules::repo_failed(state);
+            state.repo_load_path = None;
+            let mut effects = projects::retain_live(state, None);
+            effects.extend(guide_rules::repo_failed(state));
             state.stats_requests.clear();
             state.review_edits.clear();
             state.review_load_mark = None;
@@ -1706,6 +1730,7 @@ pub fn workspace_visible(state: &AppState, entry: &WorkspaceEntry) -> bool {
 }
 
 fn start_repo_load(state: &mut AppState, cwd: PathBuf) -> Vec<Effect> {
+    state.record_repo_load_path(cwd.clone());
     state.review_load_mark = Some(state.next_review_edit);
     state.review_edits.clear();
     vec![Effect::LoadRepo { cwd }]

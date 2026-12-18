@@ -1,5 +1,5 @@
 use std::env;
-use std::fs;
+use std::fs::{self, File, OpenOptions};
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 
@@ -39,6 +39,21 @@ impl FileConfigStore {
             Err(error) if error.kind() == ErrorKind::NotFound => Ok((DocumentMut::new(), false)),
             Err(error) => Err(error.into()),
         }
+    }
+
+    fn lock(&self) -> Result<File, PortError> {
+        let parent = self
+            .path
+            .parent()
+            .ok_or_else(|| self.invalid("path has no parent"))?;
+        fs::create_dir_all(parent)?;
+        let lock = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(self.path.with_added_extension("lock"))?;
+        lock.lock()?;
+        Ok(lock)
     }
 
     fn write(&self, doc: DocumentMut, crlf: bool) -> Result<(), PortError> {
@@ -105,6 +120,7 @@ impl ConfigStore for FileConfigStore {
     }
 
     fn add_project(&self, path: &Path) -> Result<(), PortError> {
+        let _lock = self.lock()?;
         let (mut doc, crlf) = self.read()?;
         if self.paths(&doc, PROJECTS)?.contains(&self.expand(path)) {
             return Ok(());
@@ -123,6 +139,10 @@ impl ConfigStore for FileConfigStore {
     }
 
     fn remove_project(&self, path: &Path) -> Result<(), PortError> {
+        if !self.path.try_exists()? {
+            return Ok(());
+        }
+        let _lock = self.lock()?;
         let (mut doc, crlf) = self.read()?;
         let path = self.expand(path);
         let matches: Vec<_> = self
@@ -142,6 +162,24 @@ impl ConfigStore for FileConfigStore {
             remove(array, index);
         }
         self.write(doc, crlf)
+    }
+
+    fn seed_projects(&self, paths: &[PathBuf]) -> Result<bool, PortError> {
+        let _lock = self.lock()?;
+        let (mut doc, crlf) = self.read()?;
+        if doc.contains_key(PROJECTS) {
+            return Ok(false);
+        }
+        let mut array = Array::new();
+        for path in paths {
+            let path = path
+                .to_str()
+                .ok_or_else(|| self.invalid("project path is not UTF-8"))?;
+            append(&mut array, path);
+        }
+        doc.insert(PROJECTS, Item::Value(Value::Array(array)));
+        self.write(doc, crlf)?;
+        Ok(true)
     }
 
     fn discover(&self, roots: &[PathBuf]) -> Result<Vec<PathBuf>, PortError> {
@@ -172,7 +210,26 @@ fn append(array: &mut Array, path: &str) {
     let trailing = raw(Some(array.trailing()));
     let last = array.iter().last().map(|value| raw(value.decor().prefix()));
     let mut value = Value::from(path);
-    if let Some((line, rest)) = trailing.split_once('\n') {
+    let suffix = array.iter().last().map(|value| raw(value.decor().suffix()));
+    if let Some((line, rest)) = suffix.and_then(|suffix| suffix.split_once('\n'))
+        && !array.trailing_comma()
+    {
+        let indent = last
+            .and_then(|prefix| prefix.rsplit_once('\n'))
+            .map_or("  ", |(_, indent)| indent);
+        let comment = if line.contains('#') { line } else { "" };
+        value.decor_mut().set_prefix(format!("{comment}\n{indent}"));
+        value.decor_mut().set_suffix(format!("\n{rest}"));
+        let suffix_before_comma = if comment.is_empty() {
+            line.to_owned()
+        } else {
+            String::new()
+        };
+        let last_index = array.len() - 1;
+        if let Some(last) = array.get_mut(last_index) {
+            last.decor_mut().set_suffix(suffix_before_comma);
+        }
+    } else if let Some((line, rest)) = trailing.split_once('\n') {
         let indent = last
             .and_then(|prefix| prefix.rsplit_once('\n'))
             .map(|(_, indent)| indent);

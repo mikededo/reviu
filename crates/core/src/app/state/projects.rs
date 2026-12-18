@@ -56,6 +56,12 @@ pub(super) fn run_effect(ports: &Ports, effect: Effect) -> Msg {
                 .remove_project(&path)
                 .map_err(|error| error.to_string()),
         ),
+        Effect::SeedProjects(paths) => Msg::ProjectsSeeded(
+            ports
+                .config
+                .seed_projects(&paths)
+                .map_err(|error| error.to_string()),
+        ),
         Effect::OpenWith { app, path } => Msg::OpenWithFinished(
             ports
                 .launcher
@@ -94,13 +100,11 @@ pub(super) fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::ConfigWritten(result) => {
             if result.is_err() {
-                state.set_notice(
-                    NoticeKind::ConfigWrite,
-                    "No se pudo guardar la configuración",
-                );
+                config_write_failed(state);
             }
             Vec::new()
         }
+        Msg::ProjectsSeeded(result) => projects_seeded(state, result),
         Msg::OpenWithFinished(result) => {
             if let Err(text) = result {
                 state.set_notice(NoticeKind::OpenWith, &text);
@@ -120,7 +124,7 @@ pub(super) fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             workspace,
             reviewed,
         } => {
-            if is_live(state, resolved_root(state, &project)) {
+            if is_live(state, &project) {
                 return set_reviewed(state, workspace, reviewed, None);
             }
             edit_overview(state, &project, workspace, |entry| {
@@ -136,7 +140,7 @@ pub(super) fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             workspace,
             hidden,
         } => {
-            if is_live(state, resolved_root(state, &project)) {
+            if is_live(state, &project) {
                 return set_hidden(state, workspace, hidden);
             }
             edit_overview(state, &project, workspace, |entry| {
@@ -193,65 +197,90 @@ pub(super) fn settings_ready(state: &mut AppState) -> Vec<Effect> {
 }
 
 fn seed_legacy(state: &mut AppState) -> Vec<Effect> {
-    let Load::Ready(config) = &mut state.config else {
+    let Some(config) = state.config.ready() else {
         return Vec::new();
     };
     if config.has_projects_key
+        || !matches!(state.project_seed, Load::Idle)
         || state.settings_load.ready().is_none()
         || state.settings.projects.is_empty()
     {
         return Vec::new();
     }
-    config.projects = state
+    let mut seen = BTreeSet::new();
+    let roots = state
         .settings
         .projects
         .iter()
+        .filter(|repo| seen.insert(&repo.root))
         .map(|repo| repo.root.clone())
         .collect();
-    config.has_projects_key = true;
-    let discovered: Vec<_> = state
-        .projects
-        .iter()
-        .filter(|slot| !slot.declared)
-        .map(|slot| slot.path.clone())
-        .collect();
-    let paths = project_paths(config, &discovered);
-    let effects = paths
-        .iter()
-        .filter(|(_, declared)| *declared)
-        .map(|(root, _)| Effect::AddProject(root.clone()))
-        .collect();
-    sync_slots(state, paths);
+    state.project_seed = Load::Loading;
+    vec![Effect::SeedProjects(roots)]
+}
+
+fn projects_seeded(state: &mut AppState, result: Result<bool, String>) -> Vec<Effect> {
+    if !state.project_seed.is_loading() {
+        return Vec::new();
+    }
+    if let Err(error) = result {
+        state.project_seed = Load::Failed(error);
+        config_write_failed(state);
+        return Vec::new();
+    }
+    state.project_seed = Load::Ready(());
+    state.settings.projects.clear();
+    state.config = Load::Loading;
+    let mut effects = super::save_settings_if_loaded(state);
+    effects.push(Effect::LoadConfig);
     effects
+}
+
+fn config_write_failed(state: &mut AppState) {
+    state.set_notice(
+        NoticeKind::ConfigWrite,
+        "No se pudo guardar la configuración",
+    );
 }
 
 fn sync_slots(state: &mut AppState, paths: Vec<(PathBuf, bool)>) {
     let mut old = std::mem::take(&mut state.projects);
+    let mut seen = BTreeSet::new();
+    let roots = &state.project_roots;
     state.projects = paths
         .into_iter()
-        .map(|(path, declared)| {
+        .filter_map(|(path, declared)| {
+            let root = roots.get(&path).unwrap_or(&path);
+            if !seen.insert(root.clone()) {
+                return None;
+            }
             let overview = old
                 .iter()
-                .position(|slot| slot.path == path)
+                .position(|slot| roots.get(&slot.path).unwrap_or(&slot.path) == root)
                 .map_or(Load::Idle, |index| old.swap_remove(index).overview);
-            ProjectSlot {
+            Some(ProjectSlot {
                 path,
                 declared,
                 overview,
-            }
+            })
         })
         .collect();
 }
 
 fn ensure_live_slot(state: &mut AppState) -> Option<Effect> {
-    let path = &state.repo.ready()?.root;
-    if let Some(slot) = state.projects.iter_mut().find(|slot| &slot.path == path) {
-        slot.overview = Load::Idle;
+    let root = state.repo.ready()?.root.clone();
+    if let Some(index) = slot_index(state, &root) {
+        let path = state.projects[index].path.clone();
+        state.project_roots.insert(path, root);
+        state.projects[index].overview = Load::Idle;
         return None;
     }
     match &mut state.config {
-        Load::Ready(config) if config.has_projects_key || !state.settings_load.is_loading() => {
-            config.projects.push(path.clone());
+        Load::Ready(config)
+            if config.has_projects_key
+                || (!state.settings_load.is_loading() && state.settings.projects.is_empty()) =>
+        {
+            config.projects.push(root.clone());
             config.has_projects_key = true;
             let position = state
                 .projects
@@ -261,16 +290,17 @@ fn ensure_live_slot(state: &mut AppState) -> Option<Effect> {
             state.projects.insert(
                 position,
                 ProjectSlot {
-                    path: path.clone(),
+                    path: root.clone(),
                     declared: true,
                     overview: Load::Idle,
                 },
             );
-            Some(Effect::AddProject(path.clone()))
+            state.project_roots.insert(root.clone(), root.clone());
+            Some(Effect::AddProject(root))
         }
         Load::Failed(_) => {
             state.projects.push(ProjectSlot {
-                path: path.clone(),
+                path: root,
                 declared: false,
                 overview: Load::Idle,
             });
@@ -280,28 +310,36 @@ fn ensure_live_slot(state: &mut AppState) -> Option<Effect> {
     }
 }
 
-pub(super) fn retain_live(state: &mut AppState, next_root: Option<&Path>) {
+pub(super) fn retain_live(state: &mut AppState, next_root: Option<&Path>) -> Vec<Effect> {
     let Some(repo) = state
         .repo
         .ready()
         .filter(|repo| Some(repo.root.as_path()) != next_root)
     else {
-        return;
+        return Vec::new();
     };
-    if !matches!(state.config, Load::Ready(_)) {
-        state.projects.retain(|slot| slot.path != repo.root);
-        return;
+    let root = repo.root.clone();
+    let Some(index) = slot_index(state, &root) else {
+        return Vec::new();
+    };
+    if matches!(state.config, Load::Failed(_)) {
+        state.projects.remove(index);
+        return Vec::new();
     }
-    if let Some(slot) = state
-        .projects
+    let mut overview = ProjectOverview {
+        repo: repo.clone(),
+        workspaces: state.workspaces.clone(),
+    };
+    for thread in overview
+        .workspaces
         .iter_mut()
-        .find(|slot| slot.path == repo.root)
+        .flat_map(|entry| &mut entry.threads)
     {
-        slot.overview = Load::Ready(ProjectOverview {
-            repo: repo.clone(),
-            workspaces: state.workspaces.clone(),
-        });
+        thread.working = false;
     }
+    let effects = request_overview_stats(&mut overview);
+    state.projects[index].overview = Load::Ready(overview);
+    effects
 }
 
 pub(super) fn repo_ready(state: &mut AppState) -> Vec<Effect> {
@@ -341,17 +379,38 @@ fn read_overviews(
         return Vec::new();
     }
     let live = state.repo.ready().map(|repo| &repo.root);
+    let roots = &state.project_roots;
     state
         .projects
         .iter_mut()
-        .filter(|slot| Some(&slot.path) != live && read(&slot.overview))
-        .map(|slot| {
-            slot.overview = Load::Loading;
-            Effect::LoadOverview {
-                path: slot.path.clone(),
+        .filter_map(|slot| {
+            let key = roots.get(&slot.path).unwrap_or(&slot.path);
+            if Some(key) == live || !read(&slot.overview) {
+                return None;
             }
+            slot.overview = Load::Loading;
+            Some(Effect::LoadOverview { path: key.clone() })
         })
         .collect()
+}
+
+impl AppState {
+    pub fn resolve_live_project(&mut self, path: PathBuf) {
+        let Some(repo) = self.repo.ready() else {
+            return;
+        };
+        let root = repo.root.clone();
+        self.project_roots.insert(path, root.clone());
+        collapse_slots(self, &root);
+    }
+
+    pub fn overview_root_matches(&self, key: &Path, root: &Path) -> bool {
+        slot_index(self, key).is_some_and(|index| {
+            self.project_roots
+                .get(&self.projects[index].path)
+                .is_none_or(|expected| expected == root)
+        })
+    }
 }
 
 fn overview_loaded(
@@ -362,37 +421,96 @@ fn overview_loaded(
     if is_live(state, &path) {
         return Vec::new();
     }
-    let Some(slot) = state
-        .projects
-        .iter_mut()
-        .find(|slot| slot.path == path && slot.overview.is_loading())
+    let Some(index) =
+        slot_index(state, &path).filter(|&index| state.projects[index].overview.is_loading())
     else {
         return Vec::new();
     };
-    let (repo, mut workspaces) = match result {
+    let configured = state.projects[index].path.clone();
+    let (repo, workspaces) = match result {
         Ok(value) => value,
         Err(error) => {
-            slot.overview = Load::Failed(error);
+            state.projects[index].overview = Load::Failed(error);
             return Vec::new();
         }
     };
-    let review_failed = workspaces.iter().any(|entry| entry.review_error.is_some());
-    let effects = workspaces
-        .iter_mut()
-        .map(|entry| {
-            entry.stats = Load::Loading;
-            Effect::LoadOverviewStats {
-                path: path.clone(),
-                repo: repo.clone(),
-                workspace: entry.workspace.clone(),
-            }
+    if !state.overview_root_matches(&path, &repo.root) {
+        return Vec::new();
+    }
+    let root = repo.root.clone();
+    let established = slot_index(state, &root)
+        .filter(|&other| {
+            other != index
+                && state
+                    .project_roots
+                    .contains_key(&state.projects[other].path)
         })
-        .collect();
-    slot.overview = Load::Ready(ProjectOverview { repo, workspaces });
+        .map(|other| std::mem::take(&mut state.projects[other].overview));
+    state.project_roots.insert(configured, root.clone());
+    let Some(survivor) = collapse_slots(state, &root) else {
+        return Vec::new();
+    };
+    if is_live(state, &root) {
+        return Vec::new();
+    }
+    if let Some(overview) = established {
+        state.projects[survivor].overview = overview;
+        return Vec::new();
+    }
+
+    let mut overview = ProjectOverview { repo, workspaces };
+    let review_failed = overview
+        .workspaces
+        .iter()
+        .any(|entry| entry.review_error.is_some());
+    let effects = request_overview_stats(&mut overview);
+    state.projects[survivor].overview = Load::Ready(overview);
     if review_failed {
         state.set_notice(NoticeKind::ReviewLoad, "No se pudo cargar la revisión");
     }
     effects
+}
+
+fn collapse_slots(state: &mut AppState, root: &Path) -> Option<usize> {
+    let first = slot_index(state, root)?;
+    let mut folded = false;
+    let mut empty_open = false;
+    for index in (first + 1..state.projects.len()).rev() {
+        if state.project_key(&state.projects[index]) == root {
+            let slot = state.projects.remove(index);
+            folded |= state.folded_projects.remove(&slot.path);
+            empty_open |= state.open_empty.remove(&slot.path);
+        }
+    }
+    let path = &state.projects[first].path;
+    if state.folded_projects.remove(path) || folded {
+        state.folded_projects.insert(root.to_path_buf());
+    }
+    if state.open_empty.remove(path) || empty_open {
+        state.open_empty.insert(root.to_path_buf());
+    }
+    if is_live(state, root) {
+        state.projects[first].overview = Load::Idle;
+    }
+    Some(first)
+}
+
+fn request_overview_stats(overview: &mut ProjectOverview) -> Vec<Effect> {
+    overview
+        .workspaces
+        .iter_mut()
+        .filter_map(|entry| {
+            if !matches!(entry.stats, Load::Idle | Load::Loading) {
+                return None;
+            }
+            entry.stats = Load::Loading;
+            Some(Effect::LoadOverviewStats {
+                path: overview.repo.root.clone(),
+                repo: overview.repo.clone(),
+                workspace: entry.workspace.clone(),
+            })
+        })
+        .collect()
 }
 
 fn overview_stats_loaded(
@@ -425,39 +543,32 @@ fn is_live(state: &AppState, path: &Path) -> bool {
     state.repo.ready().is_some_and(|repo| repo.root == path)
 }
 
-fn resolved_root<'a>(state: &'a AppState, path: &'a Path) -> &'a Path {
+fn slot_index(state: &AppState, key: &Path) -> Option<usize> {
     state
         .projects
         .iter()
-        .find(|slot| slot.path == path)
-        .and_then(|slot| slot.overview.ready())
-        .map_or(path, |overview| overview.repo.root.as_path())
+        .position(|slot| state.project_key(slot) == key)
 }
 
 fn open(state: &mut AppState, project: PathBuf, workspace: String) -> Vec<Effect> {
-    let root = resolved_root(state, &project);
-    if is_live(state, root) {
+    if is_live(state, &project) {
         return open_workspace(state, workspace);
     }
-    if !state.projects.iter().any(|slot| slot.path == project) {
+    if slot_index(state, &project).is_none() {
         return Vec::new();
     }
-    state.pending_open = Some((root.to_path_buf(), workspace));
+    state.pending_open = Some((project.clone(), workspace));
     vec![Effect::SwitchProject { path: project }]
 }
 
-fn forget(state: &mut AppState, path: &Path) -> Vec<Effect> {
-    if is_live(state, path) || state.config.ready().is_none() {
+fn forget(state: &mut AppState, root: &Path) -> Vec<Effect> {
+    if is_live(state, root) || state.config.ready().is_none() {
         return Vec::new();
     }
-    let Some(index) = state
-        .projects
-        .iter()
-        .position(|slot| slot.path == path && slot.declared)
+    let Some(index) = slot_index(state, root).filter(|&index| state.projects[index].declared)
     else {
         return Vec::new();
     };
-    let root = resolved_root(state, path);
     if state
         .pending_open
         .as_ref()
@@ -465,19 +576,32 @@ fn forget(state: &mut AppState, path: &Path) -> Vec<Effect> {
     {
         state.pending_open = None;
     }
-    state.projects.remove(index);
-    state.folded_projects.remove(path);
-    state.open_empty.remove(path);
+    let slot = state.projects.remove(index);
+    state.folded_projects.remove(root);
+    state.open_empty.remove(root);
+
+    let mut effects = Vec::new();
     if let Load::Ready(config) = &mut state.config {
-        config.projects.retain(|project| project != path);
+        config.projects.retain(|project| {
+            let removed = project == &slot.path
+                || state
+                    .project_roots
+                    .get(project)
+                    .is_some_and(|resolved| resolved == root);
+            if removed {
+                effects.push(Effect::RemoveProject(project.clone()));
+            }
+            !removed
+        });
     }
-    vec![Effect::RemoveProject(path.to_path_buf())]
+    state.project_roots.retain(|_, resolved| resolved != root);
+    effects
 }
 
 fn overview_mut<'a>(state: &'a mut AppState, path: &Path) -> Option<&'a mut ProjectOverview> {
-    let slot = state.projects.iter_mut().find(|slot| slot.path == path)?;
-    match &mut slot.overview {
-        Load::Ready(overview) => Some(overview),
+    let index = slot_index(state, path)?;
+    match &mut state.projects[index].overview {
+        Load::Ready(overview) if overview.repo.root == path => Some(overview),
         _ => None,
     }
 }
@@ -513,11 +637,8 @@ fn open_in(state: &AppState, project: &Path, workspace: &str, app: LaunchApp) ->
     let entries = if is_live(state, project) {
         Some(state.workspaces.as_slice())
     } else {
-        state
-            .projects
-            .iter()
-            .find(|slot| slot.path == project)
-            .and_then(|slot| slot.overview.ready())
+        slot_index(state, project)
+            .and_then(|index| state.projects[index].overview.ready())
             .map(|overview| overview.workspaces.as_slice())
     };
     entries

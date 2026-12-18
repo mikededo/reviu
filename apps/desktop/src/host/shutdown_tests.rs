@@ -137,14 +137,9 @@ struct FakeSettingsStore {
 
 impl SettingsStore for FakeSettingsStore {
     fn load(&self) -> Result<Settings, PortError> {
-        // The order of saves is the subject: a known project adds none at startup.
         Ok(Settings {
             theme: ThemeChoice::Dark,
             layout: DiffLayout::Unified,
-            projects: vec![Repo {
-                root: PathBuf::from("/work/repo"),
-                name: "reviu".to_string(),
-            }],
             ..Settings::default()
         })
     }
@@ -248,7 +243,9 @@ fn shutdown_drains_pending_saves_in_order_and_stops_enqueuing() {
         settings: Arc::new(FakeSettingsStore {
             completed: completed.clone(),
         }),
-        config: Arc::new(crate::project::NoConfig),
+        config: Arc::new(crate::project::MemoryConfig::with_projects(vec![
+            PathBuf::from("/work/repo"),
+        ])),
         launcher: Arc::new(crate::project::MacLauncher),
         vcs_for: Arc::new(crate::repository::PathVcs),
     };

@@ -24,9 +24,9 @@ use reviu_core::domain::files::{FileContent, relative_time};
 use reviu_core::domain::settings::{FileKind, FileRule};
 use reviu_core::domain::theme::{Appearance, ThemeId};
 use reviu_core::domain::workspace::{CommitId, RepoPath};
-use reviu_core::ports::Vcs;
 #[cfg(test)]
 use reviu_core::ports::{PortError, ThreadInfo, Threads};
+use reviu_core::ports::{Vcs, VcsFor};
 use zgx::task::{LatestReceiver, LatestSender};
 use zgx_script::{PathKey, ScriptHost, Shared, Value};
 
@@ -125,6 +125,7 @@ pub(crate) fn install(
         overview_reads: RefCell::new(OverviewReads::default()),
         repo_generation: Arc::new(AtomicU64::new(0)),
         project_generation: Cell::new(0),
+        opening: Rc::default(),
         saver: RefCell::new(None),
         review_writes: Arc::new(Mutex::new(HashMap::new())),
         deliveries: RefCell::new(HashMap::new()),
@@ -212,6 +213,7 @@ pub(crate) struct Desktop {
     overview_reads: RefCell<OverviewReads>,
     repo_generation: Arc<AtomicU64>,
     project_generation: Cell<u64>,
+    opening: Rc<Cell<bool>>,
     saver: RefCell<Option<SaveWorker>>,
     review_writes: Arc<ReviewWrites>,
     deliveries: RefCell<HashMap<u64, JoinHandle<Msg>>>,
@@ -370,18 +372,37 @@ enum StatsOwner {
 #[derive(Default)]
 struct OverviewReads {
     next: u64,
-    tickets: HashMap<PathBuf, u64>,
+    listings: HashMap<PathBuf, u64>,
+    stats: HashMap<PathBuf, u64>,
+    adapters: HashMap<PathBuf, Arc<dyn Vcs>>,
 }
 
 impl OverviewReads {
-    fn issue(&mut self, path: PathBuf) -> u64 {
+    fn issue_listing(&mut self, key: PathBuf) -> u64 {
         self.next += 1;
-        self.tickets.insert(path, self.next);
+        self.stats.remove(&key);
+        self.listings.insert(key, self.next);
         self.next
     }
 
-    fn accepts(&self, path: &Path, ticket: u64) -> bool {
-        self.tickets.get(path) == Some(&ticket)
+    fn issue_stats(&mut self, root: PathBuf) -> u64 {
+        self.next += 1;
+        self.stats.insert(root, self.next);
+        self.next
+    }
+
+    fn forget(&mut self, key: &Path) {
+        self.listings.remove(key);
+        self.stats.remove(key);
+        self.adapters.remove(key);
+    }
+}
+
+struct SelectedVcs(Arc<dyn Vcs>);
+
+impl VcsFor for SelectedVcs {
+    fn vcs(&self, _path: &Path) -> Arc<dyn Vcs> {
+        self.0.clone()
     }
 }
 
@@ -400,9 +421,39 @@ impl Desktop {
         });
     }
 
+    pub(crate) fn begin_interactive_open(&self) -> Option<crate::project::OpeningGuard> {
+        let guard = crate::project::OpeningGuard::acquire(self.opening.clone())?;
+        self.state.borrow_mut().pending_open = None;
+        Some(guard)
+    }
+
     pub(crate) fn switch_project(&self, cwd: PathBuf) -> LatestReceiver<Result<bool, String>> {
+        let vcs = self.project_vcs(&cwd);
+        self.begin_project_switch(cwd, vcs, None)
+    }
+
+    pub(crate) fn switch_picked_project(
+        &self,
+        cwd: PathBuf,
+    ) -> LatestReceiver<Result<bool, String>> {
         let vcs = self.ports.borrow().vcs_for.vcs(&cwd);
         self.begin_project_switch(cwd, vcs, None)
+    }
+
+    fn project_vcs(&self, key: &Path) -> Arc<dyn Vcs> {
+        self.overview_reads
+            .borrow()
+            .adapters
+            .get(key)
+            .cloned()
+            .unwrap_or_else(|| self.ports.borrow().vcs_for.vcs(key))
+    }
+
+    fn project_ports(&self, vcs: Arc<dyn Vcs>) -> Arc<Ports> {
+        Arc::new(Ports {
+            vcs_for: Arc::new(SelectedVcs(vcs)),
+            ..self.ports.borrow().as_ref().clone()
+        })
     }
 
     #[cfg(test)]
@@ -422,7 +473,7 @@ impl Desktop {
             .as_ref()
             .map(|(root, _)| root.clone());
         if let Some(root) = root {
-            let vcs = self.ports.borrow().vcs_for.vcs(&cwd);
+            let vcs = self.project_vcs(&cwd);
             self.begin_project_switch(cwd, vcs, Some(root));
         }
     }
@@ -513,10 +564,19 @@ impl Desktop {
                     self.pump_stats_fanout();
                 }
             }
-            Reply::Overview { ticket, msg } => {
-                if let Msg::OverviewLoaded { path, .. } = &msg
-                    && self.overview_reads.borrow().accepts(path, ticket)
-                {
+            Reply::Overview { ticket, msg, vcs } => {
+                if let Msg::OverviewLoaded { path, result } = &msg {
+                    let mut reads = self.overview_reads.borrow_mut();
+                    if reads.listings.get(path) != Some(&ticket) {
+                        return;
+                    }
+                    reads.listings.remove(path);
+                    if let Ok((repo, _)) = result
+                        && self.state.borrow().overview_root_matches(path, &repo.root)
+                    {
+                        reads.adapters.entry(repo.root.clone()).or_insert(vcs);
+                    }
+                    drop(reads);
                     self.apply(msg);
                 }
             }
@@ -611,7 +671,7 @@ impl Desktop {
         let result = if failed {
             Err(UNSAVED_FEEDBACK.into())
         } else {
-            self.finish_project(ports, msg, reply.workspace_root.as_deref())
+            self.finish_project(ports, msg, cwd, reply.workspace_root.as_deref())
         };
         if result.is_err() {
             self.restart_load_after_failed_switch();
@@ -643,6 +703,7 @@ impl Desktop {
         &self,
         ports: Arc<Ports>,
         msg: Msg,
+        cwd: PathBuf,
         expected_root: Option<&Path>,
     ) -> Result<bool, String> {
         let (repo, workspaces) = match msg {
@@ -662,6 +723,7 @@ impl Desktop {
         if same_ready_repo {
             // A linked Git worktree and a colocated jj workspace can share a root.
             // Keep the adapter that produced the retained workspace list.
+            self.state.borrow_mut().resolve_live_project(cwd);
             self.apply(Msg::GoHome);
         } else {
             if self.has_unsaved_feedback() {
@@ -669,7 +731,11 @@ impl Desktop {
             }
             self.ports.replace(ports);
             self.repo_generation.fetch_add(1, Ordering::SeqCst);
-            let cleared = self.state.borrow_mut().clear_stale_project_notice();
+            let cleared = {
+                let mut state = self.state.borrow_mut();
+                state.record_repo_load_path(cwd);
+                state.clear_stale_project_notice()
+            };
             if cleared {
                 self.publish();
             }
@@ -1348,16 +1414,37 @@ impl Desktop {
                 self.performance.record_diff(started.elapsed());
             }
         }
+        if self.opening.get()
+            && let Msg::OpenProjectWorkspace { project, .. } = &msg
+            && self
+                .state
+                .borrow()
+                .repo
+                .ready()
+                .is_none_or(|repo| &repo.root != project)
+        {
+            return;
+        }
         let feedback_edit = msg.edits_feedback();
         let blame_bumped = matches!(&msg, Msg::Files(FilesMsg::Blamed { .. }))
             || matches!(&msg, Msg::Files(FilesMsg::Read { request, .. }) if *request != 0);
+        let forgotten = if let Msg::ForgetProject(root) = &msg {
+            Some(root.clone())
+        } else {
+            None
+        };
         if let Msg::RepoLoaded(result) = &msg {
             self.stats_fanout
                 .borrow_mut()
                 .pending
                 .retain(|(_, owner)| matches!(owner, StatsOwner::Overview { .. }));
             if let Ok((repo, _)) = result {
-                self.overview_reads.borrow_mut().tickets.remove(&repo.root);
+                let mut reads = self.overview_reads.borrow_mut();
+                reads.listings.remove(&repo.root);
+                reads.stats.remove(&repo.root);
+                reads
+                    .adapters
+                    .insert(repo.root.clone(), self.ports.borrow().vcs.clone());
             }
         }
         let effects = {
@@ -1406,6 +1493,13 @@ impl Desktop {
             }
             effects
         };
+        if let Some(root) = forgotten
+            && effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::RemoveProject(_)))
+        {
+            self.overview_reads.borrow_mut().forget(&root);
+        }
         self.publish();
         if blame_bumped {
             let version = self.blame_version.get().saturating_add(1);
@@ -1472,6 +1566,7 @@ impl Desktop {
     }
 
     fn spawn_effects(&self, effects: Vec<Effect>, feedback_edit: bool) {
+        let mut stats_tickets = HashMap::new();
         for effect in effects {
             if let Effect::Feedback(FeedbackEffect::Send { request, .. }) = &effect {
                 self.deliver_feedback(*request, effect);
@@ -1486,18 +1581,16 @@ impl Desktop {
                 self.switch_to_workspace(path);
                 continue;
             }
-            if let Effect::RemoveProject(path) = &effect {
-                self.overview_reads.borrow_mut().tickets.remove(path);
-            }
             if is_save(&effect) {
-                let config = matches!(&effect, Effect::AddProject(_) | Effect::RemoveProject(_));
+                let failed: fn(String) -> Msg = match &effect {
+                    Effect::AddProject(_) | Effect::RemoveProject(_) => {
+                        |error| Msg::ConfigWritten(Err(error))
+                    }
+                    Effect::SeedProjects(_) => |error| Msg::ProjectsSeeded(Err(error)),
+                    _ => |error| Msg::Saved(Err(error)),
+                };
                 if !self.enqueue_save(effect, feedback_edit) {
-                    let result = Err("the save worker is not running".to_string());
-                    let msg = if config {
-                        Msg::ConfigWritten(result)
-                    } else {
-                        Msg::Saved(result)
-                    };
+                    let msg = failed("the save worker is not running".to_string());
                     self.results.push(Reply::Msg(msg));
                 }
                 continue;
@@ -1509,9 +1602,9 @@ impl Desktop {
             let stats_owner = match &effect {
                 Effect::LoadStats { repo, .. } => Some(StatsOwner::Live(repo.root.clone())),
                 Effect::LoadOverviewStats { path, .. } => {
-                    let Some(&ticket) = self.overview_reads.borrow().tickets.get(path) else {
-                        continue;
-                    };
+                    let ticket = *stats_tickets.entry(path.clone()).or_insert_with(|| {
+                        self.overview_reads.borrow_mut().issue_stats(path.clone())
+                    });
                     Some(StatsOwner::Overview {
                         path: path.clone(),
                         ticket,
@@ -1611,8 +1704,9 @@ impl Desktop {
     }
 
     fn read_overview(&self, path: PathBuf, effect: Effect) {
-        let ticket = self.overview_reads.borrow_mut().issue(path);
-        let ports = self.ports.borrow().clone();
+        let vcs = self.project_vcs(&path);
+        let ports = self.project_ports(vcs.clone());
+        let ticket = self.overview_reads.borrow_mut().issue_listing(path);
         let results = self.results.clone();
         let barrier = self.save_barrier();
         std::thread::spawn(move || {
@@ -1622,6 +1716,7 @@ impl Desktop {
             results.push(Reply::Overview {
                 ticket,
                 msg: run_effect(&ports, effect),
+                vcs,
             });
         });
     }
@@ -1632,7 +1727,10 @@ impl Desktop {
             return;
         }
         while let Some((effect, owner)) = self.take_stats_job() {
-            let ports = self.ports.borrow().clone();
+            let ports = match &owner {
+                StatsOwner::Live(_) => self.ports.borrow().clone(),
+                StatsOwner::Overview { path, .. } => self.project_ports(self.project_vcs(path)),
+            };
             let results = self.results.clone();
             std::thread::spawn(move || {
                 let msg = run_effect(&ports, effect);
@@ -1650,7 +1748,7 @@ impl Desktop {
                 .ready()
                 .is_some_and(|repo| &repo.root == path),
             StatsOwner::Overview { path, ticket } => {
-                self.overview_reads.borrow().accepts(path, *ticket)
+                self.overview_reads.borrow().stats.get(path) == Some(ticket)
             }
         }
     }
@@ -1930,6 +2028,7 @@ enum Reply {
     Overview {
         ticket: u64,
         msg: Msg,
+        vcs: Arc<dyn Vcs>,
     },
     Repo {
         generation: u64,
@@ -1967,6 +2066,7 @@ fn is_save(effect: &Effect) -> bool {
         Effect::SaveSettings(_)
             | Effect::AddProject(_)
             | Effect::RemoveProject(_)
+            | Effect::SeedProjects(_)
             | Effect::SaveReview { .. }
             | Effect::SaveGuideRequest { .. }
             | Effect::SaveGuideRules { .. }

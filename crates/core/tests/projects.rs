@@ -142,38 +142,82 @@ fn config_requests_overviews_for_every_slot_except_the_live_one() {
 }
 
 #[test]
-fn legacy_settings_seed_missing_key_once_even_when_settings_finish_last() {
+fn legacy_settings_seed_all_roots_before_clearing_settings() {
+    for seeded in [true, false] {
+        let mut state = AppState::new();
+        update(
+            &mut state,
+            Msg::Started {
+                cwd: path("not-a-repo"),
+            },
+        );
+        let config = Msg::ConfigLoaded(Ok((Config::default(), vec![path("found")])));
+        let legacy = vec![repo("legacy"), repo("found"), repo("legacy")];
+        let settings = Msg::SettingsLoaded(Ok(Settings {
+            projects: legacy.clone(),
+            ..Settings::default()
+        }));
+        let effects = update(&mut state, config);
+        assert!(adds(&effects).is_empty());
+        assert!(
+            !effects
+                .iter()
+                .any(|effect| matches!(effect, Effect::SeedProjects(_)))
+        );
+        let effects = update(&mut state, settings.clone());
+        assert_eq!(
+            effects,
+            [Effect::SeedProjects(vec![path("legacy"), path("found")])]
+        );
+        assert!(update(&mut state, settings).is_empty());
+        assert!(adds(&live(&mut state, "new", Vec::new())).is_empty());
+        assert_eq!(state.settings.projects, legacy);
+
+        let effects = update(&mut state, Msg::ProjectsSeeded(Ok(seeded)));
+        assert!(state.settings.projects.is_empty());
+        assert!(
+            matches!(effects.as_slice(), [Effect::SaveSettings(saved), Effect::LoadConfig] if saved.projects.is_empty())
+        );
+        let mut declared = vec!["legacy", "found"];
+        if !seeded {
+            declared = vec!["edited-elsewhere"];
+        }
+        let effects = update(&mut state, loaded_projects(&declared, &[]));
+        assert_eq!(adds(&effects), [path("new").as_path()]);
+        assert_eq!(state.projects[0].path, path(declared[0]));
+        assert!(
+            matches!(update(&mut state, Msg::SetWrapCode(false)).as_slice(),
+            [Effect::SaveSettings(saved)] if saved.projects.is_empty())
+        );
+    }
+}
+
+#[test]
+fn failed_seed_leaves_projects_in_subsequent_settings_saves() {
     let mut state = AppState::new();
     update(
         &mut state,
-        Msg::Started {
-            cwd: path("not-a-repo"),
-        },
+        Msg::ConfigLoaded(Ok((Config::default(), Vec::new()))),
     );
-    let config = Msg::ConfigLoaded(Ok((Config::default(), vec![path("found")])));
-    let settings = Msg::SettingsLoaded(Ok(Settings {
-        projects: vec![repo("legacy"), repo("found"), repo("legacy")],
-        ..Settings::default()
-    }));
-    let effects = update(&mut state, config.clone());
-    assert!(adds(&effects).is_empty());
-    let effects = update(&mut state, settings.clone());
-    assert_eq!(
-        adds(&effects),
-        [Path::new("/src/legacy"), Path::new("/src/found")]
+    update(
+        &mut state,
+        Msg::SettingsLoaded(Ok(Settings {
+            projects: vec![repo("legacy")],
+            ..Settings::default()
+        })),
     );
-    assert_eq!(
-        project_slots(&state),
-        [
-            (Path::new("/src/legacy"), true),
-            (Path::new("/src/found"), true)
-        ]
+    assert!(
+        update(
+            &mut state,
+            Msg::ProjectsSeeded(Err("storage unavailable".into()))
+        )
+        .is_empty()
     );
-    assert!(adds(&update(&mut state, settings)).is_empty());
-    assert!(adds(&update(&mut state, config)).is_empty());
-    assert_eq!(
-        state.settings.projects,
-        vec![repo("legacy"), repo("found"), repo("legacy")]
+    assert!(state.notice.is_some());
+    assert!(adds(&live(&mut state, "new", Vec::new())).is_empty());
+    assert!(
+        matches!(update(&mut state, Msg::SetWrapCode(false)).as_slice(),
+        [Effect::SaveSettings(saved)] if saved.projects == [repo("legacy")])
     );
 }
 
@@ -234,6 +278,217 @@ fn failed_config_keeps_only_the_live_repo_and_never_writes() {
     assert_eq!(project_slots(&state), [(Path::new("/src/live"), false)]);
     assert!(adds(&live(&mut state, "next", Vec::new())).is_empty());
     assert_eq!(project_slots(&state), [(Path::new("/src/next"), false)]);
+}
+
+#[test]
+fn aliases_collapse_into_the_first_slot_without_overwriting_its_review() {
+    let mut state = AppState::new();
+    update(
+        &mut state,
+        loaded_projects(&["first", "unrelated", "second"], &[]),
+    );
+    let listing = |alias: &str, root: &str| Msg::OverviewLoaded {
+        path: path(alias),
+        result: Ok((repo(root), vec![entry(root, "task")])),
+    };
+    let effects = update(&mut state, listing("second", "root"));
+    assert!(
+        matches!(effects.as_slice(), [Effect::LoadOverviewStats { path: key, .. }] if key == &path("root"))
+    );
+    let mark = Msg::SetProjectReviewed {
+        project: path("root"),
+        workspace: "task".into(),
+        reviewed: true,
+    };
+    assert!(
+        matches!(update(&mut state, mark).as_slice(), [Effect::SaveReview { repo: target, .. }] if target == &repo("root"))
+    );
+
+    assert!(update(&mut state, listing("first", "root")).is_empty());
+    assert_eq!(state.projects.len(), 2);
+    assert_eq!(state.projects[0].path, path("first"));
+    assert_eq!(sidebar(&state)[0].path, path("root"));
+    for alias in ["first", "second"] {
+        assert!(
+            update(
+                &mut state,
+                Msg::SetProjectHidden {
+                    project: path(alias),
+                    workspace: "task".into(),
+                    hidden: true,
+                }
+            )
+            .is_empty()
+        );
+        update(
+            &mut state,
+            Msg::OverviewStatsLoaded {
+                path: path(alias),
+                workspace: "task".into(),
+                result: Err("stale".into()),
+            },
+        );
+    }
+    let entry = &state.projects[0].overview.ready().unwrap().workspaces[0];
+    assert!(entry.stats.is_loading());
+    assert!(entry.review.reviewed_at.is_some());
+    assert!(!entry.review.hidden);
+
+    let effects = update(&mut state, Msg::Reload);
+    assert!(effects.contains(&Effect::LoadOverview { path: path("root") }));
+    assert!(!effects.contains(&Effect::LoadOverview {
+        path: path("first")
+    }));
+    assert!(update(&mut state, listing("root", "wrong-root")).is_empty());
+    assert!(state.projects[0].overview.is_loading());
+    assert!(!update(&mut state, listing("root", "root")).is_empty());
+    assert_eq!(
+        update(&mut state, Msg::ForgetProject(path("root"))),
+        [
+            Effect::RemoveProject(path("first")),
+            Effect::RemoveProject(path("second")),
+        ]
+    );
+}
+
+#[test]
+fn a_delayed_alias_listing_cannot_fill_in_for_an_established_roots_reload() {
+    let mut state = AppState::new();
+    update(&mut state, loaded_projects(&["alias", "root"], &[]));
+    overview(&mut state, "root", vec![entry("root", "old")]);
+    update(&mut state, Msg::Reload);
+    assert!(
+        update(
+            &mut state,
+            Msg::OverviewLoaded {
+                path: path("alias"),
+                result: Ok((repo("root"), vec![entry("root", "stale")])),
+            }
+        )
+        .is_empty()
+    );
+
+    assert_eq!(project_slots(&state), [(Path::new("/src/alias"), true)]);
+    assert_eq!(sidebar(&state)[0].path, path("root"));
+    assert!(state.projects[0].overview.is_loading());
+    overview(&mut state, "root", vec![entry("root", "current")]);
+    assert_eq!(sidebar(&state)[0].rows[0].name, "current");
+}
+
+#[test]
+fn the_live_read_resolves_its_launch_alias_without_appending_the_root() {
+    for config_first in [true, false] {
+        let mut state = AppState::new();
+        update(
+            &mut state,
+            Msg::Started {
+                cwd: path("launch-alias"),
+            },
+        );
+        let config = loaded_projects(&["launch-alias"], &[]);
+        let live_read = Msg::RepoLoaded(Ok((repo("root"), vec![entry("root", "task")])));
+        let (first, last) = if config_first {
+            (config, live_read)
+        } else {
+            (live_read, config)
+        };
+        assert!(adds(&update(&mut state, first)).is_empty());
+        assert!(adds(&update(&mut state, last)).is_empty());
+        assert_eq!(
+            project_slots(&state),
+            [(Path::new("/src/launch-alias"), true)]
+        );
+        let groups = sidebar(&state);
+        assert!(groups[0].live);
+        assert_eq!(groups[0].path, path("root"));
+    }
+}
+
+#[test]
+fn an_alias_of_the_live_repository_uses_only_the_live_review() {
+    let mut state = AppState::new();
+    update(&mut state, loaded_projects(&["alias", "root"], &[]));
+    live(&mut state, "root", vec![entry("root", "real")]);
+    let result = Ok((repo("root"), vec![entry("root", "stale")]));
+    assert!(
+        update(
+            &mut state,
+            Msg::OverviewLoaded {
+                path: path("alias"),
+                result
+            }
+        )
+        .is_empty()
+    );
+    assert_eq!(state.projects.len(), 1);
+    let groups = sidebar(&state);
+    assert_eq!(groups[0].path, path("root"));
+    assert!(groups[0].live);
+    assert_eq!(groups[0].rows[0].name, "real");
+    assert!(update(&mut state, Msg::ForgetProject(path("root"))).is_empty());
+}
+
+#[test]
+fn demotion_finishes_pending_stats_as_an_overview_without_working_flags() {
+    use reviu_core::ports::ThreadInfo;
+
+    let mut state = AppState::new();
+    update(&mut state, loaded_projects(&["a", "b"], &[]));
+    let mut working = entry("a", "shared");
+    working.stats = Load::Loading;
+    working.threads.push(ThreadInfo {
+        id: "agent".into(),
+        title: "Agent".into(),
+        working: true,
+        awaiting_user: false,
+        url: String::new(),
+        updated_at: String::new(),
+        here: true,
+    });
+    let mut ready = entry("a", "ready");
+    ready.stats = Load::Ready(DiffStats {
+        files: 1,
+        additions: 1,
+        deletions: 0,
+    });
+    let effects = live(&mut state, "a", vec![working, entry("a", "idle"), ready]);
+    let request = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::LoadStats {
+                workspace, request, ..
+            } if workspace.name == "shared" => Some(*request),
+            _ => None,
+        })
+        .unwrap();
+
+    let effects = live(&mut state, "b", vec![entry("b", "shared")]);
+    let overview_stats: Vec<_> = effects
+        .iter()
+        .filter_map(|effect| match effect {
+            Effect::LoadOverviewStats {
+                path: key,
+                repo,
+                workspace,
+            } if key == &path("a") && repo.root == path("a") => Some(workspace.name.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(overview_stats, ["shared", "idle"]);
+    assert!(!sidebar(&state)[0].rows.iter().any(|row| row.working));
+
+    let old_live_stats = Msg::StatsLoaded {
+        workspace: "shared".into(),
+        request,
+        result: Err("old live reply".into()),
+    };
+    let before = state.workspaces[0].stats.clone();
+    update(&mut state, old_live_stats.clone());
+    assert_eq!(state.workspaces[0].stats, before);
+    live(&mut state, "a", vec![entry("a", "shared")]);
+    let before = state.workspaces[0].stats.clone();
+    update(&mut state, old_live_stats);
+    assert_eq!(state.workspaces[0].stats, before);
 }
 
 #[test]

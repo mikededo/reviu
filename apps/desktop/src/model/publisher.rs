@@ -583,7 +583,7 @@ impl SidebarInput {
             projects: state
                 .projects
                 .iter()
-                .map(SidebarSlotInput::capture)
+                .map(|slot| SidebarSlotInput::capture(state, slot))
                 .collect(),
         }
     }
@@ -601,7 +601,7 @@ impl SidebarInput {
                 .projects
                 .iter()
                 .zip(&state.projects)
-                .all(|(stored, slot)| stored.matches(slot))
+                .all(|(stored, slot)| stored.matches(state, slot))
     }
 }
 
@@ -617,7 +617,7 @@ struct SidebarOverviewInput {
 }
 
 impl SidebarSlotInput {
-    fn capture(slot: &ProjectSlot) -> Self {
+    fn capture(state: &AppState, slot: &ProjectSlot) -> Self {
         let overview = match &slot.overview {
             Load::Idle | Load::Loading => Load::Loading,
             Load::Failed(error) => Load::Failed(error.clone()),
@@ -631,14 +631,14 @@ impl SidebarSlotInput {
             }),
         };
         Self {
-            path: slot.path.clone(),
+            path: state.project_key(slot).to_path_buf(),
             declared: slot.declared,
             overview,
         }
     }
 
-    fn matches(&self, slot: &ProjectSlot) -> bool {
-        self.path == slot.path
+    fn matches(&self, state: &AppState, slot: &ProjectSlot) -> bool {
+        self.path == state.project_key(slot)
             && self.declared == slot.declared
             && self.overview_matches(&slot.overview)
     }

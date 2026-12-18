@@ -22,6 +22,10 @@ impl ConfigStore for NoConfig {
     fn remove_project(&self, _path: &Path) -> Result<(), PortError> {
         Ok(())
     }
+
+    fn seed_projects(&self, _paths: &[PathBuf]) -> Result<bool, PortError> {
+        Ok(true)
+    }
 }
 
 pub struct NoLauncher;

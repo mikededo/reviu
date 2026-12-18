@@ -677,7 +677,7 @@ impl Harness {
                 .clone()
                 .unwrap_or_else(|| Arc::new(NoThreads) as Arc<dyn Threads>),
             settings: self.settings.clone(),
-            config: Arc::new(crate::project::NoConfig),
+            config: Arc::new(crate::project::MemoryConfig::default()),
             launcher: Arc::new(crate::project::MacLauncher),
             vcs_for: Arc::new(crate::repository::PathVcs),
         }
@@ -1385,7 +1385,7 @@ fn mount_shell_with_ports(ports: Ports, size: Option<(f32, f32)>) -> (Rc<Desktop
                 host.window_size(runtime.signal(size));
             }
             let desktop = install(&host, ports, PathBuf::from("/work/repo"), || true);
-            crate::project::install_switch(&host, Rc::downgrade(&desktop), Rc::default());
+            crate::project::install_switch(&host, Rc::downgrade(&desktop));
             *set.borrow_mut() = Some(desktop);
             host
         },
@@ -4621,7 +4621,10 @@ fn replacing_the_project_drops_queued_stats_and_ignores_stale_results() {
         Ok(diff_of(&format!("{}.rs", ws.name), "bbbbbbbbbbbb2222"))
     });
     let (desktop, mut app) = mount_shell_at(&harness, None);
-    assert!(app.wait_until(|_| desktop.state.borrow().repo.ready().is_some()));
+    assert!(app.wait_until(|_| {
+        let state = desktop.state.borrow();
+        state.repo.ready().is_some() && state.config.ready().is_some()
+    }));
     assert!(app.wait_until(|_| started.lock().expect("started lock").len() == 2));
     {
         let started = started.lock().expect("started lock");
@@ -4664,7 +4667,7 @@ fn replacing_the_project_drops_queued_stats_and_ignores_stale_results() {
     );
     release_tx.send(()).expect("release first new worker");
     release_tx.send(()).expect("release second new worker");
-    assert!(app.wait_until(|_| started.lock().expect("started lock").len() == 5));
+    assert!(app.wait_until(|_| started.lock().expect("started lock").len() >= 5));
     assert!(started.lock().expect("started lock")[4].starts_with("new-"));
     release_tx.send(()).expect("release last new worker");
     assert!(app.wait_until(|_| {
@@ -4674,6 +4677,38 @@ fn replacing_the_project_drops_queued_stats_and_ignores_stale_results() {
                 entry.workspace.name.starts_with("new-") && matches!(entry.stats, Load::Ready(_))
             })
     }));
+
+    for _ in 0..4 {
+        release_tx
+            .send(())
+            .expect("release a demoted overview worker");
+    }
+    assert!(app.wait_until(|_| {
+        let state = desktop.state.borrow();
+        state.projects.iter().any(|slot| {
+            slot.overview.ready().is_some_and(|overview| {
+                overview.workspaces.len() == 4
+                    && overview.workspaces.iter().all(|entry| {
+                        entry.workspace.name.starts_with("old-") && entry.stats.ready().is_some()
+                    })
+            })
+        })
+    }));
+    let started = started.lock().expect("started lock");
+    assert_eq!(
+        started
+            .iter()
+            .filter(|name| name.starts_with("new-"))
+            .count(),
+        3
+    );
+    assert_eq!(
+        started
+            .iter()
+            .filter(|name| name.starts_with("old-"))
+            .count(),
+        6
+    );
 }
 
 #[test]

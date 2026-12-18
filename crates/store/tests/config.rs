@@ -1,5 +1,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::mpsc;
+use std::time::Duration;
 
 use reviu_core::domain::config::Config;
 use reviu_core::ports::ConfigStore;
@@ -40,6 +42,94 @@ fn append_and_remove_keep_comments_order_and_unrelated_config_bytes() {
     assert_eq!(fs::read_to_string(&file).unwrap(), expected);
     store.remove_project(Path::new("/work/b/")).unwrap();
     assert_eq!(fs::read_to_string(&file).unwrap(), before);
+}
+
+#[test]
+fn append_moves_the_new_comma_before_a_last_value_comment() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("config.toml");
+    let store = FileConfigStore::new(file.clone());
+    fs::write(&file, "projects = [\r\n\t\"/a\" # note\r\n]\r\n").unwrap();
+
+    store.add_project(Path::new("/b")).unwrap();
+    assert_eq!(
+        fs::read(&file).unwrap(),
+        b"projects = [\r\n\t\"/a\", # note\r\n\t\"/b\"\r\n]\r\n"
+    );
+    assert_eq!(
+        store.load().unwrap().projects,
+        [PathBuf::from("/a"), PathBuf::from("/b")]
+    );
+}
+
+#[test]
+fn two_stores_wait_for_the_same_lock_and_keep_both_edits() {
+    let dir = tempdir().unwrap();
+    let path = dir.path().join("config.toml");
+    fs::write(&path, "projects = ['/original']\n").unwrap();
+    let lock = fs::File::create(path.with_added_extension("lock")).unwrap();
+    lock.lock().unwrap();
+    let first = FileConfigStore::new(path.clone());
+    let second = FileConfigStore::new(path.clone());
+    let (started_tx, started_rx) = mpsc::channel();
+    let (done_tx, done_rx) = mpsc::channel();
+
+    std::thread::scope(|scope| {
+        let start = started_tx.clone();
+        let done = done_tx.clone();
+        scope.spawn(move || {
+            start.send(()).unwrap();
+            done.send(first.add_project(Path::new("/added"))).unwrap();
+        });
+        scope.spawn(move || {
+            started_tx.send(()).unwrap();
+            done_tx
+                .send(second.remove_project(Path::new("/remove")))
+                .unwrap();
+        });
+        for _ in 0..2 {
+            started_rx.recv().unwrap();
+        }
+        let early = done_rx.recv_timeout(Duration::from_millis(100));
+        let write = fs::write(&path, "projects = ['/remove', '/while-locked']\n");
+        lock.unlock().unwrap();
+        assert!(matches!(early, Err(mpsc::RecvTimeoutError::Timeout)));
+        write.unwrap();
+        for _ in 0..2 {
+            done_rx.recv().unwrap().unwrap();
+        }
+    });
+    let config = FileConfigStore::new(path).load().unwrap();
+    assert_eq!(
+        config.projects,
+        [PathBuf::from("/while-locked"), PathBuf::from("/added")]
+    );
+}
+
+#[test]
+fn seed_writes_the_full_list_only_when_the_key_is_missing() {
+    let dir = tempdir().unwrap();
+    let file = dir.path().join("config.toml");
+    let store = FileConfigStore::new(file.clone());
+    let initial = "# config\neditor = 'Zed' # keep\n";
+    fs::write(&file, initial).unwrap();
+    let paths = [PathBuf::from("/one"), PathBuf::from("/two")];
+
+    assert!(store.seed_projects(&paths).unwrap());
+    assert_eq!(store.load().unwrap().projects, paths);
+    assert_eq!(
+        fs::read_to_string(&file).unwrap(),
+        format!("{initial}projects = [\"/one\", \"/two\"]\n")
+    );
+
+    let already_set = "projects = [] # intentionally empty\n";
+    fs::write(&file, already_set).unwrap();
+    assert!(
+        !FileConfigStore::new(file.clone())
+            .seed_projects(&paths)
+            .unwrap()
+    );
+    assert_eq!(fs::read_to_string(&file).unwrap(), already_set);
 }
 
 #[test]
