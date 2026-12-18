@@ -3,7 +3,6 @@ local shell = require("./screens/shell")
 local palette = require("./screens/palette")
 local comparison = require("./screens/comparison")
 local settings = require("./screens/settings.luau")
-local performance = require("./screens/performance")
 local Theme = require("./ds/theme")
 local FileTree = require("./files/tree")
 
@@ -430,23 +429,7 @@ return ui.overlay {
 	color = "$text.primary",
 	text_size = "$font.size.md",
 	on_key = on_key,
-	ui.column {
-		id = "reviu-frame",
-		w_full = true,
-		h_full = true,
-		gap = 0,
-		items = "stretch",
-		ui.column {
-			id = "reviu-content",
-			w_full = true,
-			grow = 1,
-			shrink = 1,
-			basis = 0,
-			min_h = 0,
-			shell.view(model, dispatch, project_error),
-		},
-		performance.view(),
-	},
+	shell.view(model, dispatch, project_error),
 	palette.view(model, dispatch, settings_open),
 	settings.view(model, dispatch, settings_open, close_settings),
 	comparison.view(model, dispatch, comparison_open, function(): comparison.Choice?

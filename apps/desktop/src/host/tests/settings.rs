@@ -956,7 +956,7 @@ fn reduced_motion_starts_shell_and_settings_and_sidebar_do_not_tween() {
     app.click("sidebar-collapse");
     let collapsed = app.wait_until(|app| {
         app.error().is_none()
-            && app.bounds("sidebar").width == 0.
+            && app.bounds("sidebar").width == 46.
             && app.find("sidebar-reopen").is_some()
     });
     assert!(collapsed, "sidebar did not collapse: {}", app.tree());
@@ -1042,12 +1042,12 @@ fn sidebar_search_fits_between_gutters_and_collapsed_controls_leave_tab_order() 
     app.click("sidebar-collapse");
     app.frames(3);
     let mid = app.bounds("sidebar");
-    assert!(mid.width > 0. && mid.width < sidebar.width);
-    let progress = 1. - mid.width / sidebar.width;
-    assert!((app.bounds("collapsed-titlebar").height - 44. * progress).abs() < 0.1);
+    assert!(mid.width > 46. && mid.width < sidebar.width);
+    let progress = (sidebar.width - mid.width) / (sidebar.width - 46.);
+    assert!((app.bounds("titlebar").height - 44. * progress).abs() < 0.1);
     let collapsed = app.wait_until(|app| {
         app.error().is_none()
-            && app.bounds("sidebar").width == 0.
+            && app.bounds("sidebar").width == 46.
             && app.find("sidebar-reopen").is_some()
     });
     assert!(collapsed, "sidebar did not collapse: {}", app.tree());
@@ -1134,7 +1134,7 @@ fn reduced_motion_toggled_after_mount_stops_existing_shell_and_settings_motion()
     app.click("sidebar-collapse");
     let collapsed = app.wait_until(|app| {
         app.error().is_none()
-            && app.bounds("sidebar").width == 0.
+            && app.bounds("sidebar").width == 46.
             && app.find("sidebar-reopen").is_some()
     });
     assert!(collapsed, "sidebar did not collapse: {}", app.tree());

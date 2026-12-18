@@ -7,7 +7,6 @@ Updated 2026-12-16. This page records what each check established, where it ran 
 - [ ] **Physical scrolling (DI-07).** Check trackpad inertia, rapid reversals, expanded context and presented frames on a physical display. The [automated round trip](#diff-scrolling-di-10) covers synthetic input.
 - [ ] **Resume from Home (DI-12).** The reported freeze did not recur in 20 offscreen opens. Check focus with two visible project windows.
 - [ ] **Native UI and motion.** Compare entry, exit and reversal side by side with the reference app. Check menu motion, native focus, font weights, live system appearance changes and selection and copy across wrapped lines.
-- [ ] **Performance (IN-09).** Check the release build on a physical display. The pinned renderer exposes no passive application counters for presented frames, missed presents, input-to-display latency or GPU use.
 
 ## Automatic refresh (IT-06)
 
@@ -75,7 +74,7 @@ The [host tests](../apps/desktop/src/host/tests.rs) check multi-selection, filte
 
 ## Offscreen layout checks
 
-At 760, 1100 and 1490 pt, software renders covered the Home backdrop, unreviewed branch color, Settings options, stack connectors and initial command palette cutoff. At 760 × 500, the focused seen checkbox ended 12 pt before the right edge in regular mode and 36 pt before it in compact mode. The repository name `reviu` fit, and the gap between FPS and frame time measured 9 pt. A test clipboard captured partial text and wrapped Unicode code on both sides. These checks do not establish native selection highlights, trackpad feel or animation pacing.
+At 760, 1100 and 1490 pt, software renders covered the Home backdrop, unreviewed branch color, Settings options, stack connectors and initial command palette cutoff. At 760 × 500, the focused seen checkbox ended 12 pt before the right edge in regular mode and 36 pt before it in compact mode. The repository name `reviu` fit. A test clipboard captured partial text and wrapped Unicode code on both sides. These checks do not establish native selection highlights, trackpad feel or animation pacing.
 
 ## Installed builds
 
@@ -88,12 +87,6 @@ Release executables include the UI from the same build. The previous installatio
 A temporary headless test dragged through 30 lines and back three times in a 2,500-line Rust diff at 1800 × 1000 points. With a frame after each of 180 pointer moves, zgx recorded 66,107 calls into scripts before the change and 11,759 after. The starting line stayed highlighted on reversal. A separate 180-step scroll in the same debug test used 7,006 calls before and 7,724 after. Keep trackpad smoothness open.
 
 Software renders at 1100 × 720 points covered square file row highlights and the centered dark layout tooltip in both themes. The filter fills the same 36 pt height as the file header. Renders in both themes showed the bottom divider aligned with the header and the caret visible on focus without a background change. Earlier renders covered the borderless editor and empty results in dark mode and the Guide and comments panel in light mode. Native font rendering, display latency and animation timing still need checking.
-
-## Performance bar (IN-09)
-
-In the native offscreen build at 1100 × 720, ran four trials with sampling off, on, on and off. Each trial included 4.5 seconds idle followed by 90 synthetic scroll events at 50 ms intervals. With sampling off, the inspector recorded zero active idle frames and the process used 0.01 CPU seconds in each idle interval. With sampling on, it recorded one or two active idle frames and 0.03–0.04 CPU seconds. Median frame work during scrolling was 3.85 and 4.58 ms with sampling off, 4.46 and 4.41 ms with it on. The ranges overlap. Two runs per setting cannot isolate a scrolling penalty.
-
-A temporary debug test scrolled 200 lines in an 1100 × 720 headless window for eight batches of 50 steps. The list kept its identity. Mean time per step was 1.18 ms with fixed readings and 1.24 ms when publishing CPU and memory on every step. The ranges overlapped. Eight process reads took 6.71 ms each on average. Production reads run off the UI thread every two seconds. This test exercises updates under load. It does not measure display cadence, input latency or idle power.
 
 ## Diff scrolling (DI-10)
 

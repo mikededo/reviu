@@ -1,5 +1,5 @@
 use std::sync::Arc;
-use std::time::{Duration, SystemTime, UNIX_EPOCH};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use reviu_core::app::state::{Load, Msg, Route};
 use reviu_core::domain::files::{BlameLine, FileBlame, FileContent, FileText};
@@ -481,7 +481,6 @@ fn text_shows_before_highlighting_and_recolors_after_a_diff_refresh() {
         key,
         job: 9999,
         highlighted,
-        elapsed: Duration::from_millis(1),
     });
     assert!(desktop.syntax_version.get() > baseline);
     assert!(
@@ -1379,45 +1378,73 @@ fn a_background_pass_reads_no_files_while_a_foreground_read_is_in_flight() {
 }
 
 #[test]
-fn a_collapsed_sidebar_moves_the_workspace_header_into_the_title_bar() {
+fn the_workspace_header_stays_in_the_title_bar_and_a_collapsed_sidebar_keeps_a_rail() {
     let fixture = harness();
     let (_desktop, mut app) = mount(&fixture, 1100., 720.);
     app.click("workspace-a");
-    assert!(app.wait_until(|app| app.shown("workspace-header")));
+    assert!(app.wait_until(|app| app.shown("workspace-title")));
+    let bar = app.bounds("titlebar");
+    let title = app.bounds("workspace-title");
+    assert!((bar.height - 44.).abs() < 0.1, "{bar:?}");
+    assert!(title.y >= bar.y && title.y + title.height <= bar.y + bar.height);
+    assert!(app.find("sidebar-reopen").is_none());
+    let expanded_y = title.y;
 
     app.click("sidebar-collapse");
     app.frames(1);
     assert!(
-        (app.bounds("collapsed-titlebar").height - 44.).abs() < 0.1,
-        "the title bar slid instead of changing place at once"
+        (app.bounds("titlebar").height - 44.).abs() < 0.1,
+        "the title bar slid instead of holding the header"
     );
     assert!(
-        app.wait_until(|app| {
-            app.find("workspace-header").is_none()
-                && app.shown("workspace-title")
-                && (app.bounds("collapsed-titlebar").height - 44.).abs() < 0.1
-        }),
-        "the header did not move: {}",
+        app.wait_until(|app| app.bounds("sidebar").width == 46. && app.shown("sidebar-reopen")),
+        "the sidebar did not fold to a rail: {}",
         app.tree()
     );
-    let bar = app.bounds("collapsed-titlebar");
+    let bar = app.bounds("titlebar");
     let reopen = app.bounds("sidebar-reopen");
     let title = app.bounds("workspace-title");
     let row = app.bounds("workspace-title-row");
+    assert_eq!(title.y, expanded_y, "the header moved vertically");
     assert!(title.x >= reopen.x + reopen.width, "{title:?} {reopen:?}");
-    assert!(title.y >= bar.y && title.y + title.height <= bar.y + bar.height);
     assert!(
         row.x + row.width <= bar.x + bar.width + 0.5,
         "{row:?} in {bar:?}"
     );
     assert!(app.shown("tab-code"), "the tabs stay in the panel");
+    let rail = app.bounds("sidebar-rail");
+    for id in [
+        "rail-search",
+        "rail-inicio",
+        "rail-workspace-a",
+        "rail-settings",
+    ] {
+        let button = app.bounds(id);
+        assert!(
+            app.shown(id) && button.x >= rail.x && button.x + button.width <= rail.x + rail.width,
+            "`{id}` {button:?} is not in the rail {rail:?}"
+        );
+    }
+
+    app.click("rail-inicio");
+    assert!(
+        app.wait_until(|app| app.find("workspace-title").is_none()),
+        "the rail did not lead home"
+    );
+    app.click("rail-workspace-a");
+    assert!(
+        app.wait_until(|app| app.shown("workspace-title")),
+        "the rail did not open the workspace"
+    );
 
     app.click("sidebar-reopen");
-    app.frames(1);
     assert!(
-        app.shown("workspace-header") && app.bounds("collapsed-titlebar").height < 0.1,
-        "the header did not return at once"
+        app.wait_until(
+            |app| app.find("sidebar-rail").is_none() && app.find("sidebar-reopen").is_none()
+        ),
+        "the rail stayed after reopening"
     );
+    assert_eq!(app.bounds("workspace-title").y, expanded_y);
     assert_eq!(app.error(), None);
 }
 

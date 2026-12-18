@@ -174,14 +174,12 @@ fn stale_syntax_completions_are_ignored() {
     let version = desktop.syntax_version.get();
     for completion in [
         SyntaxCompletion {
-            elapsed: std::time::Duration::from_millis(5),
             key: key.clone(),
             generation,
             job: 1,
             highlighted: HighlightedFile::Plain,
         },
         SyntaxCompletion {
-            elapsed: std::time::Duration::from_millis(5),
             key: key.clone(),
             generation: generation.wrapping_sub(1),
             job: 0,
@@ -381,7 +379,6 @@ fn pending_highlights_follow_the_viewport_and_keep_resolved_text_mounted() {
     let plain = mounted_line(&mut app, later).expect("prefetched row");
     assert!(!plain.1);
     desktop.complete_syntax(SyntaxCompletion {
-        elapsed: std::time::Duration::from_millis(5),
         key,
         generation,
         job,
@@ -503,63 +500,4 @@ fn plain_lines_stop_waiting_for_highlights_in_both_layouts() {
         let spans = split.field(side).and_then(|line| line.field("spans"));
         assert!(matches!(spans, Some(Value::List(list)) if list.is_empty()));
     }
-}
-
-#[test]
-fn the_performance_bar_updates_in_place_and_resets_on_home() {
-    let (desktop, mut app) = super::mount_real_shell_with_desktop(&super::harness());
-    app.ui.scene.borrow_mut().resize(760., 500.);
-    assert!(
-        app.wait_until(|app| app.shown("workspace-a") && app.shown("performance-bar")),
-        "{:?}",
-        app.error()
-    );
-    let bar = app.bounds("performance-bar");
-    assert!((bar.y + bar.height - 500.).abs() < 0.1, "{bar:?}");
-    let first = app.bounds("performance-fps");
-    let next = app.bounds("performance-frame_ms");
-    assert!(next.x - first.x - first.width >= 8., "{first:?} {next:?}");
-    let last = app.bounds("performance-syntax_ms");
-    assert!(
-        (first.y - last.y).abs() < 1. && first.x < last.x && last.x + last.width <= 760.,
-        "{first:?} {last:?}"
-    );
-    assert!(app.text("performance-fps-value").contains('—'));
-    app.click("workspace-a");
-    assert!(app.wait_until(|app| app.shown("diff-list")));
-    let list = app.find("diff-list").expect("visible list");
-    assert!(app.wait_until(|_| desktop.syntax_in_flight.borrow().is_empty()));
-    let version = desktop.rows_version.get();
-    desktop
-        .performance
-        .update_process(Some(100.0), Some(1234 * 1024 * 1024));
-    desktop
-        .performance
-        .record_diff(std::time::Duration::from_millis(12));
-    desktop.performance.record_syntax(std::time::Duration::ZERO);
-    app.frames(3);
-    assert!(
-        app.text("performance-diff_ms-value").contains("12.0 ms"),
-        "{}",
-        app.text("performance-diff_ms-value")
-    );
-    assert!(app.text("performance-syntax_ms-value").contains("0.0 ms"));
-    let updated = app.bounds("performance-syntax_ms");
-    assert_eq!(last.x, updated.x);
-    assert!(updated.x + updated.width <= 760., "{updated:?}");
-    assert_eq!(app.text("performance-cpu_percent-value"), "100.0 %");
-    assert_eq!(app.text("performance-memory_bytes-value"), "1234.0 MiB");
-    desktop
-        .performance
-        .update_process(Some(15.0), Some(90 * 1024 * 1024));
-    app.frames(3);
-    assert_eq!(app.text("performance-cpu_percent-value"), "100.0 %");
-    app.scroll("diff-list", 4.);
-    assert_eq!(app.text("performance-cpu_percent-value"), "15.0 %");
-    assert_eq!(app.text("performance-memory_bytes-value"), "90.0 MiB");
-    assert_eq!(app.find("diff-list"), Some(list));
-    assert_eq!(desktop.rows_version.get(), version);
-    desktop.apply(Msg::GoHome);
-    app.frames(3);
-    assert!(app.text("performance-diff_ms-value").contains('—'));
 }

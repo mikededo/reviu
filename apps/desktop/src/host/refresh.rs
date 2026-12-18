@@ -163,14 +163,13 @@ impl Desktop {
         };
         let (send, mut receive) = zgx::task::latest();
         std::thread::spawn(move || {
-            let started = Instant::now();
             let msg = ports.run_background_effect_with_previous(effect, incremental.as_deref());
             // Drop a large unchanged patch on this worker.
             let unchanged = matches!(&msg, Some(Msg::DiffLoaded { result: Ok(diff), .. })
                 if compare.as_deref() == Some(diff));
-            let _ = send.send((msg.filter(|_| !unchanged), started.elapsed()));
+            let _ = send.send(msg.filter(|_| !unchanged));
         });
-        let Some((msg, elapsed)) = receive.recv().await else {
+        let Some(msg) = receive.recv().await else {
             return false;
         };
         if self.shutting_down.get()
@@ -192,11 +191,10 @@ impl Desktop {
             return true;
         }
         let Some(msg) = msg else { return true };
-        self.runtime
-            .batch(|| self.apply_background(msg, active, elapsed))
+        self.runtime.batch(|| self.apply_background(msg))
     }
 
-    fn apply_background(&self, mut msg: Msg, active: bool, elapsed: Duration) -> bool {
+    fn apply_background(&self, mut msg: Msg) -> bool {
         let feedback_edit = msg.edits_feedback();
         let effects = {
             let mut state = self.state.borrow_mut();
@@ -210,17 +208,10 @@ impl Desktop {
                 state
                     .retain_compositions(entries, |name| self.protects_workspace(&repo.root, name));
             }
-            let route = state.route.clone();
             let Some(effects) = state.accept_background(msg) else {
                 return true;
             };
             self.restore_task_anchor(&state);
-            if active || route != state.route {
-                self.performance.reset();
-            }
-            if active {
-                self.performance.record_diff(elapsed);
-            }
             effects
         };
         self.publish();

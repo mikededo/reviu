@@ -49,6 +49,7 @@ export type Name =
 	| "gear"
 	| "git-branch"
 	| "hash"
+	| "house"
 	| "magnifying-glass"
 	| "moon"
 	| "palette"

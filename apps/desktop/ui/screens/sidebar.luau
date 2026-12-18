@@ -658,43 +658,122 @@ local function titlebar_inset(): number
 	return if area then area.x + Metrics.block() else Metrics.inset()
 end
 
--- `pinned` is nil where the bar follows the sidebar's slide. In a workspace it
--- holds the header, which changes place at once and only fades.
-local function collapsed_titlebar(
-	collapse: State<number>,
-	pinned: () -> boolean?,
-	on_reopen: () -> (),
-	content: Node
-): Node
+-- Where the reopen button clears the native controls, which float over the rail.
+local function collapsed_inset(): number
+	local area = ui.window.titlebar_area:get()
+	if area then
+		return math.max(area.x + Metrics.block() - Width.rail(), Metrics.inset())
+	end
+	return Metrics.inset()
+end
+
+local REOPEN_SIZE = 24
+local PANEL_BORDER = 1
+
+-- The title bar over the panel. `held` keeps it at full height at once while the
+-- workspace header lives in it; otherwise it only exists while the sidebar folds.
+local function titlebar(collapse: State<number>, held: () -> boolean, on_reopen: () -> (), content: Node): Node
 	return ui.row {
-		id = "collapsed-titlebar",
+		id = "titlebar",
 		w_full = true,
 		h = function(): number
-			local held = pinned()
-			if held == nil then
-				return 44 * collapse:get()
-			end
-			return if held then 44 else 0
+			return if held() then 44 else 44 * collapse:get()
 		end,
 		opacity = function(): number
-			return if pinned() == nil then collapse:get() else 1
+			return if held() then 1 else collapse:get()
 		end,
 		overflow = "hidden",
 		shrink = 0,
-		pl = titlebar_inset,
-		pr = "$space.5",
-		gap = "$space.5",
+		-- Open, the title lines up with the panel's content, inside its 1 pt border.
+		pl = function(): number
+			local t = collapse:get()
+			return (Metrics.inset() + PANEL_BORDER) * (1 - t) + collapsed_inset() * t
+		end,
+		gap = 0,
 		items = "center",
 		window_drag = true,
-		IconAction {
-			id = "sidebar-reopen",
-			label = "Expandir barra lateral",
-			tooltip = "Expandir barra lateral",
-			icon = Icon.view("sidebar-simple", 14),
-			on_click = on_reopen,
-		},
+		ui.show(function(): boolean
+			return collapse:get() > 0
+		end, function(): Node
+			return ui.row {
+				w = function(): number
+					return (REOPEN_SIZE + Metrics.block()) * collapse:get()
+				end,
+				h = REOPEN_SIZE,
+				shrink = 0,
+				overflow = "hidden",
+				items = "center",
+				IconAction {
+					id = "sidebar-reopen",
+					label = "Expandir barra lateral",
+					tooltip = "Expandir barra lateral",
+					size = REOPEN_SIZE,
+					icon = Icon.view("sidebar-simple", 14),
+					on_click = on_reopen,
+				},
+			}
+		end),
 		content,
 	}
+end
+
+local function rail_button(project: SidebarProject, item: Item, launch: () -> Launch?, dispatch: (kind: string, value: any?) -> ()): Node
+	local key = status_key(item.status, item.working)
+	local click: (() -> ())? = nil
+	if not item.working then
+		click = function()
+			dispatch("open_project_workspace", { project = project.path, workspace = item.name })
+		end
+	end
+	return Button {
+		id = if project.live then `rail-workspace-{item.name}` else `rail-workspace-{project.path}/{item.name}`,
+		w = "$reviu.size.sidebarRow",
+		h = "$reviu.size.sidebarRow",
+		p = 0,
+		gap = 0,
+		shrink = 0,
+		items = "center",
+		justify = "center",
+		rounded = "$radius.md",
+		bg = if item.active then "$selection.item" else TRANSPARENT,
+		cursor = if item.working then "default" else "pointer",
+		opacity = if item.working then 0.5 elseif item.hidden then 0.55 else 1,
+		hover = if item.working then nil else HOVER_STYLE,
+		active = if item.working then nil else PRESSED_STYLE,
+		focus = RING,
+		label = item.name,
+		tooltip = item.name,
+		description = STATUS_LABEL[key],
+		on_click = click,
+		context_menu = function()
+			return workspace_context_items(item, project.path, launch(), dispatch)
+		end,
+		context_menu_style = MENU_STYLE,
+		StatusCircle.view(function(): StatusCircle.Status
+			return key
+		end, Metrics.status()),
+	}
+end
+
+local function rail_project(project: SidebarProject, launch: () -> Launch?, dispatch: (kind: string, value: any?) -> ()): Node
+	local folder = IconAction {
+		id = `rail-project-{project.path}`,
+		label = project.name,
+		tooltip = project.display_path,
+		size = "$reviu.size.sidebarRow",
+		icon = Icon.view(if project.folded then "folder" else "folder-open", 14),
+		on_click = function()
+			dispatch("toggle_project", project.path)
+		end,
+	}
+	if project.folded then
+		return folder
+	end
+	local column: { [any]: any } = { items = "center", gap = "$space.2", folder }
+	for _, item in project.rows do
+		table.insert(column, rail_button(project, item, launch, dispatch))
+	end
+	return ui.column(column)
 end
 
 local search_ref = ui.ref()
@@ -1036,10 +1115,82 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 		return 1 - opts.collapse:get()
 	end
 
+	-- Folded, the sidebar keeps every way to navigate as icons.
+	local rail = ui.column {
+		id = "sidebar-rail",
+		absolute = true,
+		left = 0,
+		top = 0,
+		bottom = 0,
+		w = Width.rail,
+		gap = "$space.2",
+		items = "center",
+		pb = "$space.3",
+		opacity = function(): number
+			return opts.collapse:get()
+		end,
+		pointer_events = function(): "none" | "auto"
+			return if is_collapsed() then "auto" else "none"
+		end,
+		ui.div { w_full = true, h = 44, shrink = 0, window_drag = true },
+		IconAction {
+			id = "rail-search",
+			label = "Buscar",
+			tooltip = "Abrir la paleta de comandos",
+			size = "$reviu.size.sidebarRow",
+			icon = Icon.view("search", 14),
+			on_click = function()
+				dispatch("palette_open")
+			end,
+		},
+		IconAction {
+			id = "rail-inicio",
+			label = "Inicio",
+			tooltip = "Inicio",
+			size = "$reviu.size.sidebarRow",
+			icon = Icon.view("house", 14),
+			on_click = function()
+				dispatch("go_home")
+			end,
+		},
+		ui.scroll {
+			id = "sidebar-rail-list",
+			w_full = true,
+			grow = 1,
+			basis = 0,
+			min_h = 0,
+			pt = "$space.4",
+			scrollbar = false,
+			ui.each(projects, function(project: SidebarProject): Node
+				return rail_project(project, launch, dispatch)
+			end, {
+				key = function(project: SidebarProject): string
+					return project.path
+				end,
+				direction = "column",
+				w_full = true,
+				items = "center",
+				gap = "$space.4",
+			}),
+		},
+		IconAction {
+			id = "rail-settings",
+			label = "Ajustes",
+			tooltip = "Ajustes",
+			size = "$reviu.size.sidebarRow",
+			icon = Icon.view("gear", 14),
+			on_click = function()
+				dispatch("open_settings")
+			end,
+		},
+	}
+
 	return ui.column {
 		id = "sidebar",
+		relative = true,
 		w = function(): number
-			return Width.sidebar() * reveal()
+			local rail_w = Width.rail()
+			return rail_w + (Width.sidebar() - rail_w) * reveal()
 		end,
 		shrink = 0,
 		h_full = true,
@@ -1062,6 +1213,9 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 			list,
 			footer,
 		},
+		ui.show(function(): boolean
+			return opts.collapse:get() > 0
+		end, rail),
 	}
 end
 
@@ -1071,7 +1225,7 @@ return {
 	MENU_STYLE = MENU_STYLE,
 	status_key = status_key,
 	context_items = context_items,
-	collapsed_titlebar = collapsed_titlebar,
+	titlebar = titlebar,
 	restore_focus = restore_focus,
 	view = view,
 }

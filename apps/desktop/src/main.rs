@@ -18,7 +18,6 @@ mod host;
 #[cfg(target_os = "macos")]
 mod login_path;
 mod model;
-mod performance;
 mod project;
 mod repository;
 mod syntax;
@@ -96,11 +95,6 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
             let shutdown = desktop.clone();
             cx.on_closed(move || shutdown.shutdown());
             cx.tasks.spawn(desktop.clone().run());
-            let sampling = desktop.clone();
-            let runtime = cx.ui.runtime.clone();
-            cx.tasks.spawn(async move {
-                sampling.performance.sample(runtime).await;
-            });
             cx.tasks.spawn(desktop.clone().watch_project());
             cx.tasks.spawn(desktop.clone().watch_guide());
             if let Ok(executable) = std::env::current_exe() {
@@ -113,8 +107,7 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
             let _ = host.reload();
             #[cfg(debug_assertions)]
             cx.tasks.spawn(host.watch(Duration::from_millis(250)));
-            let view = desktop.performance.observe_input(host.view());
-            cx.render(view);
+            cx.render(host.view());
         })?;
     Ok(std::process::ExitCode::SUCCESS)
 }

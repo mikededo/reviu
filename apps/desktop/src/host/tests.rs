@@ -886,15 +886,13 @@ fn the_shell_starts_the_sidebar_at_the_window_top_and_insets_only_the_panel() {
     );
     let sidebar = app.bounds("sidebar");
     let panel = app.bounds("main-panel");
-    let bar = app.bounds("performance-bar");
-    assert_eq!(bar.y + bar.height, 720.);
     let near = |a: f32, b: f32| (a - b).abs() < 0.01;
     assert!(
         near(sidebar.x, 0.) && near(sidebar.y, 0.),
         "sidebar {sidebar:?}"
     );
     assert!(
-        near(sidebar.y + sidebar.height, bar.y - 8.),
+        near(sidebar.y + sidebar.height, 712.),
         "sidebar bottom {sidebar:?}"
     );
     assert!(
@@ -903,10 +901,7 @@ fn the_shell_starts_the_sidebar_at_the_window_top_and_insets_only_the_panel() {
     );
     assert!(near(panel.y, 8.), "panel top {panel:?}");
     assert!(near(panel.x + panel.width, 1092.), "panel right {panel:?}");
-    assert!(
-        near(panel.y + panel.height, bar.y - 8.),
-        "panel bottom {panel:?}"
-    );
+    assert!(near(panel.y + panel.height, 712.), "panel bottom {panel:?}");
 }
 
 fn wait_text(app: &mut TestApp, id: &str, expected: &str) {
@@ -1191,7 +1186,7 @@ struct HeaderBoxes {
 
 fn header_boxes(app: &mut TestApp) -> HeaderBoxes {
     HeaderBoxes {
-        header: app.bounds("workspace-header"),
+        header: app.bounds("titlebar"),
         title: app.bounds("workspace-title"),
         title_chip: app.bounds("workspace-status"),
         title_row: app.bounds("workspace-title-row"),
@@ -1265,10 +1260,10 @@ fn bottom_edge(rect: Rect) -> f32 {
 
 fn assert_header_layout(app: &mut TestApp, boxes: HeaderBoxes) {
     let near = |a: f32, b: f32| (a - b).abs() < 0.02;
-    assert!(near(boxes.header.height, 41.), "{:?}", boxes.header);
-    assert!(near(boxes.title_row.x, boxes.header.x));
-    assert!(near(boxes.title_row.y, boxes.header.y));
-    assert!(near(boxes.title_row.width, boxes.header.width));
+    assert!(near(boxes.header.height, 44.), "{:?}", boxes.header);
+    assert!(boxes.title_row.x >= boxes.header.x);
+    assert!(right_edge(boxes.title_row) <= right_edge(boxes.header) + 0.02);
+    assert!(near(center_y(boxes.title_row), center_y(boxes.header)));
     assert!(near(boxes.title_row.height, 40.));
 
     let title_mid = center_y(boxes.title_row);
@@ -1300,8 +1295,10 @@ fn assert_header_layout(app: &mut TestApp, boxes: HeaderBoxes) {
     assert!(app.find("view-unified").is_some());
     assert!(app.find("view-split").is_some());
 
-    assert!(near(boxes.tabs.y, bottom_edge(boxes.header)));
-    assert!(near(boxes.tabs.x, boxes.header.x));
+    let panel = app.bounds("main-panel");
+    assert!(near(panel.y, bottom_edge(boxes.header) + 8.), "{panel:?}");
+    assert!(near(boxes.tabs.y, panel.y + 1.));
+    assert!(near(boxes.tabs.x, panel.x + 1.));
     assert!(near(boxes.tabs.height, 36.));
     assert!(boxes.tabs.width < boxes.header.width);
     assert!((center_y(boxes.tab_code) - center_y(boxes.tabs)).abs() <= 0.5);
@@ -1358,9 +1355,9 @@ fn assert_single_borders(app: &mut TestApp) {
         left: 0.,
     };
     assert_eq!(
-        border_sides(app, "workspace-header"),
-        bottom_only,
-        "the header has exactly one 1pt border below it"
+        border_sides(app, "titlebar"),
+        Insets::default(),
+        "the title bar holding the header has no border"
     );
     assert_eq!(
         border_sides(app, "filter"),
@@ -1384,7 +1381,7 @@ fn assert_single_borders(app: &mut TestApp) {
     assert_eq!(filter.y, bottom_edge(tabs));
     assert_eq!(filter.height, header.height);
     assert_eq!(filter.height, app.bounds("diff-sticky").height);
-    for id in ["main-panel", "workspace-header", "filter", "tree-footer"] {
+    for id in ["main-panel", "titlebar", "filter", "tree-footer"] {
         assert_no_shadow(app, id);
     }
 }
@@ -1400,25 +1397,16 @@ fn mount_shell_at(harness: &Harness, size: Option<(f32, f32)>) -> (Rc<Desktop>, 
 fn mount_shell_with_ports(ports: Ports, size: Option<(f32, f32)>) -> (Rc<Desktop>, TestApp) {
     let slot: Rc<RefCell<Option<Rc<Desktop>>>> = Rc::new(RefCell::new(None));
     let set = slot.clone();
-    let app = TestApp::wrapped(
-        move |runtime| {
-            let host = ScriptHost::bundled(runtime, &crate::UI, "app.luau");
-            if let Some(size) = size {
-                host.window_size(runtime.signal(size));
-            }
-            let desktop = install(&host, runtime, ports, PathBuf::from("/work/repo"), || true);
-            crate::project::install_switch(&host, Rc::downgrade(&desktop));
-            *set.borrow_mut() = Some(desktop);
-            host
-        },
-        {
-            let slot = slot.clone();
-            move |view| {
-                let desktop = slot.borrow().clone().expect("desktop installed");
-                desktop.performance.observe_input(view)
-            }
-        },
-    );
+    let app = TestApp::new(move |runtime| {
+        let host = ScriptHost::bundled(runtime, &crate::UI, "app.luau");
+        if let Some(size) = size {
+            host.window_size(runtime.signal(size));
+        }
+        let desktop = install(&host, runtime, ports, PathBuf::from("/work/repo"), || true);
+        crate::project::install_switch(&host, Rc::downgrade(&desktop));
+        *set.borrow_mut() = Some(desktop);
+        host
+    });
     let desktop = slot.borrow().clone().expect("desktop installed");
     app.executor.borrow_mut().spawn(desktop.clone().run());
     desktop.start();
@@ -1586,7 +1574,7 @@ fn the_real_shell_loads_and_renders_the_home() {
         "real shell did not open a workspace: {:?}",
         app.error()
     );
-    assert!(app.text("workspace").contains("a"));
+    assert!(app.text("workspace-title") == "a");
 }
 
 #[test]
@@ -1679,7 +1667,7 @@ fn the_real_shell_renders_the_code_tab_and_navigates_workspaces() {
     let default_ready = app.wait_until(|app| {
         app.error().is_none()
             && app.find("code-ready").is_some()
-            && app.text("workspace").contains("default")
+            && app.text("workspace-title").contains("default")
             && app.find(r#"#diff-list row 1 >> "other.rs""#).is_some()
     });
     assert!(

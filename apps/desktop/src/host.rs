@@ -7,7 +7,6 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::{Poll, Waker};
 use std::thread::JoinHandle;
-use std::time::{Duration, Instant};
 
 use reviu_core::app::context::ExpandedFile;
 use reviu_core::app::diff_rows::{DiffRows, Row, RowIndex};
@@ -32,7 +31,6 @@ use zgx::task::{LatestReceiver, LatestSender};
 use zgx_script::{PathKey, ScriptHost, Shared, Value};
 
 use crate::model;
-use crate::performance::Performance;
 use crate::syntax::{self, FileKey, HighlightedFile, RowSyntax, SyntaxCache};
 
 pub(crate) const UNSAVED_FEEDBACK: &str = "unsaved feedback";
@@ -87,7 +85,6 @@ pub(crate) fn install(
     let desktop = Rc::new(Desktop {
         runtime: runtime.clone(),
         state: RefCell::new(AppState::new()),
-        performance: Performance::new(host),
         guide_images: RefCell::new(images::GuideImages::new(host)),
         diff_started: Cell::new(None),
         ports: RefCell::new(Arc::new(ports)),
@@ -191,9 +188,8 @@ pub(crate) fn install(
 
 pub(crate) struct Desktop {
     runtime: Runtime,
-    pub(crate) performance: Performance,
     guide_images: RefCell<images::GuideImages>,
-    diff_started: Cell<Option<(u64, Instant)>>,
+    diff_started: Cell<Option<u64>>,
     state: RefCell<AppState>,
     ports: RefCell<Arc<Ports>>,
     model: Shared,
@@ -906,13 +902,11 @@ impl Desktop {
             .insert(key.clone(), job);
         let results = self.results.clone();
         std::thread::spawn(move || {
-            let started = Instant::now();
             let highlighted = syntax::highlight_text(&path, &source);
             results.push(Reply::FileSyntax(FileSyntaxCompletion {
                 key,
                 job,
                 highlighted,
-                elapsed: started.elapsed(),
             }));
         });
     }
@@ -924,9 +918,6 @@ impl Desktop {
                 return;
             }
             in_flight.remove(&completion.key);
-        }
-        if matches!(self.state.borrow().route, Route::Workspace { .. }) {
-            self.performance.record_syntax(completion.elapsed);
         }
         self.syntax
             .borrow_mut()
@@ -1052,7 +1043,6 @@ impl Desktop {
             .insert(key.clone(), (job, generation));
         let results = self.results.clone();
         std::thread::spawn(move || {
-            let started = Instant::now();
             let highlighted = expanded
                 .as_ref()
                 .map(|value| value.file.as_ref())
@@ -1063,7 +1053,6 @@ impl Desktop {
                 generation,
                 job,
                 highlighted,
-                elapsed: started.elapsed(),
             }));
         });
     }
@@ -1075,9 +1064,6 @@ impl Desktop {
                 return;
             }
             in_flight.remove(&completion.key);
-        }
-        if matches!(self.state.borrow().route, Route::Workspace { .. }) {
-            self.performance.record_syntax(completion.elapsed);
         }
         self.syntax
             .borrow_mut()
@@ -1404,26 +1390,10 @@ impl Desktop {
         if self.shutting_down.get() && matches!(msg, Msg::Feedback(_)) {
             return;
         }
-        if let Msg::DiffLoaded { request, result } = &msg
-            && let Some((started_request, started)) = self.diff_started.get()
-            && started_request == *request
+        if let Msg::DiffLoaded { request, .. } = &msg
+            && self.diff_started.get() == Some(*request)
         {
             self.diff_started.set(None);
-            let state = self.state.borrow();
-            if let (Ok(diff), Some(open)) = (result, &state.open)
-                && open.request == *request
-                && matches!(state.route, Route::Workspace { .. })
-            {
-                if open
-                    .pending_comparison
-                    .as_ref()
-                    .is_some_and(|choice| choice != &open.comparison)
-                    || open.diff.ready().is_none_or(|old| old.range != diff.range)
-                {
-                    self.performance.reset();
-                }
-                self.performance.record_diff(started.elapsed());
-            }
         }
         if self.opening.get()
             && let Msg::OpenProjectWorkspace { project, .. } = &msg
@@ -1501,7 +1471,6 @@ impl Desktop {
                 _ => true,
             };
             if workspace_changed || root_changed {
-                self.performance.reset();
                 self.diff_started.set(None);
             }
             effects
@@ -1592,7 +1561,7 @@ impl Desktop {
             if let Effect::LoadDiff { request, .. } | Effect::LoadComparison { request, .. } =
                 &effect
             {
-                self.diff_started.set(Some((*request, Instant::now())));
+                self.diff_started.set(Some(*request));
             }
             if let Effect::SwitchProject { path } = effect {
                 self.switch_to_workspace(path);
@@ -2046,14 +2015,12 @@ struct SyntaxCompletion {
     generation: u64,
     job: u64,
     highlighted: HighlightedFile,
-    elapsed: Duration,
 }
 
 struct FileSyntaxCompletion {
     key: FileKey,
     job: u64,
     highlighted: HighlightedFile,
-    elapsed: Duration,
 }
 
 enum Reply {
