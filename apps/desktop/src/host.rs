@@ -1671,8 +1671,22 @@ impl Desktop {
                     .push_back((effect, owner));
                 continue;
             }
-            let ports = match &effect {
-                Effect::LoadParents { path, .. } => self.project_ports(self.project_vcs(path)),
+            let prefetch = match &effect {
+                Effect::LoadDiff { request, .. } => self
+                    .state
+                    .borrow()
+                    .prefetch_project(*request)
+                    .map(Path::to_path_buf),
+                _ => None,
+            };
+            let ports = match (&effect, prefetch) {
+                (_, Some(key)) => Arc::new(Ports {
+                    vcs: self.project_vcs(&key),
+                    ..self.ports.borrow().as_ref().clone()
+                }),
+                (Effect::LoadParents { path, .. }, None) => {
+                    self.project_ports(self.project_vcs(path))
+                }
                 _ => self.ports.borrow().clone(),
             };
             let results = self.results.clone();

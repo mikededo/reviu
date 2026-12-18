@@ -747,6 +747,94 @@ fn a_b_a_switch_drops_a_reply_from_the_previous_overview_of_b() {
 }
 
 #[test]
+fn a_sidebar_switch_reads_the_clicked_task_with_the_target_vcs_before_the_listing() {
+    let dir = TempDir::new();
+    let a = dir.path.join("a");
+    let b = dir.path.join("b");
+    let config = reviu_store::FileConfigStore::new(dir.path.join("config.toml"));
+    config.add_project(&b).unwrap();
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let a_vcs = Arc::new(RecordingVcs::new(
+        "a",
+        Repo {
+            root: a.clone(),
+            name: "a".into(),
+        },
+        vec![workspace("task", "a-head")],
+        events.clone(),
+    ));
+    let b_vcs = Arc::new(RecordingVcs::new(
+        "b",
+        Repo {
+            root: b.clone(),
+            name: "b".into(),
+        },
+        vec![workspace_at("task", "b-head", "/b/task")],
+        events.clone(),
+    ));
+    let reviews = Arc::new(FakeReviews::new(
+        WorkspaceReview::default(),
+        events.clone(),
+        None,
+    ));
+    let (desktop, mut app) =
+        mount_with_config(a_vcs, reviews, Arc::default(), &a, Arc::new(config));
+    assert!(app.wait_until(|_| desktop.state.borrow().repo.ready().is_some()));
+    desktop
+        .overview_reads
+        .borrow_mut()
+        .adapters
+        .insert(b.clone(), b_vcs.clone());
+    desktop.apply(Msg::Reload);
+    assert!(app.wait_until(|_| {
+        desktop.state.borrow().projects.iter().any(|slot| {
+            slot.path == b
+                && slot
+                    .overview
+                    .ready()
+                    .is_some_and(|overview| overview.repo.root == b)
+        })
+    }));
+    let (listing_started, listing_rx) = mpsc::channel();
+    let (release_listing, release_rx) = mpsc::channel();
+    b_vcs.gate_next_listing(listing_started, release_rx);
+    events.lock().unwrap().clear();
+
+    desktop.apply(Msg::OpenProjectWorkspace {
+        project: b.clone(),
+        workspace: "task".into(),
+    });
+    assert!(app.wait_until(|_| listing_rx.try_recv().is_ok()));
+    assert!(app.wait_until(|_| {
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| event == "b:diff:task:Refresh")
+    }));
+    assert!(
+        !events
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|event| event.starts_with("a:diff")),
+        "the live project's VCS read another project's checkout"
+    );
+    release_listing.send(()).unwrap();
+
+    assert!(app.wait_until(|_| {
+        let state = desktop.state.borrow();
+        state.open.as_ref().is_some_and(|open| {
+            open.name == "task"
+                && open
+                    .diff
+                    .ready()
+                    .is_some_and(|diff| diff.range.head == CommitId::new("b-head"))
+        })
+    }));
+}
+
+#[test]
 fn switching_project_waits_for_pending_saves_then_loads_with_new_vcs() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let (started_tx, started_rx) = mpsc::channel();

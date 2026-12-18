@@ -641,7 +641,7 @@ fn finish_pending_open(state: &mut AppState, name: String, comparison: Compariso
         state.clear_pending_open();
         return effects;
     }
-    state.clear_pending_open();
+    state.finish_pending_open(&name);
     if !workspace_is_available(state, &name) {
         pending_workspace_gone(state);
         return Vec::new();
@@ -1442,8 +1442,23 @@ fn open(state: &mut AppState, project: PathBuf, workspace: String) -> Vec<Effect
     if slot_index(state, &project).is_none() {
         return Vec::new();
     }
+    let prefetch = slot_index(state, &project)
+        .and_then(|index| state.projects[index].overview.ready())
+        .filter(|overview| !overview.parents.contains_key(&workspace))
+        .and_then(|overview| {
+            let entry = overview
+                .workspaces
+                .iter()
+                .find(|entry| entry.workspace.name == workspace)?;
+            Some((overview.repo.clone(), entry.workspace.clone()))
+        });
     state.pending_open = Some((project.clone(), workspace));
-    vec![Effect::SwitchProject { path: project }]
+    let mut effects: Vec<Effect> = prefetch
+        .map(|(repo, workspace)| super::prefetch_task(state, &repo, &workspace))
+        .into_iter()
+        .collect();
+    effects.push(Effect::SwitchProject { path: project });
+    effects
 }
 
 fn forget(state: &mut AppState, root: &Path) -> Vec<Effect> {
@@ -1469,6 +1484,7 @@ fn forget(state: &mut AppState, root: &Path) -> Vec<Effect> {
     state.parent_reads.stats.remove(root);
     state.parent_reads.previous.remove(root);
     state.last_stats.forget(root);
+    state.ready_cache.retain(|cached| cached.root != root);
 
     let mut effects = Vec::new();
     if let Load::Ready(config) = &mut state.config {

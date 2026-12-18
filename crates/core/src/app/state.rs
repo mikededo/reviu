@@ -176,9 +176,26 @@ impl Default for CachedView {
     }
 }
 
+/// The task diff of another project's workspace, read while the switch to
+/// that project lists it, so opening it does not wait for the listing first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Prefetch {
+    root: PathBuf,
+    workspace: Workspace,
+    /// The read in flight; `None` once its diff waits in the cache, which
+    /// keeps it from eviction until the switch opens it.
+    request: Option<u64>,
+}
+
+/// A ready task diff, by the resolved root of its project, so a project's
+/// entries wait out a switch to another one within the same budget.
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CachedWorkspace {
+    root: PathBuf,
     name: String,
+    /// The checkout the diff was read from, so a later listing can tell it
+    /// is still the same one.
+    path: PathBuf,
     diff: Arc<Diff>,
     view: Option<CachedView>,
     diff_bytes: usize,
@@ -187,8 +204,15 @@ struct CachedWorkspace {
 }
 
 impl CachedWorkspace {
-    fn new(name: String, diff: Arc<Diff>, view: Option<CachedView>) -> Self {
+    fn new(
+        (root, path): (PathBuf, PathBuf),
+        name: String,
+        diff: Arc<Diff>,
+        view: Option<CachedView>,
+    ) -> Self {
         Self {
+            root,
+            path,
             diff_bytes: diff_bytes(&diff),
             expanded_bytes: 0,
             view_overhead_bytes: view.as_ref().map_or(0, view_overhead_bytes),
@@ -196,6 +220,15 @@ impl CachedWorkspace {
             diff,
             view,
         }
+    }
+
+    /// The listed checkout is the one this diff was read from, at the same
+    /// head: a Git worktree read may carry the uncommitted-state fingerprint
+    /// its listing never has.
+    fn shows(&self, workspace: &Workspace) -> bool {
+        self.name == workspace.name
+            && self.path == workspace.path
+            && self.diff.range.head.checkout_id() == workspace.head.commit.checkout_id()
     }
 
     fn bytes(&self) -> usize {
@@ -277,7 +310,41 @@ fn view_overhead_bytes(view: &CachedView) -> usize {
         .saturating_add(view.selected.len().saturating_mul(size_of::<usize>()))
 }
 
-fn cache_protected(state: &AppState, name: &str) -> bool {
+impl AppState {
+    fn cache_root(&self) -> PathBuf {
+        self.repo_root.clone().unwrap_or_default()
+    }
+
+    /// Where a live workspace's ready task is cached: its project and checkout.
+    fn cache_key(&self, name: &str) -> (PathBuf, PathBuf) {
+        let path = self
+            .workspaces
+            .iter()
+            .find(|entry| entry.workspace.name == name)
+            .map(|entry| entry.workspace.path.clone())
+            .unwrap_or_default();
+        (self.cache_root(), path)
+    }
+
+    /// The cached task of the live project's workspace `name`.
+    fn cached(&self, name: &str) -> Option<&CachedWorkspace> {
+        let root = self.repo_root.as_deref()?;
+        self.ready_cache
+            .iter()
+            .find(|cached| cached.root == root && cached.name == name)
+    }
+}
+
+fn cache_protected(state: &AppState, cached: &CachedWorkspace) -> bool {
+    if state.prefetch.as_ref().is_some_and(|prefetch| {
+        prefetch.root == cached.root && prefetch.workspace.name == cached.name
+    }) {
+        return true;
+    }
+    if state.repo_root.as_deref() != Some(cached.root.as_path()) {
+        return false;
+    }
+    let name = cached.name.as_str();
     let active = match &state.route {
         Route::Workspace { name: route, .. } => route == name,
         _ => state
@@ -311,7 +378,7 @@ fn trim_cache(state: &mut AppState) {
             .ready_cache
             .iter()
             .enumerate()
-            .filter(|(index, entry)| Some(*index) != recent && !cache_protected(state, &entry.name))
+            .filter(|(index, entry)| Some(*index) != recent && !cache_protected(state, entry))
             .min_by_key(|(_, entry)| {
                 (
                     entry.view.is_some(),
@@ -549,6 +616,7 @@ pub struct AppState {
     pub(super) file_browsers: BTreeMap<PathBuf, FileBrowser>,
     pub(super) next_file_request: u64,
     pending_checkout: Option<checkout::PendingCheckout>,
+    prefetch: Option<Prefetch>,
     checkout_outcomes: Vec<(u64, CheckoutOutcome)>,
 }
 
@@ -610,6 +678,7 @@ impl AppState {
             file_browsers: BTreeMap::new(),
             next_file_request: 0,
             pending_checkout: None,
+            prefetch: None,
             checkout_outcomes: Vec::new(),
         }
     }
@@ -654,8 +723,31 @@ impl AppState {
         self.stats_requests.get(workspace) == Some(&request)
     }
 
+    /// The project whose checkout `request` prefetches, so the desktop
+    /// reads it with that project's VCS rather than the live one's.
+    pub fn prefetch_project(&self, request: u64) -> Option<&Path> {
+        let prefetch = self.prefetch.as_ref()?;
+        if prefetch.request != Some(request) {
+            return None;
+        }
+        self.pending_open.as_ref().map(|(key, _)| key.as_path())
+    }
+
+    /// Ends the pending open by opening `name`. A prefetch of it still in
+    /// flight lands in that open; a landed one is restored from the cache.
+    pub(super) fn finish_pending_open(&mut self, name: &str) {
+        let prefetch = self.prefetch.take().filter(|prefetch| {
+            prefetch.request.is_some()
+                && Some(&prefetch.root) == self.repo_root.as_ref()
+                && prefetch.workspace.name == name
+        });
+        self.clear_pending_open();
+        self.prefetch = prefetch;
+    }
+
     pub fn clear_pending_open(&mut self) {
         checkout::cancel_parent_wait(self);
+        self.prefetch = None;
         self.pending_open = None;
         self.parent_reads.pending_open = None;
     }
@@ -2051,8 +2143,22 @@ fn repo_loaded(
     } else {
         BTreeSet::new()
     };
-    // A historical view and retained recovery entries keep their cached diffs.
+    if !same_repo {
+        // The departing project's open task waits under its root with the rest.
+        remember_open(state);
+    }
+    // A reload keeps only a historical view's and retained recovery entries'
+    // cached diffs. A switch keeps every other project's, and takes back the
+    // arriving one's whose checkout and head this listing still shows.
     state.ready_cache.retain(|cached| {
+        if cached.root != repo.root {
+            return true;
+        }
+        if !same_repo {
+            return workspaces
+                .iter()
+                .any(|entry| cached.shows(&entry.workspace));
+        }
         retained_recovery.contains(&cached.name)
             || (retain_open
                 && state.open.as_ref().is_some_and(|open| {
@@ -2344,9 +2450,10 @@ pub fn refresh_workspaces(
         &unchanged_stats,
     ));
     files::retain_browsers(state);
+    let root = state.cache_root();
     state
         .ready_cache
-        .retain(|cached| retained_names.contains(&cached.name));
+        .retain(|cached| cached.root != root || retained_names.contains(&cached.name));
     refresh_palette_preserving(state, palette_selection);
     Some(effects)
 }
@@ -2383,7 +2490,7 @@ fn initial_comparison(parent: Option<&WorkspaceParent>) -> Comparison {
 }
 
 fn open_workspace(state: &mut AppState, name: String) -> Vec<Effect> {
-    state.clear_pending_open();
+    state.finish_pending_open(&name);
     let comparison = initial_comparison(state.parents.get(&name));
     open_workspace_with_comparison(state, name, comparison)
 }
@@ -2644,17 +2751,18 @@ fn stats_loaded(
             if !set_read_stats(state, &workspace, shown_head, &diff) {
                 return Vec::new();
             }
+            let key = state.cache_key(&workspace);
             if let Some(cached) = state
                 .ready_cache
                 .iter_mut()
-                .find(|item| item.name == workspace)
+                .find(|item| item.root == key.0 && item.name == workspace)
             {
                 if cached.diff.as_ref() != &diff {
                     let view = cached
                         .view
                         .take()
                         .map(|view| remap_view(&cached.diff, &diff, view));
-                    *cached = CachedWorkspace::new(workspace.clone(), Arc::new(diff), view);
+                    *cached = CachedWorkspace::new(key, workspace.clone(), Arc::new(diff), view);
                 }
             } else if !state.open.as_ref().is_some_and(|open| {
                 open.name == workspace
@@ -2663,6 +2771,7 @@ fn stats_loaded(
             }) {
                 // Home can retain the ready task across a reload even after clearing the cache.
                 state.ready_cache.push_back(CachedWorkspace::new(
+                    key,
                     workspace.clone(),
                     Arc::new(diff),
                     None,
@@ -2885,7 +2994,95 @@ fn active_request(state: &AppState, request: u64) -> bool {
         .is_some_and(|open| &open.name == name && open.request == request)
 }
 
+/// Starts the task read of `workspace` of another project, whose overview
+/// lists it unstacked, alongside the switch to it.
+pub(super) fn prefetch_task(state: &mut AppState, repo: &Repo, workspace: &Workspace) -> Effect {
+    state.next_request += 1;
+    let request = state.next_request;
+    state.prefetch = Some(Prefetch {
+        root: repo.root.clone(),
+        workspace: workspace.clone(),
+        request: Some(request),
+    });
+    Effect::LoadDiff {
+        request,
+        repo: repo.clone(),
+        workspace: workspace.clone(),
+        snapshot: Snapshot::Refresh,
+    }
+}
+
+/// A prefetched task is shown only if the project's listing shows the same
+/// checkout at the same head. Before the listing arrives it waits in the
+/// cache, which the listing filters the same way.
+fn prefetch_loaded(state: &mut AppState, result: Result<Diff, String>) -> Vec<Effect> {
+    let Some(mut prefetch) = state.prefetch.take() else {
+        return Vec::new();
+    };
+    let Ok(diff) = result else {
+        return Vec::new();
+    };
+    prefetch.request = None;
+    let cached = CachedWorkspace::new(
+        (prefetch.root.clone(), prefetch.workspace.path.clone()),
+        prefetch.workspace.name.clone(),
+        Arc::new(diff),
+        None,
+    );
+    // Once the project is live, any diff the open or the cache holds for
+    // this workspace was read after the prefetch started, so it wins.
+    if state.repo_root.as_ref() == Some(&prefetch.root) {
+        if !state
+            .workspaces
+            .iter()
+            .any(|entry| cached.shows(&entry.workspace))
+            || state.cached(&cached.name).is_some()
+        {
+            return Vec::new();
+        }
+        if let Some(open) = state.open.as_ref().filter(|open| open.name == cached.name) {
+            if open.comparison != Comparison::Task
+                || open.pending_comparison.is_some()
+                || open.diff.ready().is_some()
+            {
+                return Vec::new();
+            }
+            let request = open.request;
+            let diff = Arc::unwrap_or_clone(cached.diff);
+            return diff_loaded(state, request, Ok(diff));
+        }
+    }
+    let replaced = state
+        .ready_cache
+        .iter()
+        .position(|entry| entry.root == cached.root && entry.name == cached.name);
+    // An entry from an earlier visit to the same checkout keeps its view.
+    let cached = match replaced.and_then(|index| state.ready_cache.remove(index)) {
+        Some(old) if old.path == cached.path && old.diff == cached.diff => old,
+        Some(old) if old.path == cached.path => {
+            let view = old
+                .view
+                .map(|view| remap_view(&old.diff, &cached.diff, view));
+            CachedWorkspace::new((cached.root, cached.path), cached.name, cached.diff, view)
+        }
+        _ => cached,
+    };
+    state.ready_cache.push_back(cached);
+    if state.pending_open.is_some() {
+        state.prefetch = Some(prefetch);
+    }
+    trim_cache(state);
+    Vec::new()
+}
+
 fn diff_loaded(state: &mut AppState, request: u64, result: Result<Diff, String>) -> Vec<Effect> {
+    if state
+        .prefetch
+        .as_ref()
+        .is_some_and(|prefetch| prefetch.request == Some(request))
+    {
+        return prefetch_loaded(state, result);
+    }
     if !active_request(state, request) {
         return Vec::new();
     }
@@ -3181,7 +3378,10 @@ fn remember_open(state: &mut AppState) {
         _ => (diff, view, measured_diff, measured_expanded),
     };
     show_diff_stats(state, &name, diff.range.head.clone(), &diff);
+    let (root, path) = state.cache_key(&name);
     state.ready_cache.push_back(CachedWorkspace {
+        root,
+        path,
         name,
         diff,
         diff_bytes: measured_diff,
@@ -3193,10 +3393,11 @@ fn remember_open(state: &mut AppState) {
 }
 
 fn take_cached(state: &mut AppState, name: &str) -> Option<CachedWorkspace> {
+    let root = state.repo_root.as_deref()?;
     let position = state
         .ready_cache
         .iter()
-        .position(|entry| entry.name == name)?;
+        .position(|entry| entry.root == root && entry.name == name)?;
     state.ready_cache.remove(position)
 }
 

@@ -197,10 +197,7 @@ impl AppState {
                 if entry.workspace.path != workspace.path {
                     return None;
                 }
-                let cached = self
-                    .ready_cache
-                    .iter()
-                    .find(|cached| cached.name == *name)?;
+                let cached = self.cached(name)?;
                 if entry.workspace.head.commit != cached.diff.range.head
                     || entry.stats.ready() != Some(&DiffStats::of(&cached.diff))
                 {
@@ -291,11 +288,7 @@ impl AppState {
                 }
                 if entry.workspace.head.commit == diff.range.head
                     && entry.stats.ready() == Some(&DiffStats::of(&diff))
-                    && self
-                        .ready_cache
-                        .iter()
-                        .find(|c| c.name == workspace)
-                        .is_none_or(|c| *c.diff == diff)
+                    && self.cached(&workspace).is_none_or(|c| *c.diff == diff)
                 {
                     return None;
                 }

@@ -2489,3 +2489,242 @@ fn home_waits_for_legacy_projects_to_be_seeded_before_it_settles() {
     overview(&mut state, "legacy", Vec::new());
     assert!(settled(&state));
 }
+
+fn task_read(effects: &[Effect], project: &str, workspace: &str) -> Option<u64> {
+    effects.iter().find_map(|effect| match effect {
+        Effect::LoadDiff {
+            request,
+            repo,
+            workspace: read,
+            ..
+        } if repo.root == path(project) && read.path == path(project).join(workspace) => {
+            Some(*request)
+        }
+        _ => None,
+    })
+}
+
+fn at_head(project: &str, name: &str, head: &str) -> WorkspaceEntry {
+    let mut entry = entry(project, name);
+    entry.workspace.head.commit = CommitId::new(head);
+    entry
+}
+
+/// Lists `project` live and answers the parents read a pending open waits for.
+fn arrive(state: &mut AppState, project: &str, listing: Vec<WorkspaceEntry>) -> Vec<Effect> {
+    let mut effects = live(state, project, listing);
+    if let Some(request) = parent_request(&effects, project) {
+        effects.extend(update(state, parents(project, request, &[])));
+    }
+    effects
+}
+
+fn shown(state: &AppState) -> Option<(&str, &Diff)> {
+    let open = state.open.as_ref()?;
+    Some((open.name.as_str(), open.diff.ready()?.as_ref()))
+}
+
+fn answer_task(state: &mut AppState, effects: &[Effect], project: &str, workspace: &str) -> Diff {
+    let request = task_read(effects, project, workspace).expect("a task read");
+    let diff = stats_diff(&CommitId::new(format!("{project}-head")), 1);
+    update(
+        state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(diff.clone()),
+        },
+    );
+    diff
+}
+
+/// `a` is live with nothing open; `b` has an overview with `feature`, unstacked.
+fn known_unstacked_project() -> AppState {
+    let mut state = AppState::new();
+    update(&mut state, loaded_projects(&["a", "b"], &[]));
+    arrive(&mut state, "a", vec![entry("a", "kept")]);
+    let effects = overview(&mut state, "b", vec![entry("b", "feature")]);
+    update(
+        &mut state,
+        parents("b", parent_request(&effects, "b").unwrap(), &[]),
+    );
+    answer_overview_stats(&mut state, &effects, &[("feature", 1)]);
+    state
+}
+
+#[test]
+fn a_switch_reads_the_clicked_task_with_the_listing_and_shows_it_once_listed() {
+    let mut state = known_unstacked_project();
+
+    let effects = update(&mut state, open("b", "feature"));
+    assert!(effects.contains(&Effect::SwitchProject { path: path("b") }));
+    let request =
+        task_read(&effects, "b", "feature").expect("the task read starts with the switch");
+    let early = stats_diff(&CommitId::new("b-head"), 1);
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(early.clone()),
+        },
+    );
+    assert_eq!(state.route, Route::Home, "nothing opens before the listing");
+
+    arrive(&mut state, "b", vec![entry("b", "feature")]);
+
+    assert_eq!(shown(&state), Some(("feature", &early)));
+}
+
+#[test]
+fn an_early_task_read_is_dropped_when_the_listing_shows_another_head() {
+    let mut state = known_unstacked_project();
+    let effects = update(&mut state, open("b", "feature"));
+    let request = task_read(&effects, "b", "feature").unwrap();
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(stats_diff(&CommitId::new("b-head"), 1)),
+        },
+    );
+
+    let effects = arrive(&mut state, "b", vec![at_head("b", "feature", "b-moved")]);
+
+    let open = state.open.as_ref().expect("the switch opens the workspace");
+    assert_eq!(open.name, "feature");
+    assert!(open.diff.ready().is_none());
+    assert!(
+        task_read(&effects, "b", "feature").is_some(),
+        "it reads the listed head"
+    );
+}
+
+#[test]
+fn a_task_read_that_lands_after_the_listing_fills_the_open_only_at_the_listed_head() {
+    for (listed, fills) in [("b-head", true), ("b-moved", false)] {
+        let mut state = known_unstacked_project();
+        let effects = update(&mut state, open("b", "feature"));
+        let request = task_read(&effects, "b", "feature").unwrap();
+        arrive(&mut state, "b", vec![at_head("b", "feature", listed)]);
+        assert!(shown(&state).is_none());
+
+        let late = stats_diff(&CommitId::new("b-head"), 1);
+        update(
+            &mut state,
+            Msg::DiffLoaded {
+                request,
+                result: Ok(late.clone()),
+            },
+        );
+
+        assert_eq!(shown(&state).is_some(), fills, "listed at {listed}");
+    }
+}
+
+#[test]
+fn a_task_read_ahead_never_replaces_a_newer_read_of_the_same_task() {
+    let mut state = known_unstacked_project();
+    let effects = update(&mut state, open("b", "feature"));
+    let ahead = task_read(&effects, "b", "feature").unwrap();
+    let listing = vec![entry("b", "feature"), entry("b", "other")];
+    let effects = arrive(&mut state, "b", listing);
+    let newer = stats_diff(&CommitId::new("b-head"), 2);
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request: task_read(&effects, "b", "feature").unwrap(),
+            result: Ok(newer.clone()),
+        },
+    );
+
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request: ahead,
+            result: Ok(stats_diff(&CommitId::new("b-head"), 1)),
+        },
+    );
+    assert_eq!(shown(&state), Some(("feature", &newer)));
+    update(&mut state, Msg::OpenWorkspace("other".into()));
+    update(&mut state, Msg::OpenWorkspace("feature".into()));
+    assert_eq!(shown(&state), Some(("feature", &newer)));
+}
+
+#[test]
+fn a_stacked_workspace_is_not_read_ahead_of_its_switch() {
+    let mut state = AppState::new();
+    update(&mut state, loaded_projects(&["a", "b"], &[]));
+    arrive(&mut state, "a", vec![entry("a", "kept")]);
+    let effects = overview(
+        &mut state,
+        "b",
+        vec![entry("b", "base"), entry("b", "child")],
+    );
+    update(
+        &mut state,
+        parents(
+            "b",
+            parent_request(&effects, "b").unwrap(),
+            &[("child", "base", "base-tip")],
+        ),
+    );
+
+    let effects = update(&mut state, open("b", "child"));
+
+    assert_eq!(effects, vec![Effect::SwitchProject { path: path("b") }]);
+}
+
+#[test]
+fn switching_back_to_another_project_restores_its_cached_task_and_view() {
+    for (listed, restored) in [("a-head", true), ("a-moved", false)] {
+        let mut state = known_unstacked_project();
+        let effects = update(&mut state, Msg::OpenWorkspace("kept".into()));
+        let read = answer_task(&mut state, &effects, "a", "kept");
+        update(&mut state, Msg::SetFilter("a".into()));
+        update(&mut state, open("b", "feature"));
+        arrive(&mut state, "b", vec![entry("b", "feature")]);
+
+        update(&mut state, open("a", "kept"));
+        arrive(&mut state, "a", vec![at_head("a", "kept", listed)]);
+
+        let open = state.open.as_ref().unwrap();
+        assert_eq!(open.name, "kept");
+        assert_eq!(
+            open.diff.ready().map(|diff| diff.as_ref()),
+            restored.then_some(&read),
+            "listed at {listed}"
+        );
+        assert_eq!(open.filter == "a", restored);
+    }
+}
+
+#[test]
+fn tasks_cached_across_projects_share_one_budget() {
+    let mut state = AppState::new();
+    update(&mut state, loaded_projects(&["a", "b"], &[]));
+    let names = |prefix: &'static str| (1..=5).map(move |index| format!("{prefix}{index}"));
+    let listing = |project: &str, prefix: &'static str| -> Vec<WorkspaceEntry> {
+        names(prefix).map(|name| entry(project, &name)).collect()
+    };
+    arrive(&mut state, "a", listing("a", "w"));
+    for name in names("w") {
+        let effects = update(&mut state, Msg::OpenWorkspace(name.clone()));
+        answer_task(&mut state, &effects, "a", &name);
+    }
+    update(&mut state, open("b", "v1"));
+    let effects = arrive(&mut state, "b", listing("b", "v"));
+    answer_task(&mut state, &effects, "b", "v1");
+    for name in names("v").skip(1).take(3) {
+        let effects = update(&mut state, Msg::OpenWorkspace(name.clone()));
+        answer_task(&mut state, &effects, "b", &name);
+    }
+
+    // Leaving v4 makes nine tasks for eight places: the oldest, w1, goes;
+    // the one the switch opens stays.
+    update(&mut state, open("a", "w3"));
+    arrive(&mut state, "a", listing("a", "w"));
+    assert_eq!(shown(&state).map(|(name, _)| name), Some("w3"));
+    update(&mut state, Msg::OpenWorkspace("w1".into()));
+    assert!(shown(&state).is_none());
+    update(&mut state, Msg::OpenWorkspace("w2".into()));
+    assert_eq!(shown(&state).map(|(name, _)| name), Some("w2"));
+}
