@@ -284,11 +284,7 @@ fn linked_worktrees_share_repo_identity_and_have_stable_names() {
     assert_eq!(detached_ws.head.description, "detached");
     assert_eq!(detached_ws.head.commit.as_str(), base_sha);
     assert_eq!(detached_ws.head.change.as_str(), base_sha);
-    assert!(
-        default.active_at.is_some_and(|at| at > 1_600_000_000),
-        "the head's committer time: {:?}",
-        default.active_at
-    );
+    assert!(default.active_at.is_some());
     assert_eq!(
         detached_ws.active_at, default.active_at,
         "two worktrees on one commit share its time"
@@ -2137,4 +2133,64 @@ fn stack_graph_includes_fork_siblings_from_the_base_and_a_child() {
             assert_eq!(level.branch, Some(index - 2) != active_child);
         }
     }
+}
+
+#[test]
+fn workspace_activity_is_the_heads_committer_time_and_a_missing_head_costs_only_its_own() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, "a.txt", "a\n");
+    run_git(&root, &["add", "-A"]);
+    let commit = Command::new("git")
+        .current_dir(&root)
+        .env("GIT_AUTHOR_NAME", "Reviu Test")
+        .env("GIT_AUTHOR_EMAIL", "reviu@example.test")
+        .env("GIT_COMMITTER_NAME", "Reviu Test")
+        .env("GIT_COMMITTER_EMAIL", "reviu@example.test")
+        .env("GIT_AUTHOR_DATE", "@1600000000 +0000")
+        .env("GIT_COMMITTER_DATE", "@1700000000 +0000")
+        .env("GIT_CONFIG_GLOBAL", "/dev/null")
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env_remove("GIT_CONFIG_PARAMETERS")
+        .env_remove("GIT_CONFIG_COUNT")
+        .args(["commit", "-q", "-m", "a"])
+        .status()
+        .expect("run git");
+    assert!(commit.success(), "git commit failed");
+    let broken = temp.path().join("broken");
+    run_git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "--detach",
+            broken.to_str().expect("path"),
+        ],
+    );
+    // A worktree whose HEAD names a commit the repository no longer has, as wide as the
+    // repository's own ids (SHA-1 or SHA-256).
+    let width = run_git(&root, &["rev-parse", "HEAD"]).trim().len();
+    let missing = "1".repeat(width);
+    let admin = run_git(&broken, &["rev-parse", "--absolute-git-dir"]);
+    fs::write(
+        PathBuf::from(admin.trim()).join("HEAD"),
+        format!("{missing}\n"),
+    )
+    .expect("write HEAD");
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+
+    assert_eq!(
+        find_workspace(&workspaces, &root).active_at,
+        Some(1_700_000_000)
+    );
+    let broken = find_workspace(&workspaces, &broken);
+    assert_eq!(broken.head.commit.as_str(), missing.as_str());
+    assert_eq!(broken.active_at, None);
 }

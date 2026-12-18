@@ -103,6 +103,22 @@ fn setup() -> Fixture {
     }
 }
 
+/// Runs jj with its clock fixed, so a commit's author and committer times can differ.
+fn run_jj_at(cwd: &Path, timestamp: &str, args: &[&str]) {
+    let output = Command::new("jj")
+        .current_dir(cwd)
+        .env("JJ_TIMESTAMP", timestamp)
+        .args(args)
+        .output()
+        .expect("run jj");
+    assert!(
+        output.status.success(),
+        "jj {:?} failed: {}",
+        args,
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
 fn commit_with_file(root: &Path, file: &str, content: &str, description: &str) -> String {
     fs::write(root.join(file), content).expect("write fixture file");
     run_jj(root, &["describe", "-m", description]);
@@ -196,11 +212,6 @@ fn workspaces_lists_both_with_paths_and_heads_without_snapshotting() {
     assert_eq!(default.head.description, r#"task with "quotes" and spaces"#);
     assert_eq!(default.head.commit.as_str().len(), 40);
     assert!(!default.head.change.as_str().is_empty());
-    assert!(
-        default.active_at.is_some_and(|at| at > 1_600_000_000),
-        "the working copy's committer time: {:?}",
-        default.active_at
-    );
 
     let second = find_workspace(&workspaces, "second");
     assert!(!second.is_default);
@@ -852,4 +863,34 @@ fn stack_graph_includes_siblings_of_a_fork_from_the_base_and_a_child() {
             assert_eq!(level.branch, Some(index - 2) != active_child);
         }
     }
+}
+
+#[test]
+fn workspace_activity_is_the_heads_committer_time_not_its_author_time() {
+    if !jj_available() {
+        return;
+    }
+    let fixture = setup();
+    // The first description stamps the author; the later snapshot moves only the committer.
+    fs::write(fixture.second.join("one.txt"), "one\n").expect("write one");
+    run_jj_at(
+        &fixture.second,
+        "2020-09-13T12:26:40Z",
+        &["describe", "-m", "one"],
+    );
+    fs::write(fixture.second.join("two.txt"), "two\n").expect("write two");
+    run_jj_at(
+        &fixture.second,
+        "2023-11-14T22:13:20Z",
+        &["describe", "-m", "two"],
+    );
+    let cli = JjCli::new();
+    let repo = cli.repo(&fixture.root).expect("repo");
+
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+
+    assert_eq!(
+        find_workspace(&workspaces, "second").active_at,
+        Some(1_700_000_000)
+    );
 }

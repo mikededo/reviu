@@ -597,7 +597,8 @@ impl GitCli {
 
     /// Every head's committer time, in one read for the whole listing. It only
     /// orders Home, so a failed read leaves the times unknown instead of
-    /// failing the listing.
+    /// failing the listing; a head whose commit is missing is skipped, so it
+    /// does not cost the others their times.
     fn fill_active_at(&self, root: &Path, workspaces: &mut [Workspace]) {
         let heads: Vec<&str> = workspaces
             .iter()
@@ -610,6 +611,7 @@ impl GitCli {
         let mut args = vec![
             "log",
             "--no-walk=unsorted",
+            "--ignore-missing",
             "--no-show-signature",
             "--format=%H %ct",
         ];
