@@ -1461,17 +1461,17 @@ fn home_outside_a_repository_lists_known_projects_and_reports_one_that_is_gone()
 }
 
 #[test]
-fn home_backdrop_covers_the_viewport_even_when_the_cards_scroll() {
+fn home_backdrop_covers_the_viewport_even_when_the_list_scrolls() {
     let mut fixture = harness();
     Arc::get_mut(&mut fixture.vcs)
         .expect("unique vcs")
-        .workspaces = Ok(["a", "b", "c", "d", "e"]
+        .workspaces = Ok(["a", "b", "c", "d", "e", "f", "g", "h", "i", "j", "k", "l"]
         .into_iter()
         .map(|name| workspace(name, "aaaaaaaaaaaa1111"))
         .collect());
     let (_, mut app) = mount_shell_at(&fixture, Some((760., 500.)));
     app.ui.scene.borrow_mut().resize(760., 500.);
-    assert!(app.wait_until(|app| app.shown("workspace-card-a")));
+    assert!(app.wait_until(|app| app.shown("home-workspace-a")));
     let viewport = app.bounds("home-scroll");
     assert_eq!(app.bounds("home-backdrop"), viewport);
     let before = app.bounds("home-copy");
@@ -1482,36 +1482,20 @@ fn home_backdrop_covers_the_viewport_even_when_the_cards_scroll() {
 }
 
 #[test]
-fn home_uses_the_theme_families_for_the_summary_and_counts() {
+fn home_lists_workspace_names_in_the_sans_and_projects_in_the_mono() {
     let mut app = mount_real_shell(&harness());
     app.ui.scene.borrow_mut().resize(1100., 720.);
-    let summary = r#""+2 −0 líneas en 2 workspaces""#;
-    assert!(app.wait_until(|app| app.shown(summary)));
-    let summary = app.find(summary).expect("Home summary");
-    let title = app
-        .find(r#""2 workspaces listos para revisar""#)
-        .expect("Home title");
+    assert!(app.wait_until(|app| app.shown("home-workspace-a")));
+    let name = app.find(r#"#home-workspace-a >> "a""#).expect("name");
     let project = app
-        .find(r#"#workspace-card-a >> "reviu""#)
+        .find(r#"#home-workspace-a >> "reviu""#)
         .expect("project name");
     let scene = app.ui.scene.borrow();
-    assert_eq!(scene.font(title).family, "Inter Variable".into());
+    assert_eq!(scene.font(name).family, "Inter Variable".into());
     assert_eq!(
         scene.font(project).family,
         "JetBrainsMono Nerd Font Mono".into()
     );
-    let NodeKind::RichText { text } = scene.kind(summary) else {
-        panic!("missing Home summary spans");
-    };
-    for run in text.runs() {
-        let span = &text.text()[run.range.clone()];
-        let family = if span.starts_with(['+', '−']) {
-            "JetBrainsMono Nerd Font Mono"
-        } else {
-            "Inter Variable"
-        };
-        assert_eq!(run.font.family, family.into(), "{span:?}");
-    }
 }
 
 #[test]
@@ -2061,17 +2045,6 @@ fn header_geometry_stays_fixed_across_loading_ready_empty_failed_and_long_names(
         app.error()
     );
 
-    let raised = quad_style(&mut app, "home-open-project").expect("raised project action");
-    let action_height = app.bounds("home-open-project").height;
-    let check_action = |app: &mut TestApp, id: &str| {
-        let style = quad_style(app, id).expect("raised action");
-        assert_eq!(style.fill, raised.fill, "{id}");
-        assert_eq!(style.border_color, raised.border_color, "{id}");
-        assert_eq!(style.radius, raised.radius, "{id}");
-        assert_eq!(app.bounds(id).height, action_height, "{id}");
-    };
-    check_action(&mut app, "home-search");
-
     app.click("workspace-pending");
     assert!(app.wait_until(|app| {
         app.error().is_none()
@@ -2114,7 +2087,8 @@ fn header_geometry_stays_fixed_across_loading_ready_empty_failed_and_long_names(
             && app.find("code-empty").is_some()
             && app.text("workspace-title") == "empty"
     }));
-    check_action(&mut app, "code-reload");
+    let raised = quad_style(&mut app, "code-reload").expect("raised reload action");
+    let action_height = app.bounds("code-reload").height;
     let empty = header_boxes(&mut app);
     assert_same_header_line("empty", loading, empty);
 
@@ -2126,7 +2100,11 @@ fn header_geometry_stays_fixed_across_loading_ready_empty_failed_and_long_names(
             && app.find("code-error").is_some()
             && app.text("workspace-title") == "fail"
     }));
-    check_action(&mut app, "code-retry");
+    let retry = quad_style(&mut app, "code-retry").expect("raised retry action");
+    assert_eq!(retry.fill, raised.fill);
+    assert_eq!(retry.border_color, raised.border_color);
+    assert_eq!(retry.radius, raised.radius);
+    assert_eq!(app.bounds("code-retry").height, action_height);
     let failed = header_boxes(&mut app);
     assert_same_header_line("failed", loading, failed);
     assert_eq!(app.text("workspace-files"), "Sin datos");

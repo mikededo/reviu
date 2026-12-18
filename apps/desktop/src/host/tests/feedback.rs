@@ -209,7 +209,7 @@ fn save_open_edit_after_delivery(visit_home: bool) {
     if visit_home {
         desktop.apply(Msg::GoHome);
         assert!(app.wait_until(
-            |app| app.shown("workspace-card-a") && !app.shown("comment-composer-input")
+            |app| app.shown("home-workspace-a") && !app.shown("comment-composer-input")
         ));
         unblock.send(()).unwrap();
         assert!(app.wait_until(|_| {
