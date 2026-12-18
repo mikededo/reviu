@@ -5507,3 +5507,86 @@ fn reopening_a_cached_diff_does_not_undo_a_failed_read() {
         .expect("a listed workspace");
     assert_eq!(state.known_stats(&repo().root, listed), None);
 }
+
+fn read_from_worktree(files: &[&str]) -> AppState {
+    let mut state = AppState::new();
+    update(&mut state, Msg::SettingsLoaded(Ok(Settings::default())));
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![entry("a")]))));
+    let (workspace, request) = stats_requests(&effects).remove(0);
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace,
+            request,
+            result: Ok(diff_of(files, "worktree:a-head:00000000000000ff")),
+        },
+    );
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![entry("a")]))));
+    state
+}
+
+#[test]
+fn an_empty_read_of_a_dirty_git_worktree_never_hides_it_on_the_next_listing() {
+    let state = read_from_worktree(&[]);
+
+    assert_eq!(state.known_stats(&repo().root, &state.workspaces[0]), None);
+}
+
+#[test]
+fn a_dirty_git_worktree_with_changes_keeps_its_counts_on_the_next_listing() {
+    let state = read_from_worktree(&["a.rs"]);
+
+    assert_eq!(
+        state
+            .known_stats(&repo().root, &state.workspaces[0])
+            .map(|stats| stats.files),
+        Some(1)
+    );
+}
+
+fn poll_with_recovery(state: &mut AppState, mut listed: Vec<WorkspaceEntry>) -> Vec<Effect> {
+    state.retain_compositions(&mut listed, |name| name == "a");
+    refresh_workspaces(state, &repo(), listed).unwrap_or_default()
+}
+
+#[test]
+fn a_checkout_back_from_recovery_before_its_first_read_gets_a_tracked_read() {
+    let mut state = state_with_workspaces(&["a", "b"]);
+    state.settings.hide_empty = true;
+    poll_with_recovery(&mut state, vec![entry("b")]);
+
+    let effects = poll_with_recovery(&mut state, vec![entry("a"), entry("b")]);
+
+    let (workspace, request) = stats_requests(&effects)
+        .into_iter()
+        .find(|(name, _)| name == "a")
+        .expect("a tracked stats read for the returned checkout");
+    update(
+        &mut state,
+        Msg::StatsLoaded {
+            workspace,
+            request,
+            result: Err("jj failed".into()),
+        },
+    );
+    let returned = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == "a")
+        .expect("the returned checkout");
+    assert!(returned.stats.is_settled(), "a failed read settles it");
+    assert!(shown(&state).contains(&"a".to_string()));
+}
+
+#[test]
+fn hide_empty_keeps_a_recovery_entry_listed_even_after_an_empty_read() {
+    let mut state = loaded_with_stats(&[("a", &[]), ("b", &["b.rs"])]);
+
+    let mut entries = vec![entry("b")];
+    state.retain_compositions(&mut entries, |name| name == "a");
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
+
+    assert_eq!(shown(&state), ["b", "a"]);
+    let home = reviu_core::app::view::home(&state);
+    assert!(home.cards.iter().any(|card| card.name == "a"));
+}

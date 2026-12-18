@@ -13,7 +13,7 @@ local Sidebar = require("@ui/screens/sidebar")
 
 local snapshot = ui.state("fixture.snapshot", __SNAPSHOT__)
 local calls = ui.state("fixture.calls", "")
-local collapse = ui.state("fixture.collapse", 0)
+local collapse = ui.state("fixture.collapse", __COLLAPSE__)
 
 local function update_project(path: string, change: (any) -> ())
 	local current = snapshot:peek()
@@ -111,8 +111,14 @@ return ui.overlay {
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 fn mount(snapshot: &str, mode: &str, desktop: bool) -> TestApp {
+    mount_with(snapshot, mode, desktop, 0)
+}
+
+/// `collapse` 1 mounts the sidebar folded into its rail.
+fn mount_with(snapshot: &str, mode: &str, desktop: bool, collapse: u8) -> TestApp {
     let script = FIXTURE
         .replace("{mode}", mode)
+        .replace("__COLLAPSE__", &collapse.to_string())
         .replace("__SNAPSHOT__", snapshot);
     let dir = std::env::temp_dir().join(format!(
         "reviu-sidebar-test-{}-{}",
@@ -269,6 +275,22 @@ fn a_project_with_nothing_to_list_neither_folds_nor_shows_a_chevron() {
     );
 
     right_click(&mut app, "project-/quiet");
+    assert!(
+        app.find(r#"role:menuitem "Quitar de la lista""#).is_some(),
+        "its menu stays reachable: {}",
+        app.tree()
+    );
+}
+
+#[test]
+fn a_project_with_nothing_to_list_is_inert_in_the_folded_rail_too() {
+    let mut app = mount_with(PROJECT_STATES, "dark", true, 1);
+    app.click("rail-project-/quiet");
+    assert_eq!(app.text("calls"), "", "an inert folder does not fold");
+    app.click("rail-project-/ready");
+    assert_eq!(app.text("calls"), "toggle_project|/ready");
+
+    right_click(&mut app, "rail-project-/quiet");
     assert!(
         app.find(r#"role:menuitem "Quitar de la lista""#).is_some(),
         "its menu stays reachable: {}",

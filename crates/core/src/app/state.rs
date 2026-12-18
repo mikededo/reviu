@@ -1857,6 +1857,23 @@ pub fn workspace_pending(state: &AppState, root: &Path, entry: &WorkspaceEntry) 
     !hidden_by_review && hides_by_stats(state, root, entry) && state.awaits_stats(root, entry)
 }
 
+/// The sidebar's `workspace_pending`: a stacked row is listed by its stats
+/// against its parent, so it waits for that read, not for its task stats.
+pub fn sidebar_pending(
+    state: &AppState,
+    root: &Path,
+    parents: &BTreeMap<String, WorkspaceParent>,
+    entry: &WorkspaceEntry,
+) -> bool {
+    if !parents.contains_key(&entry.workspace.name) {
+        return workspace_pending(state, root, entry);
+    }
+    let hidden_by_review = !state.show_hidden && entry.review.hidden;
+    !hidden_by_review
+        && hides_by_stats(state, root, entry)
+        && state.awaits_parent_stats(root, &entry.workspace.name)
+}
+
 fn hides_by_stats(state: &AppState, root: &Path, entry: &WorkspaceEntry) -> bool {
     let active = state.repo.ready().is_some_and(|repo| repo.root == root)
         && workspace_active(state, &entry.workspace.name);
@@ -2253,6 +2270,11 @@ pub fn refresh_workspaces(
             || old.workspace.is_default != listed_entry.workspace.is_default
             || old.workspace.head.change != listed_entry.workspace.head.change
             || old.workspace.head.description != listed_entry.workspace.head.description;
+        // A checkout back from recovery lost its read there; background reads
+        // drop failures, so only a tracked read can settle its stats.
+        let unread = !old.stats.is_settled()
+            && !state.recovery.contains(&old.workspace.name)
+            && !state.stats_requests.contains_key(&old.workspace.name);
         let mut workspace = listed_entry.workspace;
         if heads_match {
             workspace.head.commit = old.workspace.head.commit.clone();
@@ -2276,10 +2298,10 @@ pub fn refresh_workspaces(
             threads: old.threads.clone(),
             stats: old.stats.clone(),
         };
-        if !metadata_changed {
+        if !metadata_changed && !unread {
             unchanged_stats.insert(entry.workspace.name.clone());
         }
-        refresh_flags.push(metadata_changed);
+        refresh_flags.push(metadata_changed || unread);
         merged.push(entry);
     }
     if merged == *state.workspaces && !active_invalid && !open_invalid {

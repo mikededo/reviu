@@ -15,8 +15,8 @@ use crate::app::file_tree::{TreeKind, TreeRow};
 pub use crate::app::guide_view::*;
 use crate::app::state::guide::{GuideLoad, ResolvedGuide, stop_for_point};
 use crate::app::state::{
-    AppState, DiffStats, Load, Route, ThemeDraft, WorkspaceEntry, workspace_pending,
-    workspace_visible,
+    AppState, DiffStats, Load, Route, ThemeDraft, WorkspaceEntry, sidebar_pending,
+    workspace_pending, workspace_visible,
 };
 use crate::domain::config::LaunchApp;
 use crate::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
@@ -144,7 +144,7 @@ fn sidebar_rows(
         if hidden && !state.show_hidden {
             continue;
         }
-        if workspace_pending(state, &project.path, entry) {
+        if sidebar_pending(state, &project.path, parents, entry) {
             pending = true;
             continue;
         }
@@ -484,6 +484,7 @@ pub fn home_settled(state: &AppState) -> bool {
     let live = state.repo.ready().map(|repo| repo.root.as_path());
     state.settings_load.is_settled()
         && state.config.is_settled()
+        && !state.seeding_projects()
         && state.repo.is_settled()
         && state
             .projects

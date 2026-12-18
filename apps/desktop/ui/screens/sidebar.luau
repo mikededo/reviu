@@ -939,9 +939,14 @@ local function rail_project(project: SidebarProject, launch: () -> Launch?, disp
 		tooltip = project.display_path,
 		size = "$reviu.size.sidebarRow",
 		icon = Icon.view(if project.folded then "folder" else "folder-open", 14),
+		inert = project.inert,
 		on_click = function()
 			dispatch("toggle_project", project.path)
 		end,
+		context_menu = function()
+			return project_menu(project, dispatch)
+		end,
+		context_menu_style = MENU_STYLE,
 	}
 	-- Folded or open, every project sits in the same full-width column so its icons share one axis.
 	local column: { [any]: any } = { w_full = true, items = "center", gap = "$space.2", folder }

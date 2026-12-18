@@ -201,7 +201,10 @@ pub(super) fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             workspace,
             result,
         } => {
-            overview_stats_loaded(state, &path, &workspace, result);
+            let selection = super::selected_palette(state);
+            if overview_stats_loaded(state, &path, &workspace, result) {
+                super::refresh_palette_preserving(state, selection);
+            }
             Vec::new()
         }
         Msg::ParentsLoaded {
@@ -215,18 +218,18 @@ pub(super) fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             request,
             result,
         } => {
-            if let Some((id, load)) = state
+            if let Some(stat) = state
                 .parent_reads
                 .stats
                 .get_mut(&root)
                 .and_then(|stats| stats.get_mut(&workspace))
-                && *id == request
-                && load.is_loading()
+                && stat.request == request
+                && stat.load.is_loading()
             {
-                *load = match result {
-                    Ok(stats) => Load::Ready(stats),
-                    Err(error) => Load::Failed(error),
-                };
+                match result {
+                    Ok(stats) => stat.settle(stats),
+                    Err(error) => stat.fail(error),
+                }
             }
             Vec::new()
         }
@@ -378,6 +381,20 @@ fn seed_legacy(state: &mut AppState) -> Vec<Effect> {
         .collect();
     state.project_seed = Load::Loading;
     vec![Effect::SeedProjects(roots)]
+}
+
+impl AppState {
+    /// Legacy projects from settings are still being written to the config,
+    /// which is read again afterwards: its current project list is not final.
+    pub(crate) fn seeding_projects(&self) -> bool {
+        let legacy = self
+            .config
+            .ready()
+            .is_some_and(|config| !config.has_projects_key)
+            && self.settings_load.ready().is_some()
+            && !self.settings.projects.is_empty();
+        legacy && matches!(self.project_seed, Load::Idle | Load::Loading)
+    }
 }
 
 fn projects_seeded(state: &mut AppState, result: Result<bool, String>) -> Vec<Effect> {
@@ -660,7 +677,6 @@ fn read_overviews(
                     .insert(key.clone(), std::mem::take(&mut overview.parents));
             }
             state.parent_reads.overview_in_flight.remove(key);
-            state.parent_reads.stats.remove(key);
             slot.overview = Load::Loading;
             Some(Effect::LoadOverview { path: key.clone() })
         })
@@ -808,7 +824,46 @@ fn request_overview_stats(overview: &mut ProjectOverview) -> Vec<Effect> {
         .collect()
 }
 
-type ParentStats = BTreeMap<String, (u64, Load<DiffStats>)>;
+type ParentStats = BTreeMap<String, ParentStat>;
+
+/// The workspace head and the parent tip a parent-relative read compares.
+type ParentPair = (CommitId, CommitId);
+
+/// A workspace's stats against its parent's tip. A completed read is kept
+/// with the pair it compared, so a later read of the same pair, after a
+/// reload or a project switch, shows it instead of nothing until it answers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct ParentStat {
+    request: u64,
+    load: Load<DiffStats>,
+    pair: ParentPair,
+    last: Option<(ParentPair, DiffStats)>,
+}
+
+impl ParentStat {
+    fn settle(&mut self, stats: DiffStats) {
+        self.load = Load::Ready(stats);
+        self.last = Some((self.pair.clone(), stats));
+    }
+
+    /// A failed read leaves the workspace without counts, so nothing hides it.
+    fn fail(&mut self, error: String) {
+        self.load = Load::Failed(error);
+        self.last = None;
+    }
+
+    fn known(&self) -> Option<DiffStats> {
+        match &self.load {
+            Load::Ready(stats) => Some(*stats),
+            Load::Idle | Load::Loading => self
+                .last
+                .as_ref()
+                .filter(|(pair, _)| *pair == self.pair)
+                .map(|(_, stats)| *stats),
+            Load::Failed(_) => None,
+        }
+    }
+}
 
 fn request_parent_stats(
     next: &mut u64,
@@ -823,11 +878,20 @@ fn request_parent_stats(
         .filter_map(|entry| {
             let name = &entry.workspace.name;
             let parent = parents.get(name)?;
-            if !read(entry, stats.get(name).map(|(_, load)| load)) {
+            if !read(entry, stats.get(name).map(|stat| &stat.load)) {
                 return None;
             }
             *next += 1;
-            stats.insert(name.clone(), (*next, Load::Loading));
+            let last = stats.remove(name).and_then(|stat| stat.last);
+            stats.insert(
+                name.clone(),
+                ParentStat {
+                    request: *next,
+                    load: Load::Loading,
+                    pair: (entry.workspace.head.commit.clone(), parent.tip.clone()),
+                    last,
+                },
+            );
             Some(Effect::LoadParentStats {
                 repo: repo.clone(),
                 workspace: entry.workspace.clone(),
@@ -921,7 +985,9 @@ pub(super) fn prepare_live_parents(
     retain_listed_parents(&mut state.parents, listed.clone());
     let heads = listed_heads(listed);
     let reads = &mut state.parent_reads;
-    reads.stats.remove(root);
+    if let Some(stats) = reads.stats.get_mut(root) {
+        stats.retain(|name, _| state.parents.contains_key(name));
+    }
     if pending {
         Some(reads.request_pending_open(repo, heads))
     } else {
@@ -1141,15 +1207,15 @@ impl AppState {
     ) -> Option<Effect> {
         let name = &workspace.name;
         let parent = self.parents.get(name)?;
-        let (request, load) = self.parent_reads.stats.get(&repo.root)?.get(name)?;
-        if load.is_loading() {
+        let stat = self.parent_reads.stats.get(&repo.root)?.get(name)?;
+        if stat.load.is_loading() {
             return None;
         }
         Some(Effect::LoadParentStats {
             repo: repo.clone(),
             workspace: workspace.clone(),
             base: parent.tip.clone(),
-            request: *request,
+            request: stat.request,
         })
     }
 
@@ -1163,22 +1229,27 @@ impl AppState {
         if !is_live(self, root) || self.recovery.contains(workspace) {
             return None;
         }
-        let (id, load) = self.parent_reads.stats.get_mut(root)?.get_mut(workspace)?;
-        if *id != request || load.is_loading() || load.ready() == Some(&stats) {
+        let stat = self.parent_reads.stats.get_mut(root)?.get_mut(workspace)?;
+        if stat.request != request || stat.load.is_loading() || stat.load.ready() == Some(&stats) {
             return None;
         }
-        *load = Load::Ready(stats);
+        stat.settle(stats);
         Some(Vec::new())
     }
 
+    /// The ready stats, or while a read of the same head and parent tip is in
+    /// flight, the ones the last read of that pair gave.
     pub fn parent_stats(&self, root: &Path, workspace: &str) -> Option<DiffStats> {
+        self.parent_reads.stats.get(root)?.get(workspace)?.known()
+    }
+
+    /// A parent-relative read is in flight and nothing known stands in for it.
+    pub(super) fn awaits_parent_stats(&self, root: &Path, workspace: &str) -> bool {
         self.parent_reads
             .stats
-            .get(root)?
-            .get(workspace)?
-            .1
-            .ready()
-            .copied()
+            .get(root)
+            .and_then(|stats| stats.get(workspace))
+            .is_some_and(|stat| stat.load.is_loading() && stat.known().is_none())
     }
 
     pub fn needs_parent_stats(&self, root: &Path, workspace: &str, request: u64) -> bool {
@@ -1186,7 +1257,7 @@ impl AppState {
             .stats
             .get(root)
             .and_then(|stats| stats.get(workspace))
-            .is_some_and(|(id, load)| *id == request && load.is_loading())
+            .is_some_and(|stat| stat.request == request && stat.load.is_loading())
     }
 }
 
@@ -1195,25 +1266,25 @@ fn overview_stats_loaded(
     path: &Path,
     workspace: &str,
     result: Result<Diff, String>,
-) {
+) -> bool {
     if is_live(state, path) {
-        return;
+        return false;
     }
     let Some(index) = slot_index(state, path) else {
-        return;
+        return false;
     };
     let Load::Ready(overview) = &mut state.projects[index].overview else {
-        return;
+        return false;
     };
     if overview.repo.root != path {
-        return;
+        return false;
     }
     let Some(entry) = overview
         .workspaces
         .iter_mut()
         .find(|entry| entry.workspace.name == workspace && entry.stats.is_loading())
     else {
-        return;
+        return false;
     };
     let seen = &mut state.last_stats;
     entry.stats = match result {
@@ -1228,6 +1299,7 @@ fn overview_stats_loaded(
             Load::Failed(error)
         }
     };
+    true
 }
 
 /// The stats each project last read, by resolved root, keyed by workspace
@@ -1236,7 +1308,8 @@ fn overview_stats_loaded(
 /// back to them in `AppState::known_stats`, so a reload, a switch or an
 /// overview read does not show a known-empty workspace as a row for the
 /// length of the read. A workspace whose head moved gets no fallback: its old
-/// stats could hide new changes. Neither side uses an entry's head, which the
+/// stats could hide new changes. Nor does an empty read of a dirty Git
+/// worktree, which its listing cannot tell apart from a later edit. Neither side uses an entry's head, which the
 /// open diff or a background refresh can leave out of step with its stats.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct LastStats {
@@ -1248,8 +1321,19 @@ pub(super) struct LastStats {
 struct SeenStats {
     name: String,
     path: PathBuf,
-    head: String,
+    head: CommitId,
     stats: DiffStats,
+}
+
+impl SeenStats {
+    /// A Git listing names only the commit, never the worktree's uncommitted
+    /// state, so a read of a dirty worktree matches its listing only once the
+    /// fingerprint is dropped. Such a match may show the counts it read but
+    /// never hides the workspace: the worktree may have changed since.
+    fn vouches_for(&self, listed: &CommitId) -> bool {
+        self.head == *listed
+            || (self.stats.files > 0 && self.head.checkout_id() == listed.checkout_id())
+    }
 }
 
 impl LastStats {
@@ -1267,7 +1351,7 @@ impl LastStats {
             .push(SeenStats {
                 name: workspace.name.clone(),
                 path: workspace.path.clone(),
-                head: head.checkout_id().to_owned(),
+                head: head.clone(),
                 stats,
             });
     }
@@ -1288,7 +1372,7 @@ impl LastStats {
                 let known = seen.iter().find(|seen| {
                     seen.name == workspace.name
                         && seen.path == workspace.path
-                        && seen.head == workspace.head.commit.checkout_id()
+                        && seen.vouches_for(&workspace.head.commit)
                 })?;
                 Some((
                     workspace.name.clone(),
@@ -1316,16 +1400,14 @@ pub(super) fn resolve_known_stats(state: &mut AppState, root: &Path, listing: &[
 
 impl AppState {
     /// A failed read shows no stats, so the workspace stays discoverable. A
-    /// live recovery entry gets no fallback: its reads are suppressed, so
-    /// nothing would correct it.
+    /// live recovery entry shows none either, not even its last ready ones:
+    /// its reads are suppressed, so nothing would correct stats that hide it.
     pub fn known_stats(&self, root: &Path, entry: &WorkspaceEntry) -> Option<DiffStats> {
+        if is_live(self, root) && self.recovery.contains(&entry.workspace.name) {
+            return None;
+        }
         match &entry.stats {
             Load::Ready(stats) => Some(*stats),
-            Load::Idle | Load::Loading
-                if is_live(self, root) && self.recovery.contains(&entry.workspace.name) =>
-            {
-                None
-            }
             Load::Idle | Load::Loading => self.last_stats.fallback(root, &entry.workspace),
             Load::Failed(_) => None,
         }

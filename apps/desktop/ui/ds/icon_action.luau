@@ -16,6 +16,11 @@ export type Props = {
 	on_focus: (() -> ())?,
 	on_blur: (() -> ())?,
 	on_key: ((e: KeyEvent) -> boolean)?,
+	-- Shown but not clickable: no pointer, hover or press, while focus and
+	-- the context menu still work.
+	inert: boolean?,
+	context_menu: (() -> { Node })?,
+	context_menu_style: Styles?,
 }
 
 local FOCUS: Styles = {
@@ -39,17 +44,19 @@ return function(props: Props): Node
 		justify = "center",
 		bg = "transparent",
 		color = "$text.tertiary",
-		cursor = "pointer",
+		cursor = if props.inert then "default" else "pointer",
 		disabled = props.disabled,
 		on_focus = props.on_focus,
 		on_blur = props.on_blur,
 		on_key = props.on_key,
-		hover = { bg = "$hover", color = "$text.primary" },
-		active = { bg = "$pressed", color = "$text.primary" },
+		hover = if props.inert then nil else { bg = "$hover", color = "$text.primary" },
+		active = if props.inert then nil else { bg = "$pressed", color = "$text.primary" },
 		focus = FOCUS,
 		tooltip = props.tooltip,
 		description = props.description,
-		on_click = props.on_click,
+		on_click = if props.inert then nil else props.on_click,
+		context_menu = props.context_menu,
+		context_menu_style = props.context_menu_style,
 		props.icon,
 	}
 end

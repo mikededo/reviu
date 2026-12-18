@@ -6,7 +6,7 @@ use reviu_core::app::stack::Stack;
 use reviu_core::app::state::OpenWorkspace;
 use reviu_core::app::state::guide::{GuideLoad, ResolvedGuide};
 use reviu_core::app::state::{
-    Comparison, ScrollRequest, ThemeDraft, WorkspaceEntry, workspace_pending, workspace_visible,
+    Comparison, ScrollRequest, ThemeDraft, WorkspaceEntry, sidebar_pending, workspace_visible,
 };
 use reviu_core::domain::diff::Diff;
 use reviu_core::domain::review::WorkspaceReview;
@@ -740,7 +740,7 @@ fn sidebar_listing(
 ) -> SidebarListing {
     SidebarListing {
         stats: view::sidebar_stats(state, root, parents, entry),
-        pending: workspace_pending(state, root, entry),
+        pending: sidebar_pending(state, root, parents, entry),
     }
 }
 

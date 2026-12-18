@@ -132,6 +132,32 @@ fn parents(root: &str, request: u64, edges: &[(&str, &str, &str)]) -> Msg {
     }
 }
 
+fn answer_parent_stats(state: &mut AppState, effects: &[Effect], files_of: &[(&str, u32)]) {
+    for effect in effects {
+        let Effect::LoadParentStats {
+            repo,
+            workspace,
+            request,
+            ..
+        } = effect
+        else {
+            continue;
+        };
+        let Some((_, count)) = files_of.iter().find(|(name, _)| *name == workspace.name) else {
+            continue;
+        };
+        update(
+            state,
+            Msg::ParentStatsLoaded {
+                root: repo.root.clone(),
+                workspace: workspace.name.clone(),
+                request: *request,
+                result: Ok(files(*count)),
+            },
+        );
+    }
+}
+
 fn parents_failed(root: &str, request: u64) -> Msg {
     Msg::ParentsLoaded {
         root: path(root),
@@ -187,10 +213,11 @@ fn sidebar_rail_lists_project_roots_the_empty_group_and_unfolded_empty_rows() {
     clean.stats = Load::Ready(files(0));
     let effects = live(&mut state, "live", vec![root, child, other, clean]);
     let request = parent_request(&effects, "live").unwrap();
-    update(
+    let reads = update(
         &mut state,
         parents("live", request, &[("child", "root", "base-tip")]),
     );
+    answer_parent_stats(&mut state, &reads, &[("child", 1)]);
     let model = &sidebar(&state)[0];
     assert_eq!(
         model
@@ -2311,4 +2338,154 @@ fn home_settles_once_every_listing_and_every_first_read_has_answered() {
     update(&mut state, overview_stats("other", "task", 0));
     assert!(settled(&state));
     assert!(reviu_core::app::view::home(&state).cards.is_empty());
+}
+
+/// Project "b" known from its overview: `feature`, and `child` stacked on it
+/// with changes of its own but none against `feature`'s tip.
+fn known_stack(feature_files: u32) -> AppState {
+    let mut state = AppState::new();
+    update(&mut state, loaded_projects(&["a", "b"], &[]));
+    live_with_stats(&mut state, "a", &[("kept", 1)]);
+    let listing = vec![entry("b", "feature"), entry("b", "child")];
+    let effects = overview(&mut state, "b", listing);
+    answer_overview_stats(
+        &mut state,
+        &effects,
+        &[("feature", feature_files), ("child", 1)],
+    );
+    let reads = update(
+        &mut state,
+        parents(
+            "b",
+            parent_request(&effects, "b").unwrap(),
+            &[("child", "feature", "feature-tip")],
+        ),
+    );
+    answer_parent_stats(&mut state, &reads, &[("child", 0)]);
+    state
+}
+
+#[test]
+fn a_stacked_row_known_empty_against_its_parent_stays_out_of_the_rows_when_its_project_goes_live() {
+    let mut state = known_stack(1);
+    let split = (vec!["feature".into()], vec!["child".into()]);
+    assert_eq!(project_groups(&state, "b"), split);
+
+    let effects = live(
+        &mut state,
+        "b",
+        vec![entry("b", "feature"), entry("b", "child")],
+    );
+
+    assert!(
+        effects.iter().any(|effect| matches!(effect, Effect::LoadParentStats { workspace, .. } if workspace.name == "child")),
+        "the promoted project still rereads the stacked row"
+    );
+    assert_eq!(live_groups(&state), split);
+}
+
+#[test]
+fn a_project_whose_only_row_is_stacked_and_empty_stays_inert_through_a_switch() {
+    let mut state = known_stack(0);
+    update(&mut state, hiding_empty());
+    let inert = |state: &AppState| {
+        sidebar(state)
+            .into_iter()
+            .find(|project| project.path == path("b"))
+            .expect("project b")
+            .inert
+    };
+    assert!(inert(&state));
+
+    live(
+        &mut state,
+        "b",
+        vec![entry("b", "feature"), entry("b", "child")],
+    );
+
+    assert!(inert(&state), "the header never leaves the inert group");
+}
+
+#[test]
+fn a_stacked_row_waits_for_its_first_parent_relative_read_under_hide_empty() {
+    let mut state = AppState::new();
+    update(&mut state, hiding_empty());
+    update(&mut state, loaded_projects(&["a"], &[]));
+    let effects = live(
+        &mut state,
+        "a",
+        vec![entry("a", "feature"), entry("a", "child")],
+    );
+    answer_stats(&mut state, &effects, &[("feature", 1), ("child", 1)]);
+    let reads = update(
+        &mut state,
+        parents(
+            "a",
+            parent_request(&effects, "a").unwrap(),
+            &[("child", "feature", "feature-tip")],
+        ),
+    );
+    assert_eq!(live_groups(&state), (vec!["feature".into()], Vec::new()));
+
+    answer_parent_stats(&mut state, &reads, &[("child", 0)]);
+
+    assert_eq!(live_groups(&state), (vec!["feature".into()], Vec::new()));
+}
+
+#[test]
+fn an_open_palette_lists_another_projects_workspace_once_its_stats_arrive() {
+    let mut state = AppState::new();
+    update(&mut state, hiding_empty());
+    update(&mut state, loaded_projects(&["live", "other"], &[]));
+    live_with_stats(&mut state, "live", &[("mine", 1), ("also", 1)]);
+    let effects = overview(&mut state, "other", vec![entry("other", "theirs")]);
+    update(&mut state, Msg::Palette(PaletteMsg::Open));
+    update(&mut state, Msg::Palette(PaletteMsg::Move(1)));
+    let selected = |state: &AppState| {
+        let palette = state.palette.as_ref().expect("an open palette");
+        palette.items[palette.selected].command.clone()
+    };
+    assert_eq!(selected(&state), Command::OpenWorkspace("also".into()));
+
+    answer_overview_stats(&mut state, &effects, &[("theirs", 1)]);
+
+    let palette = state.palette.as_ref().expect("an open palette");
+    assert!(palette.items.iter().any(|item| item.command
+        == Command::OpenProjectWorkspace {
+            project: path("other"),
+            workspace: "theirs".into(),
+        }));
+    assert_eq!(selected(&state), Command::OpenWorkspace("also".into()));
+}
+
+#[test]
+fn home_waits_for_legacy_projects_to_be_seeded_before_it_settles() {
+    let settled = |state: &AppState| reviu_core::app::view::home(state).settled;
+    let mut state = AppState::new();
+    update(
+        &mut state,
+        Msg::Started {
+            cwd: path("not-a-repo"),
+        },
+    );
+    update(&mut state, Msg::RepoLoaded(Err("not a repository".into())));
+    update(
+        &mut state,
+        Msg::ConfigLoaded(Ok((Config::default(), Vec::new()))),
+    );
+    let effects = update(
+        &mut state,
+        Msg::SettingsLoaded(Ok(Settings {
+            projects: vec![repo("legacy")],
+            ..Settings::default()
+        })),
+    );
+    assert_eq!(effects, [Effect::SeedProjects(vec![path("legacy")])]);
+    assert!(!settled(&state), "the config holds no project yet");
+
+    update(&mut state, Msg::ProjectsSeeded(Ok(true)));
+    update(&mut state, loaded_projects(&["legacy"], &[]));
+    assert!(!settled(&state), "the seeded project is still loading");
+    overview(&mut state, "legacy", Vec::new());
+    assert!(settled(&state));
 }
