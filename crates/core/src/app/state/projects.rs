@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use crate::app::projects::{ProjectOverview, ProjectSlot, project_paths};
 use crate::domain::config::{Config, LaunchApp};
 use crate::domain::diff::Diff;
-use crate::domain::workspace::{Repo, WorkspaceParent};
+use crate::domain::workspace::{CommitId, Repo, Workspace, WorkspaceParent};
 
 use super::{
     AppState, DiffStats, Effect, Load, Msg, NoticeKind, Ports, Route, WorkspaceEntry, load_repo,
@@ -14,6 +14,8 @@ use crate::ports::Snapshot;
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct ParentReads {
+    // A diff read can update the displayed head before the next listing.
+    live_heads: BTreeMap<String, (PathBuf, CommitId)>,
     pending: BTreeSet<PathBuf>,
     previous: BTreeMap<PathBuf, BTreeMap<String, WorkspaceParent>>,
     stats: BTreeMap<PathBuf, BTreeMap<String, (u64, Load<DiffStats>)>>,
@@ -231,6 +233,7 @@ fn config_loaded(
         Err(error) => {
             state.config = Load::Failed(error);
             state.projects.clear();
+            clear_unlisted_open(state);
             ensure_live_slot(state);
             state.set_notice(
                 NoticeKind::ConfigLoad,
@@ -240,16 +243,27 @@ fn config_loaded(
         }
     };
     sync_slots(state, project_paths(&config, &discovered));
+    clear_unlisted_open(state);
     state.config = Load::Ready(config);
     settings_ready(state)
 }
 
+fn clear_unlisted_open(state: &mut AppState) {
+    if let Some((root, _)) = &state.pending_open
+        && !is_live(state, root)
+        && slot_index(state, root).is_none()
+    {
+        state.pending_open = None;
+    }
+}
+
 pub(super) fn settings_ready(state: &mut AppState) -> Vec<Effect> {
     let mut effects = seed_legacy(state);
-    effects.extend(ensure_live_slot(state));
+    ensure_live_slot(state);
     effects.extend(read_overviews(state, |overview| {
         matches!(overview, Load::Idle)
     }));
+    effects.extend(finish_config_resolution(state));
     effects
 }
 
@@ -280,16 +294,68 @@ fn projects_seeded(state: &mut AppState, result: Result<bool, String>) -> Vec<Ef
     if !state.project_seed.is_loading() {
         return Vec::new();
     }
-    if let Err(error) = result {
-        state.project_seed = Load::Failed(error);
-        config_write_failed(state);
-        return Vec::new();
-    }
+    let seeded = match result {
+        Ok(seeded) => seeded,
+        Err(error) => {
+            state.project_seed = Load::Failed(error);
+            config_write_failed(state);
+            return Vec::new();
+        }
+    };
     state.project_seed = Load::Ready(());
-    state.settings.projects.clear();
     state.config = Load::Loading;
-    let mut effects = super::save_settings_if_loaded(state);
+    state.verify_legacy_seed = !seeded;
+    let mut effects = if seeded {
+        clear_legacy_projects(state)
+    } else {
+        Vec::new()
+    };
     effects.push(Effect::LoadConfig);
+    effects
+}
+
+fn clear_legacy_projects(state: &mut AppState) -> Vec<Effect> {
+    state.settings.projects.clear();
+    super::save_settings_if_loaded(state)
+}
+
+fn finish_config_resolution(state: &mut AppState) -> Vec<Effect> {
+    let Some(config) = state.config.ready() else {
+        return Vec::new();
+    };
+    let resolving = state.projects.iter().any(|slot| {
+        slot.declared
+            && !state.project_roots.contains_key(&slot.path)
+            && matches!(slot.overview, Load::Idle | Load::Loading)
+    });
+    let mut effects = Vec::new();
+    if state.verify_legacy_seed {
+        let resolved: BTreeSet<&Path> = config
+            .projects
+            .iter()
+            .map(|listed| state.project_roots.get(listed).unwrap_or(listed).as_path())
+            .collect();
+        let confirmed = config.has_projects_key
+            && state.settings.projects.iter().all(|legacy| {
+                resolved.contains(
+                    state
+                        .project_roots
+                        .get(&legacy.root)
+                        .unwrap_or(&legacy.root)
+                        .as_path(),
+                )
+            });
+        if confirmed {
+            state.verify_legacy_seed = false;
+            effects.extend(clear_legacy_projects(state));
+        } else if !resolving {
+            // Later additions are optimistic and cannot confirm the seed.
+            state.verify_legacy_seed = false;
+        }
+    }
+    if !resolving {
+        effects.extend(persist_unlisted_projects(state));
+    }
     effects
 }
 
@@ -324,47 +390,66 @@ fn sync_slots(state: &mut AppState, paths: Vec<(PathBuf, bool)>) {
         .collect();
 }
 
-fn ensure_live_slot(state: &mut AppState) -> Option<Effect> {
-    let root = state.repo.ready()?.root.clone();
+fn ensure_live_slot(state: &mut AppState) {
+    let Some(root) = state.repo.ready().map(|repo| repo.root.clone()) else {
+        return;
+    };
     if let Some(index) = slot_index(state, &root) {
         let path = state.projects[index].path.clone();
         state.project_roots.insert(path, root);
         state.projects[index].overview = Load::Idle;
-        return None;
+        return;
     }
-    match &mut state.config {
+    match &state.config {
         Load::Ready(config)
             if config.has_projects_key
                 || (!state.settings_load.is_loading() && state.settings.projects.is_empty()) =>
         {
+            state.deferred_project_adds.push(root.clone());
+            state.project_roots.insert(root.clone(), root.clone());
+        }
+        Load::Failed(_) => {}
+        _ => return,
+    }
+    let position = state
+        .projects
+        .iter()
+        .position(|slot| !slot.declared && !state.deferred_project_adds.contains(&slot.path))
+        .unwrap_or(state.projects.len());
+    state.projects.insert(
+        position,
+        ProjectSlot {
+            path: root,
+            declared: false,
+            overview: Load::Idle,
+        },
+    );
+}
+
+fn persist_unlisted_projects(state: &mut AppState) -> Vec<Effect> {
+    std::mem::take(&mut state.deferred_project_adds)
+        .into_iter()
+        .filter_map(|root| {
+            let index = slot_index(state, &root)?;
+            if state.projects[index].declared || state.projects[index].path != root {
+                return None;
+            }
+            let Load::Ready(config) = &mut state.config else {
+                return None;
+            };
             config.projects.push(root.clone());
             config.has_projects_key = true;
+            let mut slot = state.projects.remove(index);
+            slot.declared = true;
             let position = state
                 .projects
                 .iter()
                 .position(|slot| !slot.declared)
                 .unwrap_or(state.projects.len());
-            state.projects.insert(
-                position,
-                ProjectSlot {
-                    path: root.clone(),
-                    declared: true,
-                    overview: Load::Idle,
-                },
-            );
-            state.project_roots.insert(root.clone(), root.clone());
+            state.projects.insert(position, slot);
             Some(Effect::AddProject(root))
-        }
-        Load::Failed(_) => {
-            state.projects.push(ProjectSlot {
-                path: root,
-                declared: false,
-                overview: Load::Idle,
-            });
-            None
-        }
-        _ => None,
-    }
+        })
+        .collect()
 }
 
 pub(super) fn retain_live(state: &mut AppState, next_root: Option<&Path>) -> Vec<Effect> {
@@ -376,6 +461,13 @@ pub(super) fn retain_live(state: &mut AppState, next_root: Option<&Path>) -> Vec
         return Vec::new();
     };
     let root = repo.root.clone();
+    if state
+        .pending_open
+        .as_ref()
+        .is_some_and(|(pending, _)| pending == &root)
+    {
+        state.pending_open = None;
+    }
     state.parent_reads.pending.remove(&root);
     let Some(index) = slot_index(state, &root) else {
         state.parent_reads.stats.remove(&root);
@@ -413,28 +505,43 @@ pub(super) fn retain_live(state: &mut AppState, next_root: Option<&Path>) -> Vec
 }
 
 pub(super) fn repo_ready(state: &mut AppState) -> Vec<Effect> {
-    let mut effects: Vec<_> = ensure_live_slot(state).into_iter().collect();
-    if state
-        .pending_open
-        .as_ref()
-        .is_some_and(|(path, _)| is_live(state, path))
-        && let Some((_, name)) = state.pending_open.take()
+    if let Some((root, name)) = &state.pending_open
+        && is_live(state, root)
+        && !workspace_is_available(state, name)
     {
-        if state
+        pending_workspace_gone(state);
+    }
+    ensure_live_slot(state);
+    finish_config_resolution(state)
+}
+
+fn workspace_is_available(state: &AppState, name: &str) -> bool {
+    !state.recovery.contains(name)
+        && state
             .workspaces
             .iter()
             .any(|entry| entry.workspace.name == name)
-        {
-            effects.extend(open_workspace(state, name));
-        } else {
-            state.route = Route::Home;
-            state.set_notice(
-                NoticeKind::ProjectSwitch,
-                "El workspace ya no está disponible",
-            );
-        }
+}
+
+fn pending_workspace_gone(state: &mut AppState) {
+    state.pending_open = None;
+    state.route = Route::Home;
+    state.set_notice(
+        NoticeKind::ProjectSwitch,
+        "El workspace ya no está disponible",
+    );
+}
+
+fn finish_pending_open(state: &mut AppState, root: &Path) -> Vec<Effect> {
+    let Some((_, name)) = state.pending_open.take_if(|(path, _)| path == root) else {
+        return Vec::new();
+    };
+    if workspace_is_available(state, &name) {
+        open_workspace(state, name)
+    } else {
+        pending_workspace_gone(state);
+        Vec::new()
     }
-    effects
 }
 
 pub(super) fn reload_overviews(state: &mut AppState) -> Vec<Effect> {
@@ -473,13 +580,14 @@ fn read_overviews(
 }
 
 impl AppState {
-    pub fn resolve_live_project(&mut self, path: PathBuf) {
+    pub fn resolve_live_project(&mut self, path: PathBuf) -> Vec<Effect> {
         let Some(repo) = self.repo.ready() else {
-            return;
+            return Vec::new();
         };
         let root = repo.root.clone();
         self.project_roots.insert(path, root.clone());
         collapse_slots(self, &root);
+        finish_config_resolution(self)
     }
 
     pub fn overview_root_matches(&self, key: &Path, root: &Path) -> bool {
@@ -509,7 +617,7 @@ fn overview_loaded(
         Ok(value) => value,
         Err(error) => {
             state.projects[index].overview = Load::Failed(error);
-            return Vec::new();
+            return finish_config_resolution(state);
         }
     };
     if !state.overview_root_matches(&path, &repo.root) {
@@ -529,11 +637,11 @@ fn overview_loaded(
         return Vec::new();
     };
     if is_live(state, &root) {
-        return Vec::new();
+        return finish_config_resolution(state);
     }
     if let Some(overview) = established {
         state.projects[survivor].overview = overview;
-        return Vec::new();
+        return finish_config_resolution(state);
     }
 
     let parents = state
@@ -564,6 +672,7 @@ fn overview_loaded(
     if review_failed {
         state.set_notice(NoticeKind::ReviewLoad, "No se pudo cargar la revisión");
     }
+    effects.extend(finish_config_resolution(state));
     effects
 }
 
@@ -647,8 +756,39 @@ fn request_parents(reads: &mut ParentReads, repo: &Repo) -> Effect {
     }
 }
 
+fn listed_heads(entries: &[WorkspaceEntry]) -> BTreeMap<String, (PathBuf, CommitId)> {
+    entries
+        .iter()
+        .map(|entry| {
+            let ws = &entry.workspace;
+            (ws.name.clone(), (ws.path.clone(), ws.head.commit.clone()))
+        })
+        .collect()
+}
+
+pub(super) fn refresh_parent_graph(
+    state: &mut AppState,
+    repo: &Repo,
+    entries: &[WorkspaceEntry],
+) -> Option<Effect> {
+    let heads = listed_heads(entries);
+    if state.parent_reads.live_heads == heads {
+        return None;
+    }
+    state.parent_reads.live_heads = heads;
+    Some(request_parents(&mut state.parent_reads, repo))
+}
+
 pub(super) fn prepare_live_parents(state: &mut AppState, root: &Path, entries: &[WorkspaceEntry]) {
-    if is_live(state, root) {
+    state.parent_reads.live_heads = listed_heads(entries);
+    if state
+        .pending_open
+        .as_ref()
+        .is_some_and(|(path, _)| path == root)
+    {
+        state.parents.clear();
+        state.parent_reads.previous.remove(root);
+    } else if is_live(state, root) {
         let retained: BTreeSet<_> = entries
             .iter()
             .filter(|entry| {
@@ -733,26 +873,31 @@ fn parents_loaded(
     if !state.parent_reads.pending.remove(root) {
         return Vec::new();
     }
+    if let Some(repo) = state.repo.ready().filter(|repo| repo.root == root) {
+        let mut effects = Vec::new();
+        if let Ok(mut parents) = result {
+            retain_listed_parents(&mut parents, &state.workspaces);
+            let previous = std::mem::replace(&mut state.parents, parents);
+            let stats = state.parent_reads.stats.entry(root.to_owned()).or_default();
+            stats.retain(|name, _| state.parents.contains_key(name));
+            effects.extend(request_parent_stats(
+                &mut state.next_stats,
+                stats,
+                repo,
+                &state.workspaces,
+                &state.parents,
+                |entry, _| {
+                    let name = &entry.workspace.name;
+                    !state.recovery.contains(name) && previous.get(name) != state.parents.get(name)
+                },
+            ));
+        }
+        effects.extend(finish_pending_open(state, root));
+        return effects;
+    }
     let Ok(mut parents) = result else {
         return Vec::new();
     };
-    if let Some(repo) = state.repo.ready().filter(|repo| repo.root == root) {
-        retain_listed_parents(&mut parents, &state.workspaces);
-        let previous = std::mem::replace(&mut state.parents, parents);
-        let stats = state.parent_reads.stats.entry(root.to_owned()).or_default();
-        stats.retain(|name, _| state.parents.contains_key(name));
-        return request_parent_stats(
-            &mut state.next_stats,
-            stats,
-            repo,
-            &state.workspaces,
-            &state.parents,
-            |entry, _| {
-                let name = &entry.workspace.name;
-                !state.recovery.contains(name) && previous.get(name) != state.parents.get(name)
-            },
-        );
-    }
     let Some(index) = slot_index(state, root) else {
         return Vec::new();
     };
@@ -780,6 +925,43 @@ fn parents_loaded(
 }
 
 impl AppState {
+    pub(super) fn background_parent_stats(
+        &self,
+        repo: &Repo,
+        workspace: &Workspace,
+    ) -> Option<Effect> {
+        let name = &workspace.name;
+        let parent = self.parents.get(name)?;
+        let (request, load) = self.parent_reads.stats.get(&repo.root)?.get(name)?;
+        if load.is_loading() {
+            return None;
+        }
+        Some(Effect::LoadParentStats {
+            repo: repo.clone(),
+            workspace: workspace.clone(),
+            base: parent.tip.clone(),
+            request: *request,
+        })
+    }
+
+    pub(super) fn accept_background_parent_stats(
+        &mut self,
+        root: &Path,
+        workspace: &str,
+        request: u64,
+        stats: DiffStats,
+    ) -> Option<Vec<Effect>> {
+        if !is_live(self, root) || self.recovery.contains(workspace) {
+            return None;
+        }
+        let (id, load) = self.parent_reads.stats.get_mut(root)?.get_mut(workspace)?;
+        if *id != request || load.is_loading() || load.ready() == Some(&stats) {
+            return None;
+        }
+        *load = Load::Ready(stats);
+        Some(Vec::new())
+    }
+
     pub fn parent_stats(&self, root: &Path, workspace: &str) -> Option<DiffStats> {
         self.parent_reads
             .stats
@@ -885,6 +1067,7 @@ fn forget(state: &mut AppState, root: &Path) -> Vec<Effect> {
         });
     }
     state.project_roots.retain(|_, resolved| resolved != root);
+    effects.extend(finish_config_resolution(state));
     effects
 }
 

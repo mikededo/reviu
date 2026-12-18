@@ -54,7 +54,7 @@ fn mount(harness: &super::Harness) -> (Rc<Desktop>, TestApp) {
     let app = TestApp::new(move |runtime| {
         let host = ScriptHost::new(runtime, entry.clone());
         host.window_size(runtime.signal((1440., 720.)));
-        let desktop = install(&host, ports, PathBuf::from("/work/repo"), || true);
+        let desktop = install(&host, runtime, ports, PathBuf::from("/work/repo"), || true);
         *set.borrow_mut() = Some(desktop);
         host
     });

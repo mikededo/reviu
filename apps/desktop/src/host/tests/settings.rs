@@ -275,7 +275,7 @@ fn mount_real_shell_with(harness: &Harness, reduced_motion: bool) -> (Rc<Desktop
         Themes::of(runtime).set_system_preferences(preferences);
         let host = ScriptHost::new(runtime, entry.clone());
         host.window_size(runtime.signal((1100., 720.)));
-        let desktop = install(&host, ports, PathBuf::from("/work/repo"), || true);
+        let desktop = install(&host, runtime, ports, PathBuf::from("/work/repo"), || true);
         *set.borrow_mut() = Some(desktop);
         host
     });
@@ -470,7 +470,7 @@ fn mount_fixture(harness: &Harness) -> TestApp {
     let ports = harness.ports();
     let app = TestApp::new(move |runtime| {
         let host = ScriptHost::inline(runtime, "fixture", MODEL_FIXTURE);
-        let desktop = install(&host, ports, PathBuf::from("/work/repo"), || true);
+        let desktop = install(&host, runtime, ports, PathBuf::from("/work/repo"), || true);
         *set.borrow_mut() = Some(desktop);
         host
     });

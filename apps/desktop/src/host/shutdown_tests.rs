@@ -207,7 +207,7 @@ fn mount(ports: Ports) -> (TestApp, Rc<Desktop>) {
     let set = slot.clone();
     let app = TestApp::new(move |runtime| {
         let host = ScriptHost::inline(runtime, "fixture", FIXTURE);
-        let desktop = install(&host, ports, PathBuf::from("/work/repo"), || false);
+        let desktop = install(&host, runtime, ports, PathBuf::from("/work/repo"), || false);
         *set.borrow_mut() = Some(desktop);
         host
     });

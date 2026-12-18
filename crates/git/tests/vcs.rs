@@ -1999,6 +1999,20 @@ fn workspace_parents_follow_worktree_heads_through_forks_and_chains() {
     assert_eq!(own.files.len(), 1);
     assert_eq!(own.files[0].path.as_str(), "top.txt");
 
+    std::fs::remove_file(top.path.join("top.txt")).unwrap();
+    let workspaces = cli.workspaces(&repo).unwrap();
+    assert_eq!(
+        find_workspace(&workspaces, &top.path).head.commit,
+        top.head.commit
+    );
+    let dirty = cli
+        .compare(&repo, top, &parents["top"].tip, None, Snapshot::Skip)
+        .unwrap();
+    assert!(
+        dirty.files.is_empty(),
+        "the dirty checkout matches its parent"
+    );
+
     let same_tip = temp.path().join("same-tip");
     run_git(
         &root,

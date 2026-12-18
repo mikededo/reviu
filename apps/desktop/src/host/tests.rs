@@ -845,9 +845,13 @@ fn mount_fixture(ports: Ports, system_dark: bool, fixture: &'static str) -> Test
     let set = slot.clone();
     let app = TestApp::new(move |runtime| {
         let host = ScriptHost::inline(runtime, "fixture", fixture);
-        let desktop = install(&host, ports, PathBuf::from("/work/repo"), move || {
-            system_dark
-        });
+        let desktop = install(
+            &host,
+            runtime,
+            ports,
+            PathBuf::from("/work/repo"),
+            move || system_dark,
+        );
         *set.borrow_mut() = Some(desktop);
         host
     });
@@ -1391,7 +1395,7 @@ fn mount_shell_with_ports(ports: Ports, size: Option<(f32, f32)>) -> (Rc<Desktop
             if let Some(size) = size {
                 host.window_size(runtime.signal(size));
             }
-            let desktop = install(&host, ports, PathBuf::from("/work/repo"), || true);
+            let desktop = install(&host, runtime, ports, PathBuf::from("/work/repo"), || true);
             crate::project::install_switch(&host, Rc::downgrade(&desktop));
             *set.borrow_mut() = Some(desktop);
             host
@@ -4385,6 +4389,30 @@ fn the_picker_uses_the_saved_review_and_closes_when_its_workspace_disappears() {
 }
 
 #[test]
+fn a_row_projection_observer_can_dispatch_back_into_the_desktop() {
+    let (desktop, mut app) = mount_real_shell_with_desktop(&harness());
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    let projection = desktop.row_projection.clone();
+    let initial = projection.get();
+    let target = Rc::downgrade(&desktop);
+    let _observer = app.ui.runtime.effect(move || {
+        if projection.get() != initial
+            && let Some(desktop) = target.upgrade()
+        {
+            desktop.apply(Msg::ToggleProject(repo().root));
+        }
+    });
+    desktop.apply(Msg::OpenWorkspace("a".into()));
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .folded_projects
+            .contains(&repo().root)
+    }));
+}
+
+#[test]
 fn sidebar_more_unfolds_and_refolds_its_descendants() {
     let mut harness = harness();
     let vcs = Arc::get_mut(&mut harness.vcs).unwrap();
@@ -4414,12 +4442,14 @@ fn sidebar_more_unfolds_and_refolds_its_descendants() {
     app.ui.scene.borrow_mut().resize(1100., 720.);
     assert!(
         app.wait_until(|app| {
+            if !app.shown("stack-more-middle") {
+                return false;
+            }
             let state = desktop.state.borrow();
-            app.shown("stack-more-middle")
-                && state
-                    .workspaces
-                    .iter()
-                    .all(|entry| entry.stats.ready().is_some())
+            state
+                .workspaces
+                .iter()
+                .all(|entry| entry.stats.ready().is_some())
                 && ["middle", "child", "top"]
                     .into_iter()
                     .all(|name| state.parent_stats(&repo().root, name).is_some())

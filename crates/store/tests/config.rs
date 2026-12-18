@@ -44,6 +44,27 @@ fn append_and_remove_keep_comments_order_and_unrelated_config_bytes() {
     assert_eq!(fs::read_to_string(&file).unwrap(), before);
 }
 
+#[cfg(unix)]
+#[test]
+fn adding_another_spelling_of_a_listed_directory_keeps_the_config_unchanged() {
+    let dir = tempdir().unwrap();
+    let root = dir.path().join("project");
+    let alias = dir.path().join("alias");
+    let launch = dir.path().join("launch-path");
+    fs::create_dir(&root).unwrap();
+    std::os::unix::fs::symlink(&root, &alias).unwrap();
+    std::os::unix::fs::symlink(&root, &launch).unwrap();
+    let file = dir.path().join("config.toml");
+    let before = format!("projects = ['{}'] # keep my alias\n", alias.display());
+    fs::write(&file, &before).unwrap();
+
+    FileConfigStore::new(file.clone())
+        .add_project(&launch)
+        .unwrap();
+
+    assert_eq!(fs::read_to_string(file).unwrap(), before);
+}
+
 #[test]
 fn append_moves_the_new_comma_before_a_last_value_comment() {
     let dir = tempdir().unwrap();

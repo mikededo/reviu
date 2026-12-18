@@ -122,7 +122,14 @@ impl ConfigStore for FileConfigStore {
     fn add_project(&self, path: &Path) -> Result<(), PortError> {
         let _lock = self.lock()?;
         let (mut doc, crlf) = self.read()?;
-        if self.paths(&doc, PROJECTS)?.contains(&self.expand(path)) {
+        let expanded = self.expand(path);
+        let resolved = fs::canonicalize(&expanded).ok();
+        if self.paths(&doc, PROJECTS)?.iter().any(|listed| {
+            listed == &expanded
+                || resolved
+                    .as_ref()
+                    .is_some_and(|root| fs::canonicalize(listed).is_ok_and(|path| &path == root))
+        }) {
             return Ok(());
         }
         let path = path

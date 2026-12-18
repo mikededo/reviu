@@ -27,6 +27,7 @@ use reviu_core::domain::workspace::{CommitId, RepoPath};
 #[cfg(test)]
 use reviu_core::ports::{PortError, ThreadInfo, Threads};
 use reviu_core::ports::{Vcs, VcsFor};
+use zgx::reactive::Runtime;
 use zgx::task::{LatestReceiver, LatestSender};
 use zgx_script::{PathKey, ScriptHost, Shared, Value};
 
@@ -78,11 +79,13 @@ impl Threads for NoThreads {
 
 pub(crate) fn install(
     host: &ScriptHost,
+    runtime: &Runtime,
     ports: Ports,
     cwd: PathBuf,
     system_dark: impl Fn() -> bool + 'static,
 ) -> Rc<Desktop> {
     let desktop = Rc::new(Desktop {
+        runtime: runtime.clone(),
         state: RefCell::new(AppState::new()),
         performance: Performance::new(host),
         guide_images: RefCell::new(images::GuideImages::new(host)),
@@ -187,6 +190,7 @@ pub(crate) fn install(
 }
 
 pub(crate) struct Desktop {
+    runtime: Runtime,
     pub(crate) performance: Performance,
     guide_images: RefCell<images::GuideImages>,
     diff_started: Cell<Option<(u64, Instant)>>,
@@ -741,8 +745,9 @@ impl Desktop {
         if same_ready_repo {
             // A linked Git worktree and a colocated jj workspace can share a root.
             // Keep the adapter that produced the retained workspace list.
-            self.state.borrow_mut().resolve_live_project(cwd);
+            let effects = self.state.borrow_mut().resolve_live_project(cwd);
             self.apply(Msg::GoHome);
+            self.spawn_effects(effects, false);
         } else {
             if self.has_unsaved_feedback() {
                 return Err(UNSAVED_FEEDBACK.into());
@@ -1408,6 +1413,11 @@ impl Desktop {
     }
 
     pub(crate) fn apply(&self, msg: Msg) {
+        // Shared signals can dispatch back into the host before a write returns.
+        self.runtime.batch(|| self.apply_message(msg));
+    }
+
+    fn apply_message(&self, msg: Msg) {
         if self.shutting_down.get() && matches!(msg, Msg::Feedback(_)) {
             return;
         }
@@ -1441,6 +1451,8 @@ impl Desktop {
                 .ready()
                 .is_none_or(|repo| &repo.root != project)
         {
+            self.state.borrow_mut().project_switch_busy();
+            self.publish();
             return;
         }
         let feedback_edit = msg.edits_feedback();
@@ -1555,6 +1567,10 @@ impl Desktop {
     }
 
     fn publish(&self) {
+        self.runtime.batch(|| self.publish_model());
+    }
+
+    fn publish_model(&self) {
         let system_dark = (self.system_dark)();
         let images_dir = {
             let state = self.state.borrow();

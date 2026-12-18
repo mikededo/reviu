@@ -33,7 +33,7 @@ fn mount(harness: &super::Harness) -> (Rc<Desktop>, TestApp) {
     let ports = harness.ports();
     let app = TestApp::new(move |runtime| {
         let host = ScriptHost::inline(runtime, "syntax", FIXTURE);
-        let desktop = install(&host, ports, PathBuf::from("/work/repo"), || true);
+        let desktop = install(&host, runtime, ports, PathBuf::from("/work/repo"), || true);
         *set.borrow_mut() = Some(desktop);
         host
     });

@@ -87,7 +87,7 @@ fn main() -> Result<std::process::ExitCode, Box<dyn std::error::Error>> {
             );
             host.window_size(cx.viewport.clone());
             let themes = cx.ui.theme().clone();
-            let desktop = install(&host, ports, cwd, move || {
+            let desktop = install(&host, &cx.ui.runtime, ports, cwd, move || {
                 matches!(themes.system_appearance(), Appearance::Dark)
             });
             project::install(&host, cx.dialogs.clone(), &desktop);

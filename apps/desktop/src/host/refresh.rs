@@ -89,7 +89,10 @@ impl Desktop {
         let reads = self.state.borrow().background_reads(turn);
         for effect in reads {
             // A new project can start loading while the rotating probe is in flight.
-            let probe = matches!(effect, Effect::LoadStats { .. });
+            let probe = matches!(
+                effect,
+                Effect::LoadStats { .. } | Effect::LoadParentStats { .. }
+            );
             if probe {
                 let mut fanout = self.stats_fanout.borrow_mut();
                 if fanout.active >= super::STATS_FANOUT_WORKERS {
@@ -153,7 +156,11 @@ impl Desktop {
             .flatten();
         let compare = previous.clone();
         let incremental = self.state.borrow().background_previous(&effect);
-        let ports = self.ports.borrow().clone();
+        let ports = if let Effect::LoadParentStats { repo, .. } = &effect {
+            self.project_ports(self.project_vcs(&repo.root))
+        } else {
+            self.ports.borrow().clone()
+        };
         let (send, mut receive) = zgx::task::latest();
         std::thread::spawn(move || {
             let started = Instant::now();
@@ -184,7 +191,12 @@ impl Desktop {
         if files.is_some_and(|mark| mark != self.state.borrow().file_request_mark()) {
             return true;
         }
-        let Some(mut msg) = msg else { return true };
+        let Some(msg) = msg else { return true };
+        self.runtime
+            .batch(|| self.apply_background(msg, active, elapsed))
+    }
+
+    fn apply_background(&self, mut msg: Msg, active: bool, elapsed: Duration) -> bool {
         let feedback_edit = msg.edits_feedback();
         let effects = {
             let mut state = self.state.borrow_mut();

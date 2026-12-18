@@ -503,6 +503,8 @@ pub struct AppState {
     pub open_stacks: BTreeSet<(PathBuf, String)>,
     parent_reads: projects::ParentReads,
     project_seed: Load<()>,
+    verify_legacy_seed: bool,
+    deferred_project_adds: Vec<PathBuf>,
     pub theme_draft: Option<ThemeDraft>,
     pub palette: Option<PaletteState>,
     pub notice: Option<Notice>,
@@ -558,6 +560,8 @@ impl AppState {
             open_stacks: BTreeSet::new(),
             parent_reads: projects::ParentReads::default(),
             project_seed: Load::Idle,
+            verify_legacy_seed: false,
+            deferred_project_adds: Vec::new(),
             theme_draft: None,
             palette: None,
             notice: None,
@@ -672,6 +676,13 @@ impl AppState {
                 review: entry.review.clone(),
             })
             .collect()
+    }
+
+    pub fn project_switch_busy(&mut self) {
+        self.set_notice(
+            NoticeKind::ProjectSwitch,
+            "Espera a que termine de abrirse el proyecto",
+        );
     }
 
     pub fn clear_stale_project_notice(&mut self) -> bool {
@@ -1391,7 +1402,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             let mut effects = repo_loaded(state, repo.clone(), &mut workspaces);
             effects.extend(projects::read_live_parents(state, &repo));
             if let Some(path) = state.repo_load_path.take() {
-                state.resolve_live_project(path);
+                effects.extend(state.resolve_live_project(path));
             }
             effects.extend(projects::repo_ready(state));
             effects.extend(demoted);
@@ -2097,6 +2108,7 @@ pub fn refresh_workspaces(
 
     state.update_guide_listing(&listed);
     let mut effects: Vec<_> = guide::settle_gone_effect(state).into_iter().collect();
+    effects.extend(projects::refresh_parent_graph(state, repo, &listed));
     let previous = &state.workspaces;
     let workspace_unavailable = |name: &str| {
         let Some(old) = previous.iter().find(|entry| entry.workspace.name == name) else {

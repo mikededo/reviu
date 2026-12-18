@@ -459,7 +459,7 @@ fn mount_with_config(
     let cwd = cwd.to_path_buf();
     let app = TestApp::new(move |runtime| {
         let host = ScriptHost::inline(runtime, "fixture", FIXTURE);
-        let desktop = install(&host, ports, cwd, || false);
+        let desktop = install(&host, runtime, ports, cwd, || false);
         crate::project::install_switch(&host, Rc::downgrade(&desktop));
         *set.borrow_mut() = Some(desktop);
         host
@@ -647,6 +647,11 @@ fn sidebar_switch_is_dropped_while_home_is_opening_a_project() {
         workspace: "sidebar".into(),
     });
     assert!(desktop.state.borrow().pending_open.is_none());
+    wait_text(
+        &mut app,
+        "notice",
+        "Espera a que termine de abrirse el proyecto",
+    );
     release_tx.send(()).unwrap();
     assert!(app.wait_until(|_| {
         desktop

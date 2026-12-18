@@ -101,6 +101,7 @@ impl AppState {
             .open
             .as_ref()
             .filter(|open| active_request(self, open.request));
+        let mut active_read = None;
         if let Some(open) = active
             && !self.recovery.contains(&open.name)
             && open.pending_comparison.is_none()
@@ -116,9 +117,11 @@ impl AppState {
                 repo.clone(),
                 entry.workspace.clone(),
             ));
+            reads.extend(self.background_parent_stats(repo, &entry.workspace));
+            active_read = Some(&open.name);
         }
 
-        let snapshotted = !reads.is_empty();
+        let snapshotted = active_read.is_some();
 
         let mut candidates = self.workspaces.iter().filter(|entry| {
             let name = &entry.workspace.name;
@@ -136,6 +139,9 @@ impl AppState {
                 workspace: entry.workspace.clone(),
                 request: self.next_stats,
             });
+            if active_read != Some(&entry.workspace.name) {
+                reads.extend(self.background_parent_stats(repo, &entry.workspace));
+            }
         }
         if !self.awaits_guide() {
             reads.extend(self.background_guide_reads(turn));
@@ -299,6 +305,12 @@ impl AppState {
                 let effects = stats_loaded(self, workspace, self.next_stats, Ok(diff));
                 Some(effects)
             }
+            Msg::ParentStatsLoaded {
+                root,
+                workspace,
+                request,
+                result: Ok(stats),
+            } => self.accept_background_parent_stats(&root, &workspace, request, stats),
             msg @ (Msg::GuideLoaded { .. }
             | Msg::GuideCandidatesLoaded { .. }
             | Msg::GuideProgressLoaded { .. }) => self.accept_guide_background(msg),

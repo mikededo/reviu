@@ -4911,7 +4911,9 @@ fn refreshing_a_task_preserves_picker_history_requested_during_the_refresh() {
 
 #[test]
 fn refresh_workspaces_does_not_churn_dirty_git_synthetic_head() {
-    let mut state = state_with_entries(vec![entry("a")]);
+    let mut listed_entry = entry("a");
+    listed_entry.workspace.head.commit = CommitId::new("abc123");
+    let mut state = state_with_entries(vec![listed_entry]);
     let synthetic = CommitId::new("worktree:abc123:0123456789abcdef");
     state.workspaces[0].workspace.head.commit = synthetic.clone();
     let diff = diff_of(&["a.rs"], synthetic.as_str());
