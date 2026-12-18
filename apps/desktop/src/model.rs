@@ -11,8 +11,8 @@ use reviu_core::app::state::{
     AppState, DiffLayout, DiffStats, Load, RepoGuideRulesView, Route, ScrollAlign, Tab, ThemeChoice,
 };
 use reviu_core::app::view::{
-    self, HomeCard, ProjectItem, ProjectState, RowView, SideLine, SidebarItem, SidebarProject,
-    TreeRowView,
+    self, HomeCard, ProjectItem, ProjectState, RowView, SideLine, SidebarConnector,
+    SidebarConnectorStart, SidebarConnectors, SidebarItem, SidebarProject, TreeRowView,
 };
 use reviu_core::domain::config::LaunchApp;
 use reviu_core::domain::diff::{FileStatus, LineKind};
@@ -79,7 +79,10 @@ pub(crate) fn full_value_with_images(
             "repo_guide_rules",
             repo_guide_rules_value(reviu_core::app::state::repo_guide_rules_view(state)),
         ),
-        ("sidebar", sidebar_projection(state)),
+        (
+            "sidebar",
+            sidebar_projection(state, &mut SidebarConnectors::default()),
+        ),
         ("projects", projects_value(&view::projects(state))),
         ("launch", launch_value(launch_apps(state))),
         ("home", home_value(state)),
@@ -194,7 +197,12 @@ fn comparison_value(state: &AppState) -> Value {
     };
     let stack = open.stack.as_ref().map_or(Value::Nil, |stack| {
         let mut rows = Vec::with_capacity(stack.levels.len());
-        for (index, level) in stack.levels.iter().enumerate() {
+        for (index, (level, connectors)) in stack
+            .levels
+            .iter()
+            .zip(view::stack_connectors(stack))
+            .enumerate()
+        {
             let (from, to) = stack.suggested_range(index);
             let mut title = level.label.clone();
             if !level.description.is_empty() && level.description != title {
@@ -210,6 +218,17 @@ fn comparison_value(state: &AppState) -> Value {
                 ("head", optional_text(to.map(|id| id.as_str()))),
                 ("parent", level.parent.map_or(Value::Nil, count)),
                 ("branch", Value::Bool(level.branch)),
+                (
+                    "spine",
+                    connectors.spine.map_or(Value::Nil, |spine| {
+                        Value::record([
+                            ("starts_at_marker", Value::Bool(spine.starts_at_marker)),
+                            ("ends_at_marker", Value::Bool(spine.ends_at_marker)),
+                        ])
+                    }),
+                ),
+                ("elbow", Value::Bool(connectors.elbow)),
+                ("branch_rows", count(connectors.branch_rows)),
             ]));
         }
         Value::record([("levels", Value::List(rows.into()))])
@@ -706,16 +725,28 @@ fn file_note_name(note: FileNote) -> &'static str {
     }
 }
 
-fn sidebar_projection(state: &AppState) -> Value {
+fn sidebar_projection(state: &AppState, connectors: &mut SidebarConnectors) -> Value {
     let home = std::env::var_os("HOME").map(PathBuf::from);
-    let groups = view::sidebar(state)
+    let projects = view::sidebar(state);
+    connectors.update(&projects);
+    let groups = projects
         .iter()
-        .map(|project| sidebar_project_value(project, home.as_deref()))
+        .map(|project| {
+            sidebar_project_value(
+                project,
+                home.as_deref(),
+                connectors.for_project(&project.path),
+            )
+        })
         .collect::<Vec<_>>();
     Value::List(groups.into())
 }
 
-fn sidebar_project_value(project: &SidebarProject, home: Option<&Path>) -> Value {
+fn sidebar_project_value(
+    project: &SidebarProject,
+    home: Option<&Path>,
+    connectors: &[SidebarConnector],
+) -> Value {
     let (state, error) = match &project.state {
         ProjectState::Loading => ("loading", None),
         ProjectState::Ready => ("ready", None),
@@ -739,8 +770,33 @@ fn sidebar_project_value(project: &SidebarProject, home: Option<&Path>) -> Value
         ("reviewed", number(project.reviewed)),
         ("total", number(project.total)),
         ("rows", rows(&project.rows)),
+        (
+            "connectors",
+            Value::List(
+                connectors
+                    .iter()
+                    .map(sidebar_connector_value)
+                    .collect::<Vec<_>>()
+                    .into(),
+            ),
+        ),
         ("empty", rows(&project.empty)),
         ("empty_open", Value::Bool(project.empty_open)),
+    ])
+}
+
+fn sidebar_connector_value(connector: &SidebarConnector) -> Value {
+    let start = match connector.start {
+        SidebarConnectorStart::ParentRingBottom => "ring_bottom",
+        SidebarConnectorStart::ChildRingTop => "ring_top",
+        SidebarConnectorStart::ElbowBottom => "elbow_bottom",
+    };
+    Value::record([
+        ("name", Value::from(connector.name.as_str())),
+        ("row", count(connector.row)),
+        ("start_row", count(connector.start_row)),
+        ("start", Value::from(start)),
+        ("turn", Value::Bool(connector.turn)),
     ])
 }
 

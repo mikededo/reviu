@@ -483,6 +483,7 @@ const STACKED_SNAPSHOT: &str = r#"
 					open = false,
 				},
 			},
+			connectors = { { name = "feature", row = 1, start_row = 0, start = "ring_bottom", turn = true } },
 			empty = {},
 			empty_open = false,
 		},
@@ -508,97 +509,81 @@ fn stacked_row_shows_a_connector_and_a_stack_toggle() {
     assert_eq!(app.text("calls"), "toggle_stack|/repo|feature");
 }
 
-const GEOMETRY_SNAPSHOT: &str = r#"
-{
-	theme = "dark",
-	route = "home",
-	home = { reviewed = 0, total = 3 },
-	themes = {},
-	launch = { editor = false, terminal = false },
-	sidebar = {
-		{
-			name = "reviu",
-			path = "/repo",
-			display_path = "~/repo",
-			live = true,
-			folded = false,
-			state = "ready",
-			error = nil,
-			removable = true,
-			reviewed = 0,
-			total = 3,
-			rows = {
-				{
-					name = "base",
-					path = "/repo/base",
-					status = "unreviewed",
-					working = false,
-					active = false,
-					hidden = false,
-					stats = { files = 1, additions = 2, deletions = 1 },
-					stacked = false,
-					parent = nil,
-					more = 0,
-					open = false,
-				},
-				{
-					name = "feature",
-					path = "/repo/feature",
-					status = "unreviewed",
-					working = false,
-					active = false,
-					hidden = false,
-					stats = { files = 1, additions = 2, deletions = 1 },
-					stacked = true,
-					parent = "base",
-					more = 1,
-					open = true,
-				},
-				{
-					name = "detail",
-					path = "/repo/detail",
-					status = "unreviewed",
-					working = false,
-					active = false,
-					hidden = false,
-					stats = { files = 1, additions = 2, deletions = 1 },
-					stacked = true,
-					parent = "feature",
-					more = 0,
-					open = false,
-				},
-			},
-			empty = {
-				{
-					name = "clean",
-					path = "/repo/clean",
-					status = "unreviewed",
-					working = false,
-					active = false,
-					hidden = false,
-					stats = { files = 0, additions = 0, deletions = 0 },
-					stacked = false,
-					parent = nil,
-					more = 0,
-					open = false,
-				},
-			},
-			empty_open = false,
-		},
-	},
-}
-"#;
-
 #[test]
 fn stacked_connectors_follow_the_parent_ring_and_label() {
-    let mut app = mount(GEOMETRY_SNAPSHOT, "dark", false);
+    use super::{CommitId, WorkspaceParent, diff_of, harness, mount_shell_at, workspace};
+    use std::sync::Arc;
+
+    let mut harness = harness();
+    let vcs = Arc::get_mut(&mut harness.vcs).expect("unique vcs");
+    let head = "bbbbbbbbbbbb2222";
+    vcs.workspaces = Ok(["base", "feature", "detail", "sibling", "last", "clean"]
+        .map(|name| workspace(name, head))
+        .into());
+    vcs.parents = [
+        ("feature", "base"),
+        ("detail", "feature"),
+        ("sibling", "base"),
+        ("last", "base"),
+    ]
+    .into_iter()
+    .map(|(name, parent)| {
+        (
+            name.into(),
+            WorkspaceParent {
+                name: parent.into(),
+                tip: CommitId::new(head),
+            },
+        )
+    })
+    .collect();
+    vcs.diff = Box::new(move |ws, _| {
+        let mut diff = diff_of("file.rs", head);
+        if ws.name == "clean" {
+            diff.files.clear();
+        }
+        Ok(diff)
+    });
+    let (_, mut app) = mount_shell_at(&harness, Some((1100., 720.)));
+    assert!(
+        app.wait_until(|app| app.shown("stack-more-feature") && app.shown("empty-/repo")),
+        "{:?}",
+        app.error()
+    );
+    app.click("stack-more-feature");
+    assert!(
+        app.wait_until(|app| app.shown("workspace-circle-detail")),
+        "{:?}",
+        app.error()
+    );
+
     let near = |a: f32, b: f32| (a - b).abs() < 0.02;
     let base_circle = app.bounds("workspace-circle-base");
     let feature_circle = app.bounds("workspace-circle-feature");
     let detail_circle = app.bounds("workspace-circle-detail");
     let base_label = app.bounds("workspace-label-base");
-    let feature_connector = app.bounds("stack-connector-feature");
-    let detail_connector = app.bounds("stack-connector-detail");
+    let feature_connector = app.bounds("stack-stem-feature");
+    let detail_connector = app.bounds("stack-stem-detail");
+    let mut bottom = base_circle.y + base_circle.height;
+    for child in ["feature", "sibling", "last"] {
+        let stem = app.bounds(&format!("stack-stem-{child}"));
+        let circle = app.bounds(&format!("workspace-circle-{child}"));
+        assert!(near(stem.x, feature_connector.x) && near(stem.width, 1.));
+        assert!(
+            near(stem.y, bottom),
+            "sibling stems must tile without overlapping: {stem:?} after {bottom}"
+        );
+        bottom = stem.y + stem.height;
+        assert!(near(bottom - 0.5, circle.y + circle.height / 2.));
+    }
+    assert!(near(
+        detail_connector.y,
+        feature_circle.y + feature_circle.height
+    ));
+    assert!(near(
+        detail_connector.y + detail_connector.height,
+        detail_circle.y
+    ));
 
     assert!(
         near(feature_connector.y, base_circle.y + base_circle.height),

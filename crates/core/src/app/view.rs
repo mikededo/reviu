@@ -1,3 +1,9 @@
+mod connectors;
+
+pub use connectors::{
+    SidebarConnector, SidebarConnectorStart, SidebarConnectors, stack_connectors,
+};
+
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 

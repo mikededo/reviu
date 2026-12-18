@@ -1355,7 +1355,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             state.stats_requests.clear();
             state.repo_root = None;
             state.parents.clear();
-            state.parent_reads = projects::ParentReads::default();
+            state.parent_reads.restart();
             state.repo = Load::Loading;
             state.settings_load = Load::Loading;
             state.config = Load::Loading;
@@ -1398,9 +1398,10 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::RepoLoaded(Ok((repo, mut workspaces))) => {
             let demoted = projects::retain_live(state, Some(&repo.root));
-            projects::prepare_live_parents(state, &repo.root, &workspaces);
+            let parents = projects::prepare_live_parents(state, &repo, &workspaces);
             let mut effects = repo_loaded(state, repo.clone(), &mut workspaces);
-            effects.extend(projects::read_live_parents(state, &repo));
+            effects.extend(projects::read_live_parent_stats(state, &repo));
+            effects.extend(parents);
             if let Some(path) = state.repo_load_path.take() {
                 effects.extend(state.resolve_live_project(path));
             }
@@ -1780,6 +1781,7 @@ pub fn workspace_visible(state: &AppState, entry: &WorkspaceEntry) -> bool {
 }
 
 fn start_repo_load(state: &mut AppState, cwd: PathBuf) -> Vec<Effect> {
+    projects::invalidate_live_parents(state);
     state.record_repo_load_path(cwd.clone());
     state.review_load_mark = Some(state.next_review_edit);
     state.review_edits.clear();

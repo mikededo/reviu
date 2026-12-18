@@ -7,7 +7,7 @@ use std::sync::{Arc, Condvar, Mutex, mpsc};
 use std::thread::{self, ThreadId};
 use std::time::{Duration, Instant};
 
-use reviu_core::app::state::{Load, Msg, Ports, WorkspaceEntry};
+use reviu_core::app::state::{Effect, Load, Msg, Ports, WorkspaceEntry};
 use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::files::{FileBlame, FileContent};
 use reviu_core::domain::guide::Guide;
@@ -389,6 +389,7 @@ impl Log {
 }
 
 type DiffFn = Box<dyn Fn(&Workspace, Snapshot) -> Result<Diff, String> + Send + Sync>;
+type ParentsFn = Box<dyn Fn() -> BTreeMap<String, WorkspaceParent> + Send + Sync>;
 
 #[derive(Default)]
 struct Gate {
@@ -414,6 +415,7 @@ struct FakeVcs {
     repo: Result<Repo, String>,
     workspaces: Result<Vec<Workspace>, String>,
     parents: BTreeMap<String, WorkspaceParent>,
+    parents_read: Option<ParentsFn>,
     stack: Option<StackGraph>,
     diff: DiffFn,
     base_file: Option<String>,
@@ -431,7 +433,10 @@ struct FakeVcs {
 
 impl Vcs for FakeVcs {
     fn workspace_parents(&self, _: &Repo) -> Result<BTreeMap<String, WorkspaceParent>, PortError> {
-        Ok(self.parents.clone())
+        Ok(self
+            .parents_read
+            .as_ref()
+            .map_or_else(|| self.parents.clone(), |read| read()))
     }
 
     fn stack_graph(&self, ws: &Workspace) -> Result<Option<StackGraph>, PortError> {
@@ -803,6 +808,7 @@ fn harness() -> Harness {
     Harness {
         vcs: Arc::new(FakeVcs {
             parents: BTreeMap::new(),
+            parents_read: None,
             stack: None,
             base_file: None,
             files: Vec::new(),
@@ -4598,9 +4604,9 @@ fn stack_branch_child_connector_hangs_from_its_branch_marker() {
         head: CommitId::new("bbbbbbbbbbbb2222"),
         nodes: vec![
             node("bbbbbbbbbbbb2222", base.as_str(), "layers"),
-            node("2222222222222222", "bbbbbbbbbbbb2222", "Alpha"),
-            node("3333333333333333", "2222222222222222", "alpha-child"),
-            node("4444444444444444", "bbbbbbbbbbbb2222", "beta"),
+            node("2222222222222222", "bbbbbbbbbbbb2222", "beta"),
+            node("3333333333333333", "2222222222222222", "beta-child"),
+            node("4444444444444444", "bbbbbbbbbbbb2222", "Alpha"),
         ],
     });
     Arc::get_mut(&mut harness.vcs)
@@ -4622,10 +4628,30 @@ fn stack_branch_child_connector_hangs_from_its_branch_marker() {
     app.click("workspace-stack");
     assert!(app.wait_until(|app| app.shown("stack-level-3")));
 
-    let branch_marker = app.bounds("stack-marker-2");
-    let child_connector = app.bounds("stack-connector-3");
+    let branch_marker = app.bounds("stack-marker-3");
+    let child_connector = app.bounds("stack-connector-4");
     let spine = app.bounds("stack-spine-1");
     let near = |a: f32, b: f32| (a - b).abs() < 0.02;
+    assert!(
+        app.find("stack-spine-4").is_none(),
+        "the topmost row has only a branch-to-branch edge"
+    );
+    let top_spine = app.bounds("stack-spine-3");
+    assert!(near(
+        top_spine.y,
+        branch_marker.y + branch_marker.height / 2.
+    ));
+    let mut bottom = top_spine.y;
+    for index in (0..=3).rev() {
+        let segment = app.bounds(&format!("stack-spine-{index}"));
+        assert!(
+            near(segment.y, bottom),
+            "spine segments must tile without overlapping: {segment:?} after {bottom}"
+        );
+        bottom = segment.y + segment.height;
+    }
+    let trunk = app.bounds("stack-marker-0");
+    assert!(near(bottom, trunk.y + trunk.height / 2.));
     let branch_center_x = branch_marker.x + branch_marker.width / 2.;
     let spine_center_x = spine.x + spine.width / 2.;
     assert!(
@@ -4645,6 +4671,76 @@ fn stack_branch_child_connector_hangs_from_its_branch_marker() {
             branch_marker.y + branch_marker.height / 2.
         ),
         "the child connector {child_connector:?} ends at the branch marker centre {branch_marker:?}"
+    );
+}
+
+#[test]
+fn slow_parents_read_coalesces_two_head_changes_into_one_follow_up() {
+    let mut harness = harness();
+    let vcs = Arc::get_mut(&mut harness.vcs).expect("unique vcs");
+    vcs.workspaces = Ok(["base", "child"]
+        .map(|name| workspace(name, "bbbbbbbbbbbb2222"))
+        .into());
+    let calls = Arc::new(AtomicUsize::new(0));
+    let worker_calls = calls.clone();
+    let gate = Arc::new(Gate::default());
+    let worker_gate = gate.clone();
+    vcs.parents_read = Some(Box::new(move || {
+        let first = worker_calls.fetch_add(1, Ordering::SeqCst) == 0;
+        if first {
+            worker_gate.wait();
+        }
+        BTreeMap::from([(
+            "child".into(),
+            WorkspaceParent {
+                name: "base".into(),
+                tip: CommitId::new(if first {
+                    "1111111111111111"
+                } else {
+                    "3333333333333333"
+                }),
+            },
+        )])
+    }));
+    let (desktop, mut app) = mount_shell_at(&harness, None);
+    assert!(app.wait_until(|_| calls.load(Ordering::SeqCst) == 1));
+    let poll = |head| {
+        let mut listing = desktop.state.borrow().workspaces.clone();
+        listing[1].workspace.head.commit = CommitId::new(head);
+        desktop
+            .state
+            .borrow_mut()
+            .accept_background(Msg::RepoLoaded(Ok((repo(), listing))))
+            .unwrap_or_default()
+    };
+    let mut overlapping_reads = 0;
+    for head in ["2222222222222222", "3333333333333333"] {
+        let effects = poll(head);
+        overlapping_reads += effects
+            .iter()
+            .filter(|effect| matches!(effect, Effect::LoadParents { .. }))
+            .count();
+        desktop.spawn_effects(effects, false);
+    }
+    gate.release();
+    assert_eq!(
+        overlapping_reads, 0,
+        "a parents worker was queued before the first finished"
+    );
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .parents
+            .get("child")
+            .is_some_and(|parent| parent.tip.as_str() == "3333333333333333")
+    }));
+    assert_eq!(calls.load(Ordering::SeqCst), 2);
+    assert!(
+        poll("3333333333333333")
+            .iter()
+            .all(|effect| !matches!(effect, Effect::LoadParents { .. })),
+        "the follow-up should have used the newest listing"
     );
 }
 

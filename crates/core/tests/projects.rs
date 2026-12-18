@@ -453,6 +453,50 @@ fn refreshing_a_rebased_child_rediscovers_parents_without_changing_the_open_rang
 }
 
 #[test]
+fn failed_parents_refresh_retries_once_on_the_next_pass() {
+    let mut state = AppState::new();
+    let mut listing = vec![
+        entry("live", "old"),
+        entry("live", "new"),
+        entry("live", "child"),
+    ];
+    live(&mut state, "live", listing.clone());
+    update(&mut state, parents("live", &[("child", "old", "old-tip")]));
+    listing[2].workspace.head.commit = CommitId::new("rebased");
+    let poll = |state: &mut AppState| {
+        state
+            .accept_background(Msg::RepoLoaded(Ok((repo("live"), listing.clone()))))
+            .into_iter()
+            .flatten()
+            .filter(|effect| matches!(effect, Effect::LoadParents { .. }))
+            .count()
+    };
+    assert_eq!(poll(&mut state), 1);
+    let failed = update(
+        &mut state,
+        Msg::ParentsLoaded {
+            root: path("live"),
+            result: Err("temporary failure".into()),
+        },
+    );
+    assert!(
+        failed.is_empty(),
+        "a failed read must not retry immediately"
+    );
+    assert_eq!(state.parents["child"].name, "old");
+    assert_eq!(
+        poll(&mut state),
+        1,
+        "the next listing must retry the failed read"
+    );
+    assert_eq!(poll(&mut state), 0, "the retry is still in flight");
+    let refreshed = update(&mut state, parents("live", &[("child", "new", "new-tip")]));
+    assert!(refreshed.iter().any(|effect| matches!(effect, Effect::LoadParentStats { workspace, base, .. } if workspace.name == "child" && base.as_str() == "new-tip")));
+    assert_eq!(state.parents["child"].name, "new");
+    assert_eq!(poll(&mut state), 0, "the successful listing needs no retry");
+}
+
+#[test]
 fn refresh_rereads_stacked_row_stats_even_with_the_same_listed_head() {
     let mut state = AppState::new();
     let list = vec![entry("live", "parent"), entry("live", "child")];
@@ -1115,6 +1159,89 @@ fn a_child_rebased_while_inactive_opens_on_its_fresh_parent() {
 
     let effects = update(&mut state, parents("other", &[("child", "new", "new-tip")]));
     assert!(effects.iter().any(|effect| matches!(effect, Effect::LoadComparison { repo, workspace, base, head: None, .. } if repo.root == path("other") && workspace.name == "child" && base.as_str() == "new-tip")));
+    assert!(state.pending_open.is_none());
+}
+
+fn pending_child_open() -> (AppState, Vec<WorkspaceEntry>) {
+    let mut state = AppState::new();
+    update(&mut state, loaded_projects(&["live", "other"], &[]));
+    live(&mut state, "live", vec![entry("live", "task")]);
+    update(&mut state, open("other", "child"));
+    let listing = vec![
+        entry("other", "old"),
+        entry("other", "new"),
+        entry("other", "child"),
+    ];
+    live(&mut state, "other", listing.clone());
+    assert_eq!(state.route, Route::Home);
+    assert_eq!(state.pending_open, Some((path("other"), "child".into())));
+    (state, listing)
+}
+
+#[test]
+fn reload_during_pending_open_uses_the_rebased_parent() {
+    let (mut state, mut listing) = pending_child_open();
+    assert!(update(&mut state, Msg::Reload).contains(&Effect::LoadRepo { cwd: path("other") }));
+    let old = update(&mut state, parents("other", &[("child", "old", "old-tip")]));
+    assert!(
+        old.is_empty(),
+        "pre-reload parents must not settle or refresh the pending open: {old:?}"
+    );
+    assert_eq!(state.route, Route::Home);
+    listing[2].workspace.head.commit = CommitId::new("rebased");
+    let reloaded = live(&mut state, "other", listing);
+    assert!(reloaded.iter().any(
+        |effect| matches!(effect, Effect::LoadParents { path: root, .. } if root == &path("other"))
+    ));
+    let opened = update(&mut state, parents("other", &[("child", "new", "new-tip")]));
+    assert!(opened.iter().any(|effect| matches!(effect, Effect::LoadComparison { workspace, base, head: None, .. } if workspace.name == "child" && base.as_str() == "new-tip")));
+    assert!(state.pending_open.is_none());
+}
+
+#[test]
+fn reload_during_pending_open_reports_a_removed_workspace() {
+    let (mut state, mut listing) = pending_child_open();
+    update(&mut state, Msg::Reload);
+    update(&mut state, parents("other", &[("child", "old", "old-tip")]));
+    listing.pop();
+    live(&mut state, "other", listing);
+    assert!(state.pending_open.is_none());
+    assert_eq!(state.route, Route::Home);
+    assert_eq!(
+        state.notice.as_ref().map(|notice| notice.text.as_str()),
+        Some("El workspace ya no está disponible")
+    );
+}
+
+#[test]
+fn reload_during_pending_open_falls_back_to_task_if_replacement_parents_fail() {
+    let (mut state, listing) = pending_child_open();
+    update(&mut state, Msg::Reload);
+    let reloaded = live(&mut state, "other", listing);
+    assert!(
+        !reloaded
+            .iter()
+            .any(|effect| matches!(effect, Effect::LoadParents { .. }))
+    );
+    let old = update(&mut state, parents("other", &[("child", "old", "old-tip")]));
+    assert_eq!(
+        old,
+        vec![Effect::LoadParents {
+            path: path("other"),
+            repo: repo("other")
+        }]
+    );
+    let opened = update(
+        &mut state,
+        Msg::ParentsLoaded {
+            root: path("other"),
+            result: Err("parents unavailable".into()),
+        },
+    );
+    assert!(opened.iter().any(
+        |effect| matches!(effect, Effect::LoadDiff { workspace, .. } if workspace.name == "child")
+    ));
+    assert_eq!(state.open.as_ref().unwrap().comparison, Comparison::Task);
     assert!(state.pending_open.is_none());
 }
 

@@ -379,7 +379,6 @@ struct OverviewReads {
     next: u64,
     listings: HashMap<PathBuf, u64>,
     stats: HashMap<PathBuf, u64>,
-    parents: HashMap<PathBuf, u64>,
     adapters: HashMap<PathBuf, Arc<dyn Vcs>>,
 }
 
@@ -387,7 +386,6 @@ impl OverviewReads {
     fn issue_listing(&mut self, key: PathBuf) -> u64 {
         self.next += 1;
         self.stats.remove(&key);
-        self.parents.remove(&key);
         self.listings.insert(key, self.next);
         self.next
     }
@@ -398,16 +396,9 @@ impl OverviewReads {
         self.next
     }
 
-    fn issue_parents(&mut self, root: PathBuf) -> u64 {
-        self.next += 1;
-        self.parents.insert(root, self.next);
-        self.next
-    }
-
     fn forget(&mut self, key: &Path) {
         self.listings.remove(key);
         self.stats.remove(key);
-        self.parents.remove(key);
         self.adapters.remove(key);
     }
 }
@@ -576,14 +567,6 @@ impl Desktop {
                     self.apply(msg);
                 } else {
                     self.pump_stats_fanout();
-                }
-            }
-            Reply::Parents { root, ticket, msg } => {
-                let mut reads = self.overview_reads.borrow_mut();
-                if reads.parents.get(&root) == Some(&ticket) {
-                    reads.parents.remove(&root);
-                    drop(reads);
-                    self.apply(msg);
                 }
             }
             Reply::Overview { ticket, msg, vcs } => {
@@ -1468,14 +1451,10 @@ impl Desktop {
                 .borrow_mut()
                 .pending
                 .retain(|(_, owner)| !matches!(owner, StatsOwner::Live(_)));
-            let mut reads = self.overview_reads.borrow_mut();
-            if let Some(old) = self.state.borrow().repo.ready() {
-                reads.parents.remove(&old.root);
-            }
             if let Ok((repo, _)) = result {
+                let mut reads = self.overview_reads.borrow_mut();
                 reads.listings.remove(&repo.root);
                 reads.stats.remove(&repo.root);
-                reads.parents.remove(&repo.root);
                 reads
                     .adapters
                     .insert(repo.root.clone(), self.ports.borrow().vcs.clone());
@@ -1637,20 +1616,6 @@ impl Desktop {
                 self.read_overview(path.clone(), effect);
                 continue;
             }
-            if let Effect::LoadParents { path, .. } = &effect {
-                let root = path.clone();
-                let ticket = self.overview_reads.borrow_mut().issue_parents(root.clone());
-                let ports = self.project_ports(self.project_vcs(&root));
-                let results = self.results.clone();
-                std::thread::spawn(move || {
-                    results.push(Reply::Parents {
-                        root,
-                        ticket,
-                        msg: run_effect(&ports, effect),
-                    })
-                });
-                continue;
-            }
             let stats_owner = match &effect {
                 Effect::LoadParentStats { repo, .. } => Some(StatsOwner::Parent(repo.root.clone())),
                 Effect::LoadStats { repo, .. } => Some(StatsOwner::Live(repo.root.clone())),
@@ -1672,7 +1637,10 @@ impl Desktop {
                     .push_back((effect, owner));
                 continue;
             }
-            let ports = self.ports.borrow().clone();
+            let ports = match &effect {
+                Effect::LoadParents { path, .. } => self.project_ports(self.project_vcs(path)),
+                _ => self.ports.borrow().clone(),
+            };
             let results = self.results.clone();
             if let Effect::LoadRepo { cwd } = &effect {
                 let cwd = cwd.clone();
@@ -2092,11 +2060,6 @@ enum Reply {
     Msg(Msg),
     Stats {
         owner: StatsOwner,
-        msg: Msg,
-    },
-    Parents {
-        root: PathBuf,
-        ticket: u64,
         msg: Msg,
     },
     Overview {

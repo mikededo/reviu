@@ -24,7 +24,6 @@ export type Item = {
 	hidden: boolean,
 	stats: Stats?,
 	stacked: boolean,
-	parent: string?,
 	more: number,
 	open: boolean,
 }
@@ -35,6 +34,14 @@ export type Project = {
 	path: string,
 	active: boolean,
 	removable: boolean,
+}
+
+type Connector = {
+	name: string,
+	row: number,
+	start_row: number,
+	start: "ring_bottom" | "ring_top" | "elbow_bottom",
+	turn: boolean,
 }
 
 type SidebarProject = {
@@ -49,6 +56,7 @@ type SidebarProject = {
 	reviewed: number,
 	total: number,
 	rows: { Item },
+	connectors: { Connector }?,
 	empty: { Item },
 	empty_open: boolean,
 }
@@ -270,132 +278,53 @@ local function stack_indent(): number
 	return Metrics.status() + Metrics.group()
 end
 
-type Connector = {
-	left: number,
-	top: number,
-	width: number,
-	height: number,
-	stem: number,
-	turn: boolean,
-}
-
-local function connector_geometry(item: WorkspaceItem, rows: { WorkspaceItem }): Connector?
-	if not item.stacked or item.parent == nil then
-		return nil
-	end
-	local index = nil
-	local parent_index = nil
-	for i, row in rows do
-		if row.name == item.name then
-			index = i
-		end
-		if row.name == item.parent then
-			parent_index = i
-		end
-	end
-	if index == nil or parent_index == nil then
-		return nil
-	end
-	local parent = rows[parent_index]
-	local row_h = Metrics.sidebar_row()
-	local marker = Metrics.status()
-	local line = Metrics.connector()
-	local root_left = Metrics.group()
-	local stacked_left = Metrics.group() + stack_indent()
-	local parent_x = (if parent.stacked then stacked_left else root_left) + marker / 2
-	local child_x = stacked_left + marker / 2
-	local parent_bottom = (parent_index - 1) * row_h + (row_h + marker) / 2
-	local child_top = (index - 1) * row_h + (row_h - marker) / 2
-	local child_center = (index - 1) * row_h + row_h / 2
-	if parent.stacked then
+local function connector_row(suffix: string, connector: State<Connector>): Node
+	local geometry = ui.computed(function()
+		local edge = connector:get()
+		local row = Metrics.sidebar_row()
+		local ring = Metrics.status()
+		local line = Metrics.connector()
+		local start_offset = if edge.start == "ring_bottom" then ring / 2
+			elseif edge.start == "ring_top" then -ring / 2 else line / 2
+		local start_y = (edge.start_row + 0.5) * row + start_offset
+		local end_y = (edge.row + 0.5) * row + (if edge.turn then line / 2 else -ring / 2)
 		return {
-			left = child_x - line / 2,
-			top = parent_bottom,
-			width = line,
-			height = child_top - parent_bottom,
-			stem = child_top - parent_bottom,
-			turn = false,
-		}
-	end
-	local left = parent_x - line / 2
-	local rel = child_center - parent_bottom
-	return {
-		left = left,
-		top = parent_bottom,
-		width = stacked_left - left,
-		height = rel + line / 2,
-		stem = rel,
-		turn = true,
-	}
-end
-
-local function connector_row(project: string, row: State<WorkspaceItem>, rows: any): Node
-	local function geometry(): Connector?
-		return connector_geometry(row:get(), rows:get())
-	end
-	local first = row:peek()
-	local suffix = if first.live then first.name else `{project}/{first.name}`
-	return ui.show(function(): boolean
-		local current = row:get()
-		return connector_geometry(current, rows:get()) ~= nil
-	end, function(): Node
-		return ui.div {
-			id = `stack-connector-{suffix}`,
-			absolute = true,
-			left = function(): number
-				local g = geometry()
-				return if g then g.left else 0
-			end,
-			top = function(): number
-				local g = geometry()
-				return if g then g.top else 0
-			end,
-			w = function(): number
-				local g = geometry()
-				return if g then g.width else 0
-			end,
-			h = function(): number
-				local g = geometry()
-				return if g then g.height else 0
-			end,
-			pointer_events = "none",
-			aria_hidden = true,
-			ui.div {
-				absolute = true,
-				left = 0,
-				top = 0,
-				w = function(): number
-					return Metrics.connector()
-				end,
-				h = function(): number
-					local g = geometry()
-					return if g then g.stem else 0
-				end,
-				bg = "$border.strong",
-			},
-			ui.show(function(): boolean
-				local g = geometry()
-				return g ~= nil and g.turn
-			end, function(): Node
-				return ui.div {
-					absolute = true,
-					left = 0,
-					top = function(): number
-						local g = geometry()
-						return if g then g.stem - Metrics.connector() / 2 else 0
-					end,
-					w = function(): number
-						local g = geometry()
-						return if g then g.width else 0
-					end,
-					h = function(): number
-						return Metrics.connector()
-					end,
-					bg = "$border.strong",
-				}
-			end),
+			x = Metrics.group() + (if edge.turn then 0 else stack_indent()) + (ring - line) / 2,
+			y = start_y,
+			h = end_y - start_y,
+			w = if edge.turn then stack_indent() - (ring - line) / 2 else line,
 		}
 	end)
+	return ui.div {
+		id = `stack-connector-{suffix}`,
+		absolute = true,
+		left = function(): number return geometry:get().x end,
+		top = function(): number return geometry:get().y end,
+		w = function(): number return geometry:get().w end,
+		h = function(): number return geometry:get().h end,
+		pointer_events = "none",
+		aria_hidden = true,
+		ui.div {
+			id = `stack-stem-{suffix}`,
+			absolute = true,
+			left = 0,
+			top = 0,
+			w = Metrics.connector(),
+			h = function(): number return geometry:get().h end,
+			bg = "$border.strong",
+		},
+		ui.show(function(): boolean return connector:get().turn end, function(): Node
+			local line = Metrics.connector()
+			return ui.div {
+				absolute = true,
+				left = line,
+				top = function(): number return geometry:get().h - line end,
+				w = function(): number return geometry:get().w - line end,
+				h = line,
+				bg = "$border.strong",
+			}
+		end),
+	}
 end
 
 local function workspace_row(
@@ -793,7 +722,6 @@ local function copy_item(item: Item, live: boolean): WorkspaceItem
 		hidden = item.hidden,
 		stats = item.stats,
 		stacked = item.stacked == true,
-		parent = item.parent,
 		more = item.more or 0,
 		open = item.open == true,
 		live = live,
@@ -822,6 +750,9 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 				table.insert(visible, copy_item(item, data.live))
 			end
 			return visible
+		end)
+		local connectors = ui.computed(function(): { Connector }
+			return current:get().connectors or {}
 		end)
 		local empty_items = ui.computed(function(): { WorkspaceItem }
 			local data = current:get()
@@ -854,15 +785,12 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 						bottom = 0,
 						pointer_events = "none",
 						aria_hidden = true,
-						ui.each(items, function(
-							_item: WorkspaceItem,
-							_index: number,
-							row: State<WorkspaceItem>
-						): Node
-							return connector_row(project.path, row, items)
+						ui.each(connectors, function(edge: Connector, _index: number, row: State<Connector>): Node
+							local suffix = if current:peek().live then edge.name else `{project.path}/{edge.name}`
+							return connector_row(suffix, row)
 						end, {
-							key = function(item: WorkspaceItem): string
-								return item.name
+							key = function(edge: Connector): string
+								return edge.name
 							end,
 							direction = "column",
 							w_full = true,

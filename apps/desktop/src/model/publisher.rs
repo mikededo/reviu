@@ -79,6 +79,7 @@ struct CachedModel {
     #[cfg(test)]
     scalar_builds: u64,
     sidebar: Cached<SidebarInput>,
+    sidebar_connectors: SidebarConnectors,
     projects: Cached<Vec<ProjectItem>>,
     home: Cached<HomeInput>,
     header: Cached<HeaderInput>,
@@ -280,11 +281,16 @@ impl Publisher {
         let Some(model) = self.cached.as_mut() else {
             let mut theme_cache = ThemeCache::default();
             let themes_value = theme_cache.build(state);
+            let mut sidebar_connectors = SidebarConnectors::default();
             let model = CachedModel {
                 scalars: ScalarInput::capture(state, system_dark),
                 #[cfg(test)]
                 scalar_builds: 1,
-                sidebar: Cached::new(SidebarInput::capture(state), sidebar_projection(state)),
+                sidebar: Cached::new(
+                    SidebarInput::capture(state),
+                    sidebar_projection(state, &mut sidebar_connectors),
+                ),
+                sidebar_connectors,
                 projects: {
                     let items = view::projects(state);
                     let value = projects_value(&items);
@@ -324,9 +330,10 @@ impl Publisher {
             changed = true;
         }
         if !model.sidebar.input.matches(state) {
-            model
-                .sidebar
-                .replace(SidebarInput::capture(state), sidebar_projection(state));
+            model.sidebar.replace(
+                SidebarInput::capture(state),
+                sidebar_projection(state, &mut model.sidebar_connectors),
+            );
             changed = true;
         }
         // A handful of rows: projecting them is cheaper than tracking their inputs.
