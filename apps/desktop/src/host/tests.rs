@@ -378,12 +378,16 @@ impl Log {
             .count()
     }
 
+    /// Threads of every port call except the startup settings read, which
+    /// runs on the UI thread so the first frame has the saved theme.
     fn threads(&self) -> Vec<ThreadId> {
-        self.entries
-            .lock()
-            .expect("log lock")
+        let entries = self.entries.lock().expect("log lock");
+        let startup_settings = entries.iter().position(|(name, _)| name == "settings.load");
+        entries
             .iter()
-            .map(|(_, id)| *id)
+            .enumerate()
+            .filter(|(index, _)| Some(*index) != startup_settings)
+            .map(|(_, (_, id))| *id)
             .collect()
     }
 }
@@ -938,6 +942,11 @@ fn startup_publishes_core_view_models_and_dispatch_round_trips() {
     assert_eq!(app.text("theme"), "dark");
     assert_eq!(app.text("header"), "");
     assert!(harness.log.threads().iter().all(|id| *id != main_thread));
+    assert_eq!(
+        harness.log.count("settings.load"),
+        1,
+        "read once, at startup"
+    );
     assert!(harness.log.contains("repo:/work/repo"));
     assert!(harness.log.contains("workspaces:reviu"));
 

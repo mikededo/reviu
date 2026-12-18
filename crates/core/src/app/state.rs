@@ -1405,9 +1405,14 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             state.clear_pending_open();
             state.parent_reads.restart();
             state.repo = Load::Loading;
-            state.settings_load = Load::Loading;
             state.config = Load::Loading;
-            let mut effects = vec![Effect::LoadSettings];
+            // The desktop applies settings before `Started` so the first frame
+            // has them; only a state that has none yet reads them here.
+            let mut effects = Vec::new();
+            if !state.settings_load.is_settled() {
+                state.settings_load = Load::Loading;
+                effects.push(Effect::LoadSettings);
+            }
             effects.extend(start_repo_load(state, cwd));
             effects.push(Effect::LoadConfig);
             effects

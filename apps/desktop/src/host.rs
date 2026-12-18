@@ -153,6 +153,11 @@ pub(crate) fn install(
         blame_signal: host.shared("app.files.blame.version", Value::Num(0.)),
         longest_lines: RefCell::default(),
     });
+    // Settings pick the theme of the first frame, so they are applied before
+    // the script mounts rather than after an async read; reading them takes
+    // well under a millisecond. `Started` then leaves them alone.
+    let settings = run_effect(&desktop.ports.borrow(), Effect::LoadSettings);
+    desktop.apply(settings);
     desktop.publish();
     // The desktop keeps the host to hand it images: the host must not keep the desktop.
     let call = |run: fn(&Desktop, Value) -> Value| {

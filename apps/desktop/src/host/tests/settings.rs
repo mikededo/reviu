@@ -3197,3 +3197,38 @@ fn unknown_stored_guide_days_selects_none_and_is_kept() {
     assert!(harness.saved().is_empty());
     assert_eq!(app.error(), None);
 }
+
+/// The theme the window shows once the script has mounted, before
+/// `Started`, any frame or any async reply: the first frame's.
+fn first_frame_theme(theme: ThemeChoice) -> zgx::theme::ThemeKind {
+    let harness = harness_with(Settings {
+        theme,
+        ..Settings::default()
+    });
+    let entry = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/app.luau");
+    let ports = harness.ports();
+    let slot: Rc<RefCell<Option<Rc<Desktop>>>> = Rc::new(RefCell::new(None));
+    let set = slot.clone();
+    let app = TestApp::new(move |runtime| {
+        Themes::of(runtime).set_system_appearance(zgx::theme::Appearance::Light);
+        let host = ScriptHost::new(runtime, entry.clone());
+        host.window_size(runtime.signal((1100., 720.)));
+        let desktop = install(&host, runtime, ports, PathBuf::from("/work/repo"), || false);
+        *set.borrow_mut() = Some(desktop);
+        host
+    });
+    assert_eq!(app.error(), None);
+    assert!(slot.borrow().is_some(), "desktop installed");
+    Themes::of(&app.ui.runtime).kind()
+}
+
+#[test]
+fn the_first_frame_uses_the_saved_theme_not_the_system_appearance() {
+    use zgx::theme::ThemeKind;
+    assert_eq!(
+        first_frame_theme(ThemeChoice::System),
+        ThemeKind::Light,
+        "the setup follows a light system"
+    );
+    assert_eq!(first_frame_theme(ThemeChoice::Dark), ThemeKind::Dark);
+}

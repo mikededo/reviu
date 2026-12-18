@@ -5590,3 +5590,31 @@ fn hide_empty_keeps_a_recovery_entry_listed_even_after_an_empty_read() {
     let home = reviu_core::app::view::home(&state);
     assert!(home.cards.iter().any(|card| card.name == "a"));
 }
+
+#[test]
+fn settings_applied_before_started_are_not_read_again_and_hide_unread_rows_from_the_first_listing()
+{
+    let mut state = AppState::new();
+    update(
+        &mut state,
+        Msg::SettingsLoaded(Ok(Settings {
+            hide_empty: true,
+            ..Settings::default()
+        })),
+    );
+
+    let effects = update(
+        &mut state,
+        Msg::Started {
+            cwd: PathBuf::from("/repo"),
+        },
+    );
+
+    assert!(!effects.contains(&Effect::LoadSettings));
+    assert!(state.settings.hide_empty);
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![entry("a")]))));
+    assert!(
+        shown(&state).is_empty(),
+        "a is unread, so it is not listed yet"
+    );
+}
