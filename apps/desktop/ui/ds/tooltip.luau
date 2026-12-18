@@ -20,4 +20,4 @@ local function view(label: string | (() -> string)): Node
 	}
 end
 
-return { view = view, delay = 600 }
+return { view = view, delay = 1000 }

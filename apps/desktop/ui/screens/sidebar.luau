@@ -247,7 +247,7 @@ local function titlebar_inset(): number
 	return if area then area.x + Metrics.block() else Metrics.inset()
 end
 
-local function collapsed_titlebar(collapse: State<number>, on_reopen: () -> ()): Node
+local function collapsed_titlebar(collapse: State<number>, on_reopen: () -> (), content: Node): Node
 	return ui.row {
 		id = "collapsed-titlebar",
 		w_full = true,
@@ -269,7 +269,7 @@ local function collapsed_titlebar(collapse: State<number>, on_reopen: () -> ()):
 			icon = Icon.view("sidebar-simple", 14),
 			on_click = on_reopen,
 		},
-		ui.div { grow = 1 },
+		content,
 	}
 end
 

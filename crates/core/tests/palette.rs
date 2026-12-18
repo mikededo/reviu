@@ -432,8 +432,8 @@ fn workspace_context_adds_files_and_only_currently_meaningful_actions() {
             Command::ToggleReviewed,
         ]
     );
-    assert_eq!(titles(&list)[4], "Cambiar a Guía");
-    assert_eq!(titles(&list)[5], "Cambiar a Archivos");
+    assert_eq!(titles(&list)[4], "Ir a Guía");
+    assert_eq!(titles(&list)[5], "Ir a Código");
     assert_eq!(titles(&list)[6], "Enviar feedback");
     assert_eq!(titles(&list)[11], "Marcar workspace como revisado");
 
@@ -455,7 +455,7 @@ fn workspace_context_adds_files_and_only_currently_meaningful_actions() {
     let list = items(&state, ">");
     assert!(list.iter().any(|item| {
         item.command == Command::SetTab(reviu_core::app::state::Tab::Code)
-            && item.title == "Cambiar a Código"
+            && item.title == "Ir a Cambios"
     }));
     assert!(list.iter().any(
         |item| item.command == Command::SetLayout(DiffLayout::Unified)

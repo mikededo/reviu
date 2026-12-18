@@ -183,7 +183,7 @@ local function header(props: Props, reference: any, file_index: number?): Node
 		cursor = if file_index ~= nil then "pointer" else "default",
 		hover = if file_index ~= nil then { bg = "$hover" } else nil,
 		focus = { outline = 2, outline_offset = -2, outline_color = "$focus.ring", border = 0 },
-		label = `Abrir {path} en Código`,
+		label = `Abrir {path} en Cambios`,
 		on_click = function()
 			open_file(props.read, props.dispatch, path, file_index)
 		end,

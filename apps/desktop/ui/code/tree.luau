@@ -357,6 +357,7 @@ local function tree_list(props: { [any]: any }): Node
 		w_full = true,
 		h_full = true,
 		heights = props.heights,
+		overscroll = "contain",
 		overscan = 4,
 		scrollbar = false,
 		data = props.rows,

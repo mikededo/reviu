@@ -1042,9 +1042,9 @@ fn three_workspace_tabs_fit_the_left_column_at_both_sizes() {
             "{width}: tabs overflow {files:?} in {tabs:?}"
         );
         for (tab, label) in [
-            ("tab-code", "Código"),
+            ("tab-code", "Cambios"),
             ("tab-guide", "Guía"),
-            ("tab-files", "Archivos"),
+            ("tab-files", "Código"),
         ] {
             label_within(&mut app, tab, label);
         }
@@ -1336,5 +1336,39 @@ fn a_background_pass_reads_no_files_while_a_foreground_read_is_in_flight() {
         fixture.log.contains("files.list:a:Skip"),
         "the pass did not list files once the foreground read finished"
     );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_collapsed_sidebar_moves_the_workspace_header_into_the_title_bar() {
+    let fixture = harness();
+    let (_desktop, mut app) = mount(&fixture, 1100., 720.);
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.shown("workspace-header")));
+
+    app.click("sidebar-collapse");
+    assert!(
+        app.wait_until(|app| {
+            app.find("workspace-header").is_none()
+                && app.shown("workspace-title")
+                && (app.bounds("collapsed-titlebar").height - 44.).abs() < 0.1
+        }),
+        "the header did not move: {}",
+        app.tree()
+    );
+    let bar = app.bounds("collapsed-titlebar");
+    let reopen = app.bounds("sidebar-reopen");
+    let title = app.bounds("workspace-title");
+    let row = app.bounds("workspace-title-row");
+    assert!(title.x >= reopen.x + reopen.width, "{title:?} {reopen:?}");
+    assert!(title.y >= bar.y && title.y + title.height <= bar.y + bar.height);
+    assert!(
+        row.x + row.width <= bar.x + bar.width + 0.5,
+        "{row:?} in {bar:?}"
+    );
+    assert!(app.shown("tab-code"), "the tabs stay in the panel");
+
+    app.click("sidebar-reopen");
+    assert!(app.wait_until(|app| app.shown("workspace-header")));
     assert_eq!(app.error(), None);
 }

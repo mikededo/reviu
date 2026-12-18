@@ -1126,7 +1126,6 @@ struct HeaderBoxes {
     tab_code: Rect,
     tab_guide: Rect,
     tab_dot: Rect,
-    tab_underline: Rect,
 }
 
 fn header_boxes(app: &mut TestApp) -> HeaderBoxes {
@@ -1142,7 +1141,6 @@ fn header_boxes(app: &mut TestApp) -> HeaderBoxes {
         tab_code: app.bounds("tab-code"),
         tab_guide: app.bounds("tab-guide"),
         tab_dot: app.bounds("tab-guide-dot"),
-        tab_underline: app.bounds("tab-code-underline"),
     }
 }
 
@@ -1245,24 +1243,14 @@ fn assert_header_layout(app: &mut TestApp, boxes: HeaderBoxes) {
     assert!(near(boxes.tabs.x, boxes.header.x));
     assert!(near(boxes.tabs.height, 36.));
     assert!(boxes.tabs.width < boxes.header.width);
-    assert!(near(boxes.tab_code.y, boxes.tabs.y));
-    assert!(near(boxes.tab_code.height, boxes.tabs.height));
-    assert!(near(boxes.tab_guide.height, boxes.tabs.height));
-    assert!(near(boxes.tab_guide.x, right_edge(boxes.tab_code) + 4.));
+    assert!((center_y(boxes.tab_code) - center_y(boxes.tabs)).abs() <= 0.5);
+    assert!(near(boxes.tab_code.height, 26.));
+    assert!(near(boxes.tab_guide.height, 26.));
+    assert!(near(boxes.tab_guide.x, right_edge(boxes.tab_code) + 2.));
     assert!(near(boxes.tab_dot.width, 6.));
     assert!(near(boxes.tab_dot.height, 6.));
     assert!(near(center_y(boxes.tab_dot), center_y(boxes.tab_guide)));
     assert!(boxes.tab_dot.x > boxes.tab_guide.x);
-    assert!(near(boxes.tab_underline.height, 2.));
-    assert!(near(boxes.tab_underline.x, boxes.tab_code.x + 6.));
-    assert!(near(
-        right_edge(boxes.tab_underline),
-        right_edge(boxes.tab_code) - 6.
-    ));
-    assert!(near(
-        bottom_edge(boxes.tab_underline),
-        bottom_edge(boxes.tabs)
-    ));
 }
 
 fn quad_style(app: &mut TestApp, id: &str) -> Option<zgx::scene::QuadStyle> {

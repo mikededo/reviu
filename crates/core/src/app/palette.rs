@@ -210,9 +210,9 @@ fn candidates(state: &AppState) -> Vec<PaletteItem> {
                 continue;
             }
             let title = match other {
-                Tab::Code => "Cambiar a Código",
-                Tab::Guide => "Cambiar a Guía",
-                Tab::Files => "Cambiar a Archivos",
+                Tab::Code => "Ir a Cambios",
+                Tab::Guide => "Ir a Guía",
+                Tab::Files => "Ir a Código",
             };
             items.push(action(Command::SetTab(other), title));
         }

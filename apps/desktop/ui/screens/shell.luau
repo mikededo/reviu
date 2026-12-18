@@ -157,6 +157,76 @@ local function draft_label(n: number): string
 	return `Comentarios, {n} borradores`
 end
 
+type TabProps = {
+	id: string,
+	label: string,
+	icon: Icon.Name,
+	value: "code" | "guide" | "files",
+	active: () -> boolean,
+	dispatch: (kind: string, value: any?) -> (),
+	empty_dot: boolean,
+}
+
+local TabButton = ui.component(function(props: TabProps): Node
+	local active = props.active
+	local hovered = ui.use_state(false)
+	local function ink(): string
+		if active() then
+			return "$reviu.primary.text"
+		end
+		return if hovered:get() then "$text.primary" else "$text.secondary"
+	end
+	return Button {
+		id = props.id,
+		h = ui.raw(26, "view pill inside the 36 pt bar"),
+		pl = "$space.3",
+		pr = "$reviu.space.compact",
+		py = 0,
+		gap = "$space.2",
+		shrink = 0,
+		items = "center",
+		justify = "center",
+		rounded = "$radius.full",
+		bg = function(): string
+			if active() then
+				return if hovered:get() then "$reviu.primary.hover" else "$reviu.primary.bg"
+			end
+			return if hovered:get() then "$hover" else TRANSPARENT
+		end,
+		color = ink,
+		cursor = "pointer",
+		focus = Sidebar.RING,
+		role = "tab",
+		selected = active,
+		label = props.label,
+		description = if props.empty_dot then "Sin guía" else nil,
+		on_hover = function(inside: boolean)
+			hovered:set(inside)
+		end,
+		on_click = function()
+			props.dispatch("set_tab", props.value)
+		end,
+		Icon.view(props.icon, 14),
+		ui.text {
+			props.label,
+			text_size = "$font.size.md",
+			weight = "$font.weight.medium",
+			color = ink,
+		},
+		ui.show(props.empty_dot, ui.div {
+			id = "tab-guide-dot",
+			w = 6,
+			h = 6,
+			shrink = 0,
+			rounded = "$radius.full",
+			border = 1.5,
+			border_color = ink,
+			bg = TRANSPARENT,
+			aria_hidden = true,
+		}),
+	}
+end)
+
 local function tab_button(
 	id: string,
 	label: string,
@@ -166,66 +236,14 @@ local function tab_button(
 	dispatch: (kind: string, value: any?) -> (),
 	empty_dot: boolean
 ): Node
-	local function ink(): string
-		return if active() then "$text.primary" else "$text.tertiary"
-	end
-	return Button {
+	return TabButton {
 		id = id,
-		relative = true,
-		h = "$reviu.size.bar",
-		pl = "$space.2",
-		pr = "$reviu.space.compact",
-		py = 0,
-		gap = "$space.2",
-		shrink = 0,
-		items = "center",
-		justify = "center",
-		rounded = "$radius.md",
-		bg = TRANSPARENT,
-		color = ink,
-		cursor = "pointer",
-		hover = { bg = "$hover", color = "$text.primary" },
-		active = { bg = "$pressed", color = "$text.primary" },
-		focus = Sidebar.RING,
-		role = "tab",
-		selected = active,
 		label = label,
-		description = if empty_dot then "Sin guía" else nil,
-		on_click = function()
-			dispatch("set_tab", value)
-		end,
-		Icon.view(icon_name, 14),
-		ui.text {
-			label,
-			text_size = "$font.size.md",
-			weight = "$font.weight.medium",
-			color = ink,
-		},
-		ui.show(empty_dot, ui.div {
-			id = "tab-guide-dot",
-			w = 6,
-			h = 6,
-			shrink = 0,
-			rounded = "$radius.full",
-			border = 1.5,
-			border_color = "$text.disabled",
-			bg = TRANSPARENT,
-			aria_hidden = true,
-		}),
-		ui.div {
-			id = `{id}-underline`,
-			hidden = function(): boolean
-				return not active()
-			end,
-			absolute = true,
-			left = ui.raw(6, "mockup .tab::after side inset"),
-			right = ui.raw(6, "mockup .tab::after side inset"),
-			bottom = 0,
-			h = 2,
-			rounded = ui.raw(2, "mockup .tab underline radius 2px"),
-			bg = "$text.primary",
-			aria_hidden = true,
-		},
+		icon = icon_name,
+		value = value,
+		active = active,
+		dispatch = dispatch,
+		empty_dot = empty_dot,
 	}
 end
 
@@ -249,15 +267,15 @@ local function workspace_tabs(
 			role = "tablist",
 			label = "Vistas",
 			shrink = 0,
-			items = "stretch",
-			gap = "$space.2",
-			tab_button("tab-code", "Código", "code", "code", function(): boolean
+			items = "center",
+			gap = "$space.1",
+			tab_button("tab-code", "Cambios", "git-branch", "code", function(): boolean
 				return current_tab(read) == "code"
 			end, dispatch, false),
 			tab_button("tab-guide", "Guía", "guide", "guide", function(): boolean
 				return current_tab(read) == "guide"
 			end, dispatch, true),
-			tab_button("tab-files", "Archivos", "folder", "files", function(): boolean
+			tab_button("tab-files", "Código", "code", "files", function(): boolean
 				return current_tab(read) == "files"
 			end, dispatch, false),
 		},
@@ -363,7 +381,12 @@ local function files_label(read: () -> Model): string
 	return `{h.files} {unit}`
 end
 
-local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind: string, value: any?) -> ()): Node
+local function header_view(
+	read: () -> Model,
+	peek: () -> Model,
+	dispatch: (kind: string, value: any?) -> (),
+	in_titlebar: boolean
+): Node
 	local function display(): StatusCircle.Status
 		local h = read().header
 		if h == nil then
@@ -558,13 +581,15 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 
 	local title_row = ui.row {
 		id = "workspace-title-row",
-		w_full = true,
+		w_full = not in_titlebar,
+		grow = if in_titlebar then 1 else nil,
+		basis = if in_titlebar then 0 else nil,
 		h = HEADER_LINE,
-		shrink = 0,
+		shrink = if in_titlebar then 1 else 0,
 		items = "center",
 		gap = "$space.4",
-		pl = "$reviu.size.contentInset",
-		pr = "$space.6",
+		pl = if in_titlebar then 0 else "$reviu.size.contentInset",
+		pr = if in_titlebar then 0 else "$space.6",
 		min_w = 0,
 		ui.row {
 			shrink = 1,
@@ -587,6 +612,9 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 		actions,
 	}
 
+	if in_titlebar then
+		return title_row
+	end
 	return ui.column {
 		id = "workspace-header",
 		w_full = true,
@@ -598,7 +626,12 @@ local function header_view(read: () -> Model, peek: () -> Model, dispatch: (kind
 	}
 end
 
-local function workspace_view(read: () -> Model, peek: () -> Model, dispatch: (kind: string, value: any?) -> ()): Node
+local function workspace_view(
+	read: () -> Model,
+	peek: () -> Model,
+	dispatch: (kind: string, value: any?) -> (),
+	header_in_titlebar: () -> boolean
+): Node
 	local function read_code(): any
 		return read().code
 	end
@@ -610,7 +643,11 @@ local function workspace_view(read: () -> Model, peek: () -> Model, dispatch: (k
 		basis = 0,
 		min_h = 0,
 		gap = 0,
-		header_view(read, peek, dispatch),
+		ui.show(function(): boolean
+			return not header_in_titlebar()
+		end, function(): Node
+			return header_view(read, peek, dispatch, false)
+		end),
 		ui.row {
 			id = "workspace-body",
 			relative = true,
@@ -871,7 +908,11 @@ local Shell = ui.component(function(props: ShellProps): Node
 					return collapse:get() > 0
 				end, Sidebar.collapsed_titlebar(collapse, function()
 					collapsed:set(false)
-				end)),
+				end, ui.show(function(): boolean
+					return collapsed:get() and ready() and workspace()
+				end, function(): Node
+					return header_view(read, peek, dispatch, true)
+				end))),
 				ui.column {
 					w_full = true,
 					grow = 1,
@@ -900,7 +941,9 @@ local Shell = ui.component(function(props: ShellProps): Node
 						end, function(): Node
 							return ui.show(ready, function(): Node
 								return ui.show(workspace, function(): Node
-									return workspace_view(read, peek, dispatch)
+									return workspace_view(read, peek, dispatch, function(): boolean
+										return collapsed:get()
+									end)
 								end, function(): Node
 									return Home.view(model, dispatch)
 								end)

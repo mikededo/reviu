@@ -75,7 +75,7 @@ local function path_cell(file: any, props: Props): Node
 			hover = { color = "$reviu.accent.ink" },
 			active = { color = "$reviu.accent.ink" },
 			focus = { outline = 2, outline_offset = 2, outline_color = "$focus.ring", border = 0 },
-			label = `Abrir {path} en Código`,
+			label = `Abrir {path} en Cambios`,
 			on_click = function()
 				Code.open_file(props.read, props.dispatch, path, file_index)
 			end,

@@ -231,6 +231,7 @@ local FileText = ui.component(function(props: {
 	local list = ui.list {
 		ref = list_ref,
 		id = "files-viewer-list",
+		overscroll = "contain",
 		w_full = true,
 		h_full = true,
 		grow = 1,

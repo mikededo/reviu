@@ -325,7 +325,7 @@ The host treats a delivery as a pending feedback write. Home reloads and project
 
 ### Files of the checkout (`domain/files.rs`, `app/repo_tree.rs`, `app/state/files.rs`)
 
-The Files tab (*Archivos*) browses every file of the open workspace, not only the changed ones, and keeps several open at once. It reads the checkout on disk, so it shows what the agent has written even before a commit.
+The Files tab (*Código* in the UI; the diff tab `Tab::Code` is *Cambios*) browses every file of the open workspace, not only the changed ones, and keeps several open at once. It reads the checkout on disk, so it shows what the agent has written even before a commit.
 
 ```rust
 // domain/files.rs
