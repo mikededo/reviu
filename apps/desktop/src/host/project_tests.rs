@@ -834,8 +834,29 @@ fn a_sidebar_switch_reads_the_clicked_task_with_the_target_vcs_before_the_listin
     }));
 }
 
-#[test]
-fn a_cached_task_of_another_project_shows_in_the_click_and_revalidates_with_its_vcs() {
+fn open_at(desktop: &Desktop, head: &str) -> bool {
+    let state = desktop.state.borrow();
+    state.open.as_ref().is_some_and(|open| {
+        open.name == "task"
+            && open
+                .diff
+                .ready()
+                .is_some_and(|diff| diff.range.head == CommitId::new(head))
+    })
+}
+
+struct CachedSwitch {
+    _dir: TempDir,
+    desktop: Rc<Desktop>,
+    app: TestApp,
+    a: PathBuf,
+    events: Arc<Mutex<Vec<String>>>,
+    release_listing: mpsc::Sender<()>,
+}
+
+/// Opens `task` of `a` from the task cache while `b` is live, holding the
+/// listing that revalidates it until `release_listing`.
+fn switch_from_cache_with_held_listing() -> CachedSwitch {
     let dir = TempDir::new();
     let a = dir.path.join("a");
     let b = dir.path.join("b");
@@ -869,18 +890,8 @@ fn a_cached_task_of_another_project_shows_in_the_click_and_revalidates_with_its_
     let (desktop, mut app) =
         mount_with_config(a_vcs.clone(), reviews, Arc::default(), &a, Arc::new(config));
     assert!(app.wait_until(|_| desktop.state.borrow().repo.ready().is_some()));
-    let open_at = |head: &str| {
-        let state = desktop.state.borrow();
-        state.open.as_ref().is_some_and(|open| {
-            open.name == "task"
-                && open
-                    .diff
-                    .ready()
-                    .is_some_and(|diff| diff.range.head == CommitId::new(head))
-        })
-    };
     desktop.apply(Msg::OpenWorkspace("task".into()));
-    assert!(app.wait_until(|_| open_at("a-head")));
+    assert!(app.wait_until(|_| open_at(&desktop, "a-head")));
     desktop
         .overview_reads
         .borrow_mut()
@@ -900,7 +911,9 @@ fn a_cached_task_of_another_project_shows_in_the_click_and_revalidates_with_its_
         project: b.clone(),
         workspace: "task".into(),
     });
-    assert!(app.wait_until(|_| open_at("b-head") && desktop.diff_started.get().is_none()));
+    assert!(
+        app.wait_until(|_| open_at(&desktop, "b-head") && desktop.diff_started.get().is_none())
+    );
     assert!(app.wait_until(|_| {
         desktop
             .state
@@ -919,32 +932,91 @@ fn a_cached_task_of_another_project_shows_in_the_click_and_revalidates_with_its_
         workspace: "task".into(),
     });
 
-    assert!(open_at("a-head"), "the cached task shows in the click");
+    assert!(
+        open_at(&desktop, "a-head"),
+        "the cached task shows in the click"
+    );
     assert!(desktop.state.borrow().listing_is_provisional(&a));
     assert_eq!(desktop.live_project_root(), Some(a.clone()));
     assert!(app.wait_until(|_| listing_rx.try_recv().is_ok()));
-    assert!(app.wait_until(|_| {
+    CachedSwitch {
+        _dir: dir,
+        desktop,
+        app,
+        a,
+        events,
+        release_listing,
+    }
+}
+
+#[test]
+fn a_cached_task_of_another_project_shows_in_the_click_and_revalidates_with_its_vcs() {
+    let CachedSwitch {
+        _dir,
+        desktop,
+        mut app,
+        a,
+        events,
+        release_listing,
+    } = switch_from_cache_with_held_listing();
+    let diffs = || {
         events
             .lock()
             .unwrap()
             .iter()
-            .any(|event| event == "a:diff:task:Refresh")
-    }));
+            .filter(|event| event.contains(":diff:") && event.ends_with(":Refresh"))
+            .cloned()
+            .collect::<Vec<_>>()
+    };
     assert!(
-        !events
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|event| event.starts_with("b:diff")),
-        "the previous project's VCS read the cached project's checkout"
+        diffs().is_empty(),
+        "the checkout was read before its listing confirmed it"
     );
+
     release_listing.send(()).unwrap();
+
     assert!(app.wait_until(|_| !desktop.state.borrow().listing_is_provisional(&a)));
-    assert!(open_at("a-head"));
+    assert!(app.wait_until(|_| !diffs().is_empty()));
+    assert_eq!(
+        diffs(),
+        vec!["a:diff:task:Refresh"],
+        "the task revalidates with the cached project's VCS"
+    );
+    assert!(open_at(&desktop, "a-head"));
     assert!(matches!(
         &desktop.state.borrow().route,
         reviu_core::app::state::Route::Workspace { name, .. } if name == "task"
     ));
+}
+
+#[test]
+fn a_cached_switch_listed_under_another_root_never_hands_it_the_live_adapter() {
+    let CachedSwitch {
+        _dir,
+        desktop,
+        a,
+        release_listing,
+        ..
+    } = switch_from_cache_with_held_listing();
+    let other = a.with_file_name("other");
+
+    desktop.apply(Msg::RepoLoaded(Ok((
+        Repo {
+            root: other.clone(),
+            name: "other".into(),
+        },
+        Vec::new(),
+    ))));
+    release_listing.send(()).unwrap();
+
+    assert_eq!(desktop.live_project_root(), None);
+    assert!(
+        !desktop
+            .overview_reads
+            .borrow()
+            .adapters
+            .contains_key(&other)
+    );
 }
 
 #[test]

@@ -1500,12 +1500,13 @@ impl Desktop {
                 // The switch from the cache already dropped them, and queued
                 // the stats this listing only revalidates.
                 Ok((repo, _)) if self.state.borrow().listing_is_provisional(&repo.root) => {}
-                Ok((repo, _)) => {
+                // Another root fails a switch from the cache: its adapter
+                // never takes over that root.
+                Ok((repo, _)) if !self.provisional_live_listing() => {
                     let vcs = self.ports.borrow().vcs.clone();
                     self.forget_live_reads(&repo.root, &vcs);
                 }
-                Err(_) if self.provisional_live_listing() => {}
-                Err(_) => self
+                _ => self
                     .stats_fanout
                     .borrow_mut()
                     .pending

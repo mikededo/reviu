@@ -2828,7 +2828,10 @@ fn a_cached_task_of_another_project_shows_before_its_project_lists() {
     assert!(state.pending_open.is_none());
     assert!(state.listing_is_provisional(&path("a")));
     assert!(effects.contains(&Effect::LoadRepo { cwd: path("a") }));
-    assert!(task_read(&effects, "a", "kept").is_some(), "it revalidates");
+    assert!(
+        task_read(&effects, "a", "kept").is_none(),
+        "the overview's path is not yet known to be a's checkout"
+    );
     assert!(
         parent_request(&effects, "a").is_some(),
         "the graph reads at once"
@@ -2837,16 +2840,129 @@ fn a_cached_task_of_another_project_shows_before_its_project_lists() {
     let effects = live(&mut state, "a", vec![entry("a", "kept")]);
     assert!(!state.listing_is_provisional(&path("a")));
     assert_eq!(shown(&state), Some(("kept", &read)));
-    assert!(task_read(&effects, "a", "kept").is_none());
+    assert!(
+        task_read(&effects, "a", "kept").is_some(),
+        "the confirmed checkout revalidates"
+    );
+}
+
+#[test]
+fn nothing_reads_the_checkout_of_a_cached_switch_before_its_listing_confirms_it() {
+    let (mut state, read) = cached_in_another_project();
+    switch_from_cache(&mut state, "a", "kept");
+
+    let reloaded = update(&mut state, Msg::Reload);
+    update(&mut state, Msg::GoHome);
+    let reopened = update(&mut state, Msg::OpenWorkspace("kept".into()));
+
+    assert!(task_read(&reloaded, "a", "kept").is_none());
+    assert!(task_read(&reopened, "a", "kept").is_none());
+    assert!(state.listing_is_provisional(&path("a")));
+    assert_eq!(shown(&state), Some(("kept", &read)));
+    let listed = live(&mut state, "a", vec![entry("a", "kept")]);
+    assert!(task_read(&listed, "a", "kept").is_some());
+}
+
+#[test]
+fn a_cached_switch_fails_when_its_listing_names_another_root_or_none() {
+    let results = [
+        Ok((repo("c"), vec![entry("c", "kept")])),
+        Err("unreadable".to_string()),
+    ];
+    for result in results {
+        let (mut state, _) = cached_in_another_project();
+        switch_from_cache(&mut state, "a", "kept");
+
+        let effects = update(&mut state, Msg::RepoLoaded(result.clone()));
+
+        assert!(state.repo.ready().is_none(), "{result:?} goes live");
+        assert!(!state.listing_is_provisional(&path("a")));
+        assert_eq!(state.route, Route::Home);
+        assert!(state.notice.is_some());
+        assert!(task_read(&effects, "a", "kept").is_none());
+        assert!(task_read(&effects, "c", "kept").is_none());
+        assert!(
+            state
+                .projects
+                .iter()
+                .any(|slot| slot.path == path("a") && slot.overview.ready().is_some()),
+            "a stays an overview"
+        );
+    }
+}
+
+#[test]
+fn a_cached_switch_keeps_its_destination_when_the_departing_task_fills_the_budget() {
+    for cached_switch in [false, true] {
+        let mut state = AppState::new();
+        update(&mut state, loaded_projects(&["a", "b"], &[]));
+        let names = |prefix: &'static str| (1..=5).map(move |index| format!("{prefix}{index}"));
+        let listing = |project: &str, prefix: &'static str| -> Vec<WorkspaceEntry> {
+            names(prefix).map(|name| entry(project, &name)).collect()
+        };
+        arrive(&mut state, "a", listing("a", "w"));
+        for name in names("w") {
+            let effects = update(&mut state, Msg::OpenWorkspace(name.clone()));
+            answer_task(&mut state, &effects, "a", &name);
+        }
+        update(&mut state, open("b", "v1"));
+        let effects = arrive(&mut state, "b", listing("b", "v"));
+        answer_task(&mut state, &effects, "b", "v1");
+        for name in names("v").skip(1).take(3) {
+            let effects = update(&mut state, Msg::OpenWorkspace(name.clone()));
+            answer_task(&mut state, &effects, "b", &name);
+        }
+
+        // Leaving v4 makes nine tasks for eight places; w1 is the oldest.
+        if cached_switch {
+            switch_from_cache(&mut state, "a", "w1");
+        } else {
+            update(&mut state, open("a", "w1"));
+            arrive(&mut state, "a", listing("a", "w"));
+        }
+
+        assert_eq!(
+            shown(&state).map(|(name, _)| name),
+            Some("w1"),
+            "cached switch: {cached_switch}"
+        );
+    }
+}
+
+#[test]
+fn a_review_the_overview_could_not_read_is_adopted_once_the_listing_reads_it() {
+    let (mut state, _) = cached_in_another_project();
+    let mut unreadable = entry("a", "kept");
+    unreadable.review_error = Some("busy".into());
+    update(&mut state, Msg::Reload);
+    let effects = overview(&mut state, "a", vec![unreadable]);
+    update(
+        &mut state,
+        parents("a", parent_request(&effects, "a").unwrap(), &[]),
+    );
+    switch_from_cache(&mut state, "a", "kept");
+
+    let mut saved = entry("a", "kept");
+    saved.review.reviewed_at = Some(CommitId::new("a-head"));
+    live(&mut state, "a", vec![saved.clone()]);
+
+    let kept = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == "kept")
+        .unwrap();
+    assert_eq!(kept.review, saved.review);
+    assert_eq!(kept.review_error, None);
 }
 
 #[test]
 fn a_cached_switch_replaces_a_moved_head_as_a_warm_switch_does() {
     let (mut state, read) = cached_in_another_project();
-    let effects = switch_from_cache(&mut state, "a", "kept");
-    let request = task_read(&effects, "a", "kept").unwrap();
+    switch_from_cache(&mut state, "a", "kept");
 
-    live(&mut state, "a", vec![at_head("a", "kept", "a-moved")]);
+    let listed = live(&mut state, "a", vec![at_head("a", "kept", "a-moved")]);
+    let request =
+        task_read(&listed, "a", "kept").expect("the moved checkout is read after its listing");
     assert_eq!(shown(&state), Some(("kept", &read)), "shown until read");
     let moved = stats_diff(&CommitId::new("a-moved"), 2);
     update(
@@ -2873,10 +2989,11 @@ fn the_listing_after_a_cached_switch_closes_a_workspace_that_is_gone() {
 #[test]
 fn a_quick_second_switch_drops_the_replies_of_the_first() {
     let (mut state, _) = cached_in_another_project();
-    let first = switch_from_cache(&mut state, "a", "kept");
+    let mut first = switch_from_cache(&mut state, "a", "kept");
+    first.extend(live(&mut state, "a", vec![entry("a", "kept")]));
     let shown_b = {
         let effects = switch_from_cache(&mut state, "b", "feature");
-        assert!(task_read(&effects, "b", "feature").is_some());
+        assert!(task_read(&effects, "b", "feature").is_none());
         shown(&state).map(|(name, diff)| (name.to_string(), diff.clone()))
     };
     assert_eq!(

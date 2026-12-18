@@ -1532,7 +1532,8 @@ pub(super) fn cached_switch<'a>(
 }
 
 /// Makes the pending open's project live on its overview's listing, opens
-/// the workspace from the task cache and reads the listing again.
+/// the workspace from the task cache and reads the listing again, which
+/// reads the task once it confirms the checkout.
 pub(super) fn switch_from_cache(state: &mut AppState, project: PathBuf) -> Vec<Effect> {
     let Some((root, name)) = state
         .pending_open
@@ -1546,13 +1547,16 @@ pub(super) fn switch_from_cache(state: &mut AppState, project: PathBuf) -> Vec<E
     };
     let (repo, workspaces) = (overview.repo.clone(), overview.workspaces.clone());
     state.clear_pending_open();
+    // Caching the departing task can trim the cache: keep the destination out of reach.
+    let destination = state.take_cached_of(&root, &name);
     let mut effects = super::live_listing_loaded(state, repo, workspaces);
+    state.ready_cache.extend(destination);
+    effects.extend(super::revalidate_listing(state, root));
     effects.extend(open_workspace_with_comparison(
         state,
         name,
         Comparison::Task,
     ));
-    effects.extend(super::revalidate_listing(state, root));
     effects
 }
 

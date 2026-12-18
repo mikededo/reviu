@@ -333,6 +333,15 @@ impl AppState {
             .any(|cached| cached.root == root && cached.shows(workspace))
     }
 
+    /// Removes the cached task of workspace `name` of project `root`.
+    fn take_cached_of(&mut self, root: &Path, name: &str) -> Option<CachedWorkspace> {
+        let position = self
+            .ready_cache
+            .iter()
+            .position(|entry| entry.root == root && entry.name == name)?;
+        self.ready_cache.remove(position)
+    }
+
     /// The cached task of the live project's workspace `name`.
     fn cached(&self, name: &str) -> Option<&CachedWorkspace> {
         let root = self.repo_root.as_deref()?;
@@ -345,7 +354,11 @@ impl AppState {
 fn cache_protected(state: &AppState, cached: &CachedWorkspace) -> bool {
     if state.prefetch.as_ref().is_some_and(|prefetch| {
         prefetch.root == cached.root && prefetch.workspace.name == cached.name
-    }) {
+    }) || state
+        .pending_open
+        .as_ref()
+        .is_some_and(|(root, name)| *root == cached.root && *name == cached.name)
+    {
         return true;
     }
     if state.repo_root.as_deref() != Some(cached.root.as_path()) {
@@ -1572,17 +1585,8 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             effects.extend(projects::settings_ready(state));
             effects
         }
-        Msg::RepoLoaded(Ok((repo, workspaces)))
-            if state.provisional_listing.as_ref() == Some(&repo.root) =>
-        {
-            // The listing a switch showed came from the project's overview:
-            // this one revalidates it as a poll would.
-            state.reset_repo_reload();
-            refresh_workspaces(state, &repo, workspaces).unwrap_or_default()
-        }
-        Msg::RepoLoaded(Err(_)) if state.provisional_listing.is_some() => {
-            state.reset_repo_reload();
-            Vec::new()
+        Msg::RepoLoaded(result) if state.provisional_listing.is_some() => {
+            confirm_provisional_listing(state, result)
         }
         Msg::RepoLoaded(Ok((repo, workspaces))) => live_listing_loaded(state, repo, workspaces),
         msg @ (Msg::ForgetProject(_)
@@ -1606,17 +1610,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             projects::update(state, msg)
         }
         Msg::SwitchFromCache { project } => projects::switch_from_cache(state, project),
-        Msg::RepoLoaded(Err(text)) => {
-            checkout::listing_failed(state, &text);
-            state.reset_repo_reload();
-            state.clear_pending_open();
-            let mut effects = projects::retain_live(state, None);
-            effects.extend(guide_rules::repo_failed(state));
-            state.stats_requests.clear();
-            state.repo = Load::Failed(text);
-            state.set_notice(NoticeKind::RepoOpen, "No se pudo abrir el repositorio");
-            effects
-        }
+        Msg::RepoLoaded(Err(text)) => live_listing_failed(state, text),
         Msg::StatsLoaded {
             workspace,
             request,
@@ -2142,11 +2136,106 @@ fn live_listing_loaded(
     effects
 }
 
-/// Reads the live listing again after a switch showed its overview's.
+fn live_listing_failed(state: &mut AppState, text: String) -> Vec<Effect> {
+    checkout::listing_failed(state, &text);
+    state.reset_repo_reload();
+    state.clear_pending_open();
+    let mut effects = projects::retain_live(state, None);
+    effects.extend(guide_rules::repo_failed(state));
+    state.stats_requests.clear();
+    state.repo = Load::Failed(text);
+    state.set_notice(NoticeKind::RepoOpen, "No se pudo abrir el repositorio");
+    effects
+}
+
+/// Reads the live listing again after a switch showed its overview's. Until
+/// it confirms the overview's checkouts, nothing reads them.
 fn revalidate_listing(state: &mut AppState, root: PathBuf) -> Vec<Effect> {
     let effects = start_repo_load(state, root.clone());
     state.provisional_listing = Some(root);
     effects
+}
+
+/// Applies the listing that revalidates a switch from the cache as a poll,
+/// then reads the open checkout it confirmed. Another root, or no listing,
+/// fails the switch as the waiting one fails, without reading anything.
+fn confirm_provisional_listing(
+    state: &mut AppState,
+    result: Result<(Repo, Vec<WorkspaceEntry>), String>,
+) -> Vec<Effect> {
+    let expected = state.provisional_listing.clone();
+    state.reset_repo_reload();
+    let (repo, workspaces) = match result {
+        Ok((repo, _)) if Some(&repo.root) != expected.as_ref() => {
+            return provisional_listing_failed(state, "the project root changed".into());
+        }
+        Ok(listing) => listing,
+        Err(text) => return provisional_listing_failed(state, text),
+    };
+    adopt_read_reviews(state, &workspaces);
+    let mut effects = refresh_workspaces(state, &repo, workspaces).unwrap_or_default();
+    effects.extend(read_confirmed_open(state));
+    effects
+}
+
+fn provisional_listing_failed(state: &mut AppState, text: String) -> Vec<Effect> {
+    let mut effects = reduce(state, Msg::GoHome);
+    effects.extend(live_listing_failed(state, text));
+    effects
+}
+
+/// An overview stores an unreadable review as empty and locked. Its locked
+/// entries have no edits of their own, so the review the listing read wins;
+/// recovery keeps its own and unlocks only on an equal read.
+fn adopt_read_reviews(state: &mut AppState, listed: &[WorkspaceEntry]) {
+    for entry in &mut state.workspaces {
+        if entry.review_error.is_none() || state.recovery.contains(&entry.workspace.name) {
+            continue;
+        }
+        if let Some(read) = listed.iter().find(|read| {
+            read.review_error.is_none() && same_checkout(&read.workspace, &entry.workspace)
+        }) {
+            entry.review.clone_from(&read.review);
+            entry.review_error = None;
+        }
+    }
+}
+
+/// Reads the open workspace with a new request, superseding any read of its
+/// checkout issued before the listing confirmed it.
+fn read_confirmed_open(state: &mut AppState) -> Vec<Effect> {
+    let Route::Workspace { name, .. } = &state.route else {
+        return Vec::new();
+    };
+    if state.recovery.contains(name) {
+        return Vec::new();
+    }
+    let Some(workspace) = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == *name)
+        .map(|entry| entry.workspace.clone())
+    else {
+        return Vec::new();
+    };
+    let Some(repo) = state.repo.ready().cloned() else {
+        return Vec::new();
+    };
+    state.next_request += 1;
+    let request = state.next_request;
+    let Some(open) = state
+        .open
+        .as_mut()
+        .filter(|open| open.name == workspace.name)
+    else {
+        return Vec::new();
+    };
+    open.request = request;
+    let comparison = open
+        .pending_comparison
+        .clone()
+        .unwrap_or_else(|| open.comparison.clone());
+    vec![comparison_effect(comparison, request, repo, workspace)]
 }
 
 fn same_checkout(a: &Workspace, b: &Workspace) -> bool {
@@ -2613,6 +2702,9 @@ fn open_workspace_with_comparison(
         }
         return Vec::new();
     }
+    if state.provisional_listing.is_some() {
+        return Vec::new();
+    }
     vec![comparison_effect(comparison, request, repo, workspace)]
 }
 
@@ -2653,6 +2745,10 @@ fn reload(state: &mut AppState) -> Vec<Effect> {
     let Route::Workspace { name, .. } = &state.route else {
         return start_repo_load(state, repo.root);
     };
+    // The listing in flight confirms the open checkout, then reads it.
+    if state.provisional_listing.is_some() {
+        return Vec::new();
+    }
     let name = name.clone();
     let Some(workspace) = state
         .workspaces
@@ -3461,12 +3557,8 @@ fn remember_open(state: &mut AppState) {
 }
 
 fn take_cached(state: &mut AppState, name: &str) -> Option<CachedWorkspace> {
-    let root = state.repo_root.as_deref()?;
-    let position = state
-        .ready_cache
-        .iter()
-        .position(|entry| entry.root == root && entry.name == name)?;
-    state.ready_cache.remove(position)
+    let root = state.repo_root.clone()?;
+    state.take_cached_of(&root, name)
 }
 
 fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64) {
