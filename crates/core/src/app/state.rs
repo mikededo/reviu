@@ -826,6 +826,7 @@ pub enum Msg {
     SetTheme(ThemeChoice),
     SetCompactHeaders(bool),
     SetGuideRailOpen(bool),
+    SetCommentsPanelWidth(Option<u32>),
     SetWrapCode(bool),
     SetFileRule {
         kind: FileKind,
@@ -916,6 +917,10 @@ pub enum Msg {
         id: String,
     },
     ScrollToDraft {
+        workspace: String,
+        id: String,
+    },
+    RevealDraft {
         workspace: String,
         id: String,
     },
@@ -1564,6 +1569,13 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             state.settings.guide_rail_open = open;
             save_settings_if_loaded(state)
         }
+        Msg::SetCommentsPanelWidth(width) => {
+            if state.settings.comments_panel_width == width {
+                return Vec::new();
+            }
+            state.settings.comments_panel_width = width;
+            save_settings_if_loaded(state)
+        }
         Msg::SetFileRule { kind, rule } => set_file_rule(state, kind, rule),
         Msg::SetHideEmpty(hide) => set_hide_empty(state, hide),
         Msg::SetGuideRules(text) => {
@@ -1745,6 +1757,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             scroll_to_draft(state, &workspace, &id);
             Vec::new()
         }
+        Msg::RevealDraft { workspace, id } => reveal_draft(state, &workspace, &id),
         Msg::ScrollToComposer {
             row,
             session,
@@ -3592,6 +3605,51 @@ fn mark_selected_seen(state: &mut AppState) -> Vec<Effect> {
         workspace,
         review,
     }]
+}
+
+fn reveal_draft(state: &mut AppState, workspace: &str, id: &str) -> Vec<Effect> {
+    if !matches!(&state.route, Route::Workspace { name, .. } if name == workspace) {
+        return Vec::new();
+    }
+    let Some(draft) = crate::app::view::drafts(state)
+        .into_iter()
+        .find(|draft| draft.id == id)
+    else {
+        return Vec::new();
+    };
+    if let Some(point) = draft.point {
+        return guide::reveal_point(state, point);
+    }
+    let Some(file) = crate::app::view::reveal_file(state, workspace, &draft.path) else {
+        return Vec::new();
+    };
+    let Some(open) = state.open.as_mut() else {
+        return Vec::new();
+    };
+    let line = draft.side.zip(draft.start).filter(|_| !draft.outdated);
+    if line.is_some() && open.collapsed.remove(&RepoPath::new(&draft.path)) {
+        rebuild_rows(state);
+    }
+    let effects = update(state, Msg::SetTab(Tab::Code));
+    let row = line
+        .and_then(|(side, line)| {
+            crate::app::view::composer_row(
+                state,
+                crate::app::view::ComposerAnchor {
+                    workspace,
+                    base: None,
+                    head: None,
+                    path: &draft.path,
+                    side,
+                    line,
+                    outdated: false,
+                    draft_id: None,
+                },
+            )
+        })
+        .or_else(|| state.open.as_ref()?.rows.row_of_file(file));
+    set_scroll(state, row);
+    effects
 }
 
 fn scroll_to_draft(state: &mut AppState, workspace: &str, id: &str) {

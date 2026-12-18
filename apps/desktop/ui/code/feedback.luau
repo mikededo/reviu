@@ -2,12 +2,13 @@
 local Action = require("../ds/action")
 local Button = require("../ds/button")
 local Icon = require("../ds/icon")
+local Metrics = require("../ds/metrics")
 
 local Feedback = {}
 type Dispatch = (string, any?) -> ()
 type Choice = { id: string?, label: string, status: string, waiting: boolean, selected: boolean }
 type Notice = { text: string, url: string?, warning: boolean }
-type Panel = {
+export type Panel = {
 	open: boolean,
 	ticket: number,
 	target: Choice,
@@ -15,15 +16,15 @@ type Panel = {
 	load_error: string?,
 	notice: Notice?,
 	sent: Notice?,
-	pending: boolean,
+	show_empty: boolean,
 	count: number,
 	send_label: string,
+	can_copy: boolean,
 	can_send: boolean,
 	sending: boolean,
 }
 
 local RING: Styles = { outline = 2, outline_offset = -2, outline_color = "$focus.ring" }
-local PICKER_HEIGHT = ui.raw(40, "height of the mockup's thread picker")
 local MENU_OFFSET = 4
 local NO_THREAD: Choice = { label = "", status = "", waiting = false, selected = false }
 
@@ -65,9 +66,9 @@ local function open_link(url: string): Node
 	}
 end
 
-local function notice_row(value: Notice, id: string): Node
+local function notice_row(value: Notice): Node
 	return ui.row {
-		id = id,
+		id = "feedback-notice",
 		w_full = true,
 		items = "start",
 		gap = "$space.4",
@@ -118,19 +119,21 @@ local function picker(read: () -> Panel?, dispatch: Dispatch): Node
 		label = "Enviar al hilo",
 		anchor = Button {
 			id = "feedback-picker",
-			label = function(): string return `Enviar al hilo: {target().label}` end,
+			label = function(): string
+				return if target().selected then `Cambiar hilo: {target().label}` else target().label
+			end,
 			expanded = menu,
-			w_full = true,
-			h = PICKER_HEIGHT,
-			px = "$reviu.space.compact",
+			w = function(): string return if target().selected then "auto" else "100%" end,
+			min_w = 0,
+			h = "$reviu.space.9",
+			px = "$space.4",
 			py = 0,
-			gap = "$space.4",
+			gap = "$space.3",
 			items = "center",
-			rounded = "$radius.lg",
 			border = 1,
-			border_color = "$border.strong",
-			bg = "$surface.raised",
-			hover = { border_color = "$text.tertiary" },
+			border_color = function(): string return if target().selected then "transparent" else "$border.strong" end,
+			bg = function(): string return if target().selected then "transparent" else "$surface.raised" end,
+			hover = { bg = "$hover" },
 			active = { bg = "$pressed" },
 			focus = RING,
 			cursor = "pointer",
@@ -146,11 +149,19 @@ local function picker(read: () -> Panel?, dispatch: Dispatch): Node
 				end
 				return false
 			end,
-			choice_text(target),
-			Icon.view("caret-down", 12, "$text.secondary"),
+			ui.show(function(): boolean return target().selected end, function(): Node
+				return ui.text { "Cambiar", color = "$text.secondary", text_size = "$reviu.font.size.12" }
+			end, function(): Node
+				return ui.row {
+					w_full = true, items = "center", gap = "$space.3",
+					choice_text(target),
+					Icon.view("caret-down", 12, "$text.secondary"),
+				}
+			end),
 		},
-		placement = { side = "bottom", align = "start", offset = MENU_OFFSET },
+		placement = { side = "top", align = "end", offset = MENU_OFFSET },
 		match_anchor_width = true,
+		min_w = "$reviu.size.filesCompact",
 		bg = "$surface.raised",
 		border = 1,
 		border_color = "$border.strong",
@@ -184,65 +195,6 @@ local function picker(read: () -> Panel?, dispatch: Dispatch): Node
 	}
 end
 
-function Feedback.targets(read: () -> Panel?, dispatch: Dispatch): Node
-	return ui.show(function(): boolean
-		local panel = read()
-		return panel ~= nil and panel.sent == nil
-	end, function(): Node
-		return ui.column {
-			w_full = true,
-			shrink = 0,
-			pt = "$space.3",
-			gap = "$space.3",
-			ui.text {
-				"ENVIAR AL HILO",
-				color = "$text.tertiary",
-				text_size = "$font.size.xs",
-				weight = "$font.weight.semibold",
-				letter_spacing = ui.raw(0.6, "mockup tracking of the uppercase section label"),
-			},
-			picker(read, dispatch),
-			ui.presence(function(): string?
-				local panel = read()
-				return if panel then panel.load_error else nil
-			end, function(error: string): Node
-				return ui.column {
-					w_full = true,
-					items = "start",
-					ui.text {
-						id = "feedback-load-error",
-						error,
-						w_full = true,
-						wrap = true,
-						literal = true,
-						text_size = "$reviu.font.size.12",
-						color = "$text.secondary",
-					},
-					Action {
-						id = "feedback-retry-list",
-						text = "Reintentar",
-						tone = "inline",
-						color = "$reviu.mine.text",
-						on_click = function()
-							local panel = read()
-							if panel then dispatch("feedback_retry_candidates", panel.ticket) end
-						end,
-					},
-				}
-			end),
-			ui.presence(function(): string?
-				local panel = read()
-				local value = if panel then panel.notice else nil
-				return if value then `{value.text}|{value.url or ""}|{tostring(value.warning)}` else nil
-			end, function(): Node
-				local panel = read()
-				local value = if panel then panel.notice else nil
-				return if value then notice_row(value, "feedback-notice") else ui.div {}
-			end),
-		}
-	end)
-end
-
 function Feedback.sent(read: () -> Panel?): Node
 	return ui.presence(function(): string?
 		local panel = read()
@@ -272,68 +224,213 @@ function Feedback.sent(read: () -> Panel?): Node
 	end)
 end
 
-function Feedback.footer(read: () -> Panel?, dispatch: Dispatch): Node
+local function send(panel: Panel?, dispatch: Dispatch)
+	if panel and panel.open and panel.can_send then
+		dispatch("feedback_send", panel.ticket)
+	end
+end
+
+function Feedback.submit_key(e: KeyEvent): boolean
+	return e.key == "Enter" and e.cmd and not e.shift and not e.alt and not (e.ctrl and e.meta)
+end
+
+function Feedback.send_shortcut(e: KeyEvent, panel: Panel?, dispatch: Dispatch): boolean
+	if not Feedback.submit_key(e) or not panel or not panel.open then return false end
+	if not e["repeat"] then send(panel, dispatch) end
+	return true
+end
+
+local function listing_error(read: () -> Panel?, dispatch: Dispatch): Node
+	return ui.column {
+		w_full = true,
+		items = "start",
+		ui.text {
+			id = "feedback-load-error",
+			function(): string
+				local panel = read()
+				return if panel then panel.load_error or "" else ""
+			end,
+			w_full = true,
+			wrap = true,
+			literal = true,
+			text_size = "$reviu.font.size.12",
+			color = "$text.secondary",
+		},
+		Action {
+			id = "feedback-retry-list",
+			text = "Reintentar",
+			tone = "inline",
+			color = "$reviu.mine.text",
+			on_click = function()
+				local panel = read()
+				if panel then dispatch("feedback_retry_candidates", panel.ticket) end
+			end,
+		},
+	}
+end
+
+local function notices(read: () -> Panel?, dispatch: Dispatch): Node
+	return ui.show(function(): boolean
+		local panel = read()
+		return panel ~= nil and (panel.load_error ~= nil or panel.notice ~= nil)
+	end, function(): Node
+		return ui.scroll {
+			id = "feedback-notices",
+			w_full = true,
+			max_h = Metrics.notices,
+			scrollbar = false,
+			ui.column {
+				w_full = true,
+				gap = "$reviu.space.compact",
+				ui.show(function(): boolean
+					local panel = read()
+					return panel ~= nil and panel.load_error ~= nil
+				end, function(): Node return listing_error(read, dispatch) end),
+				ui.presence(function(): string?
+					local panel = read()
+					local notice = if panel then panel.notice else nil
+					return if notice then `{notice.text}|{notice.url or ""}|{tostring(notice.warning)}` else nil
+				end, function(): Node
+					local panel = read()
+					local notice = if panel then panel.notice else nil
+					return if notice then notice_row(notice) else ui.div {}
+				end),
+			},
+		}
+	end)
+end
+
+function Feedback.footer(read: () -> Panel?, message: () -> string, dispatch: Dispatch): Node
+	local copied = ui.use_state(false)
+	local cancel_hint: (() -> ())? = nil
+	local function target(): Choice
+		local panel = read()
+		return if panel then panel.target else NO_THREAD
+	end
 	local function enabled(): boolean
 		local panel = read()
 		return panel ~= nil and panel.can_send
 	end
-	return ui.row {
+	return ui.column {
 		id = "feedback-footer",
 		w_full = true,
 		shrink = 0,
-		px = "$reviu.size.contentInset",
-		py = "$reviu.space.compact",
-		items = "center",
-		justify = "end",
+		px = "$space.6",
+		pt = "$space.5",
+		pb = "$reviu.size.contentInset",
+		gap = "$reviu.space.compact",
 		border_sides = { 1, 0, 0, 0 },
 		border_color = "$border",
-		ui.button {
-			id = "feedback-send",
-			h = "$control.height",
-			rounded = "$radius.full",
-			px = "$reviu.space.compact",
-			py = 0,
-			gap = "$space.3",
+		ui.show(function(): boolean
+			local panel = read()
+			return panel ~= nil and panel.sent == nil
+		end, function(): Node
+			return ui.column {
+				w_full = true,
+				gap = "$reviu.space.compact",
+				notices(read, dispatch),
+				ui.row {
+					w_full = true,
+					items = "center",
+					gap = "$space.4",
+					ui.show(function(): boolean return target().selected end, function(): Node
+						return ui.row {
+							grow = 1,
+							min_w = 0,
+							items = "center",
+							gap = "$space.3",
+							ui.text { "Enviar a", shrink = 0, text_size = "$font.size.md" },
+							ui.text {
+								function(): string return target().label end,
+								literal = true,
+								min_w = 0,
+								truncate = true,
+								text_size = "$font.size.md",
+								weight = "$font.weight.medium",
+							},
+							ui.text {
+								function(): string return target().status end,
+								literal = true,
+								shrink = 0,
+								text_size = "$font.size.sm",
+								color = function(): string
+									return if target().waiting then "$warning" else "$text.tertiary"
+								end,
+							},
+						}
+					end),
+					picker(read, dispatch),
+				},
+			}
+		end),
+		ui.row {
+			w_full = true,
 			items = "center",
-			cursor = "pointer",
-			bg = function(): string return if enabled() then "$reviu.primary.bg" else "$surface.raised" end,
-			color = function(): string return if enabled() then "$reviu.primary.text" else "$text.secondary" end,
-			hover = { bg = "$reviu.primary.hover" },
-			active = { opacity = 0.82 },
-			focus = RING,
-			dim = false,
-			disabled = function(): boolean return not enabled() end,
-			on_click = function()
-				local panel = read()
-				if panel then dispatch("feedback_send", panel.ticket) end
-			end,
-			Icon.view("send", 14),
+			gap = "$space.4",
 			ui.text {
-				id = "feedback-send-label",
-				function(): string
-					local panel = read()
-					return if panel then panel.send_label else "Enviar"
-				end,
+				id = "feedback-copy-hint",
+				function(): string return if copied:get() then "Copiado" else "" end,
+				live = "polite",
+				grow = 1,
+				min_w = 0,
 				text_size = "$reviu.font.size.12",
-				weight = "$font.weight.semibold",
+				color = "$text.tertiary",
 			},
-			ui.show(function(): boolean
-				local panel = read()
-				return panel ~= nil and panel.count > 0
-			end, function(): Node
-				return ui.text {
-					id = "feedback-send-count",
+			Button {
+				id = "feedback-copy",
+				h = "$reviu.space.9",
+				px = "$space.5",
+				py = 0,
+				items = "center",
+				border = 1,
+				border_color = "$border.strong",
+				color = "$text.secondary",
+				bg = "transparent",
+				hover = { bg = "$hover" },
+				active = { bg = "$pressed" },
+				focus = RING,
+				cursor = "pointer",
+				disabled = function(): boolean
+					local panel = read()
+					return panel == nil or not panel.can_copy
+				end,
+				on_click = function()
+					if ui.clipboard.write(message()) then
+						if cancel_hint then cancel_hint() end
+						copied:set(true)
+						cancel_hint = ui.after(1500, function() copied:set(false) end)
+					end
+				end,
+				ui.text { "Copiar", text_size = "$font.size.md" },
+			},
+			Button {
+				id = "feedback-send",
+				h = "$reviu.space.9",
+				px = "$space.5",
+				py = 0,
+				gap = "$space.4",
+				items = "center",
+				cursor = "pointer",
+				bg = function(): string return if enabled() then "$reviu.primary.bg" else "$surface.raised" end,
+				color = function(): string return if enabled() then "$reviu.primary.text" else "$text.secondary" end,
+				hover = { bg = "$reviu.primary.hover" },
+				active = { opacity = 0.82 },
+				focus = RING,
+				dim = false,
+				disabled = function(): boolean return not enabled() end,
+				on_click = function() send(read(), dispatch) end,
+				Icon.view("send", 13),
+				ui.text {
+					id = "feedback-send-label",
 					function(): string
 						local panel = read()
-						return tostring(if panel then panel.count else 0)
+						return if panel then panel.send_label else "Enviar"
 					end,
-					px = "$space.2",
-					rounded = "$radius.sm",
-					bg = "$pressed",
-					text_size = "$font.size.sm",
-					font = "$font.mono",
-				}
-			end),
+					text_size = "$font.size.md",
+					weight = "$font.weight.medium",
+				},
+				ui.text { "⌘↵", font = "$font.mono", text_size = "$font.size.sm", opacity = 0.7 },
+			},
 		},
 	}
 end

@@ -13,6 +13,7 @@ use crate::app::context;
 use crate::app::diff_rows::{FileNote, Row};
 use crate::app::file_tree::{TreeKind, TreeRow};
 pub use crate::app::guide_view::*;
+use crate::app::state::guide::{GuideLoad, ResolvedGuide, stop_for_point};
 use crate::app::state::{
     AppState, DiffStats, Load, Route, ThemeDraft, WorkspaceEntry, workspace_visible,
 };
@@ -687,6 +688,7 @@ impl FileLines<'_> {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReviewPreview {
+    pub revision: String,
     pub note: String,
     pub message: String,
     pub editable: bool,
@@ -697,16 +699,20 @@ pub struct ReviewPreview {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReviewFileGroup {
     pub path: String,
+    pub dir: String,
+    pub name: String,
     pub items: Vec<ReviewItemView>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct ReviewItemView {
     pub id: String,
-    pub location: String,
+    pub range: Option<String>,
     pub excerpt: String,
     pub body: String,
     pub outdated: bool,
+    /// Its file is in the displayed diff, so its header can take the reader there.
+    pub revealable: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -714,7 +720,10 @@ pub struct ReviewGuideItemView {
     pub id: String,
     pub point: String,
     pub title: String,
+    pub stop_title: String,
     pub body: String,
+    /// Its stop is in the loaded guide, or the guide has yet to load.
+    pub revealable: bool,
 }
 
 pub fn review_preview(state: &AppState) -> ReviewPreview {
@@ -729,8 +738,16 @@ pub fn review_preview(state: &AppState) -> ReviewPreview {
         return ReviewPreview::empty();
     };
     let drafts = drafts(state);
-    let files = grouped_files(&drafts);
-    let guide = guide_items(&drafts);
+    let files = grouped_files(&drafts, |path| reveal_file(state, name, path).is_some());
+    let resolved = state
+        .open
+        .as_ref()
+        .filter(|open| open.name == *name)
+        .and_then(|open| match &open.guide_load {
+            GuideLoad::Ready(resolved) => Some(resolved.as_ref()),
+            _ => None,
+        });
+    let guide = guide_items(&drafts, resolved);
     let revision = state
         .open
         .as_ref()
@@ -747,6 +764,7 @@ pub fn review_preview(state: &AppState) -> ReviewPreview {
             &guide,
             &entry.review.note,
         ),
+        revision,
         note: entry.review.note.clone(),
         editable: entry.review_error.is_none() && state.repo.ready().is_some(),
         files,
@@ -757,6 +775,7 @@ pub fn review_preview(state: &AppState) -> ReviewPreview {
 impl ReviewPreview {
     fn empty() -> Self {
         Self {
+            revision: String::new(),
             note: String::new(),
             message: String::new(),
             editable: false,
@@ -766,7 +785,26 @@ impl ReviewPreview {
     }
 }
 
-fn grouped_files(drafts: &[DraftView]) -> Vec<ReviewFileGroup> {
+/// The diff file a comment on `path` reveals: present in the displayed diff
+/// and not hidden by the visibility settings.
+pub(in crate::app) fn reveal_file(state: &AppState, workspace: &str, path: &str) -> Option<usize> {
+    let open = state.open.as_ref().filter(|open| open.name == workspace)?;
+    let file = open
+        .diff
+        .ready()?
+        .files
+        .iter()
+        .position(|file| file.path.as_str() == path)?;
+    open.rows.row_of_file(file).map(|_| file)
+}
+
+/// Whether a comment on the guide at `point` has a stop to open. Before the
+/// guide loads, the Guide tab resolves it, so it counts as revealable.
+pub(in crate::app) fn reveals_point(resolved: Option<&ResolvedGuide>, point: &str) -> bool {
+    point == "overview" || resolved.is_none_or(|guide| stop_for_point(guide, point).is_some())
+}
+
+fn grouped_files(drafts: &[DraftView], revealable: impl Fn(&str) -> bool) -> Vec<ReviewFileGroup> {
     let mut groups: BTreeMap<&str, Vec<ReviewItemView>> = BTreeMap::new();
     for draft in drafts.iter().filter(|draft| draft.point.is_none()) {
         groups
@@ -774,35 +812,41 @@ fn grouped_files(drafts: &[DraftView]) -> Vec<ReviewFileGroup> {
             .or_default()
             .push(ReviewItemView {
                 id: draft.id.clone(),
-                location: draft_location(draft),
+                range: draft_range(draft),
                 excerpt: draft.excerpt.clone(),
                 body: draft.body.clone(),
                 outdated: draft.outdated,
+                revealable: revealable(&draft.path),
             });
     }
     groups
         .into_iter()
-        .map(|(path, items)| ReviewFileGroup {
-            path: path.to_string(),
-            items,
+        .map(|(path, items)| {
+            let (dir, name) = path.split_at(path.rfind('/').map_or(0, |slash| slash + 1));
+            ReviewFileGroup {
+                path: path.to_owned(),
+                dir: dir.to_owned(),
+                name: name.to_owned(),
+                items,
+            }
         })
         .collect()
 }
 
-fn draft_location(draft: &DraftView) -> String {
+fn draft_range(draft: &DraftView) -> Option<String> {
     let range = match (draft.start, draft.end) {
         (Some(start), Some(end)) if end != start => format!("L{start}–L{end}"),
         (Some(start), _) => format!("L{start}"),
-        _ => "Archivo".to_string(),
+        _ => return None,
     };
     if draft.side == Some(Side::Old) {
-        format!("{range} (anterior)")
+        Some(format!("{range} (anterior)"))
     } else {
-        range
+        Some(range)
     }
 }
 
-fn guide_items(drafts: &[DraftView]) -> Vec<ReviewGuideItemView> {
+fn guide_items(drafts: &[DraftView], resolved: Option<&ResolvedGuide>) -> Vec<ReviewGuideItemView> {
     drafts
         .iter()
         .filter_map(|draft| {
@@ -811,8 +855,12 @@ fn guide_items(drafts: &[DraftView]) -> Vec<ReviewGuideItemView> {
             Some(ReviewGuideItemView {
                 id: draft.id.clone(),
                 point: point.clone(),
+                stop_title: resolved
+                    .and_then(|guide| stop_for_point(guide, point))
+                    .map_or_else(|| title.clone(), |stop| stop.title.clone()),
                 title,
                 body: draft.body.clone(),
+                revealable: reveals_point(resolved, point),
             })
         })
         .collect()
@@ -829,7 +877,11 @@ fn review_message(
     let mut body = Vec::new();
     for group in files {
         for item in &group.items {
-            let mut location = format!("{}:{}", group.path, item.location);
+            let mut location = format!(
+                "{}:{}",
+                group.path,
+                item.range.as_deref().unwrap_or("Archivo")
+            );
             if item.outdated {
                 location.push_str(" · desactualizado");
             }

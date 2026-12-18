@@ -4,6 +4,7 @@ use reviu_core::app::palette::PaletteState;
 use reviu_core::app::projects::{ProjectOverview, ProjectSlot};
 use reviu_core::app::stack::Stack;
 use reviu_core::app::state::OpenWorkspace;
+use reviu_core::app::state::guide::{GuideLoad, ResolvedGuide};
 use reviu_core::app::state::{Comparison, ScrollRequest, ThemeDraft, WorkspaceEntry};
 use reviu_core::domain::diff::Diff;
 use reviu_core::domain::review::WorkspaceReview;
@@ -1008,6 +1009,7 @@ impl ComparisonOpenInput {
 
 struct CodeInput {
     layout: DiffLayout,
+    comments_panel_width: Option<u32>,
     compact_headers: bool,
     wrap_code: bool,
     files: FileRules,
@@ -1035,6 +1037,7 @@ impl CodeInput {
     fn capture(state: &AppState, code_version: u64, rows_version: u64) -> Self {
         Self {
             layout: state.settings.layout,
+            comments_panel_width: state.settings.comments_panel_width,
             compact_headers: state.settings.compact_headers,
             wrap_code: state.settings.wrap_code,
             files: state.settings.files,
@@ -1050,6 +1053,7 @@ impl CodeInput {
 
     fn update(&mut self, state: &AppState, code_version: u64, rows_version: u64) {
         self.layout = state.settings.layout;
+        self.comments_panel_width = state.settings.comments_panel_width;
         self.compact_headers = state.settings.compact_headers;
         self.wrap_code = state.settings.wrap_code;
         self.files = state.settings.files;
@@ -1072,6 +1076,7 @@ impl CodeInput {
 
     fn matches(&self, state: &AppState, code_version: u64, rows_version: u64) -> bool {
         if self.layout != state.settings.layout
+            || self.comments_panel_width != state.settings.comments_panel_width
             || self.compact_headers != state.settings.compact_headers
             || self.wrap_code != state.settings.wrap_code
             || self.files != state.settings.files
@@ -1101,10 +1106,18 @@ impl CodeInput {
 // sync_code_version already tracks row identity, workspace and selection.
 struct CodeOpenInput {
     comparison: Comparison,
+    guide: Option<Arc<ResolvedGuide>>,
     diff: Load<Arc<Diff>>,
     tree: Arc<Vec<TreeRow>>,
     filter: String,
     scroll_to: Option<ScrollRequest>,
+}
+
+fn ready_guide(open: &reviu_core::app::state::OpenWorkspace) -> Option<&Arc<ResolvedGuide>> {
+    match &open.guide_load {
+        GuideLoad::Ready(resolved) => Some(resolved),
+        _ => None,
+    }
 }
 
 impl CodeOpenInput {
@@ -1112,6 +1125,7 @@ impl CodeOpenInput {
         Self {
             comparison: open.comparison.clone(),
             diff: open.diff.clone(),
+            guide: ready_guide(open).cloned(),
             tree: Arc::clone(&open.tree),
             filter: open.filter.clone(),
             scroll_to: open.scroll_to,
@@ -1123,7 +1137,13 @@ impl CodeOpenInput {
             (Load::Ready(stored), Load::Ready(current)) => Arc::ptr_eq(stored, current),
             _ => self.diff == open.diff,
         };
+        let same_guide = match (self.guide.as_ref(), ready_guide(open)) {
+            (Some(stored), Some(current)) => Arc::ptr_eq(stored, current),
+            (None, None) => true,
+            _ => false,
+        };
         same_diff
+            && same_guide
             && self.comparison == open.comparison
             && Arc::ptr_eq(&self.tree, &open.tree)
             && self.filter == open.filter

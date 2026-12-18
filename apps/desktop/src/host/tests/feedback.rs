@@ -6,6 +6,8 @@ use reviu_core::app::state::Msg;
 use reviu_core::domain::review::{Comment, Target};
 use reviu_core::domain::workspace::{CommitId, Repo, RepoPath};
 use reviu_core::ports::{PortError, ThreadInfo, Threads};
+use zgx::input::{InputEvent, Key};
+use zgx_script::driver::parse_keys;
 
 use super::{Desktop, Harness, TestApp, harness, mount_shell_with_ports};
 
@@ -101,8 +103,11 @@ fn keyboard_picker_and_send_follow_the_selected_thread_and_show_a_receipt() {
         ],
         ..ThreadsFake::default()
     });
-    let (_, mut app) = open(&harness, threads.clone(), (1100., 720.));
+    let (desktop, mut app) = open(&harness, threads.clone(), (1100., 720.));
     assert!(app.texts().iter().any(|text| text == "Elige un hilo"));
+    app.click("review-note");
+    app.keys("cmd+Enter");
+    assert!(threads.messages.lock().unwrap().is_empty());
     app.click("feedback-picker");
     assert!(
         app.wait_until(|app| app.shown("feedback-choice-1")),
@@ -123,26 +128,81 @@ fn keyboard_picker_and_send_follow_the_selected_thread_and_show_a_receipt() {
         app.error(),
         app.texts()
     );
-    let send = app.find("feedback-send").unwrap();
-    app.ui.input.focus(&app.ui.scene, Some(send));
-    app.keys("Space");
-    assert!(app.wait_until(|app| app.shown("feedback-sent") && app.shown("feedback-open-thread")));
-    assert_eq!(app.text("feedback-sent"), "Enviado a «Hilo one»");
+    assert!(app.texts().iter().any(|text| text == "Cambiar"));
+    app.click("feedback-picker");
+    assert!(app.wait_until(|app| app.shown("feedback-choice-2")));
+    app.click("feedback-choice-2");
+    assert!(app.wait_until(|app| app.texts().iter().any(|text| text == "Hilo two")));
+
+    // A file filter with no matches lets Enter through; ⌘↵ there must not send.
+    app.click("filter");
+    app.fill("filter", "sin-coincidencias");
+    app.frames(1);
+    app.keys("cmd+Enter");
+    app.frames(3);
+    assert!(threads.messages.lock().unwrap().is_empty());
+    app.fill("filter", "");
+    app.frames(1);
+
+    let message = reviu_core::app::view::review_preview(&desktop.state.borrow()).message;
+    app.click("feedback-copy");
+    assert_eq!(app.desktop.as_ref().unwrap().clipboard(), message);
+    assert_eq!(app.text("feedback-copy-hint"), "Copiado");
+    app.click("comments-close");
+    app.frames(20);
+    assert!(!app.shown("comments-panel"));
+    app.ui.input.focus(&app.ui.scene, None);
+    app.keys("cmd+Enter");
+    assert!(threads.messages.lock().unwrap().is_empty());
+    app.click("comments-toggle");
+    assert!(app.wait_until(|app| app.shown("feedback-picker")));
+    app.frames(20);
+    app.click("review-note");
+    assert_eq!(app.ui.input.focused(), app.find("review-note"));
+    app.keys("cmd+alt+Enter");
+    app.keys(if cfg!(target_os = "macos") {
+        "cmd+ctrl+Enter"
+    } else {
+        "cmd+meta+Enter"
+    });
+    let (_, modifiers) = parse_keys("cmd+Enter").unwrap();
+    app.ui.dispatch(InputEvent::KeyDown {
+        key: Key::Enter,
+        modifiers,
+        repeat: true,
+    });
+    app.frames(3);
+    assert!(threads.messages.lock().unwrap().is_empty());
+    assert!(
+        reviu_core::app::state::feedback::panel(&desktop.state.borrow())
+            .unwrap()
+            .can_send
+    );
+    app.keys("cmd+Enter");
+    assert!(
+        app.wait_until(|app| app.shown("feedback-sent") && app.shown("feedback-open-thread")),
+        "error {:?}, panel {:?}, sent {:?}, focus {:?}",
+        app.error(),
+        reviu_core::app::state::feedback::panel(&desktop.state.borrow()),
+        threads.messages.lock().unwrap(),
+        app.ui.input.focused()
+    );
+    assert_eq!(app.text("feedback-sent"), "Enviado a «Hilo two»");
     assert!(!app.shown("feedback-picker"));
     let sent = threads.messages.lock().unwrap();
     assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0].0, "one");
-    assert!(sent[0].1.contains("Revisa este cambio."));
+    assert_eq!(sent[0], ("two".to_string(), message));
 }
 
 #[test]
 fn waiting_and_failed_sends_keep_the_draft_visible_and_the_controls_reachable() {
     let harness = fixture();
+    let error = "Sin conexión. ".repeat(256);
     let threads = Arc::new(ThreadsFake {
         listed: vec![candidate("waiting", true, true)],
         results: Mutex::new(VecDeque::from([
             Err(PortError::ThreadAwaitingUser),
-            Err(PortError::InvalidData("Sin conexión".into())),
+            Err(PortError::InvalidData(error.clone())),
         ])),
         ..ThreadsFake::default()
     });
@@ -150,17 +210,34 @@ fn waiting_and_failed_sends_keep_the_draft_visible_and_the_controls_reachable() 
     assert!(app.shown("feedback-notice"));
     assert!(app.shown("feedback-open-thread"));
     assert!(
-        !app.shown("feedback-send-count"),
-        "a note alone has no count"
+        app.find("feedback-send-count").is_none() && app.text("comments-count") == "0",
+        "a note does not add to the header count, and Send has no count"
     );
     let footer = app.bounds("feedback-footer");
     app.click("feedback-send");
     assert!(app.wait_until(|app| app.text("feedback-send-label") == "Enviar"));
     app.click("feedback-send");
     assert!(app.wait_until(|app| app.text("feedback-send-label") == "Reintentar"));
-    assert!(app.texts().iter().any(|text| text.contains("Sin conexión")));
+    assert!(app.texts().iter().any(|text| text.contains(&error)));
     assert!(app.texts().iter().any(|text| text == "Revisa este cambio."));
-    assert_eq!(app.bounds("feedback-footer"), footer);
+    assert_eq!(
+        super::bottom_edge(app.bounds("feedback-footer")),
+        super::bottom_edge(footer)
+    );
+    let panel = app.bounds("comments-panel");
+    for id in ["feedback-picker", "feedback-copy", "feedback-send"] {
+        let control = app.bounds(id);
+        assert!(
+            super::bottom_edge(control) <= super::bottom_edge(panel),
+            "{id}: {control:?} outside {panel:?}"
+        );
+    }
+    let before = app.bounds("feedback-notice");
+    app.scroll("feedback-notices", 200.);
+    assert!(
+        app.bounds("feedback-notice").y < before.y,
+        "the full notice cannot be scrolled"
+    );
 }
 
 fn gated() -> (Arc<ThreadsFake>, mpsc::Receiver<()>, mpsc::Sender<()>) {
@@ -172,6 +249,48 @@ fn gated() -> (Arc<ThreadsFake>, mpsc::Receiver<()>, mpsc::Sender<()>) {
         ..ThreadsFake::default()
     });
     (threads, received, unblock)
+}
+
+#[test]
+fn command_enter_saves_a_code_edit_instead_of_sending_an_enabled_review() {
+    let mut harness = fixture();
+    Arc::get_mut(&mut harness.reviews)
+        .unwrap()
+        .load
+        .as_mut()
+        .unwrap()
+        .drafts
+        .push(Comment {
+            id: "editing".into(),
+            target: Target::File(RepoPath::new("a.rs")),
+            body: "Versión original".into(),
+            made_at: CommitId::new("bbbbbbbbbbbb2222"),
+        });
+    let threads = Arc::new(ThreadsFake {
+        listed: vec![candidate("own", true, false)],
+        ..ThreadsFake::default()
+    });
+    let (desktop, mut app) = open(&harness, threads.clone(), (1100., 720.));
+    app.click("comment-list-edit-editing");
+    assert!(app.wait_until(|app| app.shown("comment-composer-input")));
+    app.fill("comment-composer-input", "Versión editada");
+    assert_eq!(app.ui.input.focused(), app.find("comment-composer-input"));
+    assert!(
+        reviu_core::app::state::feedback::panel(&desktop.state.borrow())
+            .unwrap()
+            .can_send
+    );
+    app.keys("cmd+Enter");
+    assert!(app.wait_until(
+        |app| app.texts().iter().any(|text| text == "Versión editada")
+            && !app.shown("comment-composer-input")
+    ));
+    assert!(threads.messages.lock().unwrap().is_empty());
+    assert!(
+        reviu_core::app::state::feedback::panel(&desktop.state.borrow())
+            .unwrap()
+            .can_send
+    );
 }
 
 #[test]

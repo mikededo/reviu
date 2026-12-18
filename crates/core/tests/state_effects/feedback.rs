@@ -314,7 +314,9 @@ fn existing_send_matches_the_preview_and_clears_only_the_snapshot_across_a_reloa
     let preview = review_preview(&state).message;
     let remote = only(send(&mut state));
     assert!(send(&mut state).is_empty());
-    assert!(panel(&state).unwrap().sending);
+    let sending = panel(&state).unwrap();
+    assert!(sending.sending && sending.can_copy && !sending.can_send);
+    assert!(!sending.show_empty);
     let result = run_effect(&ports, remote);
     assert_eq!(
         threads.calls.lock().unwrap().last(),
@@ -414,11 +416,21 @@ fn a_new_thread_uses_the_same_preview_with_the_checkout_path_and_receives_a_rece
     let (mut state, ports, threads) = fixture(
         vec![],
         WorkspaceReview {
-            note: "  Look at this  ".into(),
+            note: "  \n ".into(),
             ..WorkspaceReview::default()
         },
     );
-    assert!(!open(&mut state, &ports).can_send);
+    let empty = open(&mut state, &ports);
+    assert!(empty.show_empty && !empty.can_copy && empty.sent.is_none());
+    update(
+        &mut state,
+        Msg::SetReviewNote {
+            workspace: "a".into(),
+            note: "  Look at this  ".into(),
+        },
+    );
+    let note_only = panel(&state).unwrap();
+    assert!(note_only.show_empty && note_only.can_copy && !note_only.can_send);
     choose(&mut state, Choice::New);
     let preview = review_preview(&state).message;
     assert!(preview.contains("\nRuta del workspace: /repo/a\n\n"));
@@ -432,7 +444,9 @@ fn a_new_thread_uses_the_same_preview_with_the_checkout_path_and_receives_a_rece
             preview
         ))
     );
-    let sent = panel(&state).unwrap().sent.unwrap();
+    let delivered = panel(&state).unwrap();
+    assert!(!delivered.show_empty && !delivered.can_copy);
+    let sent = delivered.sent.unwrap();
     assert_eq!(sent.text, "Enviado a «Feedback de a»");
     assert_eq!(sent.url.as_deref(), Some("https://t3.example/started"));
     assert!(state.workspaces[0].review.note.is_empty());
@@ -444,8 +458,9 @@ fn a_new_thread_uses_the_same_preview_with_the_checkout_path_and_receives_a_rece
             note: "One more thing".into(),
         },
     );
-    assert!(panel(&state).unwrap().sent.is_none());
-    assert_eq!(panel(&state).unwrap().target.id.as_deref(), Some("started"));
+    let new_feedback = panel(&state).unwrap();
+    assert!(new_feedback.sent.is_none() && new_feedback.show_empty && new_feedback.can_copy);
+    assert_eq!(new_feedback.target.id.as_deref(), Some("started"));
 }
 
 #[test]

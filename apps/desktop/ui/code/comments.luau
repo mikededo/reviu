@@ -7,6 +7,8 @@ local Icon = require("../ds/icon")
 local Action = require("../ds/action")
 local IconAction = require("../ds/icon_action")
 local Empty = require("../ds/empty")
+local Button = require("../ds/button")
+local Tooltip = require("../ds/tooltip")
 local Feedback = require("./feedback")
 
 type Dispatch = (string, any?) -> ()
@@ -27,8 +29,18 @@ local COMPOSER_MIN: number = 320
 local COMPOSER_W = ui.raw(COMPOSER_MAX, "maximum width of the comment editor")
 local COMPOSER_INPUT_H = ui.raw(72, "compact multi-line composer field")
 local COMPOSER_RISE: number = 8
-local function panel_width(): number
-	return (ui.theme.get("reviu.size.panel") :: number?) or 448
+local drag_width = ui.state("comments.drag_width", nil :: number?)
+local function panel_min_width(): number
+	return ui.theme.get("reviu.size.panel") :: number
+end
+
+local function clamp_panel_width(width: number): number
+	local minimum = panel_min_width()
+	return math.clamp(width, minimum, math.max(minimum, ui.window.size:get().width * 0.4))
+end
+
+local function panel_width(snapshot: any): number
+	return clamp_panel_width(drag_width:get() or snapshot.comments_panel_width or panel_min_width())
 end
 local progress = require("../ds/progress")
 local panel_progress = ui.state("comments.panel_progress", 0)
@@ -48,7 +60,9 @@ local composer_ref = ui.ref()
 local host_ref = ui.ref()
 local list_width = ui.state("comments.list_width", nil :: number?)
 local body_width_state = ui.state("comments.body_width", nil :: number?)
-local focused_composer: string? = nil
+local focused_session = 0
+local focus_placement = ""
+local focus_reserved_for_reader = false
 local composer_reveal: ComposerReveal = "pending"
 local composer_session = ui.state("comments.composer_session", 0)
 local inline_mounted = ui.state("comments.inline_mounted", 0)
@@ -73,6 +87,7 @@ local function new_composer_session(reveal: ComposerReveal?)
 	closing_mode:set("")
 	closing_placement:set(nil)
 	composer_reveal = reveal or "pending"
+	focus_reserved_for_reader = false
 	composer_session:set(session)
 	inline_mounted:set(0)
 	inline_shown:set(0)
@@ -224,15 +239,11 @@ local function draft_body(draft: any): string
 	return if type(draft.body) == "string" then draft.body else ""
 end
 
-local function draft_excerpt(draft: any): string
-	return if type(draft.excerpt) == "string" then draft.excerpt else ""
-end
-
 local function review_of(snapshot: any): any
 	if type(snapshot) == "table" and type(snapshot.review) == "table" then
 		return snapshot.review
 	end
-	return { note = "", message = "", editable = false }
+	return { note = "", message = "", revision = "", editable = false, files = {}, guide = {} }
 end
 
 local function review_editable(snapshot: any): boolean
@@ -247,21 +258,20 @@ local function draft_key(draft: any): string
 	return `{draft.id}|{draft.side}|{draft_path(draft)}|{tostring(draft.start)}|{tostring(draft["end"])}|{tostring(draft.outdated)}|{tostring(draft.point)}|{draft_title(draft)}|{draft_body(draft)}`
 end
 
-local function draft_label(draft: any, outdated_prefix: boolean): string
+local function draft_label(draft: any): string
 	local range = draft_range(draft)
 	local path = draft_path(draft)
 	local title = draft_title(draft)
-	local prefix = if outdated_prefix and draft.outdated == true then "Borrador desactualizado" else "Borrador"
 	if range ~= "" and path ~= "" then
-		return `{prefix} en {path} · {range}`
+		return `Borrador en {path} · {range}`
 	elseif path ~= "" then
-		return `{prefix} en {path}`
+		return `Borrador en {path}`
 	elseif title ~= "" then
-		return `{prefix} · {title}`
+		return `Borrador · {title}`
 	elseif range ~= "" then
-		return `{prefix} · {range}`
+		return `Borrador · {range}`
 	end
-	return prefix
+	return "Borrador"
 end
 
 local function target_range(target: any): string
@@ -470,7 +480,8 @@ local function composer_placement(read: () -> any, has_anchor: boolean): any
 	local panel_open = list_open:get() or panel_progress:get() > 0
 	local width = list_width:get()
 	local body = body_width_state:get()
-	local key = `{tostring(has_anchor)}|{tostring(panel_open)}|{tostring(width)}|{layout}|{tostring(body)}`
+	local panel = if panel_open then panel_width(snapshot) else 0
+	local key = `{tostring(has_anchor)}|{tostring(panel_open)}|{tostring(width)}|{layout}|{tostring(body)}|{panel}`
 	if placement_cache.key == key then
 		return placement_cache.value
 	end
@@ -480,7 +491,7 @@ local function composer_placement(read: () -> any, has_anchor: boolean): any
 			panel_open = panel_open,
 			list_width = width,
 			indent = indent,
-			panel_width = panel_width(),
+			panel_width = panel,
 			body_width = body,
 			padding = ui.theme.get("space.6") :: number,
 		})
@@ -522,7 +533,6 @@ local function close_composer()
 		width = placement.width,
 		align = placement.align,
 	})
-	focused_composer = nil
 	closing_target:set(target)
 	target_state:set(nil)
 	clear_composer_session()
@@ -802,7 +812,7 @@ local function inline_card(draft: any, indent: () -> number, actions: InlineActi
 		ui.column {
 			id = if id then `comment-card-{id}` else nil,
 			role = if actions then "article" else nil,
-			label = if actions then draft_label(draft, false) else nil,
+			label = if actions then draft_label(draft) else nil,
 			w_full = true,
 			bg = "$reviu.mine.bg",
 			rounded = "$radius.md",
@@ -858,74 +868,82 @@ local function inline_card(draft: any, indent: () -> number, actions: InlineActi
 	}
 end
 
-local function list_card(draft: any, read: () -> any, dispatch: Dispatch): Node
-	local id = draft.id
-	local body = draft_body(draft)
-	local outdated = draft.outdated == true
-	local range = draft_range(draft)
+local PANEL_TEXT = "$font.size.sm"
+local PANEL_FOCUS: Styles = { outline = 2, outline_offset = -2, outline_color = "$focus.ring" }
+
+local function list_card(item: any, path: string?, read: () -> any, dispatch: Dispatch): Node
+	local id = item.id
+	local anchor_label = if path then item.range or "Archivo" else item.stop_title
+	local destination = if path and item.range then `{item.range} en {path}` else path or anchor_label
+	local revealable = item.revealable == true
 	return ui.column {
 		id = `comment-list-card-{id}`,
 		role = "article",
-		label = draft_label(draft, true),
+		label = destination,
 		w_full = true,
-		bg = "$reviu.mine.bg",
-		rounded = "$radius.md",
-		px = "$space.3",
-		py = "$space.3",
-		gap = "$space.2",
-		ui.row {
+		bg = "$surface.raised",
+		border = 1,
+		border_color = "$border",
+		rounded = "$radius.lg",
+		overflow = "hidden",
+		Button {
+			id = `comment-list-reveal-{id}`,
+			-- Without a destination the strip stays a plain label: no action to offer.
+			label = if revealable then `Ir a {destination}` else destination,
 			w_full = true,
 			items = "center",
-			gap = "$space.3",
-			Icon.view("chat-circle", 12, "$reviu.mine"),
+			px = "$reviu.space.compact",
+			py = "$space.3",
+			gap = "$reviu.space.compact",
+			bg = "$surface.sunken",
+			border_sides = { 0, 0, 1, 0 },
+			border_color = "$border",
+			rounded = 0,
+			cursor = if revealable then "pointer" else "default",
+			hover = if revealable then { bg = "$hover" } else nil,
+			active = if revealable then { bg = "$pressed" } else nil,
+			focus = PANEL_FOCUS,
+			disabled = not revealable,
+			dim = false,
+			on_click = function()
+				local snapshot = read()
+				focus_reserved_for_reader = true
+				dispatch("reveal_draft", {
+					workspace = workspace_of(snapshot),
+					workspace_key = snapshot_key(snapshot),
+					id = id,
+				})
+			end,
 			ui.text {
-				function(): string
-					local path = draft_path(draft)
-					if path ~= "" then
-						return path
-					end
-					local title = draft_title(draft)
-					return if title ~= "" then title else "Guía"
-				end,
+				anchor_label,
 				literal = true,
-				truncate = true,
+				min_w = 0,
+				shrink = if path then 0 else 1,
+				truncate = path == nil,
+				font = "$font.mono",
+				text_size = PANEL_TEXT,
+				color = if path then "$reviu.mine.text" else "$text.primary",
+			},
+			if item.excerpt and item.excerpt ~= "" then ui.text {
+				id = `comment-excerpt-{id}`,
+				item.excerpt,
+				literal = true,
 				grow = 1,
 				min_w = 0,
-				font = "$font.mono",
-				weight = "$font.weight.light",
-				text_size = "$font.size.sm",
-				color = "$text.secondary",
-			},
-			ui.show(range ~= "", function(): Node
-				return ui.text {
-					range,
-					literal = true,
-					shrink = 0,
-					font = "$font.mono",
-					weight = "$font.weight.light",
-					text_size = "$font.size.sm",
-					color = "$reviu.mine.text",
-				}
-			end),
-		},
-		ui.show(draft_excerpt(draft) ~= "", function(): Node
-			return ui.text {
-				id = `comment-excerpt-{id}`,
-				`> {draft_excerpt(draft)}`,
-				literal = true,
 				truncate = true,
-				w_full = true,
 				font = "$font.mono",
-				weight = "$font.weight.light",
-				text_size = "$font.size.sm",
-				color = "$text.tertiary",
-			}
-		end),
+				text_size = PANEL_TEXT,
+				color = "$text.secondary",
+			} else nil,
+		},
 		ui.text {
-			body,
+			item.body,
 			literal = true,
 			wrap = true,
 			w_full = true,
+			px = "$reviu.space.compact",
+			pt = "$reviu.space.compact",
+			pb = "$space.3",
 			text_size = "$font.size.md",
 			line_height = "$font.line.md",
 			color = "$text.primary",
@@ -933,26 +951,25 @@ local function list_card(draft: any, read: () -> any, dispatch: Dispatch): Node
 		ui.row {
 			w_full = true,
 			items = "center",
-			gap = "$space.2",
-			ui.show(outdated, function(): Node
-				return ui.text {
-					id = `comment-outdated-{id}`,
-					"Desactualizado",
-					literal = true,
-					shrink = 0,
-					text_size = "$font.size.xs",
-					color = "$warning",
-				}
-			end),
+			gap = "$space.1",
+			px = "$space.2",
+			pb = "$space.2",
+			if item.outdated then ui.text {
+				id = `comment-outdated-{id}`,
+				"Desactualizado",
+				pl = "$space.3",
+				shrink = 0,
+				text_size = "$font.size.xs",
+				color = "$warning",
+			} else nil,
 			ui.div { grow = 1, min_w = 0 },
 			Action {
 				tone = "inline",
 				id = `comment-list-edit-{id}`,
 				label = "Editar comentario",
 				text = "Editar",
-				color = "$reviu.mine.text",
 				on_click = function()
-					edit_draft(draft, read, dispatch)
+					edit_draft(item, read, dispatch)
 				end,
 			},
 			Action {
@@ -960,19 +977,146 @@ local function list_card(draft: any, read: () -> any, dispatch: Dispatch): Node
 				id = `comment-list-delete-{id}`,
 				label = "Eliminar comentario",
 				text = "Eliminar",
-				color = "$text.tertiary",
 				on_click = function()
-					delete_draft(draft, read, dispatch)
+					delete_draft(item, read, dispatch)
 				end,
 			},
 		},
 	}
 end
 
-local function panel_body(read: () -> any, dispatch: Dispatch): Node
-	local function feedback()
-		return Feedback.read(read())
-	end
+local function card_key(item: any): string
+	-- A card is built once per key; a header that gains or loses its
+	-- destination is a different control, so it builds again.
+	return if item.revealable then item.id else `{item.id}:label`
+end
+
+local function file_group(group: any, read: () -> any, dispatch: Dispatch): Node
+	return ui.column {
+		w_full = true,
+		gap = "$space.4",
+		ui.row {
+			w_full = true,
+			items = "center",
+			tooltip = Tooltip.view(group.path),
+			tooltip_delay = Tooltip.delay,
+			ui.text {
+				group.dir, literal = true, truncate = true, min_w = 0,
+				font = "$font.mono", text_size = PANEL_TEXT, color = "$text.tertiary",
+			},
+			ui.text {
+				group.name, literal = true, shrink = 0,
+				font = "$font.mono", text_size = PANEL_TEXT, weight = "$font.weight.medium",
+			},
+		},
+		ui.each(group.items, function(item: any): Node
+			return list_card(item, group.path, read, dispatch)
+		end, { key = card_key, gap = "$space.4" }),
+	}
+end
+
+local function panel_header(read: () -> any, review: () -> any, dispatch: Dispatch): Node
+	return ui.column {
+		id = "comments-header",
+		w_full = true,
+		shrink = 0,
+		gap = "$space.5",
+		px = "$space.6",
+		pt = "$reviu.size.contentInset",
+		pb = "$space.5",
+		border_sides = { 0, 0, 1, 0 },
+		border_color = "$border",
+		ui.row {
+			w_full = true,
+			items = "center",
+			gap = "$space.4",
+			ui.text {
+				"Comentarios",
+				text_size = "$font.size.xl",
+				weight = "$font.weight.semibold",
+			},
+			ui.text {
+				id = "comments-count",
+				function(): string
+					local panel = Feedback.read(read())
+					return tostring(if panel then panel.count else 0)
+				end,
+				px = "$space.3",
+				bg = "$pressed",
+				rounded = "$radius.full",
+				font = "$font.mono",
+				text_size = PANEL_TEXT,
+				color = "$text.secondary",
+			},
+			ui.div { grow = 1, min_w = 0 },
+			IconAction {
+				id = "comments-close",
+				label = "Cerrar comentarios",
+				size = "$control.height",
+				icon = Icon.view("x", 12),
+				on_click = function()
+					dispatch("feedback_close")
+				end,
+			},
+		},
+		ui.row {
+			w_full = true,
+			items = "center",
+			gap = "$space.4",
+			ui.text {
+				function(): string return workspace_of(read()) end,
+				literal = true, min_w = 0, truncate = true,
+				font = "$font.mono", text_size = PANEL_TEXT, color = "$text.secondary",
+			},
+			ui.text {
+				function(): string return `rev {review().revision}` end,
+				literal = true, shrink = 0,
+				font = "$font.mono", text_size = PANEL_TEXT, color = "$text.tertiary",
+			},
+		},
+		ui.column {
+			w_full = true,
+			gap = "$space.4",
+			-- The root shortcut skips text fields, so the note sends here.
+			on_key = function(e: KeyEvent): boolean
+				return Feedback.send_shortcut(e, Feedback.read(read()), dispatch)
+			end,
+			ui.text {
+				"Nota general",
+				text_size = "$reviu.font.size.12",
+				weight = "$font.weight.medium",
+				color = "$text.secondary",
+			},
+			ui.textarea {
+				id = "review-note",
+				value = function(): string return review().note end,
+				on_change = function(note: string) set_review_note(read, dispatch, note) end,
+				label = "Nota general",
+				placeholder = "Nota general…",
+				placeholder_color = "$text.tertiary",
+				wrap = true,
+				h = COMPOSER_INPUT_H,
+				w_full = true,
+				read_only = function(): boolean return not review_editable(read()) end,
+				bg = "$surface.raised",
+				color = "$text.primary",
+				font = "$font.sans",
+				text_size = "$font.size.md",
+				line_height = "$font.line.md",
+				px = "$reviu.space.compact",
+				py = "$space.4",
+				rounded = "$radius.lg",
+				border = 1,
+				border_color = "$border",
+				focus = { outline = 2, outline_color = "$focus.ring" },
+			},
+		},
+	}
+end
+
+local function panel_body(read: () -> any, dispatch: Dispatch, edge_color: () -> string): Node
+	local function feedback() return Feedback.read(read()) end
+	local function review() return review_of(read()) end
 	ui.effect(function()
 		local panel = feedback()
 		local open = panel ~= nil and panel.open
@@ -986,16 +1130,6 @@ local function panel_body(read: () -> any, dispatch: Dispatch): Node
 			restore_panel_focus()
 		end
 	end)
-	local drafts = ui.computed(function(): { any }
-		local list = drafts_of(read())
-		local out: { any } = {}
-		for _, draft in list do
-			if type(draft) == "table" and type(draft.id) == "string" then
-				table.insert(out, draft)
-			end
-		end
-		return out
-	end)
 	return ui.column {
 		id = "comments-panel",
 		role = "group",
@@ -1006,54 +1140,13 @@ local function panel_body(read: () -> any, dispatch: Dispatch): Node
 		min_h = 0,
 		bg = "$surface.base",
 		border_sides = { 0, 0, 0, 1 },
-		border_color = "$border",
-		opacity = function(): number
-			return panel_progress:get()
-		end,
-		hidden = function(): boolean
-			return panel_progress:get() <= 0
-		end,
+		border_color = edge_color,
+		opacity = function(): number return panel_progress:get() end,
+		hidden = function(): boolean return panel_progress:get() <= 0 end,
 		pointer_events = function(): "auto" | "none"
 			return if list_open:get() then "auto" else "none"
 		end,
-		ui.row {
-			w_full = true,
-			shrink = 0,
-			items = "center",
-			gap = "$space.3",
-			pl = "$reviu.size.contentInset",
-			pr = "$space.4",
-			pt = "$space.4",
-			pb = "$space.3",
-			ui.text {
-				"Comentarios",
-				grow = 1,
-				min_w = 0,
-				text_size = "$font.size.md",
-				weight = "$font.weight.medium",
-				color = "$text.primary",
-			},
-			ui.text {
-				id = "comments-count",
-				function(): string
-					return tostring(#drafts:get())
-				end,
-				shrink = 0,
-				font = "$font.mono",
-				weight = "$font.weight.light",
-				text_size = "$font.size.sm",
-				color = "$text.tertiary",
-			},
-			IconAction {
-				id = "comments-close",
-				label = "Cerrar comentarios",
-				size = "$control.height",
-				icon = Icon.view("x", 12),
-				on_click = function()
-					dispatch("feedback_close")
-				end,
-			},
-		},
+		panel_header(read, review, dispatch),
 		ui.scroll {
 			id = "comments-list",
 			w_full = true,
@@ -1061,130 +1154,128 @@ local function panel_body(read: () -> any, dispatch: Dispatch): Node
 			basis = 0,
 			min_h = 0,
 			scrollbar = false,
-			px = "$space.3",
-			pb = "$space.4",
+			p = "$space.6",
 			ui.column {
 				w_full = true,
-				gap = "$space.4",
-				Feedback.targets(feedback, dispatch),
-				Feedback.sent(feedback),
+				gap = "$space.7",
 				ui.show(function(): boolean
 					local panel = feedback()
-					return #drafts:get() == 0 and (panel == nil or panel.sent == nil and not panel.pending)
+					return panel ~= nil and panel.sent ~= nil
+				end, function(): Node return Feedback.sent(feedback) end),
+				ui.show(function(): boolean return #review().files > 0 end, function(): Node
+					return ui.each(ui.computed(function(): { any } return review().files end), function(group: any): Node
+						return file_group(group, read, dispatch)
+					end, { key = function(group: any): string return group.path end, gap = "$space.7" })
+				end),
+				ui.show(function(): boolean return #review().guide > 0 end, function(): Node
+					return ui.column {
+						w_full = true,
+						gap = "$space.4",
+						ui.text { "Guía", font = "$font.mono", text_size = PANEL_TEXT, weight = "$font.weight.medium" },
+						ui.each(ui.computed(function(): { any } return review().guide end), function(item: any): Node
+							return list_card(item, nil, read, dispatch)
+						end, { key = card_key, gap = "$space.4" }),
+					}
+				end),
+				ui.show(function(): boolean
+					local panel = feedback()
+					return panel ~= nil and panel.show_empty
 				end, function(): Node
 					return ui.column {
 						w_full = true,
-						px = "$space.4",
-						py = "$space.5",
 						gap = "$space.4",
 						items = "start",
 						Empty { icon = "chat-circle" },
 						ui.text {
 							id = "comments-empty",
-							"Sin borradores",
+							"Sin comentarios",
 							text_size = "$font.size.md",
-							color = "$text.secondary",
-						},
-					}
-				end),
-				ui.show(function(): boolean
-					return #drafts:get() > 0
-				end, function(): Node
-					return ui.each(drafts, function(draft: any): Node
-						return list_card(draft, read, dispatch)
-					end, {
-						key = draft_key,
-						gap = "$space.2",
-					})
-				end),
-				ui.column {
-					w_full = true,
-					gap = "$space.2",
-					ui.text {
-						"Nota general",
-						text_size = "$font.size.sm",
-						weight = "$font.weight.medium",
-						color = "$text.secondary",
-					},
-					ui.textarea {
-						id = "review-note",
-						value = function(): string
-							local note = review_of(read()).note
-							return if type(note) == "string" then note else ""
-						end,
-						on_change = function(text: string)
-							set_review_note(read, dispatch, text)
-						end,
-						label = "Nota general",
-						placeholder = "Nota general…",
-						placeholder_color = "$text.tertiary",
-						wrap = true,
-						h = 72,
-						w_full = true,
-						read_only = function(): boolean
-							return not review_editable(read())
-						end,
-						bg = "$surface.sunken",
-						color = "$text.primary",
-						font = "$font.sans",
-						text_size = "$font.size.md",
-						px = "$space.4",
-						py = "$space.3",
-						rounded = "$radius.md",
-						border = 0,
-						focus = { border = 0, outline = 0 },
-					},
-				},
-				ui.show(function(): boolean
-					local message = review_of(read()).message
-					return type(message) == "string" and message ~= ""
-				end, function(): Node
-					return ui.column {
-						w_full = true,
-						gap = "$space.2",
-						ui.text {
-							"Vista previa",
-							text_size = "$font.size.sm",
-							weight = "$font.weight.medium",
-							color = "$text.secondary",
-						},
-						ui.text {
-							id = "review-preview",
-							function(): string
-								local message = review_of(read()).message
-								return if type(message) == "string" then message else ""
-							end,
-							literal = true,
-							wrap = true,
-							w_full = true,
-							font = "$font.mono",
-							weight = "$font.weight.light",
-							text_size = "$font.size.sm",
-							line_height = "$font.line.md",
-							color = "$text.secondary",
+							color = "$text.tertiary",
 						},
 					}
 				end),
 			},
 		},
-		Feedback.footer(feedback, dispatch),
+		Feedback.footer(feedback, function(): string return review().message end, dispatch),
 	}
 end
 
-function M.panel(read: any, dispatch: Dispatch): Node
+function M.panel(read: () -> any, dispatch: Dispatch): Node
+	local hovered = ui.use_state(false)
+	local drag: { x: number, width: number }? = nil
+	local function save_width(width: number)
+		dispatch("set_comments_panel_width", if width <= panel_min_width() then 0 else math.floor(width))
+	end
+	local function cancel_resize()
+		drag = nil
+		drag_width:set(nil)
+		hovered:set(false)
+	end
+	ui.effect(function()
+		if not ui.window.active:get() or not list_open:get() then
+			cancel_resize()
+		end
+	end)
+	ui.on_cleanup(cancel_resize)
+
 	return ui.column {
 		id = "comments-panel-slot",
 		absolute = true,
 		top = 0,
 		right = 0,
 		bottom = 0,
-		w = panel_width,
+		w = function(): number return panel_width(read()) end,
 		max_w = "100%",
 		z = 8,
 		x = function(): number
-			return (1 - panel_progress:get()) * panel_width()
+			return (1 - panel_progress:get()) * panel_width(read())
 		end,
-		panel_body(read, dispatch),
+		panel_body(read, dispatch, function(): string
+			return if hovered:get() or drag_width:get() ~= nil then "$border.strong" else "$border"
+		end),
+		ui.div {
+			id = "comments-resize",
+			absolute = true,
+			top = 0,
+			bottom = 0,
+			left = function(): number return -(ui.theme.get("space.3") :: number) / 2 end,
+			w = "$space.3",
+			hidden = function(): boolean return not list_open:get() or panel_progress:get() < 1 end,
+			cursor = "col_resize",
+			focusable = true,
+			role = "group",
+			label = "Ancho del panel",
+			focus = PANEL_FOCUS,
+			on_hover = function(inside: boolean) hovered:set(inside) end,
+			on_press = function(e: PointerEvent)
+				if e.clicks == 2 then return end
+				local width = panel_width(read())
+				drag = { x = e.x, width = width }
+				drag_width:set(width)
+			end,
+			on_pointer_move = function(e: PointerEvent)
+				local start = drag
+				if start then drag_width:set(clamp_panel_width(start.width + start.x - e.x)) end
+			end,
+			on_release = function(e: PointerEvent)
+				local start = drag
+				drag = nil
+				drag_width:set(nil)
+				if start then
+					local width = clamp_panel_width(start.width + start.x - e.x)
+					if width ~= start.width then save_width(width) end
+				end
+			end,
+			on_double_click = function() save_width(panel_min_width()) end,
+			on_key = function(e: KeyEvent): boolean
+				if e.key ~= "ArrowLeft" and e.key ~= "ArrowRight" then return false end
+				local width = panel_width(read())
+				local step = ui.theme.get("space.6") :: number
+				local next_width = clamp_panel_width(width + (if e.key == "ArrowLeft" then step else -step))
+				if next_width ~= width then save_width(next_width) end
+				return true
+			end,
+		},
 	}
 end
 
@@ -1202,22 +1293,21 @@ local function composer_body(
 		return composer_progress:get() > 0 and (in_code() or editing())
 	end)
 	ui.effect(function()
-		local now = target_state:get()
-		if not visible:get() or type(now) ~= "table" then
+		local session = composer_session:get()
+		local target = target_state:get()
+		if session == 0 or not visible:get() or type(target) ~= "table" then
 			return
 		end
-		local snapshot = read()
-		local row = inline_anchor_row(now, snapshot)
-		local placement = composer_placement(read, row ~= nil)
-		local mode = if row ~= nil and placement.mode == "inline" then "inline" else "docked"
-		local key = `{composer_target_key(now)}|{mode}`
-		if focused_composer == key then
+		local mode = composer_placement(read, inline_anchor_row(target, read()) ~= nil).mode
+		if focus_reserved_for_reader or (session == focused_session and mode == focus_placement) then
 			return
 		end
-		focused_composer = key
+		focused_session = session
+		focus_placement = mode
 		ui.after(0, function()
 			local input = input_ref:peek()
-			if input and visible:peek() and target_state:peek() ~= nil and focused_composer == key then
+			if input and visible:peek() and not focus_reserved_for_reader
+				and composer_session:peek() == session and focus_placement == mode then
 				input:focus({ scroll = false })
 			end
 		end)
@@ -1228,6 +1318,17 @@ local function composer_body(
 		role = "group",
 		label = function(): string
 			return if editing() then "Editar comentario" else "Nuevo comentario"
+		end,
+		on_focus = function() focus_reserved_for_reader = false end,
+		on_key = function(e: KeyEvent): boolean
+			if Feedback.submit_key(e) then
+				if not e["repeat"] then try_save(read, dispatch) end
+				return true
+			elseif e.key == "Escape" then
+				close_composer()
+				return true
+			end
+			return false
 		end,
 		w_full = true,
 		max_w = max_width or COMPOSER_W,
@@ -1304,16 +1405,6 @@ local function composer_body(
 			rounded = "$radius.md",
 			border = 0,
 			focus = { border = 0, outline = 0 },
-			on_submit = function(_text: string)
-				try_save(read, dispatch)
-			end,
-			on_key = function(e: KeyEvent): boolean
-				if e.key == "Escape" then
-					close_composer()
-					return true
-				end
-				return false
-			end,
 		},
 		ui.row {
 			w_full = true,
@@ -1409,9 +1500,6 @@ function M.composer(read: any, dispatch: Dispatch, in_code: () -> boolean): Node
 			end
 		end
 		was_in_code = in_code_now
-		if not in_code_now then
-			focused_composer = nil
-		end
 	end)
 	local function active_inline(): boolean
 		local target = target_state:get()

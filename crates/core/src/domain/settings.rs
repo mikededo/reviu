@@ -101,6 +101,8 @@ pub struct Settings {
     // does not know.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub guide_rail_open: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comments_panel_width: Option<u32>,
     #[serde(skip_serializing_if = "is_true")]
     pub wrap_code: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -125,6 +127,7 @@ impl Default for Settings {
             guide_rules: String::new(),
             guide_days: 14,
             guide_rail_open: false,
+            comments_panel_width: None,
             wrap_code: true,
             projects: Vec::new(),
         }
@@ -147,6 +150,7 @@ struct SettingsJson {
     guide_rules: String,
     guide_days: u32,
     guide_rail_open: bool,
+    comments_panel_width: Option<u32>,
     wrap_code: bool,
     projects: Vec<Repo>,
 }
@@ -168,6 +172,7 @@ impl Default for SettingsJson {
             guide_rules: defaults.guide_rules,
             guide_days: defaults.guide_days,
             guide_rail_open: defaults.guide_rail_open,
+            comments_panel_width: defaults.comments_panel_width,
             wrap_code: defaults.wrap_code,
             projects: defaults.projects,
         }
@@ -192,6 +197,7 @@ impl<'de> Deserialize<'de> for Settings {
             guide_rules: json.guide_rules,
             guide_days: json.guide_days.min(365),
             guide_rail_open: json.guide_rail_open,
+            comments_panel_width: json.comments_panel_width,
             wrap_code: json.wrap_code,
             projects: json.projects,
         };

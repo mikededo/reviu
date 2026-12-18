@@ -711,10 +711,11 @@ pub struct FeedbackPanel {
     pub load_error: Option<String>,
     pub notice: Option<FeedbackNotice>,
     pub sent: Option<FeedbackNotice>,
-    pub pending: bool,
+    pub show_empty: bool,
     /// Comments, as the header counts drafts. The note is not one.
     pub count: usize,
     pub send_label: &'static str,
+    pub can_copy: bool,
     pub can_send: bool,
     pub sending: bool,
 }
@@ -808,11 +809,11 @@ pub fn panel(state: &AppState) -> Option<FeedbackPanel> {
         });
     let review = &entry.review;
     let count = review.drafts.len();
-    let pending = count > 0 || !review.note.trim().is_empty();
+    let can_copy = count > 0 || !review.note.trim().is_empty();
     let sent = session
         .sent
         .as_ref()
-        .filter(|_| !pending)
+        .filter(|_| !can_copy)
         .map(|thread| FeedbackNotice {
             text: format!("Enviado a «{}»", thread.title),
             url: web_link(&thread.url),
@@ -850,13 +851,14 @@ pub fn panel(state: &AppState) -> Option<FeedbackPanel> {
         choices,
         load_error: session.lookup_error.clone(),
         notice,
+        show_empty: count == 0 && sent.is_none(),
         sent,
-        pending,
         count,
         send_label,
         sending,
+        can_copy,
         can_send: open
-            && pending
+            && can_copy
             && (new || selected.is_some())
             && can_send(state, entry, &checkout),
     })

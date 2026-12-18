@@ -5,6 +5,7 @@ local comparison = require("./screens/comparison")
 local settings = require("./screens/settings.luau")
 local Theme = require("./ds/theme")
 local FileTree = require("./files/tree")
+local Feedback = require("./code/feedback")
 
 local shared = ui.shared("app.model", nil :: any)
 local model = ui.computed(function(): any
@@ -141,6 +142,14 @@ local function dialog_open(): boolean
 end
 
 local function on_key(e: KeyEvent): boolean
+	-- A text field answers ⌘↵ itself (composers save, the note sends); one that
+	-- lets it through, such as the file filter, must not send the review.
+	if Feedback.submit_key(e) and not e.editing and not dialog_open() then
+		local snapshot = model:peek()
+		if snapshot and snapshot.route == "workspace" then
+			return Feedback.send_shortcut(e, Feedback.read(snapshot.code), dispatch)
+		end
+	end
 	if e.cmd and not e.shift and not e.alt then
 		if string.lower(e.key) == "k" then
 			if not e["repeat"] then

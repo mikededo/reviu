@@ -4,6 +4,7 @@
 
 local Action = require("../ds/action")
 local Icon = require("../ds/icon")
+local Feedback = require("../code/feedback")
 require("../ds/theme")
 
 type Dispatch = (string, any?) -> ()
@@ -533,7 +534,10 @@ local Composer = ui.component(function(props: ComposerProps): Node
 		role = "group",
 		label = "Nuevo comentario",
 		on_key = function(e: KeyEvent): boolean
-			if e.key == "Escape" then
+			if Feedback.submit_key(e) then
+				if not e["repeat"] then save() end
+				return true
+			elseif e.key == "Escape" then
 				close()
 				return true
 			end
@@ -568,16 +572,6 @@ local Composer = ui.component(function(props: ComposerProps): Node
 			rounded = "$radius.md",
 			border = 0,
 			focus = { border = 0, outline = 0 },
-			on_submit = function(_text: string)
-				save()
-			end,
-			on_key = function(e: KeyEvent): boolean
-				if e.key == "Escape" then
-					close()
-					return true
-				end
-				return false
-			end,
 		},
 		ui.row {
 			w_full = true,

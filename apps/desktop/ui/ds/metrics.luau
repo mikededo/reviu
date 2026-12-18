@@ -86,4 +86,9 @@ return {
 	stack_radius = function(): number
 		return 12
 	end,
+	-- Feedback notices scroll past this, so the send row stays on screen at
+	-- the minimum window height.
+	notices = function(): number
+		return measure("reviu.space.10") * 2
+	end,
 }

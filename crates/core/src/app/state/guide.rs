@@ -14,7 +14,7 @@ use crate::domain::settings::{FileKind, file_kind};
 use crate::domain::workspace::{DiffRange, Repo, RepoPath, Workspace};
 use crate::ports::{PortError, Snapshot, ThreadInfo, ThreadMessage, Vcs};
 
-use super::{AppState, Effect, Msg, NoticeKind, OpenWorkspace, Ports, Route};
+use super::{AppState, Effect, Msg, NoticeKind, OpenWorkspace, Ports, Route, Tab};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(tag = "list", rename_all = "snake_case")]
@@ -1248,6 +1248,52 @@ pub fn guide_view_request(state: &AppState, workspace: &str) -> Option<RequestVi
     })
 }
 
+pub(in crate::app) fn stop_for_point<'a>(
+    resolved: &'a ResolvedGuide,
+    point: &str,
+) -> Option<&'a Stop> {
+    let (parent, part) = point.split_once('/').unwrap_or((point, ""));
+    resolved.guide.guide.stops.iter().find(|stop| match part {
+        "visual" => stop.id == parent && stop.visual.is_some(),
+        "context" => stop.id == parent && stop.context.is_some(),
+        "" => {
+            stop.id == point
+                || stop.changes.iter().any(|change| change.id == point)
+                || stop.decisions.iter().any(|decision| decision.id == point)
+                || stop.questions.iter().any(|question| question.id == point)
+        }
+        _ => false,
+    })
+}
+
+pub(super) fn reveal_point(state: &mut AppState, point: String) -> Vec<Effect> {
+    let Some((_, open)) = active_open(state) else {
+        return Vec::new();
+    };
+    let stop = match &open.guide_load {
+        GuideLoad::Ready(resolved) if point != "overview" => {
+            let Some(stop) = stop_for_point(resolved, &point) else {
+                return Vec::new();
+            };
+            stop.id.clone()
+        }
+        _ => point,
+    };
+    let mut effects = if matches!(
+        state.route,
+        Route::Workspace {
+            tab: Tab::Guide,
+            ..
+        }
+    ) {
+        Vec::new()
+    } else {
+        super::update(state, Msg::SetTab(Tab::Guide))
+    };
+    effects.extend(select_stop(state, stop));
+    effects
+}
+
 fn reconcile_stop(
     open: &mut OpenWorkspace,
     old_stops: &[String],
@@ -1315,6 +1361,11 @@ fn apply_guide_result(
                 .map(|stop| stop.id.clone())
                 .collect();
             let files = !resolved.files.is_empty();
+            if !matches!(open.guide_load, GuideLoad::Ready(_))
+                && let Some(stop) = stop_for_point(&resolved, &open.guide_stop)
+            {
+                open.guide_stop.clone_from(&stop.id);
+            }
             open.guide_load = GuideLoad::Ready(Arc::clone(&resolved));
             reconcile_stop(open, &old_stops, &new_stops, files);
             let mut effects = Vec::new();

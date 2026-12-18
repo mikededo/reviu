@@ -86,6 +86,7 @@ fn settings_read_legacy_visibility_booleans_without_writing_them() {
 fn recent_choices_are_stored_only_when_they_differ_from_the_default() {
     let chosen = Settings {
         guide_rail_open: true,
+        comments_panel_width: Some(544),
         wrap_code: false,
         ..Settings::default()
     };
@@ -93,6 +94,7 @@ fn recent_choices_are_stored_only_when_they_differ_from_the_default() {
     assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), chosen);
     let default = serde_json::to_string(&Settings::default()).unwrap();
     assert!(!default.contains("guide_rail_open") && !default.contains("wrap_code"));
+    assert!(!default.contains("comments_panel_width"));
 }
 
 #[test]

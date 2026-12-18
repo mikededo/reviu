@@ -8,6 +8,7 @@ local Empty = require("../ds/empty")
 local Width = require("../ds/width")
 local Tree = require("./tree")
 local Diff = require("./diff")
+local Feedback = require("./feedback")
 
 export type Dispatch = (kind: string, value: unknown) -> ()
 
@@ -24,6 +25,8 @@ export type Snapshot = {
 	head: string?,
 	base: string?,
 	drafts: { any }?,
+	feedback: Feedback.Panel?,
+	comments_panel_width: number?,
 	state: string,
 	error: string?,
 	layout: string,
@@ -426,6 +429,8 @@ local function diff_model(snapshot: Snapshot): any
 		head = snapshot.head,
 		base = snapshot.base,
 		drafts = snapshot.drafts,
+		feedback = snapshot.feedback,
+		comments_panel_width = snapshot.comments_panel_width,
 		review_error = snapshot.review_error,
 		layout = snapshot.layout,
 		compact_headers = snapshot.compact_headers == true,

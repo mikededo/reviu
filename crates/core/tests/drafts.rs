@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use reviu_core::app::state::{
-    AppState, DiffLayout, Effect, Load, Msg, ScrollAlign, ScrollRequest, Settings, Tab,
+    AppState, DiffLayout, Effect, Load, Msg, Route, ScrollAlign, ScrollRequest, Settings, Tab,
     WorkspaceEntry, update,
 };
 use reviu_core::app::view::{
@@ -2663,6 +2663,120 @@ fn a_new_base_invalidates_pending_context_even_when_the_patch_is_identical() {
 }
 
 #[test]
+fn reveal_draft_unfolds_and_scrolls_to_the_first_anchored_line_without_a_composer() {
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", rich_diff("a-head"));
+    update(
+        &mut state,
+        Msg::AddDraft {
+            id: "range".into(),
+            workspace: "a".into(),
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/a.rs"),
+            side: Side::Old,
+            start: 2,
+            end: 3,
+            body: "En las dos líneas anteriores".into(),
+        },
+    );
+    let preview = view::review_preview(&state);
+    assert_eq!(
+        preview.files[0].items[0].range.as_deref(),
+        Some("L2–L3 (anterior)")
+    );
+    update(&mut state, Msg::ToggleCollapsed(0));
+    update(&mut state, Msg::SetTab(Tab::Guide));
+    update(
+        &mut state,
+        Msg::RevealDraft {
+            workspace: "a".into(),
+            id: "range".into(),
+        },
+    );
+
+    assert!(matches!(
+        state.route,
+        Route::Workspace { tab: Tab::Code, .. }
+    ));
+    let open = open(&state);
+    assert!(!open.collapsed.contains(&RepoPath::new("src/a.rs")));
+    let request = open.scroll_to.expect("reveal scroll");
+    assert_eq!(request.align, ScrollAlign::Start);
+    assert!(matches!(
+        view::row_view(&state, request.row),
+        Some(view::RowView::Line {
+            old_no: Some(2),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn reveal_draft_uses_the_header_for_whole_files_and_stale_lines_and_ignores_missing_files() {
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", rich_diff("a-head"));
+    for (id, target) in [
+        ("file", Target::File(RepoPath::new("src/b.rs"))),
+        (
+            "stale",
+            Target::Lines(Anchor {
+                path: RepoPath::new("src/b.rs"),
+                side: Side::New,
+                start: 10,
+                end: 10,
+                excerpt: "previous excerpt".into(),
+            }),
+        ),
+        ("gone", Target::File(RepoPath::new("gone.rs"))),
+    ] {
+        state.workspaces[0].review.drafts.push(Comment {
+            id: id.into(),
+            target,
+            body: "Revisar".into(),
+            made_at: CommitId::new("a-head"),
+        });
+    }
+    update(&mut state, Msg::ToggleCollapsed(1));
+    let revealable: Vec<(String, bool)> = reviu_core::app::view::review_preview(&state)
+        .files
+        .iter()
+        .flat_map(|group| &group.items)
+        .map(|item| (item.id.clone(), item.revealable))
+        .collect();
+    assert_eq!(
+        revealable,
+        [
+            ("gone".to_string(), false),
+            ("file".to_string(), true),
+            ("stale".to_string(), true),
+        ]
+    );
+    let header = open(&state).rows.row_of_file(1).unwrap();
+    for id in ["file", "stale"] {
+        update(
+            &mut state,
+            Msg::RevealDraft {
+                workspace: "a".into(),
+                id: id.into(),
+            },
+        );
+        let request = open(&state).scroll_to.expect("header scroll");
+        assert_eq!(request.row, header);
+        assert!(open(&state).collapsed.contains(&RepoPath::new("src/b.rs")));
+    }
+    let previous = open(&state).scroll_to;
+    update(
+        &mut state,
+        Msg::RevealDraft {
+            workspace: "a".into(),
+            id: "gone".into(),
+        },
+    );
+    assert_eq!(open(&state).scroll_to, previous);
+}
+
+#[test]
 fn review_preview_groups_excerpts_guide_drafts_and_the_general_note() {
     let mut state = state_with_workspaces(&["a"]);
     open_diff(&mut state, "a", rich_diff("a-head"));
@@ -2754,8 +2868,11 @@ fn review_preview_groups_excerpts_guide_drafts_and_the_general_note() {
         vec!["src/a.rs", "src/b.rs"]
     );
     assert_eq!(preview.files[0].items[0].excerpt, "added");
-    assert_eq!(preview.files[0].items[0].location, "L2–L3");
-    assert_eq!(preview.files[0].items[1].location, "Archivo");
+    assert_eq!(preview.revision, "a-head");
+    assert_eq!(preview.files[0].dir, "src/");
+    assert_eq!(preview.files[0].name, "a.rs");
+    assert_eq!(preview.files[0].items[0].range.as_deref(), Some("L2–L3"));
+    assert_eq!(preview.files[0].items[1].range, None);
     assert_eq!(preview.files[0].items[1].excerpt, "");
     assert_eq!(
         preview

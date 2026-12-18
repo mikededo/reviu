@@ -361,8 +361,9 @@ fn persisted_draft_edits_and_deletes_via_comments_list_in_split_and_unified() {
                     .find(r##"#comment-list-card-draft-loaded >> "Borrador inicial""##)
                     .is_some()
                 && app
-                    .find(r##"#comment-list-card-draft-loaded >> "src/a.rs""##)
-                    .is_some()
+                    .texts()
+                    .windows(2)
+                    .any(|pair| pair[0] == "src/" && pair[1] == "a.rs")
                 && app
                     .find(r##"#comment-list-card-draft-loaded >> "L2–L3""##)
                     .is_some()
@@ -1289,6 +1290,154 @@ fn comments_panel_reverses_from_the_presented_frame() {
 }
 
 #[test]
+fn comments_divider_clamps_and_commits_only_on_release_then_resets() {
+    let harness = code_harness(Settings::default());
+    let (desktop, mut app) = open_shell(&harness);
+    app.ui.scene.borrow_mut().resize(1600., 1000.);
+    let viewport = app.ui.runtime.signal((1600., 1000.));
+    app.host.window_size(viewport.clone());
+    app.click("comments-toggle");
+    settle_motion(&mut app);
+    let list = app.bounds("diff-list");
+    let (x, y) = button_center(&mut app, "comments-resize");
+    let button = PointerButton::Primary;
+    let saves = harness.log.count("settings.save");
+    move_pointer(&mut app, x, y);
+    app.ui.dispatch(InputEvent::PointerDown { x, y, button });
+    move_pointer(&mut app, x + 120., y);
+    assert_close(
+        "minimum width",
+        448.,
+        app.bounds("comments-panel-slot").width,
+    );
+    move_pointer(&mut app, x - 350., y);
+    assert_close(
+        "live capped width",
+        640.,
+        app.bounds("comments-panel-slot").width,
+    );
+    assert_eq!(desktop.state.borrow().settings.comments_panel_width, None);
+    assert_eq!(harness.log.count("settings.save"), saves);
+    app.ui.dispatch(InputEvent::PointerUp {
+        x: x - 350.,
+        y,
+        button,
+    });
+    assert!(
+        app.wait_until(|_| harness.log.count("settings.save") > saves),
+        "{:?}",
+        app.error()
+    );
+    assert_eq!(
+        desktop.state.borrow().settings.comments_panel_width,
+        Some(640)
+    );
+    assert_rect_close(
+        "resizing preserves diff layout",
+        list,
+        app.bounds("diff-list"),
+    );
+
+    viewport.set((1100., 720.));
+    app.ui.scene.borrow_mut().resize(1100., 720.);
+    assert_close(
+        "small window uses the minimum",
+        448.,
+        app.bounds("comments-panel-slot").width,
+    );
+    assert_eq!(
+        desktop.state.borrow().settings.comments_panel_width,
+        Some(640)
+    );
+    viewport.set((1600., 1000.));
+    app.ui.scene.borrow_mut().resize(1600., 1000.);
+    assert_close(
+        "growing restores the preference",
+        640.,
+        app.bounds("comments-panel-slot").width,
+    );
+    let edge = app.find("comments-resize").unwrap();
+    app.ui.input.focus(&app.ui.scene, Some(edge));
+    app.keys("ArrowRight");
+    assert_eq!(
+        desktop.state.borrow().settings.comments_panel_width,
+        Some(624)
+    );
+    app.double_click("comments-resize");
+    assert_eq!(desktop.state.borrow().settings.comments_panel_width, None);
+    assert_close("reset width", 448., app.bounds("comments-panel-slot").width);
+}
+
+#[test]
+fn comments_divider_uses_release_position_and_current_window_limit() {
+    let (desktop, mut app) = open_shell(&code_harness(Settings::default()));
+    let viewport = app.ui.runtime.signal((1600., 1000.));
+    app.host.window_size(viewport.clone());
+    app.ui.scene.borrow_mut().resize(1600., 1000.);
+    app.click("comments-toggle");
+    settle_motion(&mut app);
+    let (x, y) = button_center(&mut app, "comments-resize");
+    let button = PointerButton::Primary;
+    app.ui.dispatch(InputEvent::PointerDown { x, y, button });
+    move_pointer(&mut app, x - 60., y);
+    assert_close("live width", 508., app.bounds("comments-panel-slot").width);
+    viewport.set((1400., 1000.));
+    app.ui.scene.borrow_mut().resize(1400., 1000.);
+    app.ui.dispatch(InputEvent::PointerUp {
+        x: x - 350.,
+        y,
+        button,
+    });
+    assert_eq!(
+        desktop.state.borrow().settings.comments_panel_width,
+        Some(560)
+    );
+    assert_close(
+        "released width",
+        560.,
+        app.bounds("comments-panel-slot").width,
+    );
+}
+
+#[test]
+fn losing_window_focus_cancels_the_comments_divider_without_saving() {
+    let harness = code_harness(Settings::default());
+    let (desktop, mut app) = open_shell(&harness);
+    app.host.window_state(&app.ui);
+    let viewport = app.ui.runtime.signal((1600., 1000.));
+    app.host.window_size(viewport);
+    app.ui.scene.borrow_mut().resize(1600., 1000.);
+    app.click("comments-toggle");
+    settle_motion(&mut app);
+    let (x, y) = button_center(&mut app, "comments-resize");
+    let button = PointerButton::Primary;
+    app.ui.dispatch(InputEvent::PointerDown { x, y, button });
+    move_pointer(&mut app, x - 60., y);
+    assert_close("live width", 508., app.bounds("comments-panel-slot").width);
+    app.ui.dispatch(InputEvent::PointerCancel);
+    app.ui.set_window_active(false);
+    app.frames(2);
+    assert_close(
+        "cancelled width",
+        448.,
+        app.bounds("comments-panel-slot").width,
+    );
+    app.ui.set_window_active(true);
+    move_pointer(&mut app, x - 90., y);
+    app.ui.dispatch(InputEvent::PointerUp {
+        x: x - 90.,
+        y,
+        button,
+    });
+    assert_eq!(desktop.state.borrow().settings.comments_panel_width, None);
+    assert_close(
+        "width after returning",
+        448.,
+        app.bounds("comments-panel-slot").width,
+    );
+}
+
+#[test]
 fn comments_panel_respects_live_reduced_motion() {
     let harness = code_harness(Settings::default());
     let (_desktop, mut app) = open_shell(&harness);
@@ -1629,6 +1778,7 @@ fn docked_composer_uses_body_width_above_the_panel_at_minimum_window() {
     app.ui.scene.borrow_mut().resize(760., 500.);
     app.frames(2);
     assert!(app.wait_until(|app| app.shown("comment-list-edit-draft-loaded")));
+    app.scroll("comments-list", 96.);
     app.click("comment-list-edit-draft-loaded");
     wait_composer(&mut app, "Editar comentario · src/a.rs · L2–L3");
     settle_motion(&mut app);
@@ -1694,9 +1844,11 @@ fn composer_near_the_viewport_bottom_reveals_its_bottom_without_autofocus_scroll
 }
 
 #[test]
-fn composer_keeps_panel_open_width_until_the_panel_exit_finishes() {
+fn composer_follows_the_live_panel_width_and_keeps_it_until_exit_finishes() {
     let harness = harness_with_draft();
     let (_desktop, mut app) = open_shell(&harness);
+    let viewport = app.ui.runtime.signal((1600., 960.));
+    app.host.window_size(viewport);
     app.ui.scene.borrow_mut().resize(1600., 960.);
     app.frames(2);
     app.click("comments-toggle");
@@ -1712,15 +1864,41 @@ fn composer_keeps_panel_open_width_until_the_panel_exit_finishes() {
         "fixture composer is not inline-capped by the open panel: {composer_before:?}"
     );
     assert!(composer_before.x + composer_before.width <= panel_before.x + 0.05);
+    let (x, y) = button_center(&mut app, "comments-resize");
+    let button = PointerButton::Primary;
+    move_pointer(&mut app, x, y);
+    app.ui.dispatch(InputEvent::PointerDown { x, y, button });
+    let x = x - 64.;
+    move_pointer(&mut app, x, y);
+    let live_panel = app.bounds("comments-panel-slot");
+    let live_composer = app.bounds("comment-composer");
+    assert_close(
+        "live panel grew",
+        panel_before.width + 64.,
+        live_panel.width,
+    );
+    assert_close(
+        "live composer narrowed",
+        composer_before.width - 64.,
+        live_composer.width,
+    );
+    assert!(live_composer.x + live_composer.width <= live_panel.x + 0.05);
+    app.ui.dispatch(InputEvent::PointerUp { x, y, button });
+    assert_rect_close(
+        "release preserves composer geometry",
+        live_composer,
+        app.bounds("comment-composer"),
+    );
+
     app.click("comments-close");
     app.frame();
     let panel_mid = app.bounds("comments-panel-slot");
     let composer_mid = app.bounds("comment-composer");
     assert!(app.shown("comments-panel"));
     assert!(
-        (composer_mid.width - composer_before.width).abs() < 0.05,
+        (composer_mid.width - live_composer.width).abs() < 0.05,
         "composer widened before the panel finished exiting: {} -> {}",
-        composer_before.width,
+        live_composer.width,
         composer_mid.width
     );
     assert!(
@@ -1730,7 +1908,7 @@ fn composer_keeps_panel_open_width_until_the_panel_exit_finishes() {
     settle_motion(&mut app);
     let composer_after = app.bounds("comment-composer");
     assert!(
-        composer_after.width > composer_before.width,
+        composer_after.width > live_composer.width,
         "composer did not return to its full width after the panel closed: {composer_after:?}"
     );
     assert_eq!(app.error(), None);
@@ -2120,7 +2298,7 @@ fn editing_a_draft_scrolls_its_anchor_row_into_view_before_opening_inline() {
         ..Default::default()
     });
     let (desktop, mut app) = open_shell(&harness);
-    app.ui.scene.borrow_mut().resize(1600., 300.);
+    app.ui.scene.borrow_mut().resize(1600., 500.);
     app.frames(2);
     assert!(
         app.wait_until(|app| app.error().is_none() && app.find("line-gutter-new-3").is_some()),
@@ -3008,7 +3186,7 @@ fn refresh_waits_until_save_before_changing_a_composers_revision() {
 }
 
 #[test]
-fn review_preview_keeps_the_note_and_withdraws_a_guide_draft() {
+fn comments_panel_keeps_the_note_in_the_header_and_withdraws_a_guide_draft() {
     let mut harness = code_harness(Settings::default());
     let initial = Comment {
         id: "draft-loaded".to_string(),
@@ -3041,18 +3219,13 @@ fn review_preview_keeps_the_note_and_withdraws_a_guide_draft() {
     app.click("comments-toggle");
     assert!(
         app.wait_until(|app| {
-            let preview = app.text("review-preview");
             app.error().is_none()
-                && preview.contains("Feedback de revisión · a (rev bbbbbbbbbbbb)")
-                && preview.contains("> new")
-                && preview.contains("Borrador inicial")
-                && preview.contains("Sobre la guía")
-                && preview.contains("La tarjeta decía una fecha equivocada")
-                && preview.contains("Falta el caso")
-                && app.text("comment-excerpt-draft-loaded") == "> new"
+                && app.find("review-preview").is_none()
+                && app.text("comment-excerpt-draft-loaded") == "new"
                 && app.shown("comment-list-card-guide-1")
+                && app.texts().iter().any(|text| text == "rev bbbbbbbbbbbb")
         }),
-        "review preview did not show the pending feedback: {}",
+        "the panel did not show the grouped comments: {}",
         app.tree()
     );
     for _ in 0..30 {
@@ -3062,19 +3235,19 @@ fn review_preview_keeps_the_note_and_withdraws_a_guide_draft() {
         app.frame();
     }
 
+    let note = app.find("review-note").unwrap();
+    let header = app.find("comments-header").unwrap();
+    assert!(
+        app.ui
+            .scene
+            .borrow()
+            .ancestors(note)
+            .any(|node| node == header)
+    );
     app.fill("review-note", "Mirar el borde");
     wait_saved(&harness, &mut app, |review| {
         review.note == "Mirar el borde" && review.drafts.len() == 2
     });
-    assert!(
-        app.wait_until(|app| {
-            let preview = app.text("review-preview");
-            preview.contains("Nota general") && preview.contains("Mirar el borde")
-        }),
-        "the general note did not enter the preview: {}",
-        app.tree()
-    );
-
     app.click("comment-list-delete-guide-1");
     wait_saved(&harness, &mut app, |review| {
         review.note == "Mirar el borde"
@@ -3084,12 +3257,9 @@ fn review_preview_keeps_the_note_and_withdraws_a_guide_draft() {
     });
     assert!(
         app.wait_until(|app| {
-            let preview = app.text("review-preview");
             app.error().is_none()
                 && !app.shown("comment-list-card-guide-1")
-                && preview.contains("Borrador inicial")
-                && preview.contains("Mirar el borde")
-                && !preview.contains("Sobre la guía")
+                && app.shown("comment-list-card-draft-loaded")
         }),
         "withdrawing a guide draft dropped the rest of the review: {}",
         app.tree()
@@ -3333,6 +3503,7 @@ fn composer_exit_animation_keeps_exactly_one_copy() {
     app.ui.scene.borrow_mut().resize(760., 500.);
     app.frames(2);
     assert!(app.wait_until(|app| app.shown("comment-list-edit-draft-loaded")));
+    app.scroll("comments-list", 96.);
     app.click("comment-list-edit-draft-loaded");
     wait_composer(&mut app, "Editar comentario · src/a.rs · L2–L3");
     settle_motion(&mut app);
@@ -3412,7 +3583,7 @@ fn marking_an_earlier_file_seen_does_not_re_reveal_an_open_composer() {
         ..Default::default()
     });
     let (desktop, mut app) = open_shell(&harness);
-    app.ui.scene.borrow_mut().resize(1600., 300.);
+    app.ui.scene.borrow_mut().resize(1600., 500.);
     app.frames(2);
     assert!(
         app.wait_until(|app| app.error().is_none() && app.find("line-gutter-new-3").is_some()),
@@ -3431,12 +3602,9 @@ fn marking_an_earlier_file_seen_does_not_re_reveal_an_open_composer() {
         "composer was not inline before the row reindex: {}",
         app.tree()
     );
+    let before = app.bounds("comment-composer");
     let diff = app.bounds("diff-list");
-    let composer = app.bounds("comment-composer");
-    assert!(
-        (-0.05..=20.).contains(&(diff.y + diff.height - (composer.y + composer.height))),
-        "composer was not initially revealed at the viewport bottom: {composer:?} {diff:?}"
-    );
+    assert!(super::bottom_edge(before) <= super::bottom_edge(diff));
 
     desktop.apply(Msg::ToggleSeen(0));
     for frame in 0..12 {
@@ -3459,11 +3627,10 @@ fn marking_an_earlier_file_seen_does_not_re_reveal_an_open_composer() {
         app.tree()
     );
     assert_eq!(composer_count(&app), 1);
-    let diff = app.bounds("diff-list");
-    let composer = app.bounds("comment-composer");
-    assert!(
-        (-0.05..=20.).contains(&(diff.y + diff.height - (composer.y + composer.height))),
-        "the open composer moved away after row restore: {composer:?} {diff:?}"
+    assert_rect_close(
+        "composer after row restore",
+        before,
+        app.bounds("comment-composer"),
     );
     assert_eq!(app.error(), None);
 }

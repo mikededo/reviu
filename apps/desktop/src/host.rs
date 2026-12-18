@@ -2231,6 +2231,10 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "set_compact_headers" => Some(Msg::SetCompactHeaders(as_bool(value?)?)),
         "set_wrap_code" => Some(Msg::SetWrapCode(as_bool(value?)?)),
         "set_guide_rail_open" => Some(Msg::SetGuideRailOpen(as_bool(value?)?)),
+        "set_comments_panel_width" => {
+            let width = u32::try_from(as_index(value?)?).ok()?;
+            Some(Msg::SetCommentsPanelWidth((width > 0).then_some(width)))
+        }
         "set_file_rule" => {
             let value = value?;
             let kind = match as_text(value.field("kind")?)? {
@@ -2352,6 +2356,7 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "add_file_draft" => drafts::parse_add_file_draft(state, value?),
         "edit_draft" => drafts::parse_edit_draft(state, value?),
         "scroll_to_draft" => drafts::parse_scroll_to_draft(state, value?),
+        "reveal_draft" => drafts::parse_reveal_draft(state, value?),
         "scroll_to_composer" => drafts::parse_scroll_to_composer(state, value?),
         "set_composer_session" => {
             let session = match value {

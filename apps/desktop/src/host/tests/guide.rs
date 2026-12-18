@@ -1,6 +1,7 @@
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
+use reviu_core::app::state::Msg;
 use reviu_core::app::view::{GuideScreen, RailItem};
 use reviu_core::domain::guide::{
     Change, CodeRef, Context, Decision, FlowGraph, FlowNode, FlowVisual, GUIDE_SCHEMA, Guide,
@@ -309,6 +310,67 @@ fn bring_into_view(app: &mut TestApp, id: &str) {
 }
 
 #[test]
+fn comments_panel_headers_navigate_without_replacing_or_refocusing_an_inline_edit() {
+    let harness = harness(Some(sample_guide()));
+    let (desktop, mut app) = open_workspace(&harness, (1600., 900.));
+    desktop.apply(Msg::AddGuideDraft {
+        id: "point".into(),
+        workspace: "a".into(),
+        point: "cambio-uno".into(),
+        title: "El cambio".into(),
+        body: "Explicar la causa".into(),
+    });
+    desktop.apply(Msg::AddDraft {
+        id: "line".into(),
+        workspace: "a".into(),
+        base: CommitId::new("aaaaaaaaaaaa1111"),
+        head: CommitId::new("bbbbbbbbbbbb2222"),
+        path: RepoPath::new("src/a.rs"),
+        side: Side::New,
+        start: 2,
+        end: 3,
+        body: "Revisar el rango".into(),
+    });
+    app.click("comments-toggle");
+    app.frames(20);
+    app.click("comment-list-edit-line");
+    assert!(
+        app.wait_until(|app| app.shown("#diff-list >> #comment-composer-input")),
+        "{}",
+        app.tree()
+    );
+    app.frames(20);
+    app.fill("comment-composer-input", "Edición aún sin guardar");
+    assert_eq!(app.ui.input.focused(), app.find("comment-composer-input"));
+    app.click("comment-list-reveal-point");
+    assert!(app.wait_until(|app| app.shown("guide-rail-uno") && !app.shown("code-ready")));
+    assert_eq!(
+        desktop.state.borrow().open.as_ref().unwrap().guide_stop,
+        "uno"
+    );
+    app.frames(20);
+    assert_eq!(
+        app.ui.input.focused(),
+        app.find("comment-list-reveal-point")
+    );
+    let previous_scroll = desktop.state.borrow().next_scroll;
+    app.click("comment-list-reveal-line");
+    assert!(app.wait_until(|app| app.shown("code-ready") && !app.shown("guide-rail-uno")));
+    assert!(desktop.state.borrow().next_scroll > previous_scroll);
+    app.frames(20);
+    assert!(app.shown("#diff-list >> #comment-composer-input"));
+    assert_eq!(app.ui.input.focused(), app.find("comment-list-reveal-line"));
+    assert_eq!(
+        text_value(&mut app, "comment-composer-input").as_deref(),
+        Some("Edición aún sin guardar")
+    );
+    assert_eq!(drafts(&desktop)[1].body, "Revisar el rango");
+    app.click("comment-composer-save");
+    assert!(app.wait_until(|_| drafts(&desktop)[1].body == "Edición aún sin guardar"));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn the_installed_interface_shows_the_images_of_the_guide() {
     let dir = super::visuals::temp_dir("guide-images");
     std::fs::write(dir.join("captura.png"), super::visuals::TINY_PNG).expect("png");
@@ -410,8 +472,21 @@ fn rail_selects_stops_and_marks_them_read_and_reviewed() {
 
 #[test]
 fn comments_on_text_and_lines_save_their_drafts_and_edit_in_place() {
-    let harness = harness(Some(sample_guide()));
-    let (desktop, app) = open_workspace(&harness, (1100., 720.));
+    let mut harness = harness(Some(sample_guide()));
+    let threads = Arc::new(FakeThreads {
+        candidates: vec![ThreadInfo {
+            id: "own".into(),
+            title: "Hilo de trabajo".into(),
+            working: false,
+            awaiting_user: false,
+            url: "https://t3.example/own".into(),
+            updated_at: String::new(),
+            here: true,
+        }],
+        ..FakeThreads::default()
+    });
+    harness.threads = Some(threads.clone());
+    let (desktop, app) = open_workspace(&harness, (1600., 900.));
     let (desktop, mut app) = open_guide(desktop, app);
     app.click("guide-rail-uno");
     assert!(app.wait_until(|app| app.find("guide-block-cambio-uno").is_some()));
@@ -482,8 +557,15 @@ fn comments_on_text_and_lines_save_their_drafts_and_edit_in_place() {
         Some("Comentario de línea")
     );
     app.fill("guide-comment-input", "Comentario de línea editado");
-    bring_into_view(&mut app, "guide-comment-save");
-    app.click("guide-comment-save");
+    app.click("comments-toggle");
+    assert!(app.wait_until(|_| {
+        reviu_core::app::state::feedback::panel(&desktop.state.borrow())
+            .is_some_and(|panel| panel.can_send)
+    }));
+    app.frames(20);
+    let input = app.find("guide-comment-input").unwrap();
+    assert!(app.ui.input.focus(&app.ui.scene, Some(input)));
+    app.keys("cmd+Enter");
     assert!(
         app.wait_until(|_| drafts(&desktop)[1].body == "Comentario de línea editado"),
         "editing the draft did not save"
@@ -493,13 +575,8 @@ fn comments_on_text_and_lines_save_their_drafts_and_edit_in_place() {
         "editing did not close the composer"
     );
 
-    app.click("comments-toggle");
-    assert!(
-        app.wait_until(|app| app
-            .find(&format!("comment-list-card-{}", second.id))
-            .is_some()),
-        "the guide draft did not appear in the comments panel"
-    );
+    assert!(threads.sent.lock().unwrap().is_empty());
+    assert!(app.shown(&format!("comment-list-card-{}", second.id)));
     assert_eq!(app.error(), None);
 }
 

@@ -2124,6 +2124,108 @@ fn foreground_repo_load_settles_gone_guides_with_hidden_names() {
 }
 
 #[test]
+fn revealing_a_guide_comment_resolves_its_containing_stop_even_before_the_guide_is_loaded() {
+    let harness = Harness::new();
+    let mut state = harness.state();
+    let point = fixture_guide().guide.stops[0].changes[0].id.clone();
+    let session = 7;
+    update(
+        &mut state,
+        Msg::SetComposerSession {
+            session: Some(session),
+        },
+    );
+    update(
+        &mut state,
+        Msg::AddGuideDraft {
+            id: "guide-comment".into(),
+            workspace: "a".into(),
+            point,
+            title: "El cambio, no la parada".into(),
+            body: "Revisar el cambio".into(),
+        },
+    );
+    let effects = update(
+        &mut state,
+        Msg::RevealDraft {
+            workspace: "a".into(),
+            id: "guide-comment".into(),
+        },
+    );
+    assert!(matches!(
+        state.route,
+        Route::Workspace {
+            tab: Tab::Guide,
+            ..
+        }
+    ));
+    let effect = effects
+        .into_iter()
+        .find(|effect| matches!(effect, Effect::LoadGuide { .. }))
+        .unwrap();
+    let loaded = reviu_core::app::state::run_effect(&harness.ports(), effect);
+    update(&mut state, loaded);
+    assert_eq!(state.open.as_ref().unwrap().guide_stop, "s1");
+    assert_eq!(
+        view::review_preview(&state).guide[0].stop_title,
+        "Parada uno"
+    );
+    // A point the loaded guide no longer has offers no destination.
+    state.workspaces[0]
+        .review
+        .drafts
+        .push(reviu_core::domain::review::Comment {
+            id: "stale-guide".into(),
+            target: reviu_core::domain::review::Target::Guide {
+                point: "missing".into(),
+                title: "Ya no está".into(),
+            },
+            body: "Revisar".into(),
+            made_at: reviu_core::domain::workspace::CommitId::new("a-head"),
+        });
+    let revealable: Vec<(String, bool)> = view::review_preview(&state)
+        .guide
+        .iter()
+        .map(|item| (item.id.clone(), item.revealable))
+        .collect();
+    assert_eq!(
+        revealable,
+        [
+            ("guide-comment".to_string(), true),
+            ("stale-guide".to_string(), false),
+        ]
+    );
+    state.workspaces[0]
+        .review
+        .drafts
+        .retain(|draft| draft.id != "stale-guide");
+
+    update(&mut state, Msg::SelectStop("overview".into()));
+    update(
+        &mut state,
+        Msg::RevealDraft {
+            workspace: "a".into(),
+            id: "guide-comment".into(),
+        },
+    );
+    assert_eq!(state.open.as_ref().unwrap().guide_stop, "s1");
+
+    update(&mut state, Msg::SetTab(Tab::Code));
+    update(
+        &mut state,
+        Msg::ScrollToComposer {
+            row: 0,
+            session,
+            delta: 12.0,
+        },
+    );
+    assert_eq!(
+        state.open.as_ref().unwrap().scroll_to.unwrap().delta,
+        Some(12.0)
+    );
+}
+
+#[test]
 fn palette_lists_guide_stops_and_confirm_opens_the_guide_on_the_stop() {
     let harness = Harness::new();
     let mut state = harness.state();

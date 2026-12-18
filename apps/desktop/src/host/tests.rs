@@ -1417,7 +1417,7 @@ fn mount_shell_at(harness: &Harness, size: Option<(f32, f32)>) -> (Rc<Desktop>, 
 fn mount_shell_with_ports(ports: Ports, size: Option<(f32, f32)>) -> (Rc<Desktop>, TestApp) {
     let slot: Rc<RefCell<Option<Rc<Desktop>>>> = Rc::new(RefCell::new(None));
     let set = slot.clone();
-    let app = TestApp::new(move |runtime| {
+    let app = TestApp::with_desktop(move |runtime| {
         let host = ScriptHost::bundled(runtime, &crate::UI, "app.luau");
         if let Some(size) = size {
             host.window_size(runtime.signal(size));

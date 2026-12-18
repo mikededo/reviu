@@ -450,6 +450,13 @@ fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
         ("drafts", Value::List(drafts.into())),
         ("review", review_value(&view::review_preview(state))),
         ("feedback", feedback_value(state)),
+        (
+            "comments_panel_width",
+            state
+                .settings
+                .comments_panel_width
+                .map_or(Value::Nil, number),
+        ),
         ("state", Value::from(load_state)),
         ("error", optional_text(error)),
         ("layout", Value::from(layout)),
@@ -510,9 +517,10 @@ fn feedback_value(state: &AppState) -> Value {
             ("load_error", optional_text(panel.load_error.as_deref())),
             ("notice", notice(panel.notice)),
             ("sent", notice(panel.sent)),
-            ("pending", Value::Bool(panel.pending)),
+            ("show_empty", Value::Bool(panel.show_empty)),
             ("count", count(panel.count)),
             ("send_label", Value::from(panel.send_label)),
+            ("can_copy", Value::Bool(panel.can_copy)),
             ("can_send", Value::Bool(panel.can_send)),
             ("sending", Value::Bool(panel.sending)),
         ])
@@ -530,15 +538,18 @@ fn review_value(preview: &view::ReviewPreview) -> Value {
                 .map(|item| {
                     Value::record([
                         ("id", Value::from(item.id.as_str())),
-                        ("location", Value::from(item.location.as_str())),
+                        ("range", optional_text(item.range.as_deref())),
                         ("excerpt", Value::from(item.excerpt.as_str())),
                         ("body", Value::from(item.body.as_str())),
                         ("outdated", Value::Bool(item.outdated)),
+                        ("revealable", Value::Bool(item.revealable)),
                     ])
                 })
                 .collect();
             Value::record([
                 ("path", Value::from(group.path.as_str())),
+                ("dir", Value::from(group.dir.as_str())),
+                ("name", Value::from(group.name.as_str())),
                 ("items", Value::List(items.into())),
             ])
         })
@@ -550,12 +561,14 @@ fn review_value(preview: &view::ReviewPreview) -> Value {
             Value::record([
                 ("id", Value::from(item.id.as_str())),
                 ("point", Value::from(item.point.as_str())),
-                ("title", Value::from(item.title.as_str())),
+                ("stop_title", Value::from(item.stop_title.as_str())),
                 ("body", Value::from(item.body.as_str())),
+                ("revealable", Value::Bool(item.revealable)),
             ])
         })
         .collect();
     Value::record([
+        ("revision", Value::from(preview.revision.as_str())),
         ("note", Value::from(preview.note.as_str())),
         ("message", Value::from(preview.message.as_str())),
         ("editable", Value::Bool(preview.editable)),
