@@ -809,6 +809,7 @@ fn sidebar_connector_value(connector: &SidebarConnector) -> Value {
         ("start_row", count(connector.start_row)),
         ("start", Value::from(start)),
         ("turn", Value::Bool(connector.turn)),
+        ("last", Value::Bool(connector.last)),
     ])
 }
 

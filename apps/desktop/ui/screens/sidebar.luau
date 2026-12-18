@@ -42,6 +42,7 @@ type Connector = {
 	start_row: number,
 	start: "ring_bottom" | "ring_top" | "elbow_bottom",
 	turn: boolean,
+	last: boolean,
 }
 
 type SidebarProject = {
@@ -279,6 +280,25 @@ local function stack_indent(): number
 	return Metrics.status() + Metrics.group()
 end
 
+-- Where a line ends in its last tick, the corner is a quarter circle drawn as
+-- a box's left and bottom borders, so the stroke stays one opaque colour. The
+-- box is two radii tall: zgx holds a corner to half the box's shorter side.
+local function elbow(id: string, left: () -> number, top: () -> number, width: () -> number): Node
+	local radius = Metrics.connector_radius()
+	local line = Metrics.connector()
+	return ui.div {
+		id = id,
+		absolute = true,
+		left = left,
+		top = top,
+		w = width,
+		h = radius * 2,
+		border_sides = { 0, 0, line, line },
+		border_color = "$reviu.stack.connector",
+		rounded_bl = radius,
+	}
+end
+
 local function connector_row(suffix: string, connector: State<Connector>): Node
 	local geometry = ui.computed(function()
 		local edge = connector:get()
@@ -312,10 +332,23 @@ local function connector_row(suffix: string, connector: State<Connector>): Node
 			left = 0,
 			top = 0,
 			w = Metrics.connector(),
-			h = function(): number return geometry:get().h end,
+			h = function(): number
+				local radius = if connector:get().last then Metrics.connector_radius() * 2 else 0
+				return geometry:get().h - radius
+			end,
 			bg = "$reviu.stack.connector",
 		},
-		ui.show(function(): boolean return connector:get().turn end, function(): Node
+		ui.show(function(): boolean return connector:get().last end, function(): Node
+			return elbow(`stack-tick-{suffix}`, function(): number return 0 end, function(): number
+				return geometry:get().h - Metrics.connector_radius() * 2
+			end, function(): number
+				return geometry:get().w
+			end)
+		end),
+		ui.show(function(): boolean
+			local edge = connector:get()
+			return edge.turn and not edge.last
+		end, function(): Node
 			local line = Metrics.connector()
 			return ui.div {
 				id = `stack-tick-{suffix}`,
@@ -362,7 +395,7 @@ local function project_tree(project: SidebarProject, current: State<SidebarProje
 		if #entries == 0 then
 			return 0
 		end
-		return rail_center(data, entries[#entries])
+		return rail_center(data, entries[#entries]) + Metrics.connector() / 2 - Metrics.connector_radius() * 2
 	end
 	return ui.div {
 		absolute = true,
@@ -397,14 +430,34 @@ local function project_tree(project: SidebarProject, current: State<SidebarProje
 			local function tick_width(): number
 				return stack_indent() - (line_x() + Metrics.connector())
 			end
+			local function is_last(): boolean
+				local entries = current:get().rail or {}
+				return entries[#entries] == row:get()
+			end
 			return ui.div {
-				id = `project-tick-{project.path}-{index}`,
 				absolute = true,
-				left = tick_left,
-				top = tick_top,
-				w = tick_width,
-				h = function(): number return Metrics.connector() end,
-				bg = "$reviu.stack.connector",
+				left = 0,
+				top = 0,
+				right = 0,
+				bottom = 0,
+				ui.show(function(): boolean return not is_last() end, function(): Node
+					return ui.div {
+						id = `project-tick-{project.path}-{index}`,
+						absolute = true,
+						left = tick_left,
+						top = tick_top,
+						w = tick_width,
+						h = function(): number return Metrics.connector() end,
+						bg = "$reviu.stack.connector",
+					}
+				end),
+				ui.show(is_last, function(): Node
+					return elbow(`project-tick-{project.path}-{index}`, line_x, function(): number
+						return tick_top() + Metrics.connector() - Metrics.connector_radius() * 2
+					end, function(): number
+						return stack_indent() - line_x()
+					end)
+				end),
 			}
 		end, {
 			key = function(index: number): string

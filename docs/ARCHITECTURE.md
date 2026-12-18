@@ -514,7 +514,7 @@ pub struct SidebarItem {
 - `empty` holds workspaces whose stats are ready with zero files, in order, outside the stack forest: a child of an empty workspace becomes a root. With `hide_empty` the group is empty and its row is omitted. `hide_empty` keeps its meaning in Home and the palette.
 - Hidden workspaces follow `show_hidden` as today. The active row is the open workspace of the live project.
 - The status circle gains `"empty"` for rows in `empty`; `working` wins over it.
-- `SidebarConnectors` caches the connector layout per resolved project by the visible rows' names, order, parents and indents. The desktop publishes `connectors`: each segment has the child `name` and zero-based `row`, a zero-based `start_row` and `start` (`ring_bottom`, `ring_top` or `elbow_bottom`), and `turn` for an elbow. Shared vertical spans tile without overlap. Stats changes that leave the topology intact reuse the layout.
+- `SidebarConnectors` caches the connector layout per resolved project by the visible rows' names, order, parents and indents. The desktop publishes `connectors`: each segment has the child `name` and zero-based `row`, a zero-based `start_row` and `start` (`ring_bottom`, `ring_top` or `elbow_bottom`), `turn` for an elbow, and `last` when that elbow ends its line and is drawn rounded. Shared vertical spans tile without overlap. Stats changes that leave the topology intact reuse the layout.
 - `rail` indexes the group's body as drawn: `rows`, then the *Sin cambios* row when shown, then `empty` while `empty_open`. It lists the roots (`!stacked`), the *Sin cambios* row and the unfolded empty rows; the project line ends at the last one and is absent when the list is empty or the project is folded.
 
 ### Command palette (`app/palette.rs`)

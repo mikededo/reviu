@@ -53,6 +53,9 @@ return {
 	connector = function(): number
 		return 1
 	end,
+	connector_radius = function(): number
+		return 3
+	end,
 	sidebar_row = function(): number
 		return measure("reviu.size.sidebarRow")
 	end,

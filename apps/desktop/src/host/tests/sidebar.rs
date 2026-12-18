@@ -2,6 +2,7 @@ use std::path::Path;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use zgx::input::{InputEvent, PointerButton};
+use zgx::scene::Rect;
 use zgx_script::ScriptHost;
 use zgx_script::testing::TestApp;
 
@@ -534,6 +535,38 @@ fn stacked_connector_crosses_the_selected_row_in_one_opaque_colour() {
     }
 }
 
+// A line that ends turns into its last tick through a rounded elbow: a box
+// whose left border continues the line and whose bottom border is the tick.
+fn assert_elbow(app: &mut TestApp, id: &str, line: Rect, row: Rect) {
+    let near = |a: f32, b: f32| (a - b).abs() < 0.02;
+    let elbow = app.bounds(id);
+    assert!(
+        near(elbow.x, line.x),
+        "{id} {elbow:?} leaves the line {line:?}"
+    );
+    assert!(
+        near(elbow.y, line.y + line.height),
+        "{id} {elbow:?} continues {line:?}"
+    );
+    assert!(
+        near(elbow.x + elbow.width, row.x),
+        "{id} {elbow:?} ends at the fill {row:?}"
+    );
+    assert!(
+        near(elbow.y + elbow.height - 0.5, row.y + row.height / 2.),
+        "{id} {elbow:?} turns at the row centre {row:?}"
+    );
+    let node = app.find(id).expect("elbow");
+    let quad = super::quad_style(app, id).expect("elbow box");
+    let sides = quad.border_sides();
+    assert_eq!(
+        (sides.top, sides.right, sides.bottom, sides.left),
+        (0., 0., 1., 1.)
+    );
+    let radii = zgx::native_view::corner_radii(app.ui.scene.borrow().kind(node), elbow);
+    assert!(radii[3] > 2.5 && radii[0] == 0., "{id} corners {radii:?}");
+}
+
 #[test]
 fn stacked_connectors_follow_the_parent_ring_and_label() {
     use super::{CommitId, WorkspaceParent, diff_of, harness, mount_shell_at, workspace};
@@ -599,7 +632,15 @@ fn stacked_connectors_follow_the_parent_ring_and_label() {
             "sibling stems must tile without overlapping: {stem:?} after {bottom}"
         );
         bottom = stem.y + stem.height;
-        assert!(near(bottom - 0.5, circle.y + circle.height / 2.));
+        let centre = circle.y + circle.height / 2.;
+        if child == "last" {
+            // The line ends here, so the stem stops where the rounded elbow
+            // takes over and the elbow's bottom border is the tick.
+            let row = app.bounds("workspace-last");
+            assert_elbow(&mut app, "stack-tick-last", stem, row);
+        } else {
+            assert!(near(bottom - 0.5, centre));
+        }
     }
     assert!(near(
         detail_connector.y,
@@ -665,19 +706,7 @@ fn stacked_connectors_follow_the_parent_ring_and_label() {
     ));
     assert!(near(project_tick.x, project_line.x + project_line.width));
     assert!(near(project_tick.x + project_tick.width, base_row.x));
-    let empty_tick = app.bounds("project-tick-/repo-5");
-    assert!(near(
-        empty_tick.y + empty_tick.height / 2.,
-        empty.y + empty.height / 2.
-    ));
-    assert!(near(empty_tick.x + empty_tick.width, empty.x));
-    assert!(
-        near(
-            project_line.y + project_line.height,
-            empty.y + empty.height / 2.
-        ),
-        "project line {project_line:?} ends at the last rail row {empty:?}"
-    );
+    assert_elbow(&mut app, "project-tick-/repo-5", project_line, empty);
     let feature_tick = app.bounds("stack-tick-feature");
     assert!(near(
         feature_tick.y + feature_tick.height / 2.,
@@ -705,22 +734,15 @@ fn stacked_connectors_follow_the_parent_ring_and_label() {
     );
     let clean = app.bounds("workspace-clean");
     let clean_circle = app.bounds("workspace-circle-clean");
-    let clean_tick = app.bounds("project-tick-/repo-6");
     let project_line = app.bounds("project-line-/repo");
     assert!(
         near(clean_circle.x, base_circle.x),
         "empty rows sit at the workspace indent"
     );
-    assert!(near(
-        clean_tick.y + clean_tick.height / 2.,
-        clean.y + clean.height / 2.
-    ));
-    assert!(near(clean_tick.x + clean_tick.width, clean.x));
+    assert_elbow(&mut app, "project-tick-/repo-6", project_line, clean);
+    let empty_tick = app.bounds("project-tick-/repo-5");
     assert!(
-        near(
-            project_line.y + project_line.height,
-            clean.y + clean.height / 2.
-        ),
-        "project line {project_line:?} ends at the unfolded empty row {clean:?}"
+        near(empty_tick.height, 1.) && near(empty_tick.x + empty_tick.width, empty.x),
+        "Sin cambios is no longer last, so its tick is a straight junction"
     );
 }

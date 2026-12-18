@@ -19,6 +19,9 @@ pub struct SidebarConnector {
     pub start_row: usize,
     pub start: SidebarConnectorStart,
     pub turn: bool,
+    /// The turn ends its line, so its elbow is drawn rounded; a turn that a
+    /// later sibling's segment continues stays a straight junction.
+    pub last: bool,
 }
 
 #[derive(Default)]
@@ -99,7 +102,7 @@ fn sidebar_connectors(rows: &[SidebarItem]) -> Vec<SidebarConnector> {
         .collect::<Vec<_>>();
     edges.reverse();
     let mut lane_ends = [None, None];
-    edges
+    let mut connectors: Vec<_> = edges
         .into_iter()
         .map(|(row, parent, turn)| {
             let end = &mut lane_ends[usize::from(turn)];
@@ -121,9 +124,19 @@ fn sidebar_connectors(rows: &[SidebarItem]) -> Vec<SidebarConnector> {
                 start_row,
                 start,
                 turn,
+                last: turn,
             }
         })
-        .collect()
+        .collect();
+    let continued: HashSet<_> = connectors
+        .iter()
+        .filter(|edge| edge.start == SidebarConnectorStart::ElbowBottom)
+        .map(|edge| edge.start_row)
+        .collect();
+    for edge in &mut connectors {
+        edge.last = edge.turn && !continued.contains(&edge.row);
+    }
+    connectors
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -219,17 +232,17 @@ mod tests {
             layout
                 .for_project(Path::new("/project"))
                 .iter()
-                .map(|edge| (edge.row, edge.start_row, edge.start, edge.turn))
+                .map(|edge| (edge.row, edge.start_row, edge.start, edge.turn, edge.last))
                 .collect::<Vec<_>>()
         };
         assert_eq!(
             segments(&layout),
             [
-                (1, 0, ParentRingBottom, true),
-                (2, 1, ParentRingBottom, false),
-                (3, 2, ChildRingTop, false),
-                (4, 3, ChildRingTop, false),
-                (5, 1, ElbowBottom, true),
+                (1, 0, ParentRingBottom, true, false),
+                (2, 1, ParentRingBottom, false, false),
+                (3, 2, ChildRingTop, false, false),
+                (4, 3, ChildRingTop, false, false),
+                (5, 1, ElbowBottom, true, true),
             ]
         );
         projects[0].rows[2].stats = Some(DiffStats {
@@ -244,7 +257,10 @@ mod tests {
         assert_eq!(layout.builds, 2);
         assert_eq!(
             segments(&layout),
-            [(1, 0, ParentRingBottom, true), (2, 1, ElbowBottom, true)]
+            [
+                (1, 0, ParentRingBottom, true, false),
+                (2, 1, ElbowBottom, true, true)
+            ]
         );
     }
 }
