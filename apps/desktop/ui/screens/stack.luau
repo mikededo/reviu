@@ -125,7 +125,6 @@ local function view(read: () -> Model?, dispatch: Dispatch): Node
 			row = true,
 			label = `Nivel {level.index}, {level.title}`,
 			description = if level.active then "Workspace actual" else nil,
-			tooltip = level.title,
 			h = row_height(),
 			w_full = true,
 			shrink = 0,

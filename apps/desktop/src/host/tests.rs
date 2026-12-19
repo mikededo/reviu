@@ -4734,6 +4734,12 @@ fn stack_level_applies_its_range_immediately_and_the_anchor_has_no_text() {
     assert!(app.bounds("stack-level-3").y < app.bounds("stack-level-2").y);
     assert!(app.bounds("stack-level-2").y < app.bounds("stack-level-1").y);
     assert!(app.bounds("stack-level-1").y < app.bounds("stack-trunk").y);
+    // A row's tooltip would cover the rows below it: hovering past the tooltip delay adds
+    // no text.
+    let texts = app.texts();
+    app.hover("stack-level-3");
+    app.frames(90);
+    assert_eq!(app.texts(), texts, "hovering a stack row shows a tooltip");
     app.keys("Escape");
     assert!(app.wait_until(|app| !app.shown("stack-level-3")));
 
@@ -4839,10 +4845,10 @@ fn stack_branch_child_connector_hangs_from_its_branch_marker() {
         app.find("stack-spine-4").is_none(),
         "the topmost row has only a branch-to-branch edge"
     );
-    // The context menu's panel and rows: 28 pt rows 6 pt inside a 264 pt panel.
+    // The context menu's panel with denser rows: 24 pt rows 6 pt inside a 264 pt panel.
     let panel = app.bounds("stack-timeline");
     let branch_row = app.bounds("stack-level-3");
-    assert!(near(branch_row.height, 28.), "row {branch_row:?}");
+    assert!(near(branch_row.height, 24.), "row {branch_row:?}");
     assert!(near(panel.width, 264. - 12.), "panel content {panel:?}");
     // The parent's line comes up the spine and turns right into the branch ring through a
     // quarter circle: the arc's box starts at the spine's left edge and the horizontal

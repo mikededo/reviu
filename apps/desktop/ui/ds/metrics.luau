@@ -86,10 +86,11 @@ return {
 	hairline = function(): number
 		return 1
 	end,
-	-- The stack popover reads as a context menu: its rows and its rings are
-	-- a menu row's height and the sidebar's status ring.
+	-- The stack popover reads as a context menu's panel, but its rows are denser
+	-- than a menu's: it lists a chain to scan at a glance, not actions to aim at.
+	-- Its rings are the sidebar's status ring.
 	stack_row = function(): number
-		return 28
+		return 24
 	end,
 	stack_marker = function(): number
 		return 14
