@@ -15,8 +15,8 @@ use crate::app::file_tree::{TreeKind, TreeRow};
 pub use crate::app::guide_view::*;
 use crate::app::state::guide::{GuideLoad, ResolvedGuide, stop_for_point};
 use crate::app::state::{
-    AppState, DiffStats, Load, Route, ThemeDraft, WorkspaceEntry, sidebar_pending,
-    workspace_pending, workspace_visible,
+    AppState, Comparison, DiffStats, Load, Route, ThemeDraft, WorkspaceEntry, sidebar_pending,
+    workspace_active, workspace_pending, workspace_visible,
 };
 use crate::domain::config::LaunchApp;
 use crate::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
@@ -25,7 +25,7 @@ use crate::domain::theme::{
     Appearance, CustomTheme, ThemeId, ThemeNameError, TokenGroup, TokenKind, catalog,
     check_theme_name, resolve_custom, valid_tokens,
 };
-use crate::domain::workspace::{CommitId, Repo, WorkspaceParent};
+use crate::domain::workspace::{CommitId, Repo, WorkspaceBookmarks, WorkspaceParent};
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum ProjectState {
@@ -62,6 +62,21 @@ pub struct SidebarItem {
     pub parent: Option<String>,
     pub more: u32,
     pub open: bool,
+    /// Bookmark levels of the workspace's own changes; the toggle shows at two or more.
+    pub levels: u32,
+    pub levels_open: bool,
+    /// Set on a bookmark sub-row, which stands under its workspace row.
+    pub level: Option<SidebarLevel>,
+}
+
+/// The bookmark level a sub-row shows. Its click names `workspace` and the
+/// level's `commit`; core finds the range in the layout it holds then.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SidebarLevel {
+    pub workspace: String,
+    pub label: String,
+    pub name: String,
+    pub commit: CommitId,
 }
 
 pub fn sidebar(state: &AppState) -> Vec<SidebarProject> {
@@ -81,7 +96,13 @@ pub fn sidebar(state: &AppState) -> Vec<SidebarProject> {
             };
             let mut project = sidebar_project(state, key, repo, false, loading, slot.declared);
             if let Some(overview) = slot.overview.ready() {
-                sidebar_rows(state, &mut project, &overview.workspaces, &overview.parents);
+                sidebar_rows(
+                    state,
+                    &mut project,
+                    &overview.workspaces,
+                    &overview.parents,
+                    &overview.bookmarks,
+                );
             }
             project
         })
@@ -104,7 +125,13 @@ fn live_sidebar(state: &AppState, repo: &Repo) -> SidebarProject {
         ProjectState::Ready,
         false,
     );
-    sidebar_rows(state, &mut project, &state.workspaces, &state.parents);
+    sidebar_rows(
+        state,
+        &mut project,
+        &state.workspaces,
+        &state.parents,
+        &state.bookmarks,
+    );
     project
 }
 
@@ -136,6 +163,7 @@ fn sidebar_rows(
     project: &mut SidebarProject,
     entries: &[WorkspaceEntry],
     parents: &BTreeMap<String, WorkspaceParent>,
+    bookmarks: &BTreeMap<String, WorkspaceBookmarks>,
 ) {
     let mut rows = Vec::new();
     let mut pending = false;
@@ -165,6 +193,9 @@ fn sidebar_rows(
             parent: None,
             more: 0,
             open: false,
+            levels: 0,
+            levels_open: false,
+            level: None,
         };
         if !empty || (active && state.settings.hide_empty) {
             rows.push(item);
@@ -172,7 +203,8 @@ fn sidebar_rows(
             project.empty.push(item);
         }
     }
-    project.rows = sidebar_forest(state, &project.path, rows, parents);
+    let forest = sidebar_forest(state, &project.path, rows, parents);
+    project.rows = with_levels(state, &project.path, project.live, forest, bookmarks);
     project.inert = !pending && project.rows.is_empty() && project.empty.is_empty();
     let mut rail: Vec<usize> = project
         .rows
@@ -263,6 +295,103 @@ fn sidebar_forest(
         }
     }
     output
+}
+
+/// Puts a sub-row under each unfolded workspace row with two or more bookmark
+/// levels, right after the row and before its stacked workspaces.
+fn with_levels(
+    state: &AppState,
+    root: &Path,
+    live: bool,
+    rows: Vec<SidebarItem>,
+    bookmarks: &BTreeMap<String, WorkspaceBookmarks>,
+) -> Vec<SidebarItem> {
+    let mut output = Vec::with_capacity(rows.len());
+    for mut row in rows {
+        let Some(bookmarks) = bookmarks
+            .get(&row.name)
+            .filter(|bookmarks| bookmarks.unfolds())
+        else {
+            output.push(row);
+            continue;
+        };
+        row.levels = bookmarks.levels.len() as u32;
+        row.levels_open = state
+            .open_levels
+            .contains(&(root.to_owned(), row.name.clone()));
+        if !row.levels_open {
+            output.push(row);
+            continue;
+        }
+        let levels = level_rows(state, root, live, &row, bookmarks);
+        // The sub-row that is open takes the selection, so its workspace row does not.
+        row.active = row.active && !levels.iter().any(|level| level.active);
+        output.push(row);
+        output.extend(levels);
+    }
+    output
+}
+
+/// A level row hangs from its workspace row as a stacked workspace does, so
+/// the connectors give it the same lane: a turn under a root workspace, the
+/// straight line under a stacked one. It is keyed by its workspace and commit,
+/// which a level inserted below it cannot reuse.
+fn level_rows(
+    state: &AppState,
+    root: &Path,
+    live: bool,
+    row: &SidebarItem,
+    bookmarks: &WorkspaceBookmarks,
+) -> Vec<SidebarItem> {
+    let open = state
+        .open
+        .as_ref()
+        .filter(|open| live && open.name == row.name && workspace_active(state, &row.name));
+    bookmarks
+        .level_ranges()
+        .zip(&bookmarks.levels)
+        .map(|((base, commit), level)| {
+            let (label, name) = level_names(&level.refs);
+            let opened = bookmarks.opened_head(commit);
+            let active = open.is_some_and(|open| {
+                matches!(&open.comparison, Comparison::Range { base: shown, head }
+                    if shown == base && head.as_ref() == opened)
+            });
+            SidebarItem {
+                // A name no workspace can take keeps the sub-row apart in the connectors.
+                name: format!("{}\u{1}{}", row.name, commit.as_str()),
+                path: row.path.clone(),
+                status: row.status,
+                working: false,
+                active,
+                hidden: row.hidden,
+                stats: state.level_stats(root, base, commit),
+                stacked: true,
+                parent: Some(row.name.clone()),
+                more: 0,
+                open: false,
+                levels: 0,
+                levels_open: false,
+                level: Some(SidebarLevel {
+                    workspace: row.name.clone(),
+                    label,
+                    name,
+                    commit: commit.clone(),
+                }),
+            }
+        })
+        .collect()
+}
+
+/// A bookmark's label drops its first `segment/`, as `miquelddg/x` shows `x`;
+/// the full names go in the description.
+fn level_names(refs: &[String]) -> (String, String) {
+    let label = refs
+        .iter()
+        .map(|name| name.split_once('/').map_or(name.as_str(), |(_, rest)| rest))
+        .collect::<Vec<_>>()
+        .join(" · ");
+    (label, refs.join(" · "))
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]

@@ -77,6 +77,10 @@ return {
 	stack_more_height = function(): number
 		return 20
 	end,
+	-- The branch icon inside a workspace row's level toggle, beside its count.
+	level_toggle_icon = function(): number
+		return 12
+	end,
 	empty_row = function(): number
 		return 24
 	end,

@@ -900,3 +900,288 @@ fn stacked_connectors_follow_the_parent_ring_and_label() {
         "Sin cambios is no longer last, so its tick is a straight junction"
     );
 }
+
+// The `+additions` or `−deletions` texts of a sidebar row, left to right.
+fn texts_starting(app: &TestApp, prefix: &str) -> Vec<Rect> {
+    let scene = app.ui.scene.borrow();
+    let mut found = vec![];
+    let mut stack = vec![scene.root()];
+    while let Some(node) = stack.pop() {
+        if let NodeKind::Text { text, .. } = scene.kind(node)
+            && text.starts_with(prefix)
+        {
+            found.push(scene.bounds(node));
+        }
+        stack.extend(scene.children(node).iter().rev());
+    }
+    found
+}
+
+#[test]
+fn bookmark_levels_hang_from_their_workspace_as_its_children() {
+    use super::{
+        BookmarkLevel, CommitId, WorkspaceBookmarks, diff_of, harness, mount_shell_at, workspace,
+    };
+    use reviu_core::app::state::Comparison;
+    use std::sync::Arc;
+    use zgx_script::Value;
+
+    let mut harness = harness();
+    let vcs = Arc::get_mut(&mut harness.vcs).expect("unique vcs");
+    let trunk = "aaaaaaaaaaaa1111";
+    let base = "bbbbbbbbbbbb2222";
+    let head = "cccccccccccc3333";
+    vcs.workspaces = Ok(vec![workspace("feature", head)]);
+    vcs.bookmarks = [(
+        "feature".to_string(),
+        WorkspaceBookmarks {
+            base: CommitId::new(trunk),
+            tip: CommitId::new(head),
+            levels: vec![
+                BookmarkLevel {
+                    commit: CommitId::new(base),
+                    refs: vec!["mike/bank-account".into()],
+                },
+                BookmarkLevel {
+                    commit: CommitId::new(head),
+                    refs: vec!["mike/movement-detail".into()],
+                },
+            ],
+        },
+    )]
+    .into();
+    vcs.diff = Box::new(move |_, _| Ok(diff_of("file.rs", head)));
+    let (desktop, mut app) = mount_shell_at(&harness, Some((1100., 720.)));
+    assert!(
+        app.wait_until(|app| app.shown("levels-feature")),
+        "{:?}",
+        app.error()
+    );
+    assert_eq!(app.text("levels-feature"), "2");
+    assert!(
+        app.find(&format!("level-feature/{base}")).is_none(),
+        "folded by default"
+    );
+
+    let near = |a: f32, b: f32| (a - b).abs() < 0.02;
+    let toggle = app.bounds("levels-feature");
+    let row = app.bounds("workspace-feature");
+    let toggle_centre = toggle.y + toggle.height / 2.;
+    assert!(
+        near(toggle_centre, row.y + row.height / 2.),
+        "the toggle sits on the row's centre line: {toggle:?} in {row:?}"
+    );
+    let stats = texts_starting(&app, "+")
+        .into_iter()
+        .find(|rect| rect.y >= row.y && rect.y < row.y + row.height)
+        .expect("the workspace row shows its additions");
+    assert!(
+        stats.x >= toggle.x + toggle.width && near(stats.y + stats.height / 2., toggle_centre),
+        "the toggle sits beside the stats: {toggle:?} then {stats:?}"
+    );
+
+    app.click("levels-feature");
+    assert!(
+        app.wait_until(|app| app.shown(&format!("level-feature/{base}"))
+            && app.shown(&format!("level-feature/{head}"))),
+        "{:?}",
+        app.error()
+    );
+    let first = app.bounds(&format!("level-feature/{base}"));
+    let second = app.bounds(&format!("level-feature/{head}"));
+    let row = app.bounds("workspace-feature");
+    assert!(
+        near(first.y, row.y + row.height) && near(second.y, first.y + first.height),
+        "the sub-rows hang right below the workspace row: {row:?}, {first:?}, {second:?}"
+    );
+    for (label, sub) in [("first", first), ("second", second)] {
+        assert!(
+            near(sub.height, 30.),
+            "{label} sub-row is {} pt high, not $reviu.size.sidebarRow",
+            sub.height
+        );
+    }
+
+    // A level hangs from its root workspace as a stacked child does: its row
+    // starts where the turn from the workspace's ring ends, and its icon and
+    // label sit in the row as the workspace's circle and label sit in its own.
+    let circle = app.bounds("workspace-circle-feature");
+    let icon = app.bounds(&format!("level-circle-feature/{base}"));
+    assert!(
+        first.x > row.x && near(icon.x - first.x, circle.x - row.x),
+        "the branch icon {icon:?} sits where a child's status circle does, not at {circle:?}"
+    );
+    assert!(near(icon.width, circle.width));
+    assert!(
+        near(icon.y + icon.height / 2., first.y + first.height / 2.),
+        "the branch icon is centred on its row"
+    );
+    let tick = app.bounds(&format!("stack-tick-feature\u{1}{base}"));
+    assert!(
+        near(tick.x + tick.width, first.x)
+            && near(tick.y + tick.height / 2., first.y + first.height / 2.),
+        "the turn from the workspace's ring ends at the first level: {tick:?}, {first:?}"
+    );
+    let label = app.bounds(&format!("level-label-feature/{base}"));
+    assert!(
+        near(
+            label.x - first.x,
+            app.bounds("workspace-label-feature").x - row.x
+        ),
+        "the label takes the label column of its row"
+    );
+    assert_eq!(
+        app.text(&format!("level-label-feature/{base}")),
+        "bank-account"
+    );
+    assert_eq!(
+        app.text(&format!("level-label-feature/{head}")),
+        "movement-detail"
+    );
+    assert!(
+        !app.texts().iter().any(|text| text.contains("mike/")),
+        "the owner segment stays out of the labels: {:?}",
+        app.texts()
+    );
+
+    let displayed = || {
+        desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .expect("active")
+            .comparison
+            .clone()
+    };
+    // The published fill of each level row, base first: the publisher must
+    // follow the open comparison, which changes while the workspace does not.
+    let fills = || {
+        let model = desktop.model.with_untracked(Clone::clone);
+        let projects = model.field("sidebar").map_or(&[][..], Value::items);
+        projects
+            .iter()
+            .flat_map(|project| project.field("rows").map_or(&[][..], Value::items))
+            .filter(|row| row.field("level").is_some_and(|level| *level != Value::Nil))
+            .map(|row| row.field("active").is_some_and(Value::truthy))
+            .collect::<Vec<_>>()
+    };
+    let root = desktop.state.borrow().repo.ready().unwrap().root.clone();
+    assert!(
+        app.wait_until(|_| {
+            let state = desktop.state.borrow();
+            [(trunk, base), (base, head)].iter().all(|(below, level)| {
+                state
+                    .level_stats(&root, &CommitId::new(*below), &CommitId::new(*level))
+                    .is_some()
+            })
+        }),
+        "the level stats settle before the clicks"
+    );
+    app.click(&format!("level-feature/{base}"));
+    assert!(
+        app.wait_until(|_| {
+            displayed()
+                == Comparison::Range {
+                    base: CommitId::new(trunk),
+                    head: Some(CommitId::new(base)),
+                }
+        }),
+        "the first level opens trunk..{base}: {:?}",
+        displayed()
+    );
+    assert!(
+        app.wait_until(|_| fills() == [true, false]),
+        "{:?}",
+        fills()
+    );
+    app.click(&format!("level-feature/{head}"));
+    assert!(
+        app.wait_until(|_| {
+            displayed()
+                == Comparison::Range {
+                    base: CommitId::new(base),
+                    head: None,
+                }
+        }),
+        "the working copy's level opens {base}..@: {:?}",
+        displayed()
+    );
+    assert!(
+        app.wait_until(|_| fills() == [false, true]),
+        "the fill moves to the open level: {:?}",
+        fills()
+    );
+
+    app.click("levels-feature");
+    assert!(
+        app.wait_until(|app| !app.shown(&format!("level-feature/{base}"))
+            && !app.shown(&format!("level-feature/{head}")))
+    );
+}
+
+#[test]
+fn a_pass_reads_the_refs_version_with_its_listing_and_a_moved_one_reads_the_layout() {
+    use super::{RefsVersion, harness, mount_shell_at};
+    use std::cell::Cell;
+    use std::rc::Rc;
+
+    let harness = harness();
+    *harness.vcs.refs.lock().unwrap() = Some(RefsVersion::new("op1"));
+    let (desktop, mut app) = mount_shell_at(&harness, None);
+    assert!(app.wait_until(|_| {
+        let state = desktop.state.borrow();
+        state.repo.ready().is_some()
+            && state
+                .workspaces
+                .iter()
+                .all(|entry| entry.stats.ready().is_some())
+            && harness.log.count("layout") > 0
+    }));
+    app.frames(4);
+    let pass = |app: &mut TestApp| {
+        let done = Rc::new(Cell::new(false));
+        let finished = done.clone();
+        let worker = desktop.clone();
+        app.executor.borrow_mut().spawn(async move {
+            worker.refresh_once(0).await;
+            finished.set(true);
+        });
+        assert!(app.wait_until(|_| done.get()), "the pass did not finish");
+        app.frames(4);
+    };
+    let layouts = harness.log.count("layout");
+    let probes = harness.log.count("refs_version");
+
+    pass(&mut app);
+    assert_eq!(
+        harness.log.count("refs_version"),
+        probes + 1,
+        "every pass probes"
+    );
+    assert_eq!(
+        harness.log.last_thread("refs_version"),
+        harness.log.last_thread("workspaces:"),
+        "the probe runs on the listing's worker"
+    );
+    assert_eq!(
+        harness.log.count("layout"),
+        layouts,
+        "an unchanged version reads nothing"
+    );
+
+    *harness.vcs.refs.lock().unwrap() = Some(RefsVersion::new("op2"));
+    pass(&mut app);
+    assert!(
+        app.wait_until(|_| harness.log.count("layout") == layouts + 1),
+        "a moved version reads the layout once: {} reads",
+        harness.log.count("layout") - layouts
+    );
+    app.frames(4);
+    pass(&mut app);
+    assert_eq!(
+        harness.log.count("layout"),
+        layouts + 1,
+        "the layout read carried the new version"
+    );
+}

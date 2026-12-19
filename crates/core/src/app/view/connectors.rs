@@ -199,6 +199,9 @@ mod tests {
             parent: parent.map(str::to_owned),
             more: 0,
             open: false,
+            levels: 0,
+            levels_open: false,
+            level: None,
         }
     }
 

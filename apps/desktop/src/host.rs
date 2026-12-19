@@ -1584,7 +1584,8 @@ impl Desktop {
             self.diff_started.set(None);
         }
         if self.opening.get()
-            && let Msg::OpenProjectWorkspace { project, .. } = &msg
+            && let Msg::OpenProjectWorkspace { project, .. }
+            | Msg::OpenBookmarkLevel { project, .. } = &msg
             && self
                 .state
                 .borrow()
@@ -1821,7 +1822,9 @@ impl Desktop {
                 continue;
             }
             let stats_owner = match &effect {
-                Effect::LoadParentStats { repo, .. } => Some(StatsOwner::Parent(repo.root.clone())),
+                Effect::LoadParentStats { repo, .. } | Effect::LoadLevelStats { repo, .. } => {
+                    Some(StatsOwner::Parent(repo.root.clone()))
+                }
                 Effect::LoadStats { repo, .. } => Some(StatsOwner::Live(repo.root.clone())),
                 Effect::LoadOverviewStats { path, .. } => {
                     let ticket = *stats_tickets.entry(path.clone()).or_insert_with(|| {
@@ -2058,6 +2061,20 @@ impl Desktop {
                     .state
                     .borrow()
                     .needs_parent_stats(&repo.root, &workspace.name, *request)
+            {
+                continue;
+            }
+            if let Effect::LoadLevelStats {
+                repo,
+                base,
+                head,
+                request,
+                ..
+            } = &effect
+                && !self
+                    .state
+                    .borrow()
+                    .needs_level_stats(&repo.root, base, head, *request)
             {
                 continue;
             }
@@ -2456,6 +2473,12 @@ fn parse_project_workspace(kind: &str, value: &Value) -> Option<Msg> {
     match kind {
         "open_project_workspace" => Some(Msg::OpenProjectWorkspace { project, workspace }),
         "toggle_stack" => Some(Msg::ToggleStack { project, workspace }),
+        "toggle_levels" => Some(Msg::ToggleLevels { project, workspace }),
+        "open_level" => Some(Msg::OpenBookmarkLevel {
+            project,
+            workspace,
+            commit: CommitId::new(as_text(value.field("commit")?)?),
+        }),
         "set_project_reviewed" => Some(Msg::SetProjectReviewed {
             project,
             workspace,
@@ -2520,7 +2543,9 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         | "set_project_reviewed"
         | "set_project_hidden"
         | "open_in"
-        | "toggle_stack" => parse_project_workspace(kind, value?),
+        | "toggle_stack"
+        | "toggle_levels"
+        | "open_level" => parse_project_workspace(kind, value?),
         "go_home" => Some(Msg::GoHome),
         "reload" => Some(Msg::Reload),
         "set_theme" => Some(Msg::SetTheme(parse_theme(as_text(value?)?)?)),

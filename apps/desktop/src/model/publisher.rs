@@ -12,7 +12,9 @@ use reviu_core::domain::diff::Diff;
 use reviu_core::domain::review::WorkspaceReview;
 use reviu_core::domain::settings::FileRules;
 use reviu_core::domain::theme::{CustomTheme, ThemeId, resolve_custom, valid_tokens};
-use reviu_core::domain::workspace::{CommitId, Repo, Revision, WorkspaceParent};
+use reviu_core::domain::workspace::{
+    CommitId, Repo, Revision, WorkspaceBookmarks, WorkspaceParent,
+};
 use reviu_core::ports::ThreadInfo;
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -573,7 +575,13 @@ struct SidebarInput {
     folded: BTreeSet<PathBuf>,
     open_empty: BTreeSet<PathBuf>,
     open_stacks: BTreeSet<(PathBuf, String)>,
+    open_levels: BTreeSet<(PathBuf, String)>,
     parents: BTreeMap<String, WorkspaceParent>,
+    bookmarks: BTreeMap<String, WorkspaceBookmarks>,
+    level_stats: u64,
+    // A level row takes the current fill from the open comparison, which can
+    // change while the open workspace stays the same.
+    comparison: Option<(String, Comparison)>,
     entries: Vec<SidebarEntryInput>,
     projects: Vec<SidebarSlotInput>,
 }
@@ -588,7 +596,11 @@ impl SidebarInput {
             folded: state.folded_projects.clone(),
             open_empty: state.open_empty.clone(),
             open_stacks: state.open_stacks.clone(),
+            open_levels: state.open_levels.clone(),
             parents: state.parents.clone(),
+            bookmarks: state.bookmarks.clone(),
+            level_stats: state.level_stats_version(),
+            comparison: open_comparison(state),
             entries: state
                 .workspaces
                 .iter()
@@ -610,7 +622,18 @@ impl SidebarInput {
             && self.folded == state.folded_projects
             && self.open_empty == state.open_empty
             && self.open_stacks == state.open_stacks
+            && self.open_levels == state.open_levels
             && self.parents == state.parents
+            && self.bookmarks == state.bookmarks
+            && self.level_stats == state.level_stats_version()
+            && self
+                .comparison
+                .as_ref()
+                .map(|(name, comparison)| (name.as_str(), comparison))
+                == state
+                    .open
+                    .as_ref()
+                    .map(|open| (open.name.as_str(), &open.comparison))
             && sidebar_entries_match(&self.entries, &state.workspaces, |entry| {
                 live_sidebar_listing(state, entry)
             })
@@ -632,6 +655,7 @@ struct SidebarSlotInput {
 struct SidebarOverviewInput {
     name: String,
     parents: BTreeMap<String, WorkspaceParent>,
+    bookmarks: BTreeMap<String, WorkspaceBookmarks>,
     entries: Vec<SidebarEntryInput>,
 }
 
@@ -643,6 +667,7 @@ impl SidebarSlotInput {
             Load::Ready(overview) => Load::Ready(SidebarOverviewInput {
                 name: overview.repo.name.clone(),
                 parents: overview.parents.clone(),
+                bookmarks: overview.bookmarks.clone(),
                 entries: overview
                     .workspaces
                     .iter()
@@ -675,6 +700,7 @@ impl SidebarSlotInput {
             (Load::Ready(stored), Load::Ready(overview)) => {
                 stored.name == overview.repo.name
                     && stored.parents == overview.parents
+                    && stored.bookmarks == overview.bookmarks
                     && sidebar_entries_match(&stored.entries, &overview.workspaces, |entry| {
                         sidebar_listing(state, &overview.repo.root, &overview.parents, entry)
                     })
@@ -1294,4 +1320,9 @@ fn active_workspace(state: &AppState) -> Option<&str> {
 
 fn threads_working(threads: &[ThreadInfo]) -> bool {
     threads.iter().any(|thread| thread.working)
+}
+
+fn open_comparison(state: &AppState) -> Option<(String, Comparison)> {
+    let open = state.open.as_ref()?;
+    Some((open.name.clone(), open.comparison.clone()))
 }

@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
 use reviu_core::domain::diff::{Diff, FileStatus, LineKind, fnv1a_64};
-use reviu_core::domain::workspace::Workspace;
+use reviu_core::domain::workspace::{BookmarkLevel, CommitId, Workspace, WorkspaceBookmarks};
 use reviu_core::ports::{PortError, Snapshot, Vcs};
 use reviu_git::GitCli;
 use tempfile::TempDir;
@@ -1981,7 +1981,7 @@ fn workspace_parents_follow_worktree_heads_through_forks_and_chains() {
 
     let cli = GitCli::new();
     let repo = cli.repo(&root).unwrap();
-    let parents = cli.workspace_parents(&repo).unwrap();
+    let parents = cli.workspace_layout(&repo).unwrap().parents;
     let edges: Vec<_> = parents
         .iter()
         .map(|(name, parent)| (name.as_str(), parent.name.as_str(), parent.tip.as_str()))
@@ -2030,7 +2030,7 @@ fn workspace_parents_follow_worktree_heads_through_forks_and_chains() {
             "child",
         ],
     );
-    let parents = cli.workspace_parents(&repo).unwrap();
+    let parents = cli.workspace_layout(&repo).unwrap().parents;
     assert!(
         !parents.contains_key("top"),
         "an ambiguous nearest ancestor must not fall through to middle"
@@ -2193,4 +2193,132 @@ fn workspace_activity_is_the_heads_committer_time_and_a_missing_head_costs_only_
     let broken = find_workspace(&workspaces, &broken);
     assert_eq!(broken.head.commit.as_str(), missing.as_str());
     assert_eq!(broken.active_at, None);
+}
+
+#[test]
+fn workspace_levels_name_the_branches_between_each_workspace_and_its_parent() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, "trunk.txt", "trunk\n");
+    let trunk = commit_all(&root, "trunk");
+    let add = |name: &str, from: &str| {
+        let path = temp.path().join(name);
+        run_git(
+            &root,
+            &[
+                "worktree",
+                "add",
+                "-q",
+                "-b",
+                name,
+                path.to_str().unwrap(),
+                from,
+            ],
+        );
+        write_file(&path, &format!("{name}.txt"), name);
+        commit_all(&path, name)
+    };
+    let a = add("a", "main");
+    // Branch `a` stays a bookmark; without its worktree it is no workspace to
+    // stack on, just as the jj case has no workspace on `a`.
+    run_git(
+        &root,
+        &[
+            "worktree",
+            "remove",
+            temp.path().join("a").to_str().unwrap(),
+        ],
+    );
+    let b = add("b", "a");
+    let c = add("c", "b");
+
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).unwrap();
+    let layout = cli.workspace_layout(&repo).unwrap();
+    let edges: Vec<_> = layout
+        .parents
+        .iter()
+        .map(|(name, parent)| (name.as_str(), parent.name.as_str(), parent.tip.as_str()))
+        .collect();
+    assert_eq!(edges, [("c", "b", b.as_str())]);
+    assert_eq!(
+        layout.bookmarks["b"],
+        WorkspaceBookmarks {
+            base: CommitId::new(&trunk),
+            tip: CommitId::new(&b),
+            levels: vec![
+                BookmarkLevel {
+                    commit: CommitId::new(&a),
+                    refs: vec!["a".into()],
+                },
+                BookmarkLevel {
+                    commit: CommitId::new(&b),
+                    refs: vec!["b".into()],
+                },
+            ],
+        }
+    );
+    assert_eq!(
+        layout.bookmarks["c"],
+        WorkspaceBookmarks {
+            base: CommitId::new(&b),
+            tip: CommitId::new(&c),
+            levels: vec![BookmarkLevel {
+                commit: CommitId::new(&c),
+                refs: vec!["c".into()],
+            }],
+        }
+    );
+}
+
+#[test]
+fn the_refs_version_moves_with_a_branch_and_not_with_a_read() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = init_repo(&temp, "repo", "main");
+    write_file(&root, "trunk.txt", "trunk\n");
+    commit_all(&root, "trunk");
+    let path = temp.path().join("feature");
+    run_git(
+        &root,
+        &[
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "feature",
+            path.to_str().unwrap(),
+            "main",
+        ],
+    );
+    write_file(&path, "a.txt", "a\n");
+    let a = commit_all(&path, "a");
+    write_file(&path, "b.txt", "b\n");
+    commit_all(&path, "b");
+
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).unwrap();
+    let version = || cli.refs_version(&repo).unwrap().expect("git can tell");
+    let first = version();
+    assert_eq!(version(), first, "reading changes nothing");
+    assert_eq!(
+        cli.workspace_layout(&repo).unwrap().refs,
+        Some(first.clone()),
+        "the layout carries the version it was read at"
+    );
+
+    // No head moves in any of these.
+    run_git(&root, &["branch", "level", &a]);
+    let created = version();
+    assert_ne!(created, first, "a new branch");
+    run_git(&root, &["branch", "-f", "level", "main"]);
+    let moved = version();
+    assert_ne!(moved, created, "a moved branch");
+    run_git(&root, &["branch", "-D", "level"]);
+    assert_eq!(version(), first, "deleting it restores the old refs");
 }

@@ -42,6 +42,7 @@ use jj_lib::merge::Diff;
 use jj_lib::merge::Merge;
 use jj_lib::merged_tree::MergedTree;
 use jj_lib::object_id::ObjectId as _;
+use jj_lib::op_store::OperationId;
 use jj_lib::ref_name::WorkspaceName;
 use jj_lib::repo::ReadonlyRepo;
 use jj_lib::repo::Repo as _;
@@ -71,7 +72,8 @@ use reviu_core::domain::workspace::Revision;
 use reviu_core::domain::workspace::StackGraph;
 use reviu_core::domain::workspace::StackNode;
 use reviu_core::domain::workspace::Workspace as ReviewWorkspace;
-use reviu_core::domain::workspace::workspace_parents;
+use reviu_core::domain::workspace::workspace_layout;
+use reviu_core::domain::workspace::{RefsVersion, WorkspaceLayout};
 use reviu_core::ports::PortError;
 use reviu_core::ports::Snapshot;
 
@@ -174,14 +176,19 @@ impl Library {
         self.with_repo(path, Snapshot::Skip, |session| session.revisions())
     }
 
-    pub(super) fn parents(
-        &self,
-        path: &Path,
-    ) -> Result<
-        std::collections::BTreeMap<String, reviu_core::domain::workspace::WorkspaceParent>,
-        PortError,
-    > {
-        self.with_repo(path, Snapshot::Skip, |session| session.parents())
+    pub(super) fn layout(&self, path: &Path) -> Result<WorkspaceLayout, PortError> {
+        self.with_repo(path, Snapshot::Skip, |session| session.layout())
+    }
+
+    /// The operation head alone, a directory read: no view or index to load,
+    /// as a refresh would.
+    pub(super) fn refs_version(&self, path: &Path) -> Result<RefsVersion, PortError> {
+        let root = workspace_root(path)?;
+        let session = self.session(&root)?;
+        let session = session
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        Ok(RefsVersion::new(session.single_operation_head()?.hex()))
     }
 
     pub(super) fn stack(
@@ -258,10 +265,14 @@ impl Session {
     }
 
     fn refresh(&mut self, snapshot: Snapshot) -> Result<(), PortError> {
-        // `@` is one operation. Divergent heads are left for the user to resolve.
-        self.require_single_operation_head()?;
+        let operation = self.single_operation_head()?;
         if snapshot == Snapshot::Refresh {
+            // The snapshot's operation is loaded below, with any it diverged from.
             self.snapshot()?;
+        } else if operation == *self.repo.op_id() {
+            // Loading the head reads its view and index, which only a new
+            // operation changes.
+            return Ok(());
         }
         let head = self
             .workspace
@@ -277,16 +288,17 @@ impl Session {
         Ok(())
     }
 
-    fn require_single_operation_head(&self) -> Result<(), PortError> {
-        let heads = self
+    /// `@` is one operation. Divergent heads are left for the user to resolve.
+    fn single_operation_head(&self) -> Result<OperationId, PortError> {
+        let mut heads = self
             .repo
             .loader()
             .op_heads_store()
             .get_op_heads()
             .block_on()
             .map_err(|error| invalid(error.to_string()))?;
-        if heads.len() == 1 {
-            Ok(())
+        if let (Some(head), true) = (heads.pop(), heads.is_empty()) {
+            Ok(head)
         } else {
             Err(invalid(
                 "The \"@\" expression resolved to more than one operation".into(),
@@ -457,25 +469,30 @@ impl Session {
             .collect()
     }
 
-    fn parents(
-        &self,
-    ) -> Result<
-        std::collections::BTreeMap<String, reviu_core::domain::workspace::WorkspaceParent>,
-        PortError,
-    > {
+    fn layout(&self) -> Result<WorkspaceLayout, PortError> {
         let trunk = self.single("trunk()")?;
-        let workspaces: Vec<_> = self
-            .workspaces()?
-            .into_iter()
+        let workspaces = self.workspaces()?;
+        let stacking: Vec<_> = workspaces
+            .iter()
             .filter(|workspace| !workspace.is_default)
+            .cloned()
             .collect();
         let expression = format!("::working_copies() ~ ::{}", exact_commit(trunk.id()));
         let nodes = self.stack_nodes(&expression, &workspaces)?;
-        Ok(workspace_parents(
-            &our_commit(trunk.id()),
-            &workspaces,
-            &nodes,
-        ))
+        // A truncated read can end a chain early, which looks like a fork point.
+        let truncated = nodes.len() > STACK_LIMIT;
+        let mut layout = workspace_layout(&our_commit(trunk.id()), &stacking, &workspaces, &nodes);
+        if truncated {
+            layout.bookmarks.clear();
+        }
+        layout.refs = Some(self.refs_version());
+        Ok(layout)
+    }
+
+    /// Any operation can move a bookmark, and one that moves none (a
+    /// snapshot) also moves a head, which reads the layout anyway.
+    fn refs_version(&self) -> RefsVersion {
+        RefsVersion::new(self.repo.op_id().hex())
     }
 
     fn stack(&self, known: &[ReviewWorkspace]) -> Result<Option<StackGraph>, PortError> {

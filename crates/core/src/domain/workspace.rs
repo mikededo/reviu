@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
 
@@ -128,12 +129,81 @@ pub struct DiffRange {
 }
 
 mod parents;
-pub use parents::workspace_parents;
+pub use parents::workspace_layout;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct WorkspaceParent {
     pub name: String,
     pub tip: CommitId,
+}
+
+/// The stacking and bookmark levels of every workspace, from one read of the
+/// repository's nodes.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct WorkspaceLayout {
+    pub parents: BTreeMap<String, WorkspaceParent>,
+    pub bookmarks: BTreeMap<String, WorkspaceBookmarks>,
+    /// The refs the layout was read against, taken before its nodes, so a
+    /// later version tells that a bookmark or branch may have changed since.
+    pub refs: Option<RefsVersion>,
+}
+
+/// A value that changes whenever a repository's bookmarks or branches may
+/// have: jj's current operation, a hash of Git's local branches. Only
+/// equality means anything, and only within one adapter.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RefsVersion(String);
+
+impl RefsVersion {
+    pub fn new(version: impl Into<String>) -> Self {
+        Self(version.into())
+    }
+}
+
+/// The bookmarked commits in a workspace's own changes, from its base up to its
+/// head. `tip` is the commit the head folds into: the level it stands on
+/// shows the working copy's edits.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WorkspaceBookmarks {
+    pub base: CommitId,
+    pub tip: CommitId,
+    pub levels: Vec<BookmarkLevel>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct BookmarkLevel {
+    pub commit: CommitId,
+    pub refs: Vec<String>,
+}
+
+impl WorkspaceBookmarks {
+    /// Whether the levels show as sub-rows: a single level is the task itself.
+    pub fn unfolds(&self) -> bool {
+        self.levels.len() >= 2
+    }
+
+    /// Each level's `(base, head)` range: from the level below it, or the
+    /// workspace base for the first one, up to the level itself.
+    pub fn level_ranges(&self) -> impl Iterator<Item = (&CommitId, &CommitId)> {
+        let below =
+            std::iter::once(&self.base).chain(self.levels.iter().map(|level| &level.commit));
+        below.zip(self.levels.iter().map(|level| &level.commit))
+    }
+
+    /// The range the level at `commit` shows: from the level below it up to
+    /// the level, or up to the working copy (`None`) for the level the head
+    /// folds into, so its local edits show.
+    pub fn level_range(&self, commit: &CommitId) -> Option<(&CommitId, Option<&CommitId>)> {
+        self.level_ranges()
+            .find(|(_, head)| *head == commit)
+            .map(|(base, head)| (base, self.opened_head(head)))
+    }
+
+    /// The head a level at `commit` opens on: the level itself, or the working
+    /// copy (`None`) for the level the head folds into.
+    pub fn opened_head<'a>(&self, commit: &'a CommitId) -> Option<&'a CommitId> {
+        (*commit != self.tip).then_some(commit)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]

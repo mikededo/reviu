@@ -152,7 +152,9 @@ impl Desktop {
             // A new project can start loading while the rotating probe is in flight.
             let probe = matches!(
                 effect,
-                Effect::LoadStats { .. } | Effect::LoadParentStats { .. }
+                Effect::LoadStats { .. }
+                    | Effect::LoadParentStats { .. }
+                    | Effect::LoadLevelStats { .. }
             );
             if probe {
                 let mut fanout = self.stats_fanout.borrow_mut();
@@ -217,7 +219,9 @@ impl Desktop {
             .flatten();
         let compare = previous.clone();
         let incremental = self.state.borrow().background_previous(&effect);
-        let ports = if let Effect::LoadParentStats { repo, .. } = &effect {
+        let ports = if let Effect::LoadParentStats { repo, .. }
+        | Effect::LoadLevelStats { repo, .. } = &effect
+        {
             self.project_ports(self.project_vcs(&repo.root))
         } else {
             self.ports.borrow().clone()
@@ -259,7 +263,11 @@ impl Desktop {
         let feedback_edit = msg.edits_feedback();
         let effects = {
             let mut state = self.state.borrow_mut();
-            if let Msg::RepoLoaded(result) = &mut msg {
+            if let Msg::RepoLoaded(result)
+            | Msg::RepoPolled {
+                listing: result, ..
+            } = &mut msg
+            {
                 let Ok((repo, entries)) = result else {
                     return false;
                 };

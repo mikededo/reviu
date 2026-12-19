@@ -11,8 +11,8 @@ use std::sync::{Arc, Mutex};
 use reviu_core::domain::diff::{Diff, fnv1a_64, parse_git_patch};
 use reviu_core::domain::files::{BlameLine, FileBlame, FileContent, MAX_FILE_BYTES};
 use reviu_core::domain::workspace::{
-    ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, StackGraph, StackNode, Workspace,
-    WorkspaceParent, workspace_parents,
+    ChangeId, CommitId, DiffRange, RefsVersion, Repo, RepoPath, Revision, StackGraph, StackNode,
+    Workspace, WorkspaceLayout, workspace_layout,
 };
 use reviu_core::ports::{PortError, Snapshot, Vcs};
 
@@ -610,6 +610,18 @@ impl GitCli {
         Ok(())
     }
 
+    /// Every local branch and the commit it names, one `refname\0oid` per line.
+    fn local_branch_refs(&self, cwd: &Path) -> Result<String, PortError> {
+        self.run(
+            cwd,
+            &[
+                "for-each-ref",
+                "--format=%(refname)%00%(objectname)",
+                "refs/heads",
+            ],
+        )
+    }
+
     fn worktree_entries(&self, cwd: &Path) -> Result<Vec<WorktreeEntry>, PortError> {
         let args = ["worktree", "list", "--porcelain", "-z"];
         let stdout = self.run(cwd, &args)?;
@@ -1204,13 +1216,17 @@ impl Vcs for GitCli {
         Ok((diff != *previous).then_some(diff))
     }
 
-    fn workspace_parents(
-        &self,
-        repo: &Repo,
-    ) -> Result<BTreeMap<String, WorkspaceParent>, PortError> {
+    fn workspace_layout(&self, repo: &Repo) -> Result<WorkspaceLayout, PortError> {
+        // Read before the graph, so a branch that moves during the read leaves a
+        // version that the next pass sees change.
+        let refs = self.local_branch_refs(&repo.root)?;
+        let empty = WorkspaceLayout {
+            refs: Some(refs_version(&refs)),
+            ..WorkspaceLayout::default()
+        };
         let work = tempfile::tempdir()?;
         let Some(trunk_ref) = self.resolved_history(&repo.root, work.path())?.trunk_ref else {
-            return Ok(BTreeMap::new());
+            return Ok(empty);
         };
         let trunk = self.run(
             &repo.root,
@@ -1227,7 +1243,7 @@ impl Vcs for GitCli {
             })
             .collect::<Vec<_>>();
         if tips.is_empty() {
-            return Ok(BTreeMap::new());
+            return Ok(empty);
         }
         fs::write(&input, format!("^{trunk}\n{}\n", tips.join("\n")))?;
         let output = self.run_opts_with_stdin_file(
@@ -1243,20 +1259,16 @@ impl Vcs for GitCli {
             &RunOptions::plain(),
             &input,
         )?;
-        let refs = self.run(
-            &repo.root,
-            &[
-                "for-each-ref",
-                "--format=%(refname)%00%(objectname)",
-                "refs/heads",
-            ],
-        )?;
         let nodes = parse_workspace_nodes(&output, &parse_local_branches(&refs)?)?;
-        Ok(workspace_parents(
-            &CommitId::new(trunk),
-            &workspaces,
-            &nodes,
-        ))
+        Ok(WorkspaceLayout {
+            refs: empty.refs,
+            ..workspace_layout(&CommitId::new(trunk), &workspaces, &workspaces, &nodes)
+        })
+    }
+
+    fn refs_version(&self, repo: &Repo) -> Result<Option<RefsVersion>, PortError> {
+        let refs = self.local_branch_refs(&repo.root)?;
+        Ok(Some(refs_version(&refs)))
     }
 
     fn stack_graph(&self, ws: &Workspace) -> Result<Option<StackGraph>, PortError> {
@@ -1276,14 +1288,7 @@ impl Vcs for GitCli {
             return Ok(None);
         };
         let base_name = self.trunk_name(&ws.path, trunk_ref)?;
-        let branch_output = self.run(
-            &ws.path,
-            &[
-                "for-each-ref",
-                "--format=%(refname)%00%(objectname)",
-                "refs/heads",
-            ],
-        )?;
+        let branch_output = self.local_branch_refs(&ws.path)?;
         let branches = parse_local_branches(&branch_output)?;
         let entries = self.worktree_entries(&ws.path)?;
         // A detached worktree can be the only reference to a descendant.
@@ -1749,6 +1754,12 @@ fn parse_stack_log(output: &str) -> Result<StackLog<'_>, PortError> {
         }
     }
     Ok(graph)
+}
+
+/// A hash of `local_branch_refs`: it changes when a branch is created,
+/// moved, renamed or deleted.
+fn refs_version(refs: &str) -> RefsVersion {
+    RefsVersion::new(format!("{:016x}", fnv1a_64(refs.as_bytes())))
 }
 
 fn parse_local_branches(output: &str) -> Result<BTreeMap<String, Vec<String>>, PortError> {

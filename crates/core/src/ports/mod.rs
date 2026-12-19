@@ -1,4 +1,3 @@
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -11,7 +10,7 @@ use crate::domain::guide::Guide;
 use crate::domain::review::WorkspaceReview;
 use crate::domain::settings::Settings;
 use crate::domain::workspace::{
-    CommitId, Repo, RepoPath, Revision, StackGraph, Workspace, WorkspaceParent,
+    CommitId, RefsVersion, Repo, RepoPath, Revision, StackGraph, Workspace, WorkspaceLayout,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -44,11 +43,14 @@ pub trait Vcs: Send + Sync {
         Err(PortError::NotARepo(cwd.to_path_buf()))
     }
     fn workspaces(&self, repo: &Repo) -> Result<Vec<Workspace>, PortError>;
-    fn workspace_parents(
-        &self,
-        _repo: &Repo,
-    ) -> Result<BTreeMap<String, WorkspaceParent>, PortError> {
-        Ok(BTreeMap::new())
+    fn workspace_layout(&self, _repo: &Repo) -> Result<WorkspaceLayout, PortError> {
+        Ok(WorkspaceLayout::default())
+    }
+    /// A cheap read, taken on every pass, that tells whether the layout's
+    /// bookmarks or branches may have changed. `None` when the adapter cannot
+    /// tell, so only a change of heads reads the layout again.
+    fn refs_version(&self, _repo: &Repo) -> Result<Option<RefsVersion>, PortError> {
+        Ok(None)
     }
     fn diff(&self, repo: &Repo, ws: &Workspace, snapshot: Snapshot) -> Result<Diff, PortError>;
     fn diff_if_changed(

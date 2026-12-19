@@ -17,6 +17,14 @@ export type Stats = {
 	deletions: number,
 }
 
+-- A bookmark level under a workspace row with two or more of them.
+export type Level = {
+	workspace: string,
+	label: string,
+	name: string,
+	commit: string,
+}
+
 export type Item = {
 	name: string,
 	path: string,
@@ -28,6 +36,9 @@ export type Item = {
 	stacked: boolean,
 	more: number,
 	open: boolean,
+	levels: number,
+	levels_open: boolean,
+	level: Level?,
 }
 
 export type Project = {
@@ -432,6 +443,122 @@ local function project_tree(project: SidebarProject, current: State<SidebarProje
 	}
 end
 
+local function stats_content(row: State<WorkspaceItem>, prefix: string, field: "additions" | "deletions"): () -> string
+	return function(): string
+		local stats = row:get().stats
+		if stats == nil then
+			return ""
+		end
+		return `{prefix}{stats[field] or 0}`
+	end
+end
+
+-- The `+additions −deletions` of a row, shown once a read has answered.
+local function stats_row(row: State<WorkspaceItem>): Node
+	return ui.show(function(): boolean
+		return row:get().stats ~= nil
+	end, function(): Node
+		return ui.row {
+			shrink = 0,
+			items = "center",
+			gap = "$space.3",
+			ui.text {
+				stats_content(row, "+", "additions"),
+				literal = true,
+				font = "$font.mono",
+				weight = "$font.weight.light",
+				text_size = "$font.size.sm",
+				color = "$success",
+				tabular = true,
+				shrink = 0,
+			},
+			ui.text {
+				stats_content(row, "−", "deletions"),
+				literal = true,
+				font = "$font.mono",
+				weight = "$font.weight.light",
+				text_size = "$font.size.sm",
+				color = "$danger",
+				tabular = true,
+				shrink = 0,
+			},
+		}
+	end)
+end
+
+-- A bookmark level under its workspace row: it opens the workspace on that
+-- level's own range, and reads like a row without a status circle. The row
+-- is keyed by its workspace and commit; everything else can change under it.
+local function level_row(project: string, row: State<WorkspaceItem>, dispatch: (kind: string, value: any?) -> ()): Node
+	local first = row:peek()
+	local level = first.level :: Level
+	local key = `{level.workspace}/{level.commit}`
+	local id = if first.live then `level-{key}` else `level-{project}/{key}`
+	return ui.div {
+		w_full = true,
+		shrink = 0,
+		gap = 0,
+		items = "stretch",
+		pl = function(): number
+			return stack_indent() * (if row:get().stacked then 2 else 1)
+		end,
+		Button {
+			row = true,
+			id = id,
+			w_full = true,
+			h = Metrics.sidebar_row(),
+			pl = "$space.4",
+			pr = "$space.4",
+			py = 0,
+			gap = "$space.4",
+			items = "center",
+			justify = "start",
+			relative = true,
+			rounded = "$radius.md",
+			bg = function(): string
+				return if row:get().active then "$selection.item" else TRANSPARENT
+			end,
+			cursor = "pointer",
+			hover = HOVER_STYLE,
+			active = PRESSED_STYLE,
+			focus = RING,
+			description = function(): string
+				return (row:get().level :: Level).name
+			end,
+			on_click = function()
+				local item = row:peek().level :: Level
+				dispatch("open_level", {
+					project = project,
+					workspace = item.workspace,
+					commit = item.commit,
+				})
+			end,
+			ui.div {
+				id = `level-circle-{key}`,
+				w = Metrics.status(),
+				h = Metrics.status(),
+				shrink = 0,
+				items = "center",
+				justify = "center",
+				Icon.view("branch", Metrics.status()),
+			},
+			ui.text {
+				id = `level-label-{key}`,
+				function(): string
+					return (row:get().level :: Level).label
+				end,
+				literal = true,
+				grow = 1,
+				min_w = 0,
+				text_size = "$reviu.font.size.12",
+				color = "$text.secondary",
+				truncate = true,
+			},
+			stats_row(row),
+		},
+	}
+end
+
 local function workspace_row(
 	project: string,
 	row: State<WorkspaceItem>,
@@ -445,15 +572,6 @@ local function workspace_row(
 		return status_key(item.status, item.working, empty)
 	end
 	local id = if first.live then `workspace-{first.name}` else `workspace-{project}/{first.name}`
-	local function stats_content(prefix: string, field: "additions" | "deletions"): () -> string
-		return function(): string
-			local stats = row:get().stats
-			if stats == nil then
-				return ""
-			end
-			return `{prefix}{stats[field] or 0}`
-		end
-	end
 	local button = Button {
 		row = true,
 		id = id,
@@ -561,34 +679,46 @@ local function workspace_row(
 				}
 			end),
 			ui.show(function(): boolean
-				return row:get().stats ~= nil
+				return (row:get().levels or 0) > 0
 			end, function(): Node
-				return ui.row {
+				return ui.button {
+					id = if first.live then `levels-{first.name}` else `levels-{project}/{first.name}`,
 					shrink = 0,
+					h = Metrics.stack_more_height(),
+					px = "$space.1",
+					py = 0,
+					gap = "$space.1",
 					items = "center",
-					gap = "$space.3",
+					rounded = "$radius.sm",
+					bg = TRANSPARENT,
+					color = "$text.tertiary",
+					cursor = "pointer",
+					hover = { bg = "$hover" },
+					active = { bg = "$pressed" },
+					focus = RING,
+					description = function(): string
+						local item = row:get()
+						local count = item.levels or 0
+						return if item.levels_open then `Ocultar {count} niveles` else `Mostrar {count} niveles`
+					end,
+					on_click = function()
+						dispatch("toggle_levels", { project = project, workspace = row:peek().name })
+					end,
+					Icon.view("branch", Metrics.level_toggle_icon()),
 					ui.text {
-						stats_content("+", "additions"),
+						function(): string
+							return `{row:get().levels or 0}`
+						end,
 						literal = true,
 						font = "$font.mono",
 						weight = "$font.weight.light",
 						text_size = "$font.size.sm",
-						color = "$success",
+						color = "$text.tertiary",
 						tabular = true,
-						shrink = 0,
-					},
-					ui.text {
-						stats_content("−", "deletions"),
-						literal = true,
-						font = "$font.mono",
-						weight = "$font.weight.light",
-						text_size = "$font.size.sm",
-						color = "$danger",
-						tabular = true,
-						shrink = 0,
 					},
 				}
 			end),
+			stats_row(row),
 		},
 	}
 	return ui.div {
@@ -941,6 +1071,9 @@ local function copy_item(item: Item, live: boolean): WorkspaceItem
 		stacked = item.stacked == true,
 		more = item.more or 0,
 		open = item.open == true,
+		levels = item.levels or 0,
+		levels_open = item.levels_open == true,
+		level = item.level,
 		live = live,
 	}
 end
@@ -1023,6 +1156,9 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 						_index: number,
 						row: State<WorkspaceItem>
 					): Node
+						if row:peek().level ~= nil then
+							return level_row(project.path, row, dispatch)
+						end
 						return workspace_row(project.path, row, launch, dispatch)
 					end, {
 						key = function(item: WorkspaceItem): string

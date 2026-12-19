@@ -14,8 +14,8 @@ use reviu_core::domain::guide::Guide;
 use reviu_core::domain::review::WorkspaceReview;
 use reviu_core::domain::settings::{FileKind, FileRule, Settings};
 use reviu_core::domain::workspace::{
-    ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, StackGraph, StackNode, Workspace,
-    WorkspaceParent,
+    BookmarkLevel, ChangeId, CommitId, DiffRange, RefsVersion, Repo, RepoPath, Revision,
+    StackGraph, StackNode, Workspace, WorkspaceBookmarks, WorkspaceLayout, WorkspaceParent,
 };
 use reviu_core::ports::{
     GuideStore, PortError, ReviewStore, SettingsStore, Snapshot, Threads, Vcs,
@@ -378,6 +378,17 @@ impl Log {
             .count()
     }
 
+    /// The thread of the latest call whose entry starts with `prefix`.
+    fn last_thread(&self, prefix: &str) -> Option<ThreadId> {
+        self.entries
+            .lock()
+            .expect("log lock")
+            .iter()
+            .rev()
+            .find(|(name, _)| name.starts_with(prefix))
+            .map(|(_, id)| *id)
+    }
+
     /// Threads of every port call except the startup settings read, which
     /// runs on the UI thread so the first frame has the saved theme.
     fn threads(&self) -> Vec<ThreadId> {
@@ -420,6 +431,9 @@ struct FakeVcs {
     workspaces: Result<Vec<Workspace>, String>,
     parents: BTreeMap<String, WorkspaceParent>,
     parents_read: Option<ParentsFn>,
+    bookmarks: BTreeMap<String, WorkspaceBookmarks>,
+    /// The refs version the layout and the probe report; `None` cannot tell.
+    refs: Mutex<Option<RefsVersion>>,
     stack: Option<StackGraph>,
     diff: DiffFn,
     base_file: Option<String>,
@@ -436,11 +450,21 @@ struct FakeVcs {
 }
 
 impl Vcs for FakeVcs {
-    fn workspace_parents(&self, _: &Repo) -> Result<BTreeMap<String, WorkspaceParent>, PortError> {
-        Ok(self
-            .parents_read
-            .as_ref()
-            .map_or_else(|| self.parents.clone(), |read| read()))
+    fn workspace_layout(&self, _: &Repo) -> Result<WorkspaceLayout, PortError> {
+        self.log.push("layout");
+        Ok(WorkspaceLayout {
+            parents: self
+                .parents_read
+                .as_ref()
+                .map_or_else(|| self.parents.clone(), |read| read()),
+            bookmarks: self.bookmarks.clone(),
+            refs: self.refs.lock().expect("refs lock").clone(),
+        })
+    }
+
+    fn refs_version(&self, _: &Repo) -> Result<Option<RefsVersion>, PortError> {
+        self.log.push("refs_version");
+        Ok(self.refs.lock().expect("refs lock").clone())
     }
 
     fn stack_graph(&self, ws: &Workspace) -> Result<Option<StackGraph>, PortError> {
@@ -814,6 +838,8 @@ fn harness() -> Harness {
         vcs: Arc::new(FakeVcs {
             parents: BTreeMap::new(),
             parents_read: None,
+            bookmarks: BTreeMap::new(),
+            refs: Mutex::new(None),
             stack: None,
             base_file: None,
             files: Vec::new(),

@@ -12,7 +12,8 @@ use reviu_core::app::state::{
 };
 use reviu_core::app::view::{
     self, HomeCard, ProjectItem, ProjectState, RowView, SideLine, SidebarConnector,
-    SidebarConnectorStart, SidebarConnectors, SidebarItem, SidebarProject, TreeRowView,
+    SidebarConnectorStart, SidebarConnectors, SidebarItem, SidebarLevel, SidebarProject,
+    TreeRowView,
 };
 use reviu_core::domain::config::LaunchApp;
 use reviu_core::domain::diff::{FileStatus, LineKind};
@@ -848,6 +849,21 @@ fn sidebar_value(item: &SidebarItem) -> Value {
         ("parent", optional_text(item.parent.as_deref())),
         ("more", number(item.more)),
         ("open", Value::Bool(item.open)),
+        ("levels", number(item.levels)),
+        ("levels_open", Value::Bool(item.levels_open)),
+        (
+            "level",
+            item.level.as_ref().map_or(Value::Nil, sidebar_level_value),
+        ),
+    ])
+}
+
+fn sidebar_level_value(level: &SidebarLevel) -> Value {
+    Value::record([
+        ("workspace", Value::from(level.workspace.as_str())),
+        ("label", Value::from(level.label.as_str())),
+        ("name", Value::from(level.name.as_str())),
+        ("commit", Value::from(level.commit.as_str())),
     ])
 }
 

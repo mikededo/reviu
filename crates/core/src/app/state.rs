@@ -37,7 +37,10 @@ use crate::domain::diff::{Diff, FileDiff, Hunk, Line, LineKind};
 use crate::domain::review::{
     Anchor, Comment, GuideRequest, ReviewStatus, Side, Target, WorkspaceReview,
 };
-use crate::domain::workspace::{CommitId, Repo, RepoPath, Revision, Workspace, WorkspaceParent};
+use crate::domain::workspace::{
+    CommitId, RefsVersion, Repo, RepoPath, Revision, Workspace, WorkspaceBookmarks,
+    WorkspaceLayout, WorkspaceParent,
+};
 use crate::ports::{ReviewStore, Snapshot, ThreadInfo, Threads, Vcs};
 
 pub use crate::domain::settings::{DiffLayout, FileKind, FileRule, Settings, ThemeChoice};
@@ -602,7 +605,12 @@ pub struct AppState {
     pub open_empty: BTreeSet<PathBuf>,
     project_roots: BTreeMap<PathBuf, PathBuf>,
     pub parents: BTreeMap<String, WorkspaceParent>,
+    pub bookmarks: BTreeMap<String, WorkspaceBookmarks>,
     pub open_stacks: BTreeSet<(PathBuf, String)>,
+    pub open_levels: BTreeSet<(PathBuf, String)>,
+    /// The bookmark level a sub-row click chose, resolved again against the
+    /// layout the project switch reads.
+    pending_open_level: Option<CommitId>,
     parent_reads: projects::ParentReads,
     last_stats: projects::LastStats,
     project_seed: Load<()>,
@@ -666,7 +674,10 @@ impl AppState {
             open_empty: BTreeSet::new(),
             project_roots: BTreeMap::new(),
             parents: BTreeMap::new(),
+            bookmarks: BTreeMap::new(),
             open_stacks: BTreeSet::new(),
+            open_levels: BTreeSet::new(),
+            pending_open_level: None,
             parent_reads: projects::ParentReads::default(),
             last_stats: projects::LastStats::default(),
             project_seed: Load::Idle,
@@ -792,6 +803,7 @@ impl AppState {
         checkout::cancel_parent_wait(self);
         self.prefetch = None;
         self.pending_open = None;
+        self.pending_open_level = None;
         self.parent_reads.pending_open = None;
     }
 
@@ -886,6 +898,12 @@ pub enum Msg {
     },
     SettingsLoaded(Result<Settings, String>),
     RepoLoaded(Result<(Repo, Vec<WorkspaceEntry>), String>),
+    /// A pass's listing with the refs version read right after it, on the
+    /// same worker: a bookmark or branch can move while every head stays put.
+    RepoPolled {
+        listing: Result<(Repo, Vec<WorkspaceEntry>), String>,
+        refs: Option<RefsVersion>,
+    },
     ForgetProject(PathBuf),
     ConfigLoaded(Result<(Config, Vec<PathBuf>), String>),
     OverviewLoaded {
@@ -895,11 +913,18 @@ pub enum Msg {
     ParentsLoaded {
         root: PathBuf,
         request: u64,
-        result: Result<BTreeMap<String, WorkspaceParent>, String>,
+        result: Result<WorkspaceLayout, String>,
     },
     ParentStatsLoaded {
         root: PathBuf,
         workspace: String,
+        request: u64,
+        result: Result<DiffStats, String>,
+    },
+    LevelStatsLoaded {
+        root: PathBuf,
+        base: CommitId,
+        head: CommitId,
         request: u64,
         result: Result<DiffStats, String>,
     },
@@ -926,6 +951,21 @@ pub enum Msg {
     ToggleStack {
         project: PathBuf,
         workspace: String,
+    },
+    ToggleLevels {
+        project: PathBuf,
+        workspace: String,
+    },
+    /// Opens a bookmark sub-row: the workspace on the range of its level at
+    /// `commit`, as the accepted layout gives it when the message lands.
+    OpenBookmarkLevel {
+        project: PathBuf,
+        workspace: String,
+        commit: CommitId,
+    },
+    RefsVersionLoaded {
+        root: PathBuf,
+        version: Option<RefsVersion>,
     },
     SetProjectReviewed {
         project: PathBuf,
@@ -1194,6 +1234,13 @@ pub enum Effect {
         base: CommitId,
         request: u64,
     },
+    LoadLevelStats {
+        repo: Repo,
+        workspace: Workspace,
+        base: CommitId,
+        head: CommitId,
+        request: u64,
+    },
     LoadOverviewStats {
         path: PathBuf,
         repo: Repo,
@@ -1218,6 +1265,10 @@ pub enum Effect {
         rules: String,
     },
     LoadRepo {
+        cwd: PathBuf,
+    },
+    /// The background pass's listing, which also reads the refs version.
+    PollRepo {
         cwd: PathBuf,
     },
     LoadStats {
@@ -1358,19 +1409,22 @@ pub fn run_effect(ports: &Ports, effect: Effect) -> Msg {
                 .save(&settings)
                 .map_err(|error| error.to_string()),
         ),
-        Effect::LoadRepo { cwd } => {
-            Msg::RepoLoaded(load_repo(ports, ports.vcs.as_ref(), &cwd, |workspace| {
-                ports
-                    .threads
-                    .for_workspace(&workspace.path)
-                    .unwrap_or_default()
-            }))
+        Effect::LoadRepo { cwd } => Msg::RepoLoaded(list_repo(ports, &cwd)),
+        Effect::PollRepo { cwd } => {
+            let listing = list_repo(ports, &cwd);
+            // A failed read only means this pass cannot tell; heads still can.
+            let refs = listing
+                .as_ref()
+                .ok()
+                .and_then(|(repo, _)| ports.vcs.refs_version(repo).ok().flatten());
+            Msg::RepoPolled { listing, refs }
         }
         effect @ (Effect::LoadConfig
         | Effect::LoadOverview { .. }
         | Effect::LoadOverviewStats { .. }
         | Effect::LoadParents { .. }
         | Effect::LoadParentStats { .. }
+        | Effect::LoadLevelStats { .. }
         | Effect::AddProject(_)
         | Effect::RemoveProject(_)
         | Effect::SeedProjects(_)
@@ -1537,6 +1591,15 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     effects
 }
 
+fn list_repo(ports: &Ports, cwd: &Path) -> Result<(Repo, Vec<WorkspaceEntry>), String> {
+    load_repo(ports, ports.vcs.as_ref(), cwd, |workspace| {
+        ports
+            .threads
+            .for_workspace(&workspace.path)
+            .unwrap_or_default()
+    })
+}
+
 fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     match msg {
         Msg::Feedback(msg) => feedback::update(state, msg),
@@ -1548,6 +1611,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             state.stats_requests.clear();
             state.repo_root = None;
             state.parents.clear();
+            state.bookmarks.clear();
             state.clear_pending_open();
             state.parent_reads.restart();
             state.repo = Load::Loading;
@@ -1605,6 +1669,8 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         | Msg::OverviewStatsLoaded { .. }
         | Msg::ParentsLoaded { .. }
         | Msg::ParentStatsLoaded { .. }
+        | Msg::LevelStatsLoaded { .. }
+        | Msg::RefsVersionLoaded { .. }
         | Msg::ProjectSwitchFailed(_)
         | Msg::ConfigWritten(_)
         | Msg::ProjectsSeeded(_)
@@ -1612,6 +1678,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         | Msg::ToggleProject(_)
         | Msg::ToggleEmpty(_)
         | Msg::ToggleStack { .. }
+        | Msg::ToggleLevels { .. }
         | Msg::SetProjectReviewed { .. }
         | Msg::SetProjectHidden { .. }
         | Msg::OpenIn { .. }) => projects::update(state, msg),
@@ -1619,8 +1686,27 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             checkout::cancel(state);
             projects::update(state, msg)
         }
+        Msg::OpenBookmarkLevel {
+            project,
+            workspace,
+            commit,
+        } => projects::open_level(state, project, workspace, commit),
         Msg::SwitchFromCache { project } => projects::switch_from_cache(state, project),
         Msg::RepoLoaded(Err(text)) => live_listing_failed(state, text),
+        Msg::RepoPolled { listing, refs } => {
+            let root = listing.as_ref().ok().map(|(repo, _)| repo.root.clone());
+            let mut effects = reduce(state, Msg::RepoLoaded(listing));
+            if let Some(root) = root {
+                effects.extend(reduce(
+                    state,
+                    Msg::RefsVersionLoaded {
+                        root,
+                        version: refs,
+                    },
+                ));
+            }
+            effects
+        }
         Msg::StatsLoaded {
             workspace,
             request,
@@ -2677,6 +2763,18 @@ fn initial_comparison(parent: Option<&WorkspaceParent>) -> Comparison {
     })
 }
 
+/// The comparison a bookmark level opens, if `bookmarks` still has it.
+pub(crate) fn level_comparison(
+    bookmarks: &WorkspaceBookmarks,
+    commit: &CommitId,
+) -> Option<Comparison> {
+    let (base, head) = bookmarks.level_range(commit)?;
+    Some(Comparison::Range {
+        base: base.clone(),
+        head: head.cloned(),
+    })
+}
+
 fn open_workspace(state: &mut AppState, name: String) -> Vec<Effect> {
     state.finish_pending_open(&name);
     let comparison = initial_comparison(state.parents.get(&name));
@@ -3052,32 +3150,30 @@ fn revisions_loaded(state: &mut AppState, request: u64, result: Result<Vec<Revis
     }
 }
 
-fn select_comparison(state: &mut AppState, comparison: Comparison) -> Vec<Effect> {
-    if matches!(&state.route, Route::Workspace {name,..} if state.recovery.contains(name)) {
-        return Vec::new();
-    }
-    let active = matches!(
-        &state.route,
-        Route::Workspace { name, .. }
-            if state.open.as_ref().is_some_and(|open| &open.name == name)
-    );
-    if !active {
-        return Vec::new();
-    }
-    let Some(name) = state.open.as_ref().map(|open| open.name.clone()) else {
-        return Vec::new();
+/// The repo and checkout of the workspace on screen, when a comparison can
+/// replace its diff in place.
+fn shown_checkout(state: &AppState) -> Option<(Repo, Workspace)> {
+    let Route::Workspace { name, .. } = &state.route else {
+        return None;
     };
-    let Some(repo) = state.repo.ready().cloned() else {
-        return Vec::new();
-    };
-    let Some(workspace) = state
+    if state.recovery.contains(name) || state.open.as_ref()?.name != *name {
+        return None;
+    }
+    let repo = state.repo.ready()?.clone();
+    let workspace = state
         .workspaces
         .iter()
-        .find(|entry| entry.workspace.name == name)
-        .map(|entry| entry.workspace.clone())
-    else {
+        .find(|entry| &entry.workspace.name == name)?
+        .workspace
+        .clone();
+    Some((repo, workspace))
+}
+
+fn select_comparison(state: &mut AppState, comparison: Comparison) -> Vec<Effect> {
+    let Some((repo, workspace)) = shown_checkout(state) else {
         return Vec::new();
     };
+    let name = workspace.name.clone();
     if !comparison_available(state, &name, &comparison) {
         let text = match &comparison {
             Comparison::Task => "No se pudo cargar la comparación",
@@ -3087,6 +3183,17 @@ fn select_comparison(state: &mut AppState, comparison: Comparison) -> Vec<Effect
         state.set_notice(NoticeKind::Comparison, text);
         return Vec::new();
     }
+    request_comparison(state, repo, workspace, comparison)
+}
+
+/// Reads `comparison` for the workspace on screen, whose diff stays until
+/// the new one is accepted.
+fn request_comparison(
+    state: &mut AppState,
+    repo: Repo,
+    workspace: Workspace,
+    comparison: Comparison,
+) -> Vec<Effect> {
     state.next_request += 1;
     let request = state.next_request;
     let effect = comparison_effect(comparison.clone(), request, repo, workspace);
@@ -3095,6 +3202,18 @@ fn select_comparison(state: &mut AppState, comparison: Comparison) -> Vec<Effect
         open.pending_comparison = Some(comparison);
     }
     vec![effect]
+}
+
+/// Moves the workspace on screen to `comparison` through the same pending
+/// read as a choice in the stack popover. `None` when `workspace` is not the
+/// one on screen.
+fn select_shown_comparison(
+    state: &mut AppState,
+    workspace: &str,
+    comparison: Comparison,
+) -> Option<Vec<Effect>> {
+    let (repo, shown) = shown_checkout(state).filter(|(_, shown)| shown.name == workspace)?;
+    Some(request_comparison(state, repo, shown, comparison))
 }
 
 fn comparison_available(state: &AppState, name: &str, comparison: &Comparison) -> bool {

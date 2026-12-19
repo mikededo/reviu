@@ -11,7 +11,7 @@ use reviu_core::domain::config::{Config, LaunchApp};
 use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::review::{ReviewStatus, WorkspaceReview};
 use reviu_core::domain::workspace::{
-    ChangeId, CommitId, DiffRange, Repo, Revision, Workspace, WorkspaceParent,
+    ChangeId, CommitId, DiffRange, Repo, Revision, Workspace, WorkspaceLayout, WorkspaceParent,
 };
 use reviu_core::ports::Snapshot;
 
@@ -118,18 +118,21 @@ fn parents(root: &str, request: u64, edges: &[(&str, &str, &str)]) -> Msg {
     Msg::ParentsLoaded {
         root: path(root),
         request,
-        result: Ok(edges
-            .iter()
-            .map(|&(child, parent, base)| {
-                (
-                    child.to_owned(),
-                    WorkspaceParent {
-                        name: parent.to_owned(),
-                        tip: CommitId::new(base),
-                    },
-                )
-            })
-            .collect()),
+        result: Ok(WorkspaceLayout {
+            parents: edges
+                .iter()
+                .map(|&(child, parent, base)| {
+                    (
+                        child.to_owned(),
+                        WorkspaceParent {
+                            name: parent.to_owned(),
+                            tip: CommitId::new(base),
+                        },
+                    )
+                })
+                .collect(),
+            ..WorkspaceLayout::default()
+        }),
     }
 }
 

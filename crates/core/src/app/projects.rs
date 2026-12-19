@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::app::state::{Load, WorkspaceEntry};
 use crate::domain::config::Config;
-use crate::domain::workspace::{Repo, WorkspaceParent};
+use crate::domain::workspace::{Repo, WorkspaceBookmarks, WorkspaceParent};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectSlot {
@@ -17,6 +17,7 @@ pub struct ProjectOverview {
     pub repo: Repo,
     pub workspaces: Vec<WorkspaceEntry>,
     pub parents: BTreeMap<String, WorkspaceParent>,
+    pub bookmarks: BTreeMap<String, WorkspaceBookmarks>,
 }
 
 pub fn project_paths(config: &Config, discovered: &[PathBuf]) -> Vec<(PathBuf, bool)> {

@@ -82,7 +82,7 @@ impl AppState {
         if self.review_load_mark.is_some() {
             return None;
         }
-        Some(Effect::LoadRepo {
+        Some(Effect::PollRepo {
             cwd: self.repo.ready()?.root.clone(),
         })
     }
@@ -309,6 +309,24 @@ impl AppState {
                 request,
                 result: Ok(stats),
             } => self.accept_background_parent_stats(&root, &workspace, request, stats),
+            msg @ Msg::RefsVersionLoaded { .. } => {
+                Some(update(self, msg)).filter(|effects| !effects.is_empty())
+            }
+            Msg::RepoPolled { listing, refs } => {
+                let root = listing.as_ref().ok().map(|(repo, _)| repo.root.clone());
+                let listed = self.accept_background(Msg::RepoLoaded(listing));
+                // After the listing, whose own head changes may already read the layout.
+                let polled = root.and_then(|root| {
+                    self.accept_background(Msg::RefsVersionLoaded {
+                        root,
+                        version: refs,
+                    })
+                });
+                match (listed, polled) {
+                    (None, None) => None,
+                    (listed, polled) => Some(listed.into_iter().chain(polled).flatten().collect()),
+                }
+            }
             msg @ (Msg::GuideLoaded { .. }
             | Msg::GuideCandidatesLoaded { .. }
             | Msg::GuideProgressLoaded { .. }) => self.accept_guide_background(msg),

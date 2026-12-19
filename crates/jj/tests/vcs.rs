@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use reviu_core::domain::diff::{Diff, LineKind};
-use reviu_core::domain::workspace::{CommitId, Workspace};
+use reviu_core::domain::workspace::{BookmarkLevel, CommitId, Workspace, WorkspaceBookmarks};
 use reviu_core::ports::{PortError, Snapshot, Vcs};
 use reviu_jj::JjCli;
 use tempfile::TempDir;
@@ -684,7 +684,7 @@ fn workspace_parents_match_real_working_copies_before_folded_tips() {
     let repo = cli.repo(root).unwrap();
     let before = cli.workspaces(&repo).unwrap();
     let child_ws = find_workspace(&before, "child");
-    let parents = cli.workspace_parents(&repo).unwrap();
+    let parents = cli.workspace_layout(&repo).unwrap().parents;
     let edges: Vec<_> = parents
         .iter()
         .map(|(name, parent)| (name.as_str(), parent.name.as_str(), parent.tip.as_str()))
@@ -857,4 +857,116 @@ fn workspace_activity_is_the_heads_committer_time_not_its_author_time() {
         find_workspace(&workspaces, "second").active_at,
         Some(1_700_000_000)
     );
+}
+
+#[test]
+fn workspace_levels_are_the_bookmarks_between_each_workspace_and_its_parent() {
+    if !jj_available() {
+        return;
+    }
+    let fixture = setup();
+    let root = &fixture.root;
+    let dir = fixture._temp.path();
+    run_jj(root, &["new", "main"]);
+    let a = commit_with_file(root, "a.txt", "a\n", "level a");
+    run_jj(root, &["bookmark", "create", "a", "-r", &a]);
+    run_jj(root, &["new", &a]);
+    let b = commit_with_file(root, "b.txt", "b\n", "level b");
+    run_jj(root, &["bookmark", "create", "b", "-r", &b]);
+    let mid = dir.join("mid");
+    add_workspace(root, &mid, "mid", &b);
+    run_jj(root, &["new", &b]);
+    let c = commit_with_file(root, "c.txt", "c\n", "level c");
+    run_jj(root, &["bookmark", "create", "c", "-r", &c]);
+    let top = dir.join("top");
+    add_workspace(root, &top, "top", &c);
+    // Keep the default workspace off the stack, so it gets no levels either.
+    run_jj(root, &["new", "main"]);
+
+    let cli = JjCli::new();
+    let repo = cli.repo(root).unwrap();
+    let layout = cli.workspace_layout(&repo).unwrap();
+    let edges: Vec<_> = layout
+        .parents
+        .iter()
+        .map(|(name, parent)| (name.as_str(), parent.name.as_str(), parent.tip.as_str()))
+        .collect();
+    assert_eq!(edges, [("top", "mid", b.as_str())]);
+    assert_eq!(
+        layout.bookmarks.keys().collect::<Vec<_>>(),
+        [&"mid".to_string(), &"top".to_string()]
+    );
+    assert_eq!(
+        layout.bookmarks["mid"],
+        WorkspaceBookmarks {
+            base: CommitId::new(&fixture.main_commit),
+            tip: CommitId::new(&b),
+            levels: vec![
+                BookmarkLevel {
+                    commit: CommitId::new(&a),
+                    refs: vec!["a".into()],
+                },
+                BookmarkLevel {
+                    commit: CommitId::new(&b),
+                    refs: vec!["b".into()],
+                },
+            ],
+        }
+    );
+    assert_eq!(
+        layout.bookmarks["top"],
+        WorkspaceBookmarks {
+            base: CommitId::new(&b),
+            tip: CommitId::new(&c),
+            levels: vec![BookmarkLevel {
+                commit: CommitId::new(&c),
+                refs: vec!["c".into()],
+            }],
+        },
+        "a single bookmark is the task: no toggle"
+    );
+}
+
+#[test]
+fn the_refs_version_moves_with_a_bookmark_and_not_with_a_read() {
+    if !jj_available() {
+        return;
+    }
+    let fixture = setup();
+    let root = &fixture.root;
+    run_jj(root, &["new", "main"]);
+    let a = commit_with_file(root, "a.txt", "a\n", "level a");
+    run_jj(root, &["new", &a]);
+    commit_with_file(root, "b.txt", "b\n", "level b");
+
+    let cli = JjCli::new();
+    let repo = cli.repo(root).unwrap();
+    let version = || cli.refs_version(&repo).unwrap().expect("jj can tell");
+    let first = version();
+    assert_eq!(version(), first, "reading records no operation");
+    assert_eq!(
+        cli.workspace_layout(&repo).unwrap().refs,
+        Some(first.clone()),
+        "the layout carries the version it was read at"
+    );
+
+    // No head moves in any of these.
+    run_jj(root, &["bookmark", "create", "level", "-r", &a]);
+    let created = version();
+    assert_ne!(created, first, "a new bookmark");
+    run_jj(
+        root,
+        &[
+            "bookmark",
+            "set",
+            "level",
+            "-r",
+            "main",
+            "--allow-backwards",
+        ],
+    );
+    let moved = version();
+    assert_ne!(moved, created, "a moved bookmark");
+    run_jj(root, &["bookmark", "delete", "level"]);
+    assert_ne!(version(), moved, "a deleted bookmark");
 }

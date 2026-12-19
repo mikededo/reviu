@@ -231,6 +231,8 @@ Cambios, Guía and Código: 26 pt pills with a full radius and only their label,
 ### Rows and trees
 Sidebar rows, file trees and lists: hover and the current item fill the row; a batch selection colours the label with the accent, never a second fill. A row's hierarchy hangs from 1 pt tree lines (see Shapes); depth past one level never adds indentation. A project row carries no review count. A project with nothing to list is inert, in the list and in the folded rail: no chevron (its name keeps its place), no hover and no click, but right click still offers its menu.
 
+A workspace row whose own changes hold two or more levels (commits with a bookmark, or a branch in Git) carries a level toggle beside its stats, in the style of the stack's `+N` button: the `branch` icon and the count of levels. It starts folded and stays as left for the session. Unfolded, one row per level hangs from the workspace row, base first, before any stacked workspace: the `branch` icon in the child column, where a stacked workspace's status circle sits, the bookmark name without its first `owner/` segment in secondary text (several bookmarks on one commit share the row, as in the stack popover), and its own stats. The row of the open comparison takes the current fill instead of its workspace. A workspace with one level has no toggle: that level is the task. Rows in the *Sin cambios* group carry no toggle.
+
 ### Diff and code
 One number column (two in unified diffs) plus the sign, the same type, line height and wrapping in the diff, the guide and Código. Line numbers are the comment targets. A selected range highlights gutter and lines as one block with no gaps. The side of a comparison without code shows faint diagonal lines (`ds/hatch`), unbroken from row to row.
 

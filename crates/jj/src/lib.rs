@@ -2,7 +2,7 @@
 
 mod library;
 
-use std::collections::{BTreeMap, HashMap, VecDeque};
+use std::collections::{HashMap, VecDeque};
 use std::fs;
 use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ use std::sync::{Arc, Mutex};
 use reviu_core::domain::diff::Diff;
 use reviu_core::domain::files::{FileBlame, FileContent, MAX_FILE_BYTES};
 use reviu_core::domain::workspace::{
-    CommitId, Repo, RepoPath, Revision, StackGraph, Workspace, WorkspaceParent,
+    CommitId, RefsVersion, Repo, RepoPath, Revision, StackGraph, Workspace, WorkspaceLayout,
 };
 use reviu_core::ports::{PortError, Snapshot, Vcs};
 
@@ -87,11 +87,12 @@ impl Vcs for JjCli {
         self.library.workspaces(&repo.root)
     }
 
-    fn workspace_parents(
-        &self,
-        repo: &Repo,
-    ) -> Result<BTreeMap<String, WorkspaceParent>, PortError> {
-        self.library.parents(&repo.root)
+    fn workspace_layout(&self, repo: &Repo) -> Result<WorkspaceLayout, PortError> {
+        self.library.layout(&repo.root)
+    }
+
+    fn refs_version(&self, repo: &Repo) -> Result<Option<RefsVersion>, PortError> {
+        self.library.refs_version(&repo.root).map(Some)
     }
 
     fn stack_graph(&self, ws: &Workspace) -> Result<Option<StackGraph>, PortError> {

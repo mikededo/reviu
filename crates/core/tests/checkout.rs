@@ -6,7 +6,8 @@ use reviu_core::app::state::{
 };
 use reviu_core::domain::review::WorkspaceReview;
 use reviu_core::domain::workspace::{
-    ChangeId, CommitId, Repo, Revision, Workspace, WorkspaceParent,
+    BookmarkLevel, ChangeId, CommitId, Repo, Revision, Workspace, WorkspaceBookmarks,
+    WorkspaceLayout, WorkspaceParent,
 };
 
 fn repo() -> Repo {
@@ -136,14 +137,17 @@ fn a_cli_open_after_switching_uses_its_own_parent_reply_and_requested_tab() {
         Msg::ParentsLoaded {
             root: repo().root,
             request: open_request,
-            result: Ok([(
-                "feature".to_string(),
-                WorkspaceParent {
-                    name: "parent".to_string(),
-                    tip: tip.clone(),
-                },
-            )]
-            .into()),
+            result: Ok(WorkspaceLayout {
+                parents: [(
+                    "feature".to_string(),
+                    WorkspaceParent {
+                        name: "parent".to_string(),
+                        tip: tip.clone(),
+                    },
+                )]
+                .into(),
+                ..WorkspaceLayout::default()
+            }),
         },
     );
     assert_eq!(state.route, route("feature", Tab::Guide));
@@ -239,19 +243,45 @@ fn a_checkout_missing_after_the_fresh_listing_is_reported_and_dropped() {
 
 #[test]
 fn navigating_while_the_request_waits_cancels_it() {
-    let mut state = loaded(listing());
-    update(&mut state, request("/elsewhere/new", Tab::Code));
+    let level = Msg::OpenBookmarkLevel {
+        project: repo().root,
+        workspace: "feature".to_string(),
+        commit: CommitId::new("b"),
+    };
+    for (click, opened) in [
+        (Msg::OpenWorkspace("default".to_string()), "default"),
+        (level, "feature"),
+    ] {
+        let mut state = loaded(listing());
+        state.bookmarks = [(
+            "feature".to_string(),
+            WorkspaceBookmarks {
+                base: CommitId::new("T"),
+                tip: CommitId::new("feature-head"),
+                levels: ["b", "feature-head"]
+                    .into_iter()
+                    .map(|commit| BookmarkLevel {
+                        commit: CommitId::new(commit),
+                        refs: vec![commit.to_string()],
+                    })
+                    .collect(),
+            },
+        )]
+        .into();
+        update(&mut state, request("/elsewhere/new", Tab::Code));
 
-    update(&mut state, Msg::OpenWorkspace("default".to_string()));
-    let mut relisted = listing();
-    relisted.push(entry("new", "/elsewhere/new"));
-    update(&mut state, Msg::RepoLoaded(Ok((repo(), relisted))));
+        update(&mut state, click);
+        let mut relisted = listing();
+        relisted.push(entry("new", "/elsewhere/new"));
+        update(&mut state, Msg::RepoLoaded(Ok((repo(), relisted))));
 
-    assert_eq!(state.route, route("default", Tab::Code));
-    assert_eq!(
-        state.take_checkout_outcomes(),
-        vec![(7, CheckoutOutcome::Cancelled)]
-    );
+        assert_eq!(state.route, route(opened, Tab::Code));
+        assert_eq!(
+            state.take_checkout_outcomes(),
+            vec![(7, CheckoutOutcome::Cancelled)],
+            "{opened}"
+        );
+    }
 }
 
 #[test]

@@ -4,12 +4,14 @@ use std::path::{Path, PathBuf};
 use crate::app::projects::{ProjectOverview, ProjectSlot, project_paths};
 use crate::domain::config::{Config, LaunchApp};
 use crate::domain::diff::Diff;
-use crate::domain::workspace::{CommitId, Repo, Workspace, WorkspaceParent};
+use crate::domain::workspace::{
+    CommitId, RefsVersion, Repo, Workspace, WorkspaceBookmarks, WorkspaceLayout, WorkspaceParent,
+};
 
 use super::{
     AppState, Comparison, DiffStats, Effect, Load, Msg, NoticeKind, Ports, Route, WorkspaceEntry,
-    checkout, initial_comparison, load_repo, open_workspace, open_workspace_with_comparison,
-    set_hidden, set_reviewed,
+    checkout, initial_comparison, level_comparison, load_repo, open_workspace_with_comparison,
+    select_shown_comparison, set_hidden, set_reviewed,
 };
 use crate::ports::Snapshot;
 
@@ -23,8 +25,89 @@ pub(super) struct ParentReads {
     live: LiveParentReads,
     live_in_flight: BTreeMap<PathBuf, u64>,
     overview_in_flight: BTreeMap<PathBuf, u64>,
-    previous: BTreeMap<PathBuf, BTreeMap<String, WorkspaceParent>>,
+    previous: BTreeMap<PathBuf, WorkspaceLayout>,
     stats: BTreeMap<PathBuf, ParentStats>,
+    levels: LevelStats,
+}
+
+/// A bookmark level's `(base, head)` commits.
+type LevelPair = (CommitId, CommitId);
+
+/// The diffs of bookmark levels by project root, kept per fixed pair of
+/// commits. `version` moves whenever a pair is dropped or a read settles, so
+/// whoever shows them compares one number instead of every pair.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+struct LevelStats {
+    roots: BTreeMap<PathBuf, BTreeMap<LevelPair, LevelStat>>,
+    version: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct LevelStat {
+    request: u64,
+    load: Load<DiffStats>,
+}
+
+impl LevelStats {
+    fn get(&self, root: &Path, pair: &LevelPair) -> Option<&LevelStat> {
+        self.roots.get(root)?.get(pair)
+    }
+
+    /// A pair with no read yet, or whose last read failed, so a later layout,
+    /// unfold or reload tries it again.
+    fn needs_read(&self, root: &Path, pair: &LevelPair) -> bool {
+        self.get(root, pair)
+            .is_none_or(|stat| matches!(stat.load, Load::Failed(_)))
+    }
+
+    fn start(&mut self, root: &Path, pair: LevelPair, request: u64) {
+        let load = Load::Loading;
+        self.roots
+            .entry(root.to_owned())
+            .or_default()
+            .insert(pair, LevelStat { request, load });
+    }
+
+    /// Records a reply if its pair is still kept and it is the pair's latest
+    /// read: a reply for a dropped or forgotten pair changes nothing.
+    fn settle(
+        &mut self,
+        root: &Path,
+        pair: &LevelPair,
+        request: u64,
+        result: Result<DiffStats, String>,
+    ) {
+        let Some(stat) = self
+            .roots
+            .get_mut(root)
+            .and_then(|stats| stats.get_mut(pair))
+            .filter(|stat| stat.request == request && stat.load.is_loading())
+        else {
+            return;
+        };
+        stat.load = match result {
+            Ok(stats) => Load::Ready(stats),
+            Err(error) => Load::Failed(error),
+        };
+        self.version += 1;
+    }
+
+    fn retain(&mut self, root: &Path, keep: impl Fn(&LevelPair) -> bool) {
+        let Some(stats) = self.roots.get_mut(root) else {
+            return;
+        };
+        let before = stats.len();
+        stats.retain(|pair, _| keep(pair));
+        if stats.len() != before {
+            self.version += 1;
+        }
+    }
+
+    fn forget(&mut self, root: &Path) {
+        if self.roots.remove(root).is_some() {
+            self.version += 1;
+        }
+    }
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
@@ -33,6 +116,9 @@ struct LiveParentReads {
     queued: Option<ListedHeads>,
     forced: bool,
     applied_poll: u64,
+    /// The refs of the last live layout applied, which a pass's own refs
+    /// version is compared with.
+    refs: Option<RefsVersion>,
 }
 
 impl ParentReads {
@@ -94,9 +180,15 @@ impl ParentReads {
     }
 
     pub(super) fn restart(&mut self) {
+        // The version keeps moving, so nothing compared with an older one matches.
+        let levels = LevelStats {
+            version: self.levels.version + 1,
+            ..LevelStats::default()
+        };
         *self = Self {
             next_request: self.next_request,
             live_in_flight: std::mem::take(&mut self.live_in_flight),
+            levels,
             ..Self::default()
         };
     }
@@ -128,7 +220,7 @@ pub(super) fn run_effect(ports: &Ports, effect: Effect) -> Msg {
             result: ports
                 .vcs_for
                 .vcs(&path)
-                .workspace_parents(&repo)
+                .workspace_layout(&repo)
                 .map_err(|error| error.to_string()),
             root: path,
         },
@@ -146,6 +238,24 @@ pub(super) fn run_effect(ports: &Ports, effect: Effect) -> Msg {
                 .map_err(|error| error.to_string()),
             root: repo.root,
             workspace: workspace.name,
+            request,
+        },
+        Effect::LoadLevelStats {
+            repo,
+            workspace,
+            base,
+            head,
+            request,
+        } => Msg::LevelStatsLoaded {
+            result: ports
+                .vcs_for
+                .vcs(&repo.root)
+                .compare(&repo, &workspace, &base, Some(&head), Snapshot::Skip)
+                .map(|diff| DiffStats::of(&diff))
+                .map_err(|error| error.to_string()),
+            root: repo.root,
+            base,
+            head,
             request,
         },
         Effect::LoadOverviewStats {
@@ -234,7 +344,27 @@ pub(super) fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             Vec::new()
         }
         Msg::ForgetProject(path) => forget(state, &path),
-        Msg::OpenProjectWorkspace { project, workspace } => open(state, project, workspace),
+        Msg::OpenProjectWorkspace { project, workspace } => open(state, project, workspace, None),
+        Msg::RefsVersionLoaded { root, version } => {
+            refs_polled(state, &root, version).unwrap_or_default()
+        }
+        Msg::ToggleLevels { project, workspace } => {
+            toggle(&mut state.open_levels, (project.clone(), workspace));
+            read_levels(state, &project)
+        }
+        Msg::LevelStatsLoaded {
+            root,
+            base,
+            head,
+            request,
+            result,
+        } => {
+            state
+                .parent_reads
+                .levels
+                .settle(&root, &(base, head), request, result);
+            Vec::new()
+        }
         Msg::ProjectSwitchFailed(path) => {
             if state
                 .pending_open
@@ -584,12 +714,14 @@ pub(super) fn retain_live(state: &mut AppState, next_root: Option<&Path>) -> Vec
     if matches!(state.config, Load::Failed(_)) {
         state.projects.remove(index);
         state.parent_reads.stats.remove(&root);
+        state.parent_reads.levels.forget(&root);
         return Vec::new();
     }
     let mut overview = ProjectOverview {
         repo,
         workspaces: state.workspaces.clone(),
         parents: state.parents.clone(),
+        bookmarks: state.bookmarks.clone(),
     };
     for entry in &mut overview.workspaces {
         for thread in &mut entry.threads {
@@ -671,10 +803,12 @@ fn read_overviews(
                 return None;
             }
             if let Load::Ready(overview) = &mut slot.overview {
-                state
-                    .parent_reads
-                    .previous
-                    .insert(key.clone(), std::mem::take(&mut overview.parents));
+                let layout = WorkspaceLayout {
+                    parents: std::mem::take(&mut overview.parents),
+                    bookmarks: std::mem::take(&mut overview.bookmarks),
+                    refs: None,
+                };
+                state.parent_reads.previous.insert(key.clone(), layout);
             }
             state.parent_reads.overview_in_flight.remove(key);
             slot.overview = Load::Loading;
@@ -749,7 +883,7 @@ fn overview_loaded(
     }
 
     state.last_stats.resolve(&root, &workspaces);
-    let parents = state
+    let layout = state
         .parent_reads
         .previous
         .remove(&root)
@@ -757,9 +891,11 @@ fn overview_loaded(
     let mut overview = ProjectOverview {
         repo,
         workspaces,
-        parents,
+        parents: layout.parents,
+        bookmarks: layout.bookmarks,
     };
     retain_listed_parents(&mut overview.parents, overview.workspaces.iter());
+    retain_listed_bookmarks(&mut overview.bookmarks, overview.workspaces.iter());
     let review_failed = overview
         .workspaces
         .iter()
@@ -767,7 +903,7 @@ fn overview_loaded(
     let mut effects = request_overview_stats(&mut overview);
     effects.extend(request_parent_stats(
         &mut state.next_stats,
-        state.parent_reads.stats.entry(root).or_default(),
+        state.parent_reads.stats.entry(root.clone()).or_default(),
         &overview.repo,
         &overview.workspaces,
         &overview.parents,
@@ -775,6 +911,7 @@ fn overview_loaded(
     ));
     effects.push(state.parent_reads.request_overview(&overview.repo));
     state.projects[survivor].overview = Load::Ready(overview);
+    effects.extend(read_levels(state, &root));
     if review_failed {
         state.set_notice(NoticeKind::ReviewLoad, "No se pudo cargar la revisión");
     }
@@ -929,6 +1066,8 @@ pub(super) fn refresh_parent_graph(
     {
         stats.retain(|name, _| state.parents.contains_key(name));
     }
+    state.bookmarks.retain(|name, _| retained.contains(name));
+    prune_levels(state, &repo.root);
 
     let heads = listed_heads(
         entries
@@ -969,19 +1108,31 @@ pub(super) fn prepare_live_parents(
         state
             .parents
             .retain(|name, parent| retained.contains(name) && retained.contains(&parent.name));
+        state.bookmarks.retain(|name, _| retained.contains(name));
     } else {
-        state.parents = overview_mut(state, root)
-            .map(|overview| std::mem::take(&mut overview.parents))
+        let layout = overview_mut(state, root)
+            .map(|overview| WorkspaceLayout {
+                parents: std::mem::take(&mut overview.parents),
+                bookmarks: std::mem::take(&mut overview.bookmarks),
+                refs: None,
+            })
             .or_else(|| state.parent_reads.previous.remove(root))
             .unwrap_or_default();
+        state.parents = layout.parents;
+        state.bookmarks = layout.bookmarks;
     }
     let same_root = state.retains_repo_root(root);
     let listed = entries
         .iter()
         .filter(|entry| !same_root || !state.recovery.contains(&entry.workspace.name));
     retain_listed_parents(&mut state.parents, listed.clone());
+    retain_listed_bookmarks(&mut state.bookmarks, listed.clone());
     let heads = listed_heads(listed);
+    // The repo may still be the project switched from, so `root`'s levels are
+    // the ones just taken into `state.bookmarks`, not its emptied overview's.
+    let referenced = level_pairs(&state.bookmarks);
     let reads = &mut state.parent_reads;
+    reads.levels.retain(root, |pair| referenced.contains(pair));
     if let Some(stats) = reads.stats.get_mut(root) {
         stats.retain(|name, _| state.parents.contains_key(name));
     }
@@ -1103,11 +1254,19 @@ fn retain_listed_parents<'a>(
     parents.retain(|name, parent| names.contains(name) && names.contains(&parent.name));
 }
 
+fn retain_listed_bookmarks<'a>(
+    bookmarks: &mut BTreeMap<String, WorkspaceBookmarks>,
+    entries: impl Iterator<Item = &'a WorkspaceEntry>,
+) {
+    let names: BTreeSet<_> = entries.map(|entry| &entry.workspace.name).collect();
+    bookmarks.retain(|name, _| names.contains(name));
+}
+
 fn parents_loaded(
     state: &mut AppState,
     root: &Path,
     request: u64,
-    result: Result<BTreeMap<String, WorkspaceParent>, String>,
+    result: Result<WorkspaceLayout, String>,
 ) -> Vec<Effect> {
     if state.parent_reads.pending_open == Some(request)
         && let Some((path, name)) = &state.pending_open
@@ -1116,17 +1275,39 @@ fn parents_loaded(
     {
         let name = name.clone();
         state.parent_reads.open_graph = None;
+        let level = state.pending_open_level.take();
         let mut effects = Vec::new();
         let comparison = match result {
-            Ok(parents) => {
-                let parents = listed_live_parents(state, parents);
-                let comparison = initial_comparison(parents.get(&name));
-                if request > state.parent_reads.live.applied_poll {
-                    effects.extend(apply_live_parents(state, parents));
+            Ok(layout) => {
+                let layout = listed_live_parents(state, layout);
+                let task = initial_comparison(layout.parents.get(&name));
+                let newer_applied = request <= state.parent_reads.live.applied_poll;
+                // A level is never opened from bookmarks older than the ones
+                // on screen: a newer poll may have removed it.
+                let bookmarks = if newer_applied {
+                    state.bookmarks.get(&name).cloned()
+                } else {
+                    layout.bookmarks.get(&name).cloned()
+                };
+                let comparison = match &level {
+                    Some(commit) => {
+                        switch_level_comparison(state, bookmarks.as_ref(), commit).unwrap_or(task)
+                    }
+                    None => task,
+                };
+                if !newer_applied {
+                    effects.extend(apply_live_parents(state, layout));
                 }
                 comparison
             }
-            Err(_) => Comparison::Task,
+            // The bookmarks carried from the overview may be stale: a level
+            // opens only against a layout read for this switch.
+            Err(_) => {
+                if level.is_some() {
+                    level_gone(state);
+                }
+                Comparison::Task
+            }
         };
         effects.extend(read_stale_parent_stats(state));
         effects.extend(finish_pending_open(state, name, comparison));
@@ -1137,11 +1318,11 @@ fn parents_loaded(
     // heads stay the same.
     if state.parent_reads.open_graph == Some(request) && is_live(state, root) {
         state.parent_reads.open_graph = None;
-        if let Ok(parents) = result
+        if let Ok(layout) = result
             && request > state.parent_reads.live.applied_poll
         {
-            let parents = listed_live_parents(state, parents);
-            return apply_live_parents(state, parents);
+            let layout = listed_live_parents(state, layout);
+            return apply_live_parents(state, layout);
         }
         return Vec::new();
     }
@@ -1151,10 +1332,10 @@ fn parents_loaded(
             return Vec::new();
         };
         let mut effects = Vec::new();
-        if let Ok(parents) = result {
+        if let Ok(layout) = result {
             state.parent_reads.live.applied_poll = request;
-            let parents = listed_live_parents(state, parents);
-            effects.extend(apply_live_parents(state, parents));
+            let layout = listed_live_parents(state, layout);
+            effects.extend(apply_live_parents(state, layout));
         }
         effects.extend(state.parent_reads.request_live(&repo));
         return effects;
@@ -1166,53 +1347,50 @@ fn parents_loaded(
     apply_overview_parents(state, root, result)
 }
 
-fn listed_live_parents(
-    state: &AppState,
-    mut parents: BTreeMap<String, WorkspaceParent>,
-) -> BTreeMap<String, WorkspaceParent> {
-    retain_listed_parents(
-        &mut parents,
-        state
-            .workspaces
-            .iter()
-            .filter(|entry| !state.recovery.contains(&entry.workspace.name)),
-    );
-    parents
+fn listed_live_parents(state: &AppState, mut layout: WorkspaceLayout) -> WorkspaceLayout {
+    let listed = state
+        .workspaces
+        .iter()
+        .filter(|entry| !state.recovery.contains(&entry.workspace.name));
+    retain_listed_parents(&mut layout.parents, listed.clone());
+    retain_listed_bookmarks(&mut layout.bookmarks, listed);
+    layout
 }
 
-fn apply_live_parents(
-    state: &mut AppState,
-    parents: BTreeMap<String, WorkspaceParent>,
-) -> Vec<Effect> {
-    let Some(repo) = state.repo.ready() else {
+fn apply_live_parents(state: &mut AppState, layout: WorkspaceLayout) -> Vec<Effect> {
+    let Some(repo) = state.repo.ready().cloned() else {
         return Vec::new();
     };
-    let previous = std::mem::replace(&mut state.parents, parents);
+    let previous = std::mem::replace(&mut state.parents, layout.parents);
+    state.bookmarks = layout.bookmarks;
+    state.parent_reads.live.refs = layout.refs;
     let stats = state
         .parent_reads
         .stats
         .entry(repo.root.clone())
         .or_default();
     stats.retain(|name, _| state.parents.contains_key(name));
-    request_parent_stats(
+    let mut effects = request_parent_stats(
         &mut state.next_stats,
         stats,
-        repo,
+        &repo,
         &state.workspaces,
         &state.parents,
         |entry, _| {
             let name = &entry.workspace.name;
             previous.get(name) != state.parents.get(name)
         },
-    )
+    );
+    effects.extend(read_levels(state, &repo.root));
+    effects
 }
 
 fn apply_overview_parents(
     state: &mut AppState,
     root: &Path,
-    result: Result<BTreeMap<String, WorkspaceParent>, String>,
+    result: Result<WorkspaceLayout, String>,
 ) -> Vec<Effect> {
-    let Ok(mut parents) = result else {
+    let Ok(mut layout) = result else {
         return Vec::new();
     };
     let Some(index) = slot_index(state, root) else {
@@ -1224,11 +1402,13 @@ fn apply_overview_parents(
     if overview.repo.root != root {
         return Vec::new();
     }
-    retain_listed_parents(&mut parents, overview.workspaces.iter());
-    let previous = std::mem::replace(&mut overview.parents, parents);
+    retain_listed_parents(&mut layout.parents, overview.workspaces.iter());
+    retain_listed_bookmarks(&mut layout.bookmarks, overview.workspaces.iter());
+    let previous = std::mem::replace(&mut overview.parents, layout.parents);
+    overview.bookmarks = layout.bookmarks;
     let stats = state.parent_reads.stats.entry(root.to_owned()).or_default();
     stats.retain(|name, _| overview.parents.contains_key(name));
-    request_parent_stats(
+    let mut effects = request_parent_stats(
         &mut state.next_stats,
         stats,
         &overview.repo,
@@ -1238,7 +1418,210 @@ fn apply_overview_parents(
             let name = &entry.workspace.name;
             previous.get(name) != overview.parents.get(name)
         },
-    )
+    );
+    effects.extend(read_levels(state, root));
+    effects
+}
+
+/// Reads the diff of each level that an open sub-row shows and that has no
+/// read yet or whose last one failed, after forgetting the pairs no listed
+/// level uses.
+fn read_levels(state: &mut AppState, root: &Path) -> Vec<Effect> {
+    prune_levels(state, root);
+    if !state.open_levels.iter().any(|(project, _)| project == root) {
+        return Vec::new();
+    }
+    let Some((repo, entries, bookmarks)) = layout_source(state, root) else {
+        return Vec::new();
+    };
+    let repo = repo.clone();
+    let wanted: Vec<(Workspace, LevelPair)> = entries
+        .iter()
+        .filter(|entry| {
+            let key = (root.to_owned(), entry.workspace.name.clone());
+            state.open_levels.contains(&key)
+        })
+        .filter_map(|entry| {
+            let levels = bookmarks.get(&entry.workspace.name)?;
+            levels.unfolds().then_some((entry, levels))
+        })
+        .flat_map(|(entry, levels)| {
+            levels
+                .level_ranges()
+                .map(|(base, head)| (entry.workspace.clone(), (base.clone(), head.clone())))
+        })
+        .filter(|(_, pair)| state.parent_reads.levels.needs_read(root, pair))
+        .collect();
+    let mut effects = Vec::new();
+    for (workspace, pair) in wanted {
+        // Two workspaces can share a pair: one read answers both.
+        if !state.parent_reads.levels.needs_read(root, &pair) {
+            continue;
+        }
+        state.next_stats += 1;
+        let request = state.next_stats;
+        let (base, head) = pair.clone();
+        state.parent_reads.levels.start(root, pair, request);
+        effects.push(Effect::LoadLevelStats {
+            repo: repo.clone(),
+            workspace,
+            base,
+            head,
+            request,
+        });
+    }
+    effects
+}
+
+/// Forgets the level pairs of `root` that no level of its listed layout
+/// uses, so a reply for one of them changes nothing.
+fn prune_levels(state: &mut AppState, root: &Path) {
+    let referenced = layout_source(state, root)
+        .map(|(_, _, bookmarks)| level_pairs(bookmarks))
+        .unwrap_or_default();
+    state
+        .parent_reads
+        .levels
+        .retain(root, |pair| referenced.contains(pair));
+}
+
+fn level_pairs(bookmarks: &BTreeMap<String, WorkspaceBookmarks>) -> BTreeSet<LevelPair> {
+    bookmarks
+        .values()
+        .filter(|levels| levels.unfolds())
+        .flat_map(WorkspaceBookmarks::level_ranges)
+        .map(|(base, head)| (base.clone(), head.clone()))
+        .collect()
+}
+
+/// The repo, listing and bookmark levels that `root` is showing, whether it is
+/// the live project or a cached overview.
+fn layout_source<'a>(
+    state: &'a AppState,
+    root: &Path,
+) -> Option<(
+    &'a Repo,
+    &'a [WorkspaceEntry],
+    &'a BTreeMap<String, WorkspaceBookmarks>,
+)> {
+    if let Some(repo) = state.repo.ready().filter(|repo| repo.root == root) {
+        return Some((repo, &state.workspaces, &state.bookmarks));
+    }
+    let overview = state.projects[slot_index(state, root)?]
+        .overview
+        .ready()
+        .filter(|overview| overview.repo.root == root)?;
+    Some((&overview.repo, &overview.workspaces, &overview.bookmarks))
+}
+
+/// The comparison of the level at `commit` that `workspace` shows in the
+/// layout `project` has accepted, or `None` when that layout has no such
+/// level any more.
+fn accepted_level(
+    state: &AppState,
+    project: &Path,
+    workspace: &str,
+    commit: &CommitId,
+) -> Option<Comparison> {
+    let (_, entries, bookmarks) = layout_source(state, project)?;
+    entries
+        .iter()
+        .any(|entry| entry.workspace.name == workspace)
+        .then(|| level_comparison(bookmarks.get(workspace)?, commit))
+        .flatten()
+}
+
+/// The level a switch's click chose, against the layout read for the switch.
+/// A level that layout no longer has opens the workspace as a plain click
+/// would, with a notice.
+fn switch_level_comparison(
+    state: &mut AppState,
+    bookmarks: Option<&WorkspaceBookmarks>,
+    commit: &CommitId,
+) -> Option<Comparison> {
+    let comparison = bookmarks.and_then(|bookmarks| level_comparison(bookmarks, commit));
+    if comparison.is_none() {
+        level_gone(state);
+    }
+    comparison
+}
+
+fn level_gone(state: &mut AppState) {
+    state.set_notice(
+        NoticeKind::Comparison,
+        "El intervalo seleccionado no está disponible",
+    );
+}
+
+/// A bookmark sub-row's click. The level is resolved against the accepted
+/// layout, so a row drawn from an older layout cannot open endpoints that
+/// layout no longer has; such a click does nothing. The workspace on screen
+/// keeps its diff until the level's arrives, as a stack popover choice does.
+pub(super) fn open_level(
+    state: &mut AppState,
+    project: PathBuf,
+    workspace: String,
+    commit: CommitId,
+) -> Vec<Effect> {
+    let Some(comparison) = accepted_level(state, &project, &workspace, &commit) else {
+        return Vec::new();
+    };
+    checkout::cancel(state);
+    if is_live(state, &project) {
+        state.clear_pending_open();
+        if let Some(effects) = select_shown_comparison(state, &workspace, comparison.clone()) {
+            return effects;
+        }
+    }
+    open(state, project, workspace, Some((commit, comparison)))
+}
+
+/// Asks the live layout again when a pass's refs version differs from the
+/// one the applied layout was read against: a bookmark or branch can move
+/// without any head moving. No applied version, as after a failed first
+/// read, differs too, so a later pass still reads it. A read already due or
+/// in flight answers for it.
+fn refs_polled(
+    state: &mut AppState,
+    root: &Path,
+    version: Option<RefsVersion>,
+) -> Option<Vec<Effect>> {
+    let repo = state.repo.ready().filter(|repo| repo.root == root)?.clone();
+    let version = version?;
+    let reads = &state.parent_reads;
+    if reads.live.refs.as_ref() == Some(&version)
+        || reads.live_in_flight.contains_key(root)
+        || reads.live.queued.is_some()
+        || reads.open_graph.is_some()
+    {
+        return None;
+    }
+    let heads = listed_heads(
+        state
+            .workspaces
+            .iter()
+            .filter(|entry| !state.recovery.contains(&entry.workspace.name)),
+    );
+    let effect = state.parent_reads.force_live(&repo, heads)?;
+    Some(vec![effect])
+}
+
+impl AppState {
+    /// Moves whenever a level's stats appear or go, so the sidebar's
+    /// publisher compares one number instead of every pair.
+    pub fn level_stats_version(&self) -> u64 {
+        self.parent_reads.levels.version
+    }
+
+    /// The diff of one bookmark level, once read.
+    pub fn level_stats(&self, root: &Path, base: &CommitId, head: &CommitId) -> Option<DiffStats> {
+        self.parent_reads
+            .levels
+            .get(root, &(base.clone(), head.clone()))?
+            .load
+            .ready()
+            .copied()
+    }
 }
 
 impl AppState {
@@ -1292,6 +1675,19 @@ impl AppState {
             .get(root)
             .and_then(|stats| stats.get(workspace))
             .is_some_and(|stat| stat.load.is_loading() && stat.known().is_none())
+    }
+
+    pub fn needs_level_stats(
+        &self,
+        root: &Path,
+        base: &CommitId,
+        head: &CommitId,
+        request: u64,
+    ) -> bool {
+        self.parent_reads
+            .levels
+            .get(root, &(base.clone(), head.clone()))
+            .is_some_and(|stat| stat.request == request && stat.load.is_loading())
     }
 
     pub fn needs_parent_stats(&self, root: &Path, workspace: &str, request: u64) -> bool {
@@ -1476,18 +1872,33 @@ fn slot_index(state: &AppState, key: &Path) -> Option<usize> {
         .position(|slot| state.project_key(slot) == key)
 }
 
-fn open(state: &mut AppState, project: PathBuf, workspace: String) -> Vec<Effect> {
+/// Opens `workspace` of `project` on its task, or on a bookmark level already
+/// resolved against the accepted layout.
+fn open(
+    state: &mut AppState,
+    project: PathBuf,
+    workspace: String,
+    level: Option<(CommitId, Comparison)>,
+) -> Vec<Effect> {
     state.clear_pending_open();
     if is_live(state, &project) {
-        return open_workspace(state, workspace);
+        let comparison = match level {
+            Some((_, comparison)) => comparison,
+            None => initial_comparison(state.parents.get(&workspace)),
+        };
+        return open_workspace_with_comparison(state, workspace, comparison);
     }
     if slot_index(state, &project).is_none() {
         return Vec::new();
     }
     // A cached task needs no read ahead: the switch shows it from the cache.
+    // A chosen level shows its own comparison, so it needs no task either.
+    let pending_level = level.map(|(commit, _)| commit);
+    let level = pending_level.is_some();
     let prefetch = slot_index(state, &project)
         .and_then(|index| state.projects[index].overview.ready())
         .filter(|overview| !overview.parents.contains_key(&workspace))
+        .filter(|_| !level)
         .filter(|_| cached_switch(state, &project, &workspace).is_none())
         .and_then(|overview| {
             let entry = overview
@@ -1497,6 +1908,7 @@ fn open(state: &mut AppState, project: PathBuf, workspace: String) -> Vec<Effect
             Some((overview.repo.clone(), entry.workspace.clone()))
         });
     state.pending_open = Some((project.clone(), workspace));
+    state.pending_open_level = pending_level;
     let mut effects: Vec<Effect> = prefetch
         .map(|(repo, workspace)| super::prefetch_task(state, &repo, &workspace))
         .into_iter()
@@ -1515,6 +1927,10 @@ pub(super) fn cached_switch<'a>(
     root: &Path,
     workspace: &str,
 ) -> Option<&'a ProjectOverview> {
+    // A chosen level shows its own comparison, which no cached task can stand for.
+    if state.pending_open_level.is_some() {
+        return None;
+    }
     if is_live(state, root) || state.parent_reads.overview_in_flight.contains_key(root) {
         return None;
     }
@@ -1579,8 +1995,10 @@ fn forget(state: &mut AppState, root: &Path) -> Vec<Effect> {
     state.folded_projects.remove(root);
     state.open_empty.remove(root);
     state.open_stacks.retain(|(project, _)| project != root);
+    state.open_levels.retain(|(project, _)| project != root);
     state.parent_reads.overview_in_flight.remove(root);
     state.parent_reads.stats.remove(root);
+    state.parent_reads.levels.forget(root);
     state.parent_reads.previous.remove(root);
     state.last_stats.forget(root);
     state.ready_cache.retain(|cached| cached.root != root);

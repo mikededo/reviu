@@ -596,73 +596,83 @@ fn a_failed_sidebar_switch_clears_the_intent_without_leaving_the_live_workspace(
 
 #[test]
 fn sidebar_switch_is_dropped_while_home_is_opening_a_project() {
-    let dir = TempDir::new();
-    let sidebar_root = dir.path.join("sidebar");
-    let config = reviu_store::FileConfigStore::new(dir.path.join("config.toml"));
-    config.add_project(&sidebar_root).unwrap();
-    let events = Arc::new(Mutex::new(Vec::new()));
-    let root = PathBuf::from("/work/repo");
-    let live_vcs = Arc::new(RecordingVcs::new(
-        "live",
-        Repo {
-            root: root.clone(),
-            name: "live".into(),
-        },
-        vec![workspace("a", "head")],
-        events.clone(),
-    ));
-    let reviews = Arc::new(FakeReviews::new(
-        WorkspaceReview::default(),
-        events.clone(),
-        None,
-    ));
-    let (desktop, mut app) =
-        mount_with_config(live_vcs, reviews, Arc::default(), &root, Arc::new(config));
-    assert!(app.wait_until(|_| {
-        let state = desktop.state.borrow();
-        state.repo.ready().is_some() && state.projects.iter().any(|slot| slot.path == sidebar_root)
-    }));
-    let home_root = PathBuf::from("/work/other");
-    let home_vcs = Arc::new(RecordingVcs::new(
-        "home",
-        Repo {
-            root: home_root.clone(),
-            name: "home".into(),
-        },
-        vec![workspace("other", "home-head")],
-        events,
-    ));
-    let (started_tx, started_rx) = mpsc::channel();
-    let (release_tx, release_rx) = mpsc::channel();
-    home_vcs.gate_next_listing(started_tx, release_rx);
-    desktop
-        .overview_reads
-        .borrow_mut()
-        .adapters
-        .insert(home_root.clone(), home_vcs);
-    app.click("switch-from-home");
-    assert!(app.wait_until(|_| started_rx.try_recv().is_ok()));
-
-    desktop.apply(Msg::OpenProjectWorkspace {
-        project: sidebar_root,
+    // A level row's click switches projects as a workspace row's does.
+    let row = |project: PathBuf| Msg::OpenProjectWorkspace {
+        project,
         workspace: "sidebar".into(),
-    });
-    assert!(desktop.state.borrow().pending_open.is_none());
-    wait_text(
-        &mut app,
-        "notice",
-        "Espera a que termine de abrirse el proyecto",
-    );
-    release_tx.send(()).unwrap();
-    assert!(app.wait_until(|_| {
+    };
+    let level = |project: PathBuf| Msg::OpenBookmarkLevel {
+        project,
+        workspace: "sidebar".into(),
+        commit: CommitId::new("level"),
+    };
+    for click in [row, level] {
+        let dir = TempDir::new();
+        let sidebar_root = dir.path.join("sidebar");
+        let config = reviu_store::FileConfigStore::new(dir.path.join("config.toml"));
+        config.add_project(&sidebar_root).unwrap();
+        let events = Arc::new(Mutex::new(Vec::new()));
+        let root = PathBuf::from("/work/repo");
+        let live_vcs = Arc::new(RecordingVcs::new(
+            "live",
+            Repo {
+                root: root.clone(),
+                name: "live".into(),
+            },
+            vec![workspace("a", "head")],
+            events.clone(),
+        ));
+        let reviews = Arc::new(FakeReviews::new(
+            WorkspaceReview::default(),
+            events.clone(),
+            None,
+        ));
+        let (desktop, mut app) =
+            mount_with_config(live_vcs, reviews, Arc::default(), &root, Arc::new(config));
+        assert!(app.wait_until(|_| {
+            let state = desktop.state.borrow();
+            state.repo.ready().is_some()
+                && state.projects.iter().any(|slot| slot.path == sidebar_root)
+        }));
+        let home_root = PathBuf::from("/work/other");
+        let home_vcs = Arc::new(RecordingVcs::new(
+            "home",
+            Repo {
+                root: home_root.clone(),
+                name: "home".into(),
+            },
+            vec![workspace("other", "home-head")],
+            events,
+        ));
+        let (started_tx, started_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        home_vcs.gate_next_listing(started_tx, release_rx);
         desktop
-            .state
-            .borrow()
-            .repo
-            .ready()
-            .is_some_and(|repo| repo.root == home_root)
-    }));
-    wait_text(&mut app, "route", "home");
+            .overview_reads
+            .borrow_mut()
+            .adapters
+            .insert(home_root.clone(), home_vcs);
+        app.click("switch-from-home");
+        assert!(app.wait_until(|_| started_rx.try_recv().is_ok()));
+
+        desktop.apply(click(sidebar_root));
+        assert!(desktop.state.borrow().pending_open.is_none());
+        wait_text(
+            &mut app,
+            "notice",
+            "Espera a que termine de abrirse el proyecto",
+        );
+        release_tx.send(()).unwrap();
+        assert!(app.wait_until(|_| {
+            desktop
+                .state
+                .borrow()
+                .repo
+                .ready()
+                .is_some_and(|repo| repo.root == home_root)
+        }));
+        wait_text(&mut app, "route", "home");
+    }
 }
 
 #[test]
