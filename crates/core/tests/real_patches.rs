@@ -3,6 +3,7 @@ use std::path::PathBuf;
 use reviu_core::domain::diff::parse_git_patch;
 
 #[test]
+#[expect(clippy::disallowed_methods, reason = "reads local patch fixtures")]
 fn parses_real_jj_patches() {
     let cases = [
         ("workspace.patch", 7u32, 685u32),

@@ -489,6 +489,7 @@ fn next_and_prev_change_jump_between_runs_across_files() {
 }
 
 #[test]
+#[expect(clippy::disallowed_methods, reason = "reads a local patch fixture")]
 fn large_patch_rows_match_parsed_diff() {
     let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.refs/patches/large.patch");
     if !path.exists() {

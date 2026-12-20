@@ -1,5 +1,4 @@
 --!strict
--- Reviu design tokens and themes. docs/DESIGN.md says how to use them.
 -- Standard zgx tokens carry the roles they share with Zeron; the rest live under `reviu`.
 
 export type Mode = "dark" | "light"

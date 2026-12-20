@@ -4,4 +4,6 @@ zgx is young (0.x) and its API changes, so everything the UI decides (which rows
 
 ## Consequences
 
+Core does no I/O. Adapters supply external state through ports so the same inputs produce the same decisions. Clippy catches common calls, not every way to reach the system.
+
 A view that computes something from domain data is a defect, even when it is shorter that way. A key press is input like a click: the view maps the key to an action and core decides what the action does.

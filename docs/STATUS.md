@@ -1,6 +1,6 @@
 # Status
 
-What is still unchecked and what Reviu knowingly does not do. How a check was done lives in its test or in git history, not here. How to check a change is in [ZGX-PATTERNS.md](ZGX-PATTERNS.md#tests).
+What is still unchecked and what Reviu knowingly does not do. How a check was done lives in its test or in git history, not here.
 
 ## Not yet checked by hand
 
@@ -12,6 +12,12 @@ What is still unchecked and what Reviu knowingly does not do. How a check was do
 - **Large repositories.** The cost of the background pass has not been measured.
 - **Installed app.** The Dock icon with the app running.
 - **Intermittent host tests.** A save-ordering test and `a_sidebar_switch_reads_the_clicked_task_with_the_target_vcs_before_the_listing` have each failed once in a full `./check.sh` and passed alone and on the rerun. The cause is not found; suspect timing in the host harness.
+
+## Next
+
+- Reach set-apart files without changing settings, as Geld's «N archivos ocultos · Mostrar» row does.
+- Custom themes as files in `~/.reviu/themes/`, next to the config.
+- Thread state in the header: whether the agent is working, links to the issue and the pull request.
 
 ## Known limits
 
