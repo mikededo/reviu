@@ -18,7 +18,7 @@ use reviu_core::app::view::{
 use reviu_core::domain::config::LaunchApp;
 use reviu_core::domain::diff::{FileStatus, LineKind};
 use reviu_core::domain::review::ReviewStatus;
-use reviu_core::domain::settings::{FileRule, FileRules};
+use reviu_core::domain::settings::FileRules;
 use reviu_core::domain::theme::{Appearance, TokenKind};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -65,6 +65,11 @@ pub(crate) fn full_value_with_images(
         ("error", optional_text(error)),
         ("notice", optional_text(notice)),
         ("show_hidden", Value::Bool(state.show_hidden)),
+        ("set_apart", Value::Bool(state.settings.set_apart)),
+        (
+            "simplified_tests",
+            Value::Bool(state.settings.simplified_tests),
+        ),
         ("file_rules", file_rules_value(&state.settings.files)),
         ("hide_empty", Value::Bool(state.settings.hide_empty)),
         ("guide_days", Value::Num(state.settings.guide_days as f64)),
@@ -98,13 +103,12 @@ pub(crate) fn full_value_with_images(
 }
 
 pub(crate) fn file_rules_value(rules: &FileRules) -> Value {
-    let rule = |rule: FileRule| Value::from(file_rule_name(rule));
     Value::record([
-        ("generated", rule(rules.generated)),
-        ("lockfiles", rule(rules.lockfiles)),
-        ("vendored", rule(rules.vendored)),
-        ("agent_config", rule(rules.agent_config)),
-        ("tests", rule(rules.tests)),
+        ("generated", Value::Bool(rules.generated)),
+        ("lockfiles", Value::Bool(rules.lockfiles)),
+        ("vendored", Value::Bool(rules.vendored)),
+        ("agent_config", Value::Bool(rules.agent_config)),
+        ("tests", Value::Bool(rules.tests)),
     ])
 }
 
@@ -118,14 +122,6 @@ pub(crate) fn repo_guide_rules_value(view: Option<RepoGuideRulesView>) -> Value 
         ("disabled", Value::Bool(view.disabled)),
         ("error", optional_text(view.error.as_deref())),
     ])
-}
-
-fn file_rule_name(rule: FileRule) -> &'static str {
-    match rule {
-        FileRule::Show => "show",
-        FileRule::Fold => "fold",
-        FileRule::Apart => "apart",
-    }
 }
 
 fn route_name(state: &AppState) -> &'static str {

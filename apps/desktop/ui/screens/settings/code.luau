@@ -54,7 +54,8 @@ local Code = ui.component(function(props: Props): Node
 			},
 			Layout.switch_row {
 				id = "settings-compact-headers",
-				label = "Controles compactos",
+				label = "Acciones de archivo compactas",
+				description = "Solo iconos en la cabecera de cada archivo.",
 				on = compact,
 				on_toggle = function()
 					props.dispatch("set_compact_headers", not compact())

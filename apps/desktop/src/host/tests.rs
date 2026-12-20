@@ -12,7 +12,7 @@ use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::files::{FileBlame, FileContent};
 use reviu_core::domain::guide::Guide;
 use reviu_core::domain::review::WorkspaceReview;
-use reviu_core::domain::settings::{FileKind, FileRule, Settings};
+use reviu_core::domain::settings::{FileKind, Settings};
 use reviu_core::domain::workspace::{
     BookmarkLevel, ChangeId, CommitId, DiffRange, RefsVersion, Repo, RepoPath, Revision,
     StackGraph, StackNode, Workspace, WorkspaceBookmarks, WorkspaceLayout, WorkspaceParent,
@@ -4393,9 +4393,9 @@ fn returning_to_the_full_task_restores_the_reading_position_after_hiding_a_file(
     assert!(app.wait_until(|app| app.shown("workspace-a")));
     app.click("workspace-a");
     assert!(app.wait_until(|app| app.find("diff-list").is_some()));
-    desktop.apply(Msg::SetFileRule {
+    desktop.apply(Msg::SetFileHidden {
         kind: FileKind::Lockfile,
-        rule: FileRule::Show,
+        hidden: false,
     });
     desktop.apply(Msg::ClickFile {
         file: 5,
@@ -4427,9 +4427,9 @@ fn returning_to_the_full_task_restores_the_reading_position_after_hiding_a_file(
                 && open.diff.ready().is_some()
         })
     }));
-    desktop.apply(Msg::SetFileRule {
+    desktop.apply(Msg::SetFileHidden {
         kind: FileKind::Lockfile,
-        rule: FileRule::Apart,
+        hidden: true,
     });
     app.frames(2);
     desktop.apply(Msg::SelectComparison(Comparison::Task));

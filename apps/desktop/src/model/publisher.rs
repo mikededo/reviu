@@ -480,6 +480,8 @@ impl CachedModel {
             ("error", optional_text(input.error.as_deref())),
             ("notice", optional_text(input.notice.as_deref())),
             ("show_hidden", Value::Bool(input.show_hidden)),
+            ("set_apart", Value::Bool(input.set_apart)),
+            ("simplified_tests", Value::Bool(input.simplified_tests)),
             ("file_rules", file_rules_value(&input.files)),
             ("hide_empty", Value::Bool(input.hide_empty)),
             ("guide_days", Value::Num(input.guide_days as f64)),
@@ -514,6 +516,8 @@ struct ScalarInput {
     error: Option<String>,
     notice: Option<String>,
     show_hidden: bool,
+    set_apart: bool,
+    simplified_tests: bool,
     files: FileRules,
     hide_empty: bool,
     guide_days: u32,
@@ -536,6 +540,8 @@ impl ScalarInput {
             error: error.map(str::to_string),
             notice: state.notice.as_ref().map(|notice| notice.text.clone()),
             show_hidden: state.show_hidden,
+            set_apart: state.settings.set_apart,
+            simplified_tests: state.settings.simplified_tests,
             files: state.settings.files,
             hide_empty: state.settings.hide_empty,
             guide_days: state.settings.guide_days,
@@ -557,6 +563,8 @@ impl ScalarInput {
             && self.error.as_deref() == error
             && self.notice.as_deref() == state.notice.as_ref().map(|notice| notice.text.as_str())
             && self.show_hidden == state.show_hidden
+            && self.set_apart == state.settings.set_apart
+            && self.simplified_tests == state.settings.simplified_tests
             && self.files == state.settings.files
             && self.hide_empty == state.settings.hide_empty
             && self.guide_days == state.settings.guide_days
@@ -1119,6 +1127,8 @@ struct CodeInput {
     comments_panel_width: Option<u32>,
     compact_headers: bool,
     wrap_code: bool,
+    set_apart: bool,
+    simplified_tests: bool,
     files: FileRules,
     code_version: u64,
     rows_version: u64,
@@ -1147,6 +1157,8 @@ impl CodeInput {
             comments_panel_width: state.settings.comments_panel_width,
             compact_headers: state.settings.compact_headers,
             wrap_code: state.settings.wrap_code,
+            set_apart: state.settings.set_apart,
+            simplified_tests: state.settings.simplified_tests,
             files: state.settings.files,
             code_version,
             rows_version,
@@ -1163,6 +1175,8 @@ impl CodeInput {
         self.comments_panel_width = state.settings.comments_panel_width;
         self.compact_headers = state.settings.compact_headers;
         self.wrap_code = state.settings.wrap_code;
+        self.set_apart = state.settings.set_apart;
+        self.simplified_tests = state.settings.simplified_tests;
         self.files = state.settings.files;
         self.code_version = code_version;
         self.rows_version = rows_version;
@@ -1186,6 +1200,8 @@ impl CodeInput {
             || self.comments_panel_width != state.settings.comments_panel_width
             || self.compact_headers != state.settings.compact_headers
             || self.wrap_code != state.settings.wrap_code
+            || self.set_apart != state.settings.set_apart
+            || self.simplified_tests != state.settings.simplified_tests
             || self.files != state.settings.files
             || self.code_version != code_version
             || self.rows_version != rows_version

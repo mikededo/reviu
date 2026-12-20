@@ -41,27 +41,45 @@ pub enum FileRule {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct FileRules {
-    pub generated: FileRule,
-    pub lockfiles: FileRule,
-    pub vendored: FileRule,
-    pub agent_config: FileRule,
-    pub tests: FileRule,
+    #[serde(deserialize_with = "hidden")]
+    pub generated: bool,
+    #[serde(deserialize_with = "hidden")]
+    pub lockfiles: bool,
+    #[serde(deserialize_with = "hidden")]
+    pub vendored: bool,
+    #[serde(deserialize_with = "hidden")]
+    pub agent_config: bool,
+    #[serde(deserialize_with = "hidden")]
+    pub tests: bool,
+}
+
+fn hidden<'de, D: Deserializer<'de>>(deserializer: D) -> Result<bool, D::Error> {
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Visibility {
+        Hidden(bool),
+        Legacy(FileRule),
+    }
+    Ok(match Visibility::deserialize(deserializer)? {
+        Visibility::Hidden(hidden) => hidden,
+        Visibility::Legacy(rule) => rule == FileRule::Apart,
+    })
 }
 
 impl Default for FileRules {
     fn default() -> Self {
         Self {
-            generated: FileRule::Apart,
-            lockfiles: FileRule::Apart,
-            vendored: FileRule::Apart,
-            agent_config: FileRule::Show,
-            tests: FileRule::Fold,
+            generated: true,
+            lockfiles: true,
+            vendored: true,
+            agent_config: false,
+            tests: false,
         }
     }
 }
 
 impl FileRules {
-    pub fn rule(&self, kind: FileKind) -> FileRule {
+    pub fn hidden(&self, kind: FileKind) -> bool {
         match kind {
             FileKind::Generated => self.generated,
             FileKind::Lockfile => self.lockfiles,
@@ -71,13 +89,13 @@ impl FileRules {
         }
     }
 
-    pub fn set(&mut self, kind: FileKind, rule: FileRule) {
+    pub fn set(&mut self, kind: FileKind, hidden: bool) {
         match kind {
-            FileKind::Generated => self.generated = rule,
-            FileKind::Lockfile => self.lockfiles = rule,
-            FileKind::Vendored => self.vendored = rule,
-            FileKind::AgentConfig => self.agent_config = rule,
-            FileKind::Test => self.tests = rule,
+            FileKind::Generated => self.generated = hidden,
+            FileKind::Lockfile => self.lockfiles = hidden,
+            FileKind::Vendored => self.vendored = hidden,
+            FileKind::AgentConfig => self.agent_config = hidden,
+            FileKind::Test => self.tests = hidden,
         }
     }
 }
@@ -95,6 +113,8 @@ pub struct Settings {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub light_theme: Option<ThemeId>,
     pub files: FileRules,
+    pub set_apart: bool,
+    pub simplified_tests: bool,
     pub guide_rules: String,
     pub guide_days: u32,
     // Written only when they differ from the default: an older Reviu refuses settings it
@@ -124,6 +144,8 @@ impl Default for Settings {
             dark_theme: None,
             light_theme: None,
             files: FileRules::default(),
+            set_apart: true,
+            simplified_tests: true,
             guide_rules: String::new(),
             guide_days: 14,
             guide_rail_open: false,
@@ -147,6 +169,8 @@ struct SettingsJson {
     dark_theme: Option<ThemeId>,
     light_theme: Option<ThemeId>,
     files: Option<FileRules>,
+    set_apart: bool,
+    simplified_tests: bool,
     guide_rules: String,
     guide_days: u32,
     guide_rail_open: bool,
@@ -164,6 +188,8 @@ impl Default for SettingsJson {
             compact_headers: defaults.compact_headers,
             hide_generated: None,
             hide_lockfiles: None,
+            set_apart: defaults.set_apart,
+            simplified_tests: defaults.simplified_tests,
             hide_empty: defaults.hide_empty,
             themes: defaults.themes,
             dark_theme: defaults.dark_theme,
@@ -194,6 +220,8 @@ impl<'de> Deserialize<'de> for Settings {
             dark_theme: json.dark_theme,
             light_theme: json.light_theme,
             files: json.files.unwrap_or_default(),
+            set_apart: json.set_apart,
+            simplified_tests: json.simplified_tests,
             guide_rules: json.guide_rules,
             guide_days: json.guide_days.min(365),
             guide_rail_open: json.guide_rail_open,
@@ -202,11 +230,11 @@ impl<'de> Deserialize<'de> for Settings {
             projects: json.projects,
         };
         if json.files.is_none() {
-            if json.hide_generated == Some(true) {
-                settings.files.generated = FileRule::Apart;
+            if let Some(hidden) = json.hide_generated {
+                settings.files.generated = hidden;
             }
-            if json.hide_lockfiles == Some(true) {
-                settings.files.lockfiles = FileRule::Apart;
+            if let Some(hidden) = json.hide_lockfiles {
+                settings.files.lockfiles = hidden;
             }
         }
         Ok(settings)
@@ -293,13 +321,12 @@ impl Settings {
     }
 
     pub fn rule_for(&self, path: &str) -> FileRule {
-        match file_kind(path) {
-            Some(FileKind::Generated) => self.files.generated,
-            Some(FileKind::Lockfile) => self.files.lockfiles,
-            Some(FileKind::Vendored) => self.files.vendored,
-            Some(FileKind::AgentConfig) => self.files.agent_config,
-            Some(FileKind::Test) => self.files.tests,
-            None => FileRule::Show,
+        if !file_kind(path).is_some_and(|kind| self.files.hidden(kind)) {
+            FileRule::Show
+        } else if self.set_apart {
+            FileRule::Apart
+        } else {
+            FileRule::Fold
         }
     }
 }

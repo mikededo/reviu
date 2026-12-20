@@ -7,7 +7,7 @@ use reviu_core::app::state::Ports;
 use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::guide::Guide;
 use reviu_core::domain::review::WorkspaceReview;
-use reviu_core::domain::settings::{DiffLayout, FileRule, FileRules, Settings, ThemeChoice};
+use reviu_core::domain::settings::{DiffLayout, FileRules, Settings, ThemeChoice};
 use reviu_core::domain::workspace::{ChangeId, CommitId, DiffRange, Repo, Revision, Workspace};
 use reviu_core::ports::{GuideStore, PortError, ReviewStore, SettingsStore, Snapshot, Vcs};
 use zgx::reactive::Signal;
@@ -431,10 +431,10 @@ return ui.column {
 		action("compact-on", "set_compact_headers", true),
 		action("compact-off", "set_compact_headers", false),
 		action("compact-bad", "set_compact_headers", "yes"),
-		action("gen-show", "set_file_rule", { kind = "generated", rule = "show" }),
-		action("gen-apart", "set_file_rule", { kind = "generated", rule = "apart" }),
-		action("lock-show", "set_file_rule", { kind = "lockfiles", rule = "show" }),
-		action("lock-apart", "set_file_rule", { kind = "lockfiles", rule = "apart" }),
+		action("gen-show", "set_file_hidden", { kind = "generated", hidden = false }),
+		action("gen-apart", "set_file_hidden", { kind = "generated", hidden = true }),
+		action("lock-show", "set_file_hidden", { kind = "lockfiles", hidden = false }),
+		action("lock-apart", "set_file_hidden", { kind = "lockfiles", hidden = true }),
 		action("hide-empty", "set_hide_empty", true),
 	},
 	ui.text { id = "repo_state", function() return model:get().repo_state end },
@@ -459,8 +459,8 @@ return ui.column {
 		end
 		return tostring(row.file or "")
 	end },
-	ui.text { id = "generated_rule", function() return model:get().file_rules.generated end },
-	ui.text { id = "lockfiles_rule", function() return model:get().file_rules.lockfiles end },
+	ui.text { id = "generated_rule", function() return tostring(model:get().file_rules.generated) end },
+	ui.text { id = "lockfiles_rule", function() return tostring(model:get().file_rules.lockfiles) end },
 	ui.text { id = "hide_empty", function() return tostring(model:get().hide_empty) end },
 }
 "#;
@@ -520,18 +520,18 @@ fn model_publishes_tab_settings_hidden_counts_and_filtered_indices() {
 
     wait_text(&mut app, "hidden", "2");
     wait_text(&mut app, "files", "1");
-    assert_eq!(app.text("generated_rule"), "apart");
-    assert_eq!(app.text("lockfiles_rule"), "apart");
+    assert_eq!(app.text("generated_rule"), "true");
+    assert_eq!(app.text("lockfiles_rule"), "true");
     app.click("gen-show");
     wait_text(&mut app, "hidden", "1");
     wait_text(&mut app, "files", "2");
-    assert_eq!(app.text("generated_rule"), "show");
+    assert_eq!(app.text("generated_rule"), "false");
     app.click("lock-apart");
-    assert_eq!(app.text("lockfiles_rule"), "apart");
+    assert_eq!(app.text("lockfiles_rule"), "true");
     app.click("lock-show");
     wait_text(&mut app, "hidden", "0");
     wait_text(&mut app, "files", "3");
-    assert_eq!(app.text("lockfiles_rule"), "show");
+    assert_eq!(app.text("lockfiles_rule"), "false");
     assert_eq!(
         app.text("tree"),
         "0:dist:;1:dist/app.js:2;0:src:;1:src/a.rs:1;0:Cargo.lock:0"
@@ -540,8 +540,8 @@ fn model_publishes_tab_settings_hidden_counts_and_filtered_indices() {
     app.click("hide-empty");
     assert_eq!(app.text("hide_empty"), "true");
     wait_saved(&mut app, &harness, |settings| {
-        settings.files.generated == FileRule::Show
-            && settings.files.lockfiles == FileRule::Show
+        !settings.files.generated
+            && !settings.files.lockfiles
             && settings.hide_empty
             && !settings.compact_headers
     });
@@ -663,8 +663,8 @@ fn settings_and_palette_never_overlap() {
 fn settings_controls_change_theme_layout_and_compact_headers_and_save() {
     let harness = harness_with(Settings {
         files: FileRules {
-            generated: FileRule::Show,
-            lockfiles: FileRule::Show,
+            generated: false,
+            lockfiles: false,
             ..FileRules::default()
         },
         ..Settings::default()
@@ -738,8 +738,8 @@ fn settings_controls_change_theme_layout_and_compact_headers_and_save() {
 fn settings_file_rules_filter_tree_and_save_and_hide_empty_workspaces() {
     let harness = harness_with(Settings {
         files: FileRules {
-            generated: FileRule::Show,
-            lockfiles: FileRule::Show,
+            generated: false,
+            lockfiles: false,
             ..FileRules::default()
         },
         ..Settings::default()
@@ -755,7 +755,7 @@ fn settings_file_rules_filter_tree_and_save_and_hide_empty_workspaces() {
     wait_text(&mut app, "settings-hidden-files", "0 archivos ocultos");
     for label in [
         "Generados y compilación",
-        "Lockfiles de dependencias",
+        "Lockfiles",
         "Código de terceros",
         "Configuración de agentes",
         "Tests",
@@ -767,13 +767,13 @@ fn settings_file_rules_filter_tree_and_save_and_hide_empty_workspaces() {
         );
     }
 
-    app.click(r#"#settings-files-lockfiles-control >> role:radio "Apartar""#);
+    app.click("settings-files-lockfiles-control");
     wait_saved(&mut app, &harness, |s| {
-        s.files.lockfiles == FileRule::Apart && s.files.generated == FileRule::Show
+        s.files.lockfiles && !s.files.generated
     });
     wait_text(&mut app, "settings-hidden-files", "1 archivo oculto");
-    app.click(r#"#settings-files-generated-control >> role:radio "Apartar""#);
-    wait_saved(&mut app, &harness, |s| s.files.generated == FileRule::Apart);
+    app.click("settings-files-generated-control");
+    wait_saved(&mut app, &harness, |s| s.files.generated);
     wait_text(&mut app, "settings-hidden-files", "2 archivos ocultos");
 
     app.keys("Escape");
@@ -789,9 +789,9 @@ fn settings_file_rules_filter_tree_and_save_and_hide_empty_workspaces() {
     wait_settings_open(&mut app);
     ensure_visibility(&mut app);
     wait_text(&mut app, "settings-hidden-files", "2 archivos ocultos");
-    app.click(r#"#settings-files-lockfiles-control >> role:radio "Mostrar""#);
+    app.click("settings-files-lockfiles-control");
     wait_saved(&mut app, &harness, |s| {
-        s.files.lockfiles == FileRule::Show && s.files.generated == FileRule::Apart
+        !s.files.lockfiles && s.files.generated
     });
     wait_text(&mut app, "settings-hidden-files", "1 archivo oculto");
     app.click("settings-hide-empty");
@@ -870,8 +870,8 @@ fn loaded_settings_apply_to_the_shell_and_next_toggle_persists() {
         compact_headers: true,
         hide_empty: false,
         files: FileRules {
-            generated: FileRule::Apart,
-            lockfiles: FileRule::Apart,
+            generated: true,
+            lockfiles: true,
             ..FileRules::default()
         },
         ..Settings::default()
@@ -896,10 +896,10 @@ fn loaded_settings_apply_to_the_shell_and_next_toggle_persists() {
     wait_settings_open(&mut app);
     ensure_visibility(&mut app);
     wait_text(&mut app, "settings-hidden-files", "2 archivos ocultos");
-    app.click(r#"#settings-files-generated-control >> role:radio "Mostrar""#);
+    app.click("settings-files-generated-control");
     wait_saved(&mut app, &harness, |s| {
-        s.files.generated == FileRule::Show
-            && s.files.lockfiles == FileRule::Apart
+        !s.files.generated
+            && s.files.lockfiles
             && s.compact_headers
             && s.layout == DiffLayout::Split
     });
@@ -935,15 +935,15 @@ fn reduced_motion_starts_shell_and_settings_and_sidebar_do_not_tween() {
     );
     ensure_visibility(&mut app);
     wait_text(&mut app, "settings-hidden-files", "2 archivos ocultos");
-    app.click(r#"#settings-files-lockfiles-control >> role:radio "Mostrar""#);
-    wait_saved(&mut app, &harness, |s| s.files.lockfiles == FileRule::Show);
+    app.click("settings-files-lockfiles-control");
+    wait_saved(&mut app, &harness, |s| !s.files.lockfiles);
     wait_text(&mut app, "settings-hidden-files", "1 archivo oculto");
     assert!(
         !app.clock.wants_frame(),
         "reduced-motion file rule change requested animation frames"
     );
-    app.click(r#"#settings-files-lockfiles-control >> role:radio "Apartar""#);
-    wait_saved(&mut app, &harness, |s| s.files.lockfiles == FileRule::Apart);
+    app.click("settings-files-lockfiles-control");
+    wait_saved(&mut app, &harness, |s| s.files.lockfiles);
     wait_text(&mut app, "settings-hidden-files", "2 archivos ocultos");
     assert!(
         !app.clock.wants_frame(),
@@ -1113,8 +1113,8 @@ fn reduced_motion_toggled_after_mount_stops_existing_shell_and_settings_motion()
     );
     ensure_visibility(&mut app);
     wait_text(&mut app, "settings-hidden-files", "2 archivos ocultos");
-    app.click(r#"#settings-files-lockfiles-control >> role:radio "Mostrar""#);
-    wait_saved(&mut app, &harness, |s| s.files.lockfiles == FileRule::Show);
+    app.click("settings-files-lockfiles-control");
+    wait_saved(&mut app, &harness, |s| !s.files.lockfiles);
     wait_text(&mut app, "settings-hidden-files", "1 archivo oculto");
     assert!(
         !app.clock.wants_frame(),
@@ -1203,8 +1203,8 @@ fn reduced_motion_compact_file_actions_reveal_without_animation_frames() {
         compact_headers: true,
         hide_empty: false,
         files: FileRules {
-            generated: FileRule::Show,
-            lockfiles: FileRule::Show,
+            generated: false,
+            lockfiles: false,
             ..FileRules::default()
         },
         ..Settings::default()

@@ -1,7 +1,7 @@
 use std::path::{Path, PathBuf};
 
 use reviu_core::app::state::{
-    AppState, DiffLayout, DiffStats, Effect, FileKind, FileRule, Load, Msg, Route, Settings, Tab,
+    AppState, DiffLayout, DiffStats, Effect, FileKind, Load, Msg, Route, Settings, Tab,
     WorkspaceEntry, update,
 };
 use reviu_core::app::view::{
@@ -194,16 +194,16 @@ fn hidden_files_counts_files_omitted_by_settings_not_the_tree_filter() {
     let mut state = state_with_workspaces(&["a"]);
     update(
         &mut state,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Generated,
-            rule: FileRule::Show,
+            hidden: false,
         },
     );
     update(
         &mut state,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Lockfile,
-            rule: FileRule::Show,
+            hidden: false,
         },
     );
     open_diff(
@@ -217,17 +217,17 @@ fn hidden_files_counts_files_omitted_by_settings_not_the_tree_filter() {
 
     update(
         &mut state,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Generated,
-            rule: FileRule::Apart,
+            hidden: true,
         },
     );
     assert_eq!(hidden_files(&state), 1);
     update(
         &mut state,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Lockfile,
-            rule: FileRule::Apart,
+            hidden: true,
         },
     );
     assert_eq!(hidden_files(&state), 2);
@@ -238,16 +238,16 @@ fn hidden_files_counts_files_omitted_by_settings_not_the_tree_filter() {
     assert_eq!(hidden_files(&state), 2);
     update(
         &mut state,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Generated,
-            rule: FileRule::Show,
+            hidden: false,
         },
     );
     update(
         &mut state,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Lockfile,
-            rule: FileRule::Show,
+            hidden: false,
         },
     );
     assert_eq!(hidden_files(&state), 0);
@@ -1048,9 +1048,9 @@ fn tree_progress_counts_visible_files_and_publishes_the_seen_ratio() {
     let mut state = state_with_workspaces(&["a"]);
     update(
         &mut state,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Lockfile,
-            rule: FileRule::Show,
+            hidden: false,
         },
     );
     assert_eq!(
@@ -1085,9 +1085,9 @@ fn tree_progress_counts_visible_files_and_publishes_the_seen_ratio() {
     );
     update(
         &mut state,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Lockfile,
-            rule: FileRule::Apart,
+            hidden: true,
         },
     );
     update(&mut state, Msg::SetFilter("zzz".to_string()));

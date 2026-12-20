@@ -108,6 +108,7 @@ end
 export type SwitchRowProps = {
 	id: string,
 	label: string,
+	description: string?,
 	on: () -> boolean,
 	on_toggle: () -> (),
 }
@@ -132,7 +133,15 @@ function M.switch_row(props: SwitchRowProps): Node
 		active = { bg = "$pressed" },
 		focus = M.FOCUS,
 		on_click = props.on_toggle,
-		M.label(props.label),
+		if props.description then ui.column {
+			grow = 1,
+			shrink = 1,
+			min_w = 0,
+			gap = "$space.1",
+			M.label(props.label),
+			-- Wrapped detail as in Zeron's ds/split_button.luau.
+			ui.text { props.description, literal = true, text_size = "$font.size.sm", color = "$text.tertiary", wrap = true },
+		} else M.label(props.label),
 		Switch { switch_id = props.id, on = props.on },
 	}
 end

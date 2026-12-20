@@ -20,7 +20,7 @@ use reviu_core::app::view;
 use reviu_core::domain::config::LaunchApp;
 use reviu_core::domain::diff::{Diff, LineKind};
 use reviu_core::domain::files::{FileContent, relative_time};
-use reviu_core::domain::settings::{FileKind, FileRule};
+use reviu_core::domain::settings::FileKind;
 use reviu_core::domain::theme::{Appearance, ThemeId};
 use reviu_core::domain::workspace::{CommitId, RepoPath};
 use reviu_core::ports::{PortError, Vcs, VcsFor};
@@ -2557,7 +2557,9 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
             let width = u32::try_from(as_index(value?)?).ok()?;
             Some(Msg::SetCommentsPanelWidth((width > 0).then_some(width)))
         }
-        "set_file_rule" => {
+        "set_apart" => Some(Msg::SetApart(as_bool(value?)?)),
+        "set_simplified_tests" => Some(Msg::SetSimplifiedTests(as_bool(value?)?)),
+        "set_file_hidden" => {
             let value = value?;
             let kind = match as_text(value.field("kind")?)? {
                 "generated" => FileKind::Generated,
@@ -2567,13 +2569,10 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
                 "tests" => FileKind::Test,
                 _ => return None,
             };
-            let rule = match as_text(value.field("rule")?)? {
-                "show" => FileRule::Show,
-                "fold" => FileRule::Fold,
-                "apart" => FileRule::Apart,
-                _ => return None,
-            };
-            Some(Msg::SetFileRule { kind, rule })
+            Some(Msg::SetFileHidden {
+                kind,
+                hidden: as_bool(value.field("hidden")?)?,
+            })
         }
         "set_hide_empty" => Some(Msg::SetHideEmpty(as_bool(value?)?)),
         "set_guide_rules" => Some(Msg::SetGuideRules(as_text(value?)?.to_string())),

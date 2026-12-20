@@ -3,7 +3,6 @@
 -- the count of currently hidden files.
 
 require("../../ds/theme")
-local Segmented = require("../../ds/segmented")
 local Layout = require("./layout")
 local Model = require("./model")
 
@@ -13,17 +12,11 @@ export type Props = {
 }
 
 local KINDS = {
-	{ kind = "generated", label = "Generados y compilación" },
-	{ kind = "lockfiles", label = "Lockfiles de dependencias" },
-	{ kind = "vendored", label = "Código de terceros" },
-	{ kind = "agent_config", label = "Configuración de agentes" },
-	{ kind = "tests", label = "Tests" },
-}
-
-local RULES = {
-	{ label = "Mostrar", value = "show" },
-	{ label = "Plegar", value = "fold" },
-	{ label = "Apartar", value = "apart" },
+	{ kind = "tests", label = "Tests", description = "*.test.*, *_test.*, tests/, snapshots" },
+	{ kind = "lockfiles", label = "Lockfiles", description = "Cargo.lock, bun.lock, go.sum…" },
+	{ kind = "generated", label = "Generados y compilación", description = "dist/, *.min.js, *.pb.go, __generated__/" },
+	{ kind = "vendored", label = "Código de terceros", description = "vendor/, node_modules/, third_party/" },
+	{ kind = "agent_config", label = "Configuración de agentes", description = "AGENTS.md, CLAUDE.md, .claude/, .cursor/" },
 }
 
 local function snapshot(read: () -> any): any
@@ -42,45 +35,44 @@ local function hidden_files(read: () -> any): number
 	return 0
 end
 
-local function rule_of(read: () -> any, kind: string): string
-	local rules = snapshot(read).file_rules
-	local value = if type(rules) == "table" then rules[kind] else nil
-	return if type(value) == "string" then value else "show"
-end
-
 local Visibility = ui.component(function(props: Props): Node
-	local function switch(id: string, label: string, key: string): Node
+	local function switch(id: string, label: string, key: string, description: string?): Node
 		return Layout.switch_row {
 			id = id,
 			label = label,
+			description = description,
 			on = function(): boolean
 				return flag(props.read, key)
 			end,
 			on_toggle = function()
-				props.dispatch(`set_{key}`, not flag(props.read, key))
+				props.dispatch(if key == "set_apart" then key else `set_{key}`, not flag(props.read, key))
 			end,
 		}
 	end
 	local files: { Node } = {}
 	for _, entry in KINDS do
-		table.insert(files, Layout.row(entry.label, Segmented.view {
+		local function hidden(): boolean
+			local rules = snapshot(props.read).file_rules
+			return type(rules) == "table" and rules[entry.kind] == true
+		end
+		table.insert(files, Layout.switch_row {
 			id = `settings-files-{entry.kind}-control`,
 			label = entry.label,
-			value = function(): string
-				return rule_of(props.read, entry.kind)
+			description = entry.description,
+			on = hidden,
+			on_toggle = function()
+				props.dispatch("set_file_hidden", { kind = entry.kind, hidden = not hidden() })
 			end,
-			options = RULES,
-			on_change = function(value: string)
-				props.dispatch("set_file_rule", { kind = entry.kind, rule = value })
-			end,
-		}))
+		})
 	end
+	table.insert(files, switch("settings-set-apart", "Apartar los archivos ocultos", "set_apart",
+		"Encendido: salen del árbol, del diff y de los recuentos. Apagado: se quedan en su sitio, plegados."))
 	return ui.column {
 		id = "settings-visibility",
 		w_full = true,
 		gap = "$space.7",
 		items = "stretch",
-		Layout.section("Archivos", Layout.rows(files), ui.text {
+		Layout.section("Qué ocultar", Layout.rows(files), ui.text {
 			id = "settings-hidden-files",
 			function(): string
 				local hidden = hidden_files(props.read)
@@ -91,8 +83,12 @@ local Visibility = ui.component(function(props: Props): Node
 			color = "$text.tertiary",
 			tabular = true,
 		}),
-		Layout.section("Ocultar workspaces", Layout.rows {
-			switch("settings-hide-empty", "Sin cambios", "hide_empty"),
+		Layout.section("Tests", Layout.rows {
+			switch("settings-simplified-tests", "Tests simplificados", "simplified_tests",
+				"Cada test se lee como su título. Ábrelo para ver su código."),
+		}),
+		Layout.section("Workspaces", Layout.rows {
+			switch("settings-hide-empty", "Ocultar los que no tienen cambios", "hide_empty"),
 		}),
 	}
 end)

@@ -240,6 +240,8 @@ A workspace row whose own changes hold two or more levels (commits with a bookma
 One number column (two in unified diffs) plus the sign, the same type, line height and wrapping in the diff, the guide and Código. Line numbers are the comment targets. A selected range highlights gutter and lines as one block with no gaps. The side of a comparison without code shows faint diagonal lines (`ds/hatch`), unbroken from row to row.
 
 ### Fields and toggles
+Settings use switches by default. Each switch row has a label with an optional one-line description below it. Reserve segmented controls for a choice between named modes (theme mode, diff view).
+
 Fields are inset with a 1 pt line and keep their text inset. `ds/switch` is a 32×18 track with a 14 pt knob inset 2 pt at either end, border included. `ds/seen` is a 14 pt checkbox that shows or hides its check instantly, without drawing or scaling.
 
 ### Menus, tooltips, dialogs

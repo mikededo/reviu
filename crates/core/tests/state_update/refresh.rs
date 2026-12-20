@@ -109,9 +109,9 @@ fn refresh_maps_cached_positions_before_replacing_an_inactive_diff() {
     let mut state = state_with_workspaces(&["a"]);
     update(
         &mut state,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Generated,
-            rule: FileRule::Show,
+            hidden: false,
         },
     );
     open_diff(
@@ -126,9 +126,9 @@ fn refresh_maps_cached_positions_before_replacing_an_inactive_diff() {
     update(&mut state, Msg::GoHome);
     update(
         &mut state,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Generated,
-            rule: FileRule::Apart,
+            hidden: true,
         },
     );
     let next = diff_of(&["a.rs", "b.generated.rs", "c.rs"], "second");
@@ -144,9 +144,9 @@ fn refresh_maps_cached_positions_before_replacing_an_inactive_diff() {
         .expect("new stats");
     update(
         &mut state,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Generated,
-            rule: FileRule::Show,
+            hidden: false,
         },
     );
     update(&mut state, Msg::OpenWorkspace("a".into()));

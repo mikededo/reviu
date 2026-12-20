@@ -9,9 +9,9 @@ use reviu_core::app::diff_rows::{DiffRows, Row};
 use reviu_core::app::file_tree::{TreeKind, file_tree};
 use reviu_core::app::palette::{Command as PaletteCommand, items as palette_items};
 use reviu_core::app::state::{
-    AppState, DiffLayout, DiffStats, Effect, FileKind, FileRule, Load, Msg, Notice, Route,
-    ScrollAlign, ScrollRequest, Settings, Tab, ThemeChoice, WorkspaceEntry, refresh_workspaces,
-    update, workspace_visible,
+    AppState, DiffLayout, DiffStats, Effect, FileKind, Load, Msg, Notice, Route, ScrollAlign,
+    ScrollRequest, Settings, Tab, ThemeChoice, WorkspaceEntry, refresh_workspaces, update,
+    workspace_visible,
 };
 use reviu_core::app::view::{all_collapsed, hidden_files};
 use reviu_core::domain::diff::{Diff, parse_git_patch};
@@ -777,16 +777,16 @@ fn settings_defaults_and_file_rule_setters_save_only_once_loaded() {
     let mut idle = AppState::new();
     assert!(!idle.settings.compact_headers);
     assert!(!idle.settings.hide_empty);
-    assert_eq!(idle.settings.files.generated, FileRule::Apart);
-    assert_eq!(idle.settings.files.lockfiles, FileRule::Apart);
-    assert_eq!(idle.settings.files.tests, FileRule::Fold);
+    assert!(idle.settings.files.generated);
+    assert!(idle.settings.files.lockfiles);
+    assert!(!idle.settings.files.tests);
     assert!(update(&mut idle, Msg::SetCompactHeaders(true)).is_empty());
     assert!(
         update(
             &mut idle,
-            Msg::SetFileRule {
+            Msg::SetFileHidden {
                 kind: FileKind::Generated,
-                rule: FileRule::Show
+                hidden: false
             }
         )
         .is_empty()
@@ -794,9 +794,9 @@ fn settings_defaults_and_file_rule_setters_save_only_once_loaded() {
     assert!(
         update(
             &mut idle,
-            Msg::SetFileRule {
+            Msg::SetFileHidden {
                 kind: FileKind::Test,
-                rule: FileRule::Apart
+                hidden: true
             }
         )
         .is_empty()
@@ -808,8 +808,8 @@ fn settings_defaults_and_file_rule_setters_save_only_once_loaded() {
             compact_headers: true,
             hide_empty: true,
             files: FileRules {
-                generated: FileRule::Show,
-                tests: FileRule::Apart,
+                generated: false,
+                tests: true,
                 ..FileRules::default()
             },
             ..Settings::default()
@@ -844,35 +844,29 @@ fn settings_defaults_and_file_rule_setters_save_only_once_loaded() {
     assert_eq!(
         update(
             &mut ready,
-            Msg::SetFileRule {
+            Msg::SetFileHidden {
                 kind: FileKind::Generated,
-                rule: FileRule::Show
+                hidden: false
             }
         ),
         vec![Effect::SaveSettings(Settings {
             compact_headers: true,
             files: FileRules {
-                generated: FileRule::Show,
+                generated: false,
                 ..FileRules::default()
             },
             ..Settings::default()
         })]
     );
     assert_eq!(
-        update(
-            &mut ready,
-            Msg::SetFileRule {
-                kind: FileKind::Lockfile,
-                rule: FileRule::Fold
-            }
-        ),
+        update(&mut ready, Msg::SetApart(false)),
         vec![Effect::SaveSettings(Settings {
             compact_headers: true,
             files: FileRules {
-                generated: FileRule::Show,
-                lockfiles: FileRule::Fold,
+                generated: false,
                 ..FileRules::default()
             },
+            set_apart: false,
             ..Settings::default()
         })]
     );
@@ -882,10 +876,10 @@ fn settings_defaults_and_file_rule_setters_save_only_once_loaded() {
             compact_headers: true,
             hide_empty: true,
             files: FileRules {
-                generated: FileRule::Show,
-                lockfiles: FileRule::Fold,
+                generated: false,
                 ..FileRules::default()
             },
+            set_apart: false,
             ..Settings::default()
         })]
     );
@@ -896,16 +890,16 @@ fn hiding_files_filters_diff_tree_palette_jumps_selection_and_review_but_keeps_r
     let mut state = state_with_workspaces(&["a"]);
     update(
         &mut state,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Generated,
-            rule: FileRule::Show,
+            hidden: false,
         },
     );
     update(
         &mut state,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Lockfile,
-            rule: FileRule::Show,
+            hidden: false,
         },
     );
     let diff = diff_of(
@@ -927,17 +921,17 @@ fn hiding_files_filters_diff_tree_palette_jumps_selection_and_review_but_keeps_r
 
     let effects = update(
         &mut state,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Generated,
-            rule: FileRule::Apart,
+            hidden: true,
         },
     );
     assert_eq!(
         effects,
         vec![Effect::SaveSettings(Settings {
             files: FileRules {
-                generated: FileRule::Apart,
-                lockfiles: FileRule::Show,
+                generated: true,
+                lockfiles: false,
                 ..FileRules::default()
             },
             ..Settings::default()
@@ -946,17 +940,17 @@ fn hiding_files_filters_diff_tree_palette_jumps_selection_and_review_but_keeps_r
     assert_eq!(hidden_files(&state), 1);
     let effects = update(
         &mut state,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Lockfile,
-            rule: FileRule::Apart,
+            hidden: true,
         },
     );
     assert_eq!(
         effects,
         vec![Effect::SaveSettings(Settings {
             files: FileRules {
-                generated: FileRule::Apart,
-                lockfiles: FileRule::Apart,
+                generated: true,
+                lockfiles: true,
                 ..FileRules::default()
             },
             ..Settings::default()
@@ -1103,17 +1097,17 @@ fn hiding_files_filters_diff_tree_palette_jumps_selection_and_review_but_keeps_r
 
     update(
         &mut state,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Generated,
-            rule: FileRule::Show,
+            hidden: false,
         },
     );
     assert_eq!(hidden_files(&state), 1);
     update(
         &mut state,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Lockfile,
-            rule: FileRule::Show,
+            hidden: false,
         },
     );
     assert_eq!(hidden_files(&state), 0);
@@ -1144,16 +1138,16 @@ fn hidden_files_keep_visible_selection_by_path_across_cache_and_diff_updates() {
     );
     update(
         &mut state,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Generated,
-            rule: FileRule::Apart,
+            hidden: true,
         },
     );
     update(
         &mut state,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Lockfile,
-            rule: FileRule::Apart,
+            hidden: true,
         },
     );
     update(
@@ -1553,9 +1547,9 @@ fn set_all_collapsed_covers_visible_files_and_keeps_the_read_file_in_view() {
     );
     update(
         &mut state,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Lockfile,
-            rule: FileRule::Apart,
+            hidden: true,
         },
     );
     let b = open(&state).rows.row_of_file(2).expect("b.rs header");
@@ -5276,11 +5270,20 @@ fn refresh_workspaces_discards_stale_stats_and_preserves_unchanged_requests() {
 #[test]
 fn folded_files_start_collapsed_expand_once_and_refresh_keeps_them_open() {
     let mut state = state_with_workspaces(&["a"]);
+    update(&mut state, Msg::SetApart(false));
     let folded = RepoPath::new("src/a.test.ts");
     open_diff(
         &mut state,
         "a",
         diff_of(&["src/a.test.ts", "src/main.rs"], "a-head"),
+    );
+    assert!(!open(&state).collapsed.contains(&folded));
+    update(
+        &mut state,
+        Msg::SetFileHidden {
+            kind: FileKind::Test,
+            hidden: true,
+        },
     );
     let workspace = open(&state);
     assert!(workspace.collapsed.contains(&folded));
@@ -5321,22 +5324,10 @@ fn folded_files_start_collapsed_expand_once_and_refresh_keeps_them_open() {
     assert!(!workspace.collapsed.contains(&folded));
     assert!(workspace.collapsed.contains(&new_folded));
 
-    update(
-        &mut state,
-        Msg::SetFileRule {
-            kind: FileKind::Test,
-            rule: FileRule::Apart,
-        },
-    );
+    update(&mut state, Msg::SetApart(true));
     assert_eq!(hidden_files(&state), 2);
     assert_eq!(open(&state).rows.row_of_file(0), None);
-    update(
-        &mut state,
-        Msg::SetFileRule {
-            kind: FileKind::Test,
-            rule: FileRule::Fold,
-        },
-    );
+    update(&mut state, Msg::SetApart(false));
     let workspace = open(&state);
     assert!(
         workspace

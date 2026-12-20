@@ -535,7 +535,7 @@ fn brief_has_rules_files_and_the_stale_or_current_guide() {
     assert!(output.contains("Base: base-1"));
     assert!(output.contains("Head: head-1"));
     assert!(output.contains("- src/a.ts +3 −1\n"));
-    assert!(output.contains("- src/a.test.ts +5 −0 (test, folded)"));
+    assert!(output.contains("- src/a.test.ts +5 −0\n"));
     assert!(output.contains("- package-lock.json +2 −2 (lockfile, set apart)"));
     assert!(output.contains("## The current guide"));
     assert!(output.contains("stale"));

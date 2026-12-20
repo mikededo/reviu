@@ -253,9 +253,9 @@ fn refresh_reopening_from_home_remaps_again_when_the_foreground_patch_arrives() 
         .expect("position");
     desktop.reading_rows.set(position);
     desktop.apply(Msg::GoHome);
-    desktop.apply(Msg::SetFileRule {
+    desktop.apply(Msg::SetFileHidden {
         kind: reviu_core::domain::settings::FileKind::Generated,
-        rule: reviu_core::domain::settings::FileRule::Apart,
+        hidden: true,
     });
     desktop.apply(Msg::OpenWorkspace("a".into()));
     let request = desktop.state.borrow().open.as_ref().expect("task").request;

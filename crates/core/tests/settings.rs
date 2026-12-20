@@ -9,11 +9,11 @@ fn settings_default_to_system_unified_and_file_rules_apart() {
     assert_eq!(settings.layout, DiffLayout::Unified);
     assert!(!settings.compact_headers);
     assert!(!settings.hide_empty);
-    assert_eq!(settings.files.generated, FileRule::Apart);
-    assert_eq!(settings.files.lockfiles, FileRule::Apart);
-    assert_eq!(settings.files.vendored, FileRule::Apart);
-    assert_eq!(settings.files.agent_config, FileRule::Show);
-    assert_eq!(settings.files.tests, FileRule::Fold);
+    assert!(settings.files.generated);
+    assert!(settings.files.lockfiles);
+    assert!(settings.files.vendored);
+    assert!(!settings.files.agent_config);
+    assert!(!settings.files.tests);
     assert_eq!(settings.guide_rules, "");
     assert_eq!(settings.guide_days, 14);
 }
@@ -23,7 +23,7 @@ fn settings_serialize_in_snake_case_and_default_missing_fields() {
     let settings = Settings::default();
     assert_eq!(
         serde_json::to_string(&settings).unwrap(),
-        r#"{"theme":"system","layout":"unified","compact_headers":false,"hide_empty":false,"files":{"generated":"apart","lockfiles":"apart","vendored":"apart","agent_config":"show","tests":"fold"},"guide_rules":"","guide_days":14}"#
+        r#"{"theme":"system","layout":"unified","compact_headers":false,"hide_empty":false,"files":{"generated":true,"lockfiles":true,"vendored":true,"agent_config":false,"tests":false},"set_apart":true,"simplified_tests":true,"guide_rules":"","guide_days":14}"#
     );
 
     let only_theme: Settings = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
@@ -40,11 +40,11 @@ fn settings_serialize_in_snake_case_and_default_missing_fields() {
     assert_eq!(round_trip.layout, DiffLayout::Split);
     assert!(round_trip.compact_headers);
     assert!(round_trip.hide_empty);
-    assert_eq!(round_trip.files.generated, FileRule::Show);
-    assert_eq!(round_trip.files.lockfiles, FileRule::Fold);
-    assert_eq!(round_trip.files.vendored, FileRule::Apart);
-    assert_eq!(round_trip.files.agent_config, FileRule::Fold);
-    assert_eq!(round_trip.files.tests, FileRule::Show);
+    assert!(!round_trip.files.generated);
+    assert!(!round_trip.files.lockfiles);
+    assert!(round_trip.files.vendored);
+    assert!(!round_trip.files.agent_config);
+    assert!(!round_trip.files.tests);
     assert_eq!(round_trip.guide_rules, "Español");
     assert_eq!(round_trip.guide_days, 30);
     let written = serde_json::to_string(&round_trip).unwrap();
@@ -62,7 +62,7 @@ fn settings_read_legacy_visibility_booleans_without_writing_them() {
     assert_eq!(legacy.layout, DiffLayout::Split);
     assert!(legacy.compact_headers);
     assert!(legacy.hide_empty);
-    assert_eq!(legacy.files, FileRules::default());
+    assert!(!legacy.files.lockfiles && legacy.files.generated);
     let written = serde_json::to_string(&legacy).unwrap();
     assert!(!written.contains("hide_generated"));
     assert!(!written.contains("hide_lockfiles"));
@@ -74,8 +74,8 @@ fn settings_read_legacy_visibility_booleans_without_writing_them() {
     assert_eq!(
         with_files.files,
         FileRules {
-            generated: FileRule::Show,
-            lockfiles: FileRule::Fold,
+            generated: false,
+            lockfiles: false,
             ..FileRules::default()
         }
     );
@@ -210,25 +210,31 @@ fn rule_for_uses_file_kind_and_show_when_unknown() {
     assert_eq!(default.rule_for("dist/app.js"), FileRule::Apart);
     assert_eq!(default.rule_for("vendor/a.rs"), FileRule::Apart);
     assert_eq!(default.rule_for("AGENTS.md"), FileRule::Show);
-    assert_eq!(default.rule_for("src/card.test.ts"), FileRule::Fold);
+    assert_eq!(default.rule_for("src/card.test.ts"), FileRule::Show);
     assert_eq!(default.rule_for("src/main.rs"), FileRule::Show);
 
-    let custom = Settings {
-        files: FileRules {
-            generated: FileRule::Fold,
-            lockfiles: FileRule::Show,
-            vendored: FileRule::Show,
-            agent_config: FileRule::Apart,
-            tests: FileRule::Show,
-        },
-        ..Settings::default()
-    };
-    assert_eq!(custom.rule_for("dist/app.js"), FileRule::Fold);
-    assert_eq!(custom.rule_for("Cargo.lock"), FileRule::Show);
-    assert_eq!(custom.rule_for("node_modules/a.js"), FileRule::Show);
-    assert_eq!(custom.rule_for("AGENTS.md"), FileRule::Apart);
-    assert_eq!(custom.rule_for("tests/a.rs"), FileRule::Show);
-    assert_eq!(custom.rule_for("src/main.rs"), FileRule::Show);
+    for (kind, path) in [
+        (FileKind::Test, "tests/a.rs"),
+        (FileKind::Lockfile, "Cargo.lock"),
+        (FileKind::Generated, "dist/app.js"),
+        (FileKind::Vendored, "node_modules/a.js"),
+        (FileKind::AgentConfig, "AGENTS.md"),
+    ] {
+        for (hidden, set_apart, rule) in [
+            (false, false, FileRule::Show),
+            (false, true, FileRule::Show),
+            (true, false, FileRule::Fold),
+            (true, true, FileRule::Apart),
+        ] {
+            let mut custom = Settings {
+                set_apart,
+                ..Settings::default()
+            };
+            custom.files.set(kind, hidden);
+            assert_eq!(custom.rule_for(path), rule);
+            assert_eq!(custom.hides_file(path), rule == FileRule::Apart);
+        }
+    }
 }
 
 #[test]

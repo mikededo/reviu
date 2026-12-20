@@ -8,7 +8,7 @@ use reviu_core::domain::guide::{
     GUIDE_SCHEMA, Guide, GuideDraft, GuideImage, GuideSource, ImagesVisual, Stop, Visual,
 };
 use reviu_core::domain::review::{Anchor, Comment, FeedbackThread, Side, Target, WorkspaceReview};
-use reviu_core::domain::settings::{DiffLayout, FileRule, FileRules, Settings, ThemeChoice};
+use reviu_core::domain::settings::{DiffLayout, FileRules, Settings, ThemeChoice};
 use reviu_core::domain::theme::{Appearance, CustomTheme, ThemeId};
 use reviu_core::domain::workspace::{CommitId, Repo, RepoPath};
 use reviu_core::ports::{GuideStore, PortError, ReviewStore, SettingsStore, ThreadCandidates};
@@ -432,8 +432,8 @@ fn settings_round_trip_and_corrupt_settings_are_invalid() {
         compact_headers: true,
         hide_empty: true,
         files: FileRules {
-            generated: FileRule::Show,
-            lockfiles: FileRule::Fold,
+            generated: false,
+            lockfiles: false,
             ..FileRules::default()
         },
         guide_rules: "Español".to_string(),
@@ -459,8 +459,8 @@ fn legacy_settings_load_and_are_written_in_the_new_shape() {
     .unwrap();
     let settings = load_settings(&store);
     assert_eq!(settings.theme, ThemeChoice::Light);
-    assert_eq!(settings.files.generated, FileRule::Apart);
-    assert_eq!(settings.files.lockfiles, FileRule::Apart);
+    assert!(settings.files.generated);
+    assert!(settings.files.lockfiles);
     assert_eq!(settings.guide_days, 365);
     save_settings(&store, &settings);
     let written = fs::read_to_string(dir.path().join("settings.json")).unwrap();
@@ -1024,6 +1024,10 @@ fn old_settings_file_without_theme_fields_loads_with_defaults() {
             theme: ThemeChoice::Dark,
             layout: DiffLayout::Split,
             compact_headers: true,
+            files: FileRules {
+                generated: false,
+                ..FileRules::default()
+            },
             hide_empty: false,
             ..Settings::default()
         }

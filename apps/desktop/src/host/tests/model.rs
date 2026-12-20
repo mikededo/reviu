@@ -272,9 +272,9 @@ fn publisher_matches_full_projection_through_actions() {
     assert_matches_full(&desktop, true);
     desktop.apply(Msg::SetLayout(reviu_core::app::state::DiffLayout::Split));
     assert_matches_full(&desktop, true);
-    desktop.apply(Msg::SetFileRule {
+    desktop.apply(Msg::SetFileHidden {
         kind: reviu_core::domain::settings::FileKind::Generated,
-        rule: reviu_core::domain::settings::FileRule::Apart,
+        hidden: true,
     });
     assert_matches_full(&desktop, true);
     desktop.apply(Msg::ShowHidden(true));

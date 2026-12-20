@@ -1015,10 +1015,12 @@ pub enum Msg {
     SetGuideRailOpen(bool),
     SetCommentsPanelWidth(Option<u32>),
     SetWrapCode(bool),
-    SetFileRule {
+    SetFileHidden {
         kind: FileKind,
-        rule: FileRule,
+        hidden: bool,
     },
+    SetApart(bool),
+    SetSimplifiedTests(bool),
     SetHideEmpty(bool),
     SetGuideRules(String),
     SaveGuideRules,
@@ -1805,7 +1807,30 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             state.settings.comments_panel_width = width;
             save_settings_if_loaded(state)
         }
-        Msg::SetFileRule { kind, rule } => set_file_rule(state, kind, rule),
+        Msg::SetFileHidden { kind, hidden } => {
+            if state.settings.files.hidden(kind) != hidden {
+                state.settings.files.set(kind, hidden);
+                if hidden && !state.settings.set_apart {
+                    collapse_folded(state, Some(kind));
+                }
+                apply_file_visibility_change(state);
+            }
+            save_settings_if_loaded(state)
+        }
+        Msg::SetApart(apart) => {
+            if state.settings.set_apart != apart {
+                state.settings.set_apart = apart;
+                if !apart {
+                    collapse_folded(state, None);
+                }
+                apply_file_visibility_change(state);
+            }
+            save_settings_if_loaded(state)
+        }
+        Msg::SetSimplifiedTests(enabled) => {
+            state.settings.simplified_tests = enabled;
+            save_settings_if_loaded(state)
+        }
         Msg::SetHideEmpty(hide) => set_hide_empty(state, hide),
         Msg::SetGuideRules(text) => {
             guide_rules::set_general(state, text);
@@ -4972,22 +4997,10 @@ fn prune_hidden_selection(state: &mut AppState) {
     retain_visible_indices(open, settings, diff.as_ref());
 }
 
-fn set_file_rule(state: &mut AppState, kind: FileKind, rule: FileRule) -> Vec<Effect> {
-    let previous = state.settings.files.rule(kind);
-    if previous != rule {
-        state.settings.files.set(kind, rule);
-        if previous == FileRule::Apart && rule == FileRule::Fold {
-            collapse_folded_kind(state, kind);
-        }
-        apply_file_visibility_change(state);
-    }
-    save_settings_if_loaded(state)
-}
-
-fn collapse_folded_kind(state: &mut AppState, kind: FileKind) {
+fn collapse_folded(state: &mut AppState, kind: Option<FileKind>) {
     let settings = state.settings.clone();
     let matches = |file: &FileDiff| {
-        crate::domain::settings::file_kind(file.path.as_str()) == Some(kind)
+        kind.is_none_or(|kind| crate::domain::settings::file_kind(file.path.as_str()) == Some(kind))
             && settings.rule_for(file.path.as_str()) == FileRule::Fold
     };
     if let Some(open) = state.open.as_mut()

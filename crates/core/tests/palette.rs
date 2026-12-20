@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use reviu_core::app::palette::{Command, PaletteGroup, PaletteMsg, items};
 use reviu_core::app::state::{
-    AppState, DiffLayout, DiffStats, FileKind, FileRule, Load, Msg, Settings, Tab, ThemeChoice,
+    AppState, DiffLayout, DiffStats, FileKind, Load, Msg, Settings, Tab, ThemeChoice,
     WorkspaceEntry, update,
 };
 use reviu_core::domain::diff::{Diff, parse_git_patch};
@@ -258,16 +258,16 @@ fn files_and_workspaces_respect_visibility_settings() {
     let mut state = state_with_workspaces(&["a"]);
     update(
         &mut state,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Generated,
-            rule: FileRule::Show,
+            hidden: false,
         },
     );
     update(
         &mut state,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Lockfile,
-            rule: FileRule::Show,
+            hidden: false,
         },
     );
     open_diff(
@@ -290,16 +290,16 @@ fn files_and_workspaces_respect_visibility_settings() {
 
     update(
         &mut state,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Generated,
-            rule: FileRule::Apart,
+            hidden: true,
         },
     );
     update(
         &mut state,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Lockfile,
-            rule: FileRule::Apart,
+            hidden: true,
         },
     );
     let visible_files = items(&state, "@");
@@ -815,9 +815,9 @@ fn hidden_file_settings_refresh_palette_by_path_and_close_when_selected_disappea
     let mut visible = state_with_workspaces(&["a"]);
     update(
         &mut visible,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Lockfile,
-            rule: FileRule::Show,
+            hidden: false,
         },
     );
     open_diff(
@@ -838,9 +838,9 @@ fn hidden_file_settings_refresh_palette_by_path_and_close_when_selected_disappea
 
     update(
         &mut visible,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Lockfile,
-            rule: FileRule::Apart,
+            hidden: true,
         },
     );
     let palette = visible.palette.as_ref().expect("palette stays open");
@@ -861,9 +861,9 @@ fn hidden_file_settings_refresh_palette_by_path_and_close_when_selected_disappea
     let mut hidden = state_with_workspaces(&["a"]);
     update(
         &mut hidden,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Lockfile,
-            rule: FileRule::Show,
+            hidden: false,
         },
     );
     open_diff(
@@ -882,9 +882,9 @@ fn hidden_file_settings_refresh_palette_by_path_and_close_when_selected_disappea
     );
     update(
         &mut hidden,
-        Msg::SetFileRule {
+        Msg::SetFileHidden {
             kind: FileKind::Lockfile,
-            rule: FileRule::Apart,
+            hidden: true,
         },
     );
     assert!(hidden.palette.is_none());
