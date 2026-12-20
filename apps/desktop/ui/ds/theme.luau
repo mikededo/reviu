@@ -79,7 +79,11 @@ local LIGHT_TOKENS: { [string]: any } = {
 	["reviu.hue.orange"] = "#953800",
 	["reviu.hue.gray"] = "#6e7781",
 	["reviu.shadow.dialog"] = "0 24 64 0 #00000029",
-	["reviu.shadow.menu"] = "0 18 48 0 #0000001c",
+	-- Pulled in by the negative spread and dropped by as much: the bottom falls as far as a
+	-- plain shadow's, but the top reaches only about 20 pt above a panel. A popup's window
+	-- spans its shadow and AppKit keeps it under the menu bar, so a taller reach pushed a
+	-- popover under the header off its button.
+	["reviu.shadow.menu"] = "0 36 48 -18 #0000001c",
 	["reviu.scrim"] = "#0000002e",
 }
 
@@ -239,7 +243,11 @@ local DARK_REVIU: { [string]: any } = {
 	["hue.orange"] = "#f4925e",
 	["hue.gray"] = "#aaaab0",
 	["shadow.dialog"] = "0 24 64 0 #00000080",
-	["shadow.menu"] = "0 20 56 0 #00000052",
+	-- Pulled in by the negative spread and dropped by as much: the bottom falls as far as a
+	-- plain shadow's, but the top reaches only about 20 pt above a panel. A popup's window
+	-- spans its shadow and AppKit keeps it under the menu bar, so a taller reach pushed a
+	-- popover under the header off its button.
+	["shadow.menu"] = "0 42 56 -22 #00000052",
 	["scrim"] = "#00000059",
 	["font.size.10"] = 10,
 	["font.size.11"] = 11,

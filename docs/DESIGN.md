@@ -198,7 +198,7 @@ Flat with tonal layering. Window, sidebar, surface, raised and inset are steps o
 
 ### Shadow Vocabulary
 - **Dialog** (`0 24 64 0 #00000080` dark, `#00000029` light): dialogs and the Home island.
-- **Menu** (`0 20 56 0 #00000052` dark): menus and popovers.
+- **Menu** (`0 42 56 -22 #00000052` dark, `0 36 48 -18 #0000001c` light): menus and popovers. The negative spread, made up by the larger offset, keeps the shadow's reach above a panel to about 20 pt; see the popup-window trap in `docs/ZGX-PATTERNS.md`.
 
 Nothing else casts a shadow, a panel divider included.
 

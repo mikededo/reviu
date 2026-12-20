@@ -318,7 +318,7 @@ return ui.column {
     assert_eq!(app.error(), None);
     assert_eq!(
         app.text("defaults"),
-        "288|#f6f8fa|88|36|0 20 56 0 #00000052|out(3)|Inter Variable|Inter Variable"
+        "288|#f6f8fa|88|36|0 42 56 -22 #00000052|out(3)|Inter Variable|Inter Variable"
     );
     assert_eq!(
         app.text("registration"),

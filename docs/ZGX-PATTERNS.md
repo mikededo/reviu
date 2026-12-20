@@ -46,4 +46,5 @@ Under `.refs/zeron/apps/zgx/ui/ds/`: `file_tree.luau` (virtualised tree, sticky 
 - **Paint order.** `on_visible` arrives after the frame paints and `ui.after(0)` has no fixed order with it: a position correction made there shows one frame out of place. Place rows before the layout paints.
 - **Hit testing.** Fully transparent nodes are excluded from hit testing; a scrim that must catch clicks needs a non-zero alpha.
 - **Built-in segmented control** fixes its inner buttons at a 5 pt radius; `ds/segmented.luau` draws its own.
+- **A popup's shadow moves it near the menu bar.** On macOS a popup shows in a child window that spans its ink, the shadow included, and AppKit keeps a child window's top under the menu bar: in a window maximised under it, a shadow reaching above the screen pushes the whole popup down by as much. Keep a popup's ink below the screen's top (`Scene::popup_bounds` with `Ui::set_popup_screens` checks it headless; the stack popover's test does). zgx could override `constrainFrameRect:toScreen:` on its panel instead.
 - **`--locked`.** `./check.sh` runs Clippy and tests with `--locked`: after a manifest change, run an unlocked `cargo build` once.

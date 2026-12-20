@@ -4692,6 +4692,52 @@ fn sidebar_more_unfolds_and_refolds_its_descendants() {
     assert!(app.shown("workspace-middle"));
 }
 
+/// AppKit keeps a child window under the menu bar, and zgx sizes a popup's window to its
+/// shadow: a shadow reaching above the screen's visible top pushed the whole stack popover
+/// down, off its button, in a window maximised under the menu bar.
+#[test]
+fn the_stack_popover_and_its_shadow_stay_under_the_screens_visible_top() {
+    use reviu_core::domain::settings::ThemeChoice;
+    for mode in [ThemeChoice::Dark, ThemeChoice::Light] {
+        let mut harness = harness();
+        Arc::get_mut(&mut harness.vcs).expect("fixture").workspaces =
+            Ok(vec![workspace("stacked", "bbbbbbbbbbbb2222")]);
+        Arc::get_mut(&mut harness.settings).expect("fixture").load = Ok(Settings {
+            theme: mode,
+            ..Settings::default()
+        });
+        let (_, mut app) = mount_shell_at(&harness, Some((760., 500.)));
+        app.ui.scene.borrow_mut().resize(760., 500.);
+        // The screen's visible area starts where the window does.
+        app.ui
+            .set_popup_screens(vec![zgx::scene::Rect::new(0., 0., 760., 500.)]);
+        assert!(
+            app.wait_until(|app| app.shown("workspace-stacked")),
+            "{:?}",
+            app.error()
+        );
+        app.click("workspace-stacked");
+        assert!(app.wait_until(|app| app.shown("workspace-stack")));
+        app.click("workspace-stack");
+        assert!(app.wait_until(|app| app.shown("stack-level-3")));
+        app.frames(16);
+        let anchor = app.bounds("workspace-stack");
+        let scene = app.ui.scene.borrow();
+        let frames: Vec<_> = scene
+            .popups()
+            .iter()
+            .filter_map(|root| scene.popup_bounds(*root))
+            .collect();
+        assert!(!frames.is_empty(), "the stack shows in a popup window");
+        for frame in frames {
+            assert!(
+                frame.y >= 0.,
+                "{mode:?}: the popup window {frame:?} reaches above the screen, under {anchor:?}"
+            );
+        }
+    }
+}
+
 #[test]
 fn stack_level_applies_its_range_immediately_and_the_anchor_has_no_text() {
     use reviu_core::app::state::Comparison;
