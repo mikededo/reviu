@@ -1,0 +1,75 @@
+--!strict
+-- Geometry from code/rows.luau's hunk and ds/seen.luau's 14 pt square.
+-- Native keyboard activation as in Zeron's ds/button.luau.
+local Button = require("../ds/button")
+local Icon = require("../ds/icon")
+local rv = require("./row_view")
+
+type Dispatch = (string, any?) -> ()
+local FOCUS = { outline = 2, outline_offset = -2, outline_color = "$focus.ring" }
+
+local function sign(status: string): Node
+	local color = if status == "added" then "$reviu.add" elseif status == "removed" then "$reviu.del" else "$text.secondary"
+	return ui.div {
+		w = 14, h = 14, shrink = 0,
+		items = "center", justify = "center",
+		rounded = "$radius.sm", border = 1, border_color = color,
+		ui.text {
+			if status == "added" then "+" elseif status == "removed" then "−" else "±",
+			color = color, text_size = "$font.size.sm",
+		},
+	}
+end
+
+local function header(row: rv.TestHeader, dispatch: Dispatch?): Node
+	local function column(key: string, label: string, content: Node): Node
+		return Button {
+			row = true,
+			label = label,
+			h_full = true,
+			w = if key == "status" then "$reviu.size.gutter" else nil,
+			items = "center", justify = "start", gap = "$space.2",
+			rounded = 0, bg = "transparent", color = "$text.secondary",
+			hover = { bg = "$hover" }, active = { bg = "$pressed" },
+			focus = FOCUS, cursor = "pointer",
+			on_click = function()
+				if dispatch then dispatch("sort_tests", key) end
+			end,
+			content,
+			if row.sort == key then Icon.view("down", 12) else nil,
+		}
+	end
+	return ui.row {
+		w_full = true, h = "$control.height", items = "center",
+		px = "$reviu.size.contentInset", bg = "$reviu.hunk",
+		column("status", "Ordenar por estado", sign("modified")),
+		column("title", "Ordenar por título", ui.text { "Test", text_size = "$font.size.sm" }),
+	}
+end
+
+local function view(row: rv.TestHeader | rv.Test, index: () -> number, dispatch: Dispatch?): Node
+	if row.type == "test_header" then return header(row, dispatch) end
+	return Button {
+		row = true, label = row.title,
+		w_full = true, h = "$control.height", px = "$reviu.size.contentInset",
+		items = "center", justify = "start", gap = 0, rounded = 0, bg = "transparent",
+		hover = { bg = "$hover" }, active = { bg = "$pressed" },
+		focus = FOCUS, cursor = "pointer",
+		on_click = function()
+			if dispatch then dispatch("toggle_test", index()) end
+		end,
+		ui.row { w = "$reviu.size.gutter", shrink = 0, items = "center", sign(row.status) },
+		ui.text {
+			row.title, literal = true, min_w = 0, shrink = 1, truncate = true,
+			text_size = "$font.size.md",
+			color = if row.status == "removed" then "$text.secondary" else "$text.primary",
+		},
+		ui.row {
+			pl = "$space.3", gap = "$space.3", items = "center", shrink = 0,
+			Icon.view(if row.open then "chevD" else "chevR", 12, "$text.tertiary"),
+			if row.extra then ui.text { row.extra, literal = true, text_size = "$font.size.sm", color = "$text.tertiary" } else nil,
+		},
+	}
+end
+
+return { view = view }

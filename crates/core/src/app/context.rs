@@ -73,6 +73,91 @@ pub fn expand(file: &FileDiff, gap: usize, source: &str) -> Option<ExpandedFile>
             return None;
         }
     }
+    expand_gap(file, gap, source, &lines, total)
+}
+
+pub(crate) fn whole(file: &FileDiff, source: &str) -> Option<ExpandedFile> {
+    let lines: Vec<_> = source.split_terminator('\n').collect();
+    let total = u32::try_from(lines.len()).ok()?;
+    let mut body = Vec::new();
+    let mut previous = (0, 0);
+    for hunk in &file.hunks {
+        let count = offset(hunk.old_start, hunk.old_len).checked_sub(previous.0)?;
+        if offset(hunk.new_start, hunk.new_len).checked_sub(previous.1)? != count {
+            return None;
+        }
+        for line in &hunk.lines {
+            if let Some(number) = line.old_no
+                && *lines.get(number.checked_sub(1)? as usize)? != line.text.as_str()
+            {
+                return None;
+            }
+        }
+        body.extend(context_lines(previous, count, &lines, total, source)?);
+        previous = end(hunk);
+        body.extend_from_slice(&hunk.lines);
+    }
+    let count = total.checked_sub(previous.0)?;
+    body.extend(context_lines(previous, count, &lines, total, source)?);
+    let expanded = FileDiff {
+        hunks: vec![Hunk {
+            old_start: 1,
+            new_start: 1,
+            old_len: total,
+            new_len: previous.1.checked_add(count)?,
+            heading: String::new(),
+            lines: body,
+        }],
+        ..file.clone()
+    };
+    let mut key = DefaultHasher::new();
+    (file.fingerprint, source).hash(&mut key);
+    Some(ExpandedFile {
+        file: Arc::new(expanded),
+        total,
+        syntax_key: key.finish(),
+    })
+}
+
+fn context_lines(
+    (old, new): (u32, u32),
+    count: u32,
+    lines: &[&str],
+    total: u32,
+    source: &str,
+) -> Option<Vec<Line>> {
+    let stop = old.checked_add(count)?;
+    new.checked_add(count)?;
+    let selected = lines.get(old as usize..stop as usize)?;
+    let backing = Arc::new(selected.concat());
+    let mut offset = 0;
+    Some(
+        selected
+            .iter()
+            .enumerate()
+            .map(|(index, text)| {
+                let start = offset;
+                offset += text.len();
+                let step = index as u32 + 1;
+                Line {
+                    kind: LineKind::Context,
+                    old_no: Some(old + step),
+                    new_no: Some(new + step),
+                    text: LineText::from_shared(Arc::clone(&backing), start, offset),
+                    no_newline: old + step == total && !source.ends_with('\n'),
+                }
+            })
+            .collect(),
+    )
+}
+
+fn expand_gap(
+    file: &FileDiff,
+    gap: usize,
+    source: &str,
+    lines: &[&str],
+    total: u32,
+) -> Option<ExpandedFile> {
     let (old, new) = preceding(file, gap);
     let at_end = gap == file.hunks.len();
     let count = if at_end {
@@ -80,28 +165,7 @@ pub fn expand(file: &FileDiff, gap: usize, source: &str) -> Option<ExpandedFile>
     } else {
         gap_before(file, gap)?
     };
-    let stop = old.checked_add(count)?;
-    new.checked_add(count)?;
-    let selected = lines.get(old as usize..stop as usize)?;
-    let backing = Arc::new(selected.concat());
-    let mut offset = 0;
-    let mut context: Vec<_> = selected
-        .iter()
-        .enumerate()
-        .map(|(index, text)| {
-            let start = offset;
-            offset += text.len();
-            let step = index as u32 + 1;
-            Line {
-                kind: LineKind::Context,
-                old_no: Some(old + step),
-                new_no: Some(new + step),
-                text: LineText::from_shared(Arc::clone(&backing), start, offset),
-                no_newline: old + step == total && !source.ends_with('\n'),
-            }
-        })
-        .collect();
-
+    let mut context = context_lines((old, new), count, lines, total, source)?;
     let mut expanded = file.clone();
     let hunk = if at_end {
         expanded.hunks.last_mut()?
@@ -141,6 +205,21 @@ pub fn expand(file: &FileDiff, gap: usize, source: &str) -> Option<ExpandedFile>
 mod tests {
     use super::*;
     use crate::domain::diff::parse_git_patch;
+
+    #[test]
+    fn whole_context_fills_both_ends_and_every_gap_with_shifted_line_numbers() {
+        let patch = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,0 +2 @@\n+extra\n@@ -4 +5 @@\n-old\n+new\n";
+        let file = parse_git_patch(patch).unwrap().remove(0);
+        let full = whole(&file, "one\ntwo\nthree\nold\nend").unwrap();
+        let lines = &full.file.hunks[0].lines;
+        assert_eq!(
+            lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(),
+            ["one", "extra", "two", "three", "old", "new", "end"]
+        );
+        assert_eq!((lines[6].old_no, lines[6].new_no), (Some(5), Some(6)));
+        assert!(lines[6].no_newline);
+        assert!(whole(&file, "one\ntwo\nthree\nother\nend").is_none());
+    }
 
     #[test]
     fn expanded_context_shares_one_backing_and_does_not_claim_patch_source() {

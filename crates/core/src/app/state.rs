@@ -27,11 +27,12 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use crate::app::context::{self, ExpandedFile};
-use crate::app::diff_rows::{DiffRows, Row};
+use crate::app::diff_rows::{DiffRows, OutlineView, Row};
 use crate::app::file_tree::{TreeKind, TreeRow, file_tree_filtered};
 use crate::app::palette::{self, Command, PaletteMsg, PaletteState};
 use crate::app::projects::ProjectSlot;
 use crate::app::stack::Stack;
+use crate::app::test_outline::{Outline, Outlines, Session, TestSort};
 use crate::domain::config::{Config, LaunchApp};
 use crate::domain::diff::{Diff, FileDiff, Hunk, Line, LineKind};
 use crate::domain::review::{
@@ -450,6 +451,7 @@ pub struct OpenWorkspace {
     pub collapsed_dirs: BTreeSet<RepoPath>,
     pub selected: BTreeSet<usize>,
     pub select_anchor: Option<usize>,
+    outlines: Outlines,
     pending_context: BTreeMap<usize, u64>,
     diff_bytes: usize,
     expanded_bytes: usize,
@@ -485,6 +487,7 @@ impl OpenWorkspace {
             collapsed_dirs: BTreeSet::new(),
             selected: BTreeSet::new(),
             select_anchor: None,
+            outlines: Outlines::default(),
             pending_context: BTreeMap::new(),
             diff_bytes: 0,
             expanded_bytes: 0,
@@ -597,6 +600,7 @@ pub struct AppState {
     pub route: Route,
     pub open: Option<OpenWorkspace>,
     pub settings: Settings,
+    tests: Session,
     pub settings_load: Load<()>,
     pub config: Load<Config>,
     pub projects: Vec<ProjectSlot>,
@@ -666,6 +670,7 @@ impl AppState {
             route: Route::Home,
             open: None,
             settings: Settings::default(),
+            tests: Session::default(),
             settings_load: Load::Idle,
             config: Load::Idle,
             projects: Vec::new(),
@@ -1021,6 +1026,8 @@ pub enum Msg {
     },
     SetApart(bool),
     SetSimplifiedTests(bool),
+    SortTests(TestSort),
+    ToggleTest(usize),
     SetHideEmpty(bool),
     SetGuideRules(String),
     SaveGuideRules,
@@ -1284,6 +1291,7 @@ pub enum Effect {
         diff: Arc<Diff>,
         file: usize,
         gap: usize,
+        whole: bool,
         previous: Option<ExpandedFile>,
     },
     LoadDiff {
@@ -1453,6 +1461,7 @@ pub fn run_effect(ports: &Ports, effect: Effect) -> Msg {
             diff,
             file,
             gap,
+            whole,
             previous,
         } => {
             let result = diff
@@ -1468,8 +1477,12 @@ pub fn run_effect(ports: &Ports, effect: Effect) -> Msg {
                     let current = previous
                         .as_ref()
                         .map_or(original, |entry| entry.file.as_ref());
-                    context::expand(current, gap, &source)
-                        .ok_or_else(|| "context does not match the patch".to_owned())
+                    if whole {
+                        context::whole(original, &source)
+                    } else {
+                        context::expand(current, gap, &source)
+                    }
+                    .ok_or_else(|| "context does not match the patch".to_owned())
                 });
             Msg::ContextLoaded {
                 request,
@@ -1590,6 +1603,7 @@ fn load_repo(
 pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     let mut effects = reduce(state, msg);
     feedback::route_changed(state, &mut effects);
+    request_outlines(state, &mut effects);
     effects
 }
 
@@ -1632,21 +1646,22 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         Msg::SettingsLoaded(result) => {
             match result {
                 Ok(settings) => {
-                    let layout_changed = state.settings.layout != settings.layout;
-                    let files_changed = state.settings.files != settings.files;
-                    let empty_changed = state.settings.hide_empty != settings.hide_empty;
                     guide_rules::settings_loaded(state, &settings);
-                    state.settings = settings;
+                    let previous = std::mem::replace(&mut state.settings, settings);
                     state.settings_load = Load::Ready(());
-                    if files_changed {
-                        prune_hidden_selection(state);
-                        rebuild_rows(state);
-                        rebuild_tree(state);
-                    } else if layout_changed {
-                        rebuild_rows(state);
-                    }
-                    if files_changed || empty_changed {
-                        refresh_palette(state);
+                    if previous.files != state.settings.files
+                        || previous.set_apart != state.settings.set_apart
+                    {
+                        apply_file_visibility_change(state, &previous);
+                    } else {
+                        if previous.layout != state.settings.layout
+                            || previous.simplified_tests != state.settings.simplified_tests
+                        {
+                            rebuild_rows(state);
+                        }
+                        if previous.hide_empty != state.settings.hide_empty {
+                            refresh_palette(state);
+                        }
                     }
                 }
                 Err(text) => {
@@ -1809,26 +1824,25 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::SetFileHidden { kind, hidden } => {
             if state.settings.files.hidden(kind) != hidden {
+                let previous = state.settings.clone();
                 state.settings.files.set(kind, hidden);
-                if hidden && !state.settings.set_apart {
-                    collapse_folded(state, Some(kind));
-                }
-                apply_file_visibility_change(state);
+                apply_file_visibility_change(state, &previous);
             }
             save_settings_if_loaded(state)
         }
         Msg::SetApart(apart) => {
             if state.settings.set_apart != apart {
+                let previous = state.settings.clone();
                 state.settings.set_apart = apart;
-                if !apart {
-                    collapse_folded(state, None);
-                }
-                apply_file_visibility_change(state);
+                apply_file_visibility_change(state, &previous);
             }
             save_settings_if_loaded(state)
         }
         Msg::SetSimplifiedTests(enabled) => {
-            state.settings.simplified_tests = enabled;
+            if enabled != state.settings.simplified_tests {
+                state.settings.simplified_tests = enabled;
+                rebuild_rows(state);
+            }
             save_settings_if_loaded(state)
         }
         Msg::SetHideEmpty(hide) => set_hide_empty(state, hide),
@@ -1884,6 +1898,27 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             result,
         } => {
             context_loaded(state, request, file, result);
+            Vec::new()
+        }
+        Msg::SortTests(sort) => {
+            state.tests.sort = sort;
+            rebuild_rows(state);
+            Vec::new()
+        }
+        Msg::ToggleTest(row) => {
+            if let Some(rows) = state.open.as_ref().map(|open| &open.rows)
+                && let Some(Row::Test { file, index, open }) = rows.rows.get(row)
+                && let Some(outline) = rows.outlines.get(&file)
+            {
+                state.tests.open.insert(
+                    (
+                        outline.source.file.path.clone(),
+                        outline.tests[index].key.clone(),
+                    ),
+                    !open,
+                );
+                rebuild_rows(state);
+            }
             Vec::new()
         }
         Msg::ToggleCollapsed(file) => {
@@ -3588,7 +3623,6 @@ fn install_open_diff(
         Some(Load::Ready(old)) => Some(Arc::clone(old)),
         _ => None,
     };
-    let layout = state.settings.layout;
     if old_diff.as_ref().is_some_and(|old| old.range != diff.range)
         && let Some(open) = state.open.as_mut()
     {
@@ -3602,6 +3636,7 @@ fn install_open_diff(
             let diff_arc = Arc::new(diff);
             if let Some(open) = state.open.as_mut() {
                 open.pending_context.clear();
+                open.outlines = Outlines::default();
                 open.diff = Load::Ready(diff_arc);
                 open.diff_bytes = measured;
                 open.expanded_bytes = 0;
@@ -3666,15 +3701,7 @@ fn install_open_diff(
     }
     let measured = diff_bytes(&diff);
     let diff_arc = Arc::new(diff);
-    let rows = {
-        let open = state.open.as_ref().expect("open workspace");
-        Arc::new(DiffRows::build_filtered(
-            &diff_arc,
-            layout,
-            &open.collapsed,
-            |file| !settings.hides_file(file.path.as_str()),
-        ))
-    };
+
     let tree = state
         .workspaces
         .iter()
@@ -3694,12 +3721,12 @@ fn install_open_diff(
     open.diff_bytes = measured;
     open.expanded_bytes = 0;
     open.pending_context.clear();
-    open.rows_generation = open.rows_generation.wrapping_add(1);
+    open.outlines = Outlines::default();
     open.composer_scroll = None;
-    open.rows = rows;
     if let Some(tree) = tree {
         open.tree = tree;
     }
+    rebuild_with_context(state, BTreeMap::new());
     refresh_palette_preserving(state, palette_selection);
 }
 
@@ -3793,6 +3820,7 @@ fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64
             },
         );
         open.pending_context.clear();
+        open.outlines = Outlines::default();
         open.rows_generation = open.rows_generation.wrapping_add(1);
         open.composer_scroll = None;
         open.rows = Arc::new(DiffRows::empty());
@@ -3978,6 +4006,42 @@ fn click_file(state: &mut AppState, file: usize, shift: bool, toggle: bool) {
     }
 }
 
+fn request_outlines(state: &mut AppState, effects: &mut Vec<Effect>) {
+    let Some(open) = state.open.as_mut() else {
+        return;
+    };
+    if open.outlines.needed.is_empty() {
+        return;
+    }
+    let Some(diff) = open.diff.ready() else {
+        return;
+    };
+    let Some(entry) = state
+        .workspaces
+        .iter()
+        .find(|e| e.workspace.name == open.name)
+    else {
+        return;
+    };
+    for file in std::mem::take(&mut open.outlines.needed) {
+        if open.outlines.pending.contains_key(&file) {
+            continue;
+        }
+        state.next_request += 1;
+        let request = state.next_request;
+        open.outlines.pending.insert(file, request);
+        effects.push(Effect::LoadContext {
+            request,
+            workspace: entry.workspace.clone(),
+            diff: diff.clone(),
+            file,
+            gap: 0,
+            whole: true,
+            previous: None,
+        });
+    }
+}
+
 fn expand_context(state: &mut AppState, row: usize) -> Option<Effect> {
     if matches!(&state.route, Route::Workspace {name,..} if state.recovery.contains(name)) {
         return None;
@@ -4011,6 +4075,7 @@ fn expand_context(state: &mut AppState, row: usize) -> Option<Effect> {
         diff: Arc::clone(diff),
         file,
         gap,
+        whole: false,
         previous: open.rows.expanded.get(&file).cloned(),
     })
 }
@@ -4024,6 +4089,18 @@ fn context_loaded(
     let Some(open) = &mut state.open else {
         return;
     };
+    if open.outlines.pending.get(&file) == Some(&request) {
+        open.outlines.pending.remove(&file);
+        let outline = result
+            .ok()
+            .and_then(|entry| Outline::parse(&entry.file, entry.syntax_key))
+            .map(Arc::new);
+        open.outlines.loaded.insert(file, outline);
+        if state.settings.simplified_tests {
+            rebuild_rows(state);
+        }
+        return;
+    }
     if open.pending_context.get(&file) != Some(&request) {
         return;
     }
@@ -4931,7 +5008,14 @@ fn rebuild_rows(state: &mut AppState) {
 }
 
 fn rebuild_with_context(state: &mut AppState, expanded: BTreeMap<usize, ExpandedFile>) {
-    let AppState { open, settings, .. } = state;
+    let AppState {
+        open,
+        settings,
+        tests,
+        recovery,
+        workspaces,
+        ..
+    } = state;
     let layout = settings.layout;
     if let Some(open) = open.as_mut()
         && let Load::Ready(diff) = &open.diff
@@ -4942,6 +5026,14 @@ fn rebuild_with_context(state: &mut AppState, expanded: BTreeMap<usize, Expanded
             &open.collapsed,
             |file| !settings.hides_file(file.path.as_str()),
             expanded,
+            (settings.simplified_tests && !recovery.contains(&open.name)).then(|| OutlineView {
+                outlines: &mut open.outlines,
+                session: tests,
+                drafts: workspaces
+                    .iter()
+                    .find(|e| e.workspace.name == open.name)
+                    .map_or(&[], |e| e.review.drafts.as_slice()),
+            }),
         ));
         open.replace_rows(rows);
     }
@@ -4997,11 +5089,10 @@ fn prune_hidden_selection(state: &mut AppState) {
     retain_visible_indices(open, settings, diff.as_ref());
 }
 
-fn collapse_folded(state: &mut AppState, kind: Option<FileKind>) {
-    let settings = state.settings.clone();
+fn collapse_folded(state: &mut AppState, previous: &Settings) {
     let matches = |file: &FileDiff| {
-        kind.is_none_or(|kind| crate::domain::settings::file_kind(file.path.as_str()) == Some(kind))
-            && settings.rule_for(file.path.as_str()) == FileRule::Fold
+        state.settings.rule_for(file.path.as_str()) == FileRule::Fold
+            && previous.rule_for(file.path.as_str()) != FileRule::Fold
     };
     if let Some(open) = state.open.as_mut()
         && let Load::Ready(diff) = &open.diff
@@ -5036,7 +5127,10 @@ fn set_hide_empty(state: &mut AppState, hide: bool) -> Vec<Effect> {
     save_settings_if_loaded(state)
 }
 
-fn apply_file_visibility_change(state: &mut AppState) {
+fn apply_file_visibility_change(state: &mut AppState, previous: &Settings) {
+    if !state.settings.set_apart {
+        collapse_folded(state, previous);
+    }
     prune_hidden_selection(state);
     rebuild_rows(state);
     rebuild_tree(state);

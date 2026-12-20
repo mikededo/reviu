@@ -5610,3 +5610,188 @@ fn settings_applied_before_started_are_not_read_again_and_hide_unread_rows_from_
         "a is unread, so it is not listed yet"
     );
 }
+
+#[test]
+fn test_rows_keep_draft_targets_open_and_user_choices_across_refreshes() {
+    use reviu_core::app::view::{RowView, diff_target, row_view};
+    use reviu_core::domain::review::Anchor;
+    let mut state = state_with_workspaces(&["a"]);
+    let path = "a.test.ts";
+    state.workspaces[0].review.drafts.push(Comment {
+        id: "mine".into(),
+        body: "Check".into(),
+        made_at: CommitId::new("a-head"),
+        target: Target::Lines(Anchor {
+            path: RepoPath::new(path),
+            side: Side::New,
+            start: 1,
+            end: 1,
+            excerpt: "it('z', fn)".into(),
+        }),
+    });
+    let mut diff = diff_of(&[path], "a-head");
+    diff.files = parse_git_patch(
+        &added_patch(path)
+            .replace("+1 @@", "+1,3 @@")
+            .replace("+x", "+it('z', fn)\n+it('b', fn)\n+it('a', fn)"),
+    )
+    .unwrap();
+    open_diff(&mut state, "a", diff.clone());
+    assert!(matches!(row_view(&state,2),Some(RowView::Test{title,open:false,..}) if title=="a"));
+    assert!(matches!(
+        row_view(&state, 4),
+        Some(RowView::Test { open: true, .. })
+    ));
+    assert_eq!(diff_target(&state, 5, Side::New).unwrap().line, 1);
+    let rows = &open(&state).rows;
+    assert_eq!(rows.next_change(&diff, 2), Some(3));
+    assert_eq!(rows.prev_change(&diff, 4), Some(3));
+    update(&mut state, Msg::ToggleTest(2));
+    update(&mut state, Msg::SetLayout(DiffLayout::Split));
+    assert!(matches!(
+        row_view(&state, 3),
+        Some(RowView::SplitLine { .. })
+    ));
+    assert_eq!(diff_target(&state, 3, Side::New).unwrap().line, 3);
+    let request = open(&state).request;
+    diff.range.head = CommitId::new("new-head");
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(diff.clone()),
+        },
+    );
+    assert!(matches!(
+        row_view(&state, 2),
+        Some(RowView::Test { open: true, .. })
+    ));
+    let outline = open(&state).rows.clone();
+    update(&mut state, Msg::SetSimplifiedTests(false));
+    assert_eq!(
+        open(&state)
+            .rows
+            .restore_after_rebuild(&outline, &diff, 3)
+            .unwrap()
+            .row,
+        4
+    );
+    assert_eq!(
+        outline
+            .restore_after_rebuild(&open(&state).rows, &diff, 3)
+            .unwrap()
+            .row,
+        4
+    );
+    assert_eq!(
+        *open(&state).rows,
+        DiffRows::build(&diff, DiffLayout::Split, &BTreeSet::new())
+    );
+    assert_eq!(state.workspaces[0].review.drafts.len(), 1);
+    let mut loaded = state.settings.clone();
+    loaded.simplified_tests = true;
+    update(&mut state, Msg::SettingsLoaded(Ok(loaded.clone())));
+    assert_eq!(open(&state).rows, outline);
+    loaded.files.tests = true;
+    loaded.set_apart = false;
+    update(&mut state, Msg::SettingsLoaded(Ok(loaded.clone())));
+    assert_eq!(open(&state).rows.rows.len(), 1);
+    loaded.set_apart = true;
+    update(&mut state, Msg::SettingsLoaded(Ok(loaded)));
+    assert!(open(&state).rows.rows.is_empty());
+}
+
+#[test]
+fn test_context_is_request_scoped_and_never_replaces_manual_context() {
+    use reviu_core::app::context::expand;
+    use reviu_core::app::test_outline::TestSort;
+    use reviu_core::app::view::{RowView, row_view};
+    let mut state = state_with_workspaces(&["a"]);
+    let mut diff = diff_of(&[], "a-head");
+    diff.files=parse_git_patch("diff --git a/a.test.ts b/a.test.ts\n--- a/a.test.ts\n+++ b/a.test.ts\n@@ -2 +2 @@\n-it('a', fn)\n+it('z', fn)\n").unwrap();
+    update(&mut state, Msg::OpenWorkspace("a".into()));
+    let request = open(&state).request;
+    let load = |state: &mut AppState, diff: Diff| {
+        update(
+            state,
+            Msg::DiffLoaded {
+                request,
+                result: Ok(diff),
+            },
+        )
+        .into_iter()
+        .find_map(|e| match e {
+            Effect::LoadContext {
+                request,
+                whole: true,
+                ..
+            } => Some(request),
+            _ => None,
+        })
+        .unwrap()
+    };
+    let stale = load(&mut state, diff.clone());
+    diff.range.base = CommitId::new("different");
+    let current = load(&mut state, diff.clone());
+    update(
+        &mut state,
+        Msg::ContextLoaded {
+            request: stale,
+            file: 0,
+            result: Err("old".into()),
+        },
+    );
+    assert_eq!(open(&state).rows.rows.len(), 1);
+    let expanded = expand(&diff.files[0], 0, "// comment\nit('a', fn)\n").unwrap();
+    update(
+        &mut state,
+        Msg::ContextLoaded {
+            request: current,
+            file: 0,
+            result: Ok(expanded.clone()),
+        },
+    );
+    assert!(matches!(row_view(&state,2),Some(RowView::Test{title,..}) if title=="a"));
+    update(&mut state, Msg::SortTests(TestSort::Status));
+    assert!(matches!(row_view(&state,2),Some(RowView::Test{title,..}) if title=="z"));
+    assert!(open(&state).rows.expanded.is_empty());
+    update(&mut state, Msg::SetSimplifiedTests(false));
+    let effects = update(&mut state, Msg::ExpandContext { row: 1 });
+    let [
+        Effect::LoadContext {
+            request,
+            whole: false,
+            ..
+        },
+    ] = effects.as_slice()
+    else {
+        panic!("manual expansion")
+    };
+    update(
+        &mut state,
+        Msg::ContextLoaded {
+            request: *request,
+            file: 0,
+            result: Ok(expanded),
+        },
+    );
+    let manual = open(&state).rows.clone();
+    update(&mut state, Msg::SetSimplifiedTests(true));
+    update(&mut state, Msg::SetSimplifiedTests(false));
+    assert_eq!(open(&state).rows, manual);
+    update(&mut state, Msg::SetSimplifiedTests(true));
+    diff.range.base = CommitId::new("missing");
+    let failed = load(&mut state, diff);
+    update(
+        &mut state,
+        Msg::ContextLoaded {
+            request: failed,
+            file: 0,
+            result: Err("missing".into()),
+        },
+    );
+    assert!(matches!(
+        row_view(&state, 1),
+        Some(RowView::HunkHeader { .. })
+    ));
+}

@@ -3256,3 +3256,62 @@ fn the_settings_breadcrumb_is_title_sized() {
         assert_eq!(size, 14., "{text}");
     }
 }
+
+#[test]
+fn simplified_tests_toggle_between_the_list_and_the_patch() {
+    let mut harness = harness();
+    Arc::get_mut(&mut harness.vcs).unwrap().diff = Box::new(|_, _| {
+        let path = "a.test.ts";
+        Ok(diff_with(
+            &[(
+                path,
+                added_patch(path).replace("+x", "+it('reads a file', () => {})"),
+            )],
+            "bbbbbbbbbbbb2222",
+        ))
+    });
+    let (_, mut app) = ready_shell(&harness);
+    open_workspace(&mut app, "workspace-a", "a");
+    let title = r#"role:button "reads a file""#;
+    assert!(
+        app.wait_until(|app| app.find(title).is_some()),
+        "{:?}\n{}",
+        app.error(),
+        app.tree()
+    );
+    app.click(title);
+    assert!(
+        app.wait_until(|app| app
+            .find(r#"#diff-list >> "it('reads a file', () => {})""#)
+            .is_some()),
+        "{:?}\n{}",
+        app.error(),
+        app.tree()
+    );
+    for (key, visible) in [("Enter", false), ("Space", true)] {
+        let button = app.find(title).unwrap();
+        app.ui.input.focus(&app.ui.scene, Some(button));
+        app.keys(key);
+        assert!(
+            app.wait_until(|app| app
+                .find(r#"#diff-list >> "it('reads a file', () => {})""#)
+                .is_some()
+                == visible),
+            "{key}: {}",
+            app.tree()
+        );
+    }
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    ensure_visibility(&mut app);
+    app.click("settings-simplified-tests");
+    wait_saved(&mut app, &harness, |s| !s.simplified_tests);
+    app.keys("Escape");
+    wait_settings_closed(&mut app);
+    assert!(app.find(title).is_none());
+    assert!(
+        app.find(r#"#diff-list >> "@@ −0,0 +1,1 @@""#).is_some(),
+        "{}",
+        app.tree()
+    );
+}

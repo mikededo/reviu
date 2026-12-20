@@ -6,6 +6,7 @@ local Button = require("../ds/button")
 local Hatch = require("../ds/hatch")
 local Icon = require("../ds/icon")
 local rv = require("./row_view")
+local Tests = require("./tests")
 local Comments = require("./comments")
 
 type HunkHeader = rv.HunkHeader
@@ -27,6 +28,7 @@ export type Env = {
 	attach_top: boolean,
 	preview: boolean?,
 	syntax: SyntaxPaint?,
+	dispatch: ((string, any?) -> ())?,
 	on_expand: (() -> ())?,
 	on_visible: ((boolean, Element) -> ())?,
 	on_gutter: ((row: number?, side: string, shift: boolean) -> ())?,
@@ -612,7 +614,9 @@ local function note(row: Note, env: Env): Node
 end
 
 local function render(row: rv.RowView, env: Env): Node?
-	if row.type == "hunk_header" or row.type == "tail" then
+	if row.type == "test" or row.type == "test_header" then
+		return Tests.view(row, env.row_index, env.dispatch)
+	elseif row.type == "hunk_header" or row.type == "tail" then
 		return hunk(row, env)
 	elseif row.type == "line" then
 		return line(row, env)

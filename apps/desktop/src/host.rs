@@ -1069,7 +1069,7 @@ impl Desktop {
             _ => return None,
         };
         let HighlightedFile::Highlighted(highlight) =
-            self.highlight_for(diff, file, open.rows.expanded.get(&file))?
+            self.highlight_for(diff, file, open.rows.projection(file))?
         else {
             return Some(RowSyntax::default());
         };
@@ -1100,6 +1100,8 @@ impl Desktop {
             }),
             Row::Tail { .. }
             | Row::FileHeader { .. }
+            | Row::Test { .. }
+            | Row::TestHeader { .. }
             | Row::HunkHeader { .. }
             | Row::Note { .. } => None,
         }
@@ -1290,11 +1292,7 @@ impl Desktop {
     }
 
     fn row_expansions(open: &reviu_core::app::state::OpenWorkspace) -> Vec<(usize, u64)> {
-        open.rows
-            .expanded
-            .iter()
-            .map(|(&file, expanded)| (file, expanded.syntax_key))
-            .collect()
+        open.rows.projection_keys().collect()
     }
 
     fn build_row_keys(
@@ -2460,6 +2458,8 @@ fn row_file(row: &Row) -> usize {
     match row {
         Row::FileHeader { file }
         | Row::Tail { file }
+        | Row::Test { file, .. }
+        | Row::TestHeader { file, .. }
         | Row::HunkHeader { file, .. }
         | Row::Line { file, .. }
         | Row::SplitLine { file, .. }
@@ -2667,6 +2667,15 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
                 return None;
             }
             Some(Msg::ToggleDir(RepoPath::new(path)))
+        }
+        "toggle_test" => Some(Msg::ToggleTest(row_arg(state, value?)?)),
+        "sort_tests" => {
+            use reviu_core::app::test_outline::TestSort;
+            Some(Msg::SortTests(match as_text(value?)? {
+                "title" => TestSort::Title,
+                "status" => TestSort::Status,
+                _ => return None,
+            }))
         }
         "expand_context" => Some(Msg::ExpandContext {
             row: row_arg(state, value?)?,

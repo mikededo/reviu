@@ -8,4 +8,5 @@ pub mod projects;
 pub mod repo_tree;
 pub mod stack;
 pub mod state;
+pub mod test_outline;
 pub mod view;

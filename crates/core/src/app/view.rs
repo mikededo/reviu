@@ -1176,7 +1176,12 @@ pub fn diff_target(state: &AppState, row: usize, side: Side) -> Option<DiffTarge
             }?;
             (file, hunk, line)
         }
-        Row::Tail { .. } | Row::FileHeader { .. } | Row::HunkHeader { .. } | Row::Note { .. } => {
+        Row::TestHeader { .. }
+        | Row::Test { .. }
+        | Row::Tail { .. }
+        | Row::FileHeader { .. }
+        | Row::HunkHeader { .. }
+        | Row::Note { .. } => {
             return None;
         }
     };
@@ -1199,6 +1204,15 @@ pub fn diff_target(state: &AppState, row: usize, side: Side) -> Option<DiffTarge
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RowView {
+    TestHeader {
+        sort: &'static str,
+    },
+    Test {
+        title: String,
+        status: &'static str,
+        extra: Option<String>,
+        open: bool,
+    },
     FileHeader {
         file: usize,
         path: String,
@@ -1602,6 +1616,30 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
     let open = state.open.as_ref()?;
     let diff = open.diff.ready()?;
     match row {
+        Row::TestHeader { sort, .. } => Some(RowView::TestHeader {
+            sort: match sort {
+                crate::app::test_outline::TestSort::Title => "title",
+                crate::app::test_outline::TestSort::Status => "status",
+            },
+        }),
+        Row::Test {
+            file,
+            index,
+            open: expanded,
+        } => {
+            use crate::app::test_outline::Status;
+            let test = open.rows.outlines.get(&file)?.tests.get(index)?;
+            Some(RowView::Test {
+                title: test.title.clone(),
+                status: match test.status {
+                    Status::Added => "added",
+                    Status::Removed => "removed",
+                    Status::Modified => "modified",
+                },
+                extra: (test.extra > 0).then(|| format!("+{} más", test.extra)),
+                open: expanded,
+            })
+        }
         Row::FileHeader { file } => {
             let file_diff = diff.files.get(file)?;
             let seen = state

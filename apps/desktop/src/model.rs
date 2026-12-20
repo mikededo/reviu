@@ -610,6 +610,24 @@ pub(crate) fn row_view_value(
     );
     let row_field = ("row", count(row_number));
     match row {
+        RowView::TestHeader { sort } => Value::record([
+            ("type", Value::from("test_header")),
+            row_field,
+            ("sort", Value::from(*sort)),
+        ]),
+        RowView::Test {
+            title,
+            status,
+            extra,
+            open,
+        } => Value::record([
+            ("type", Value::from("test")),
+            row_field,
+            ("title", Value::from(title.as_str())),
+            ("status", Value::from(*status)),
+            ("extra", optional_text(extra.as_deref())),
+            ("open", Value::Bool(*open)),
+        ]),
         RowView::FileHeader {
             file,
             path,

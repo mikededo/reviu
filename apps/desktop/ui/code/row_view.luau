@@ -73,7 +73,9 @@ export type Note = {
 	note: FileNote,
 }
 
-export type RowView = FileHeader | HunkHeader | Tail | Line | SplitLine | Note
+export type TestHeader = { type: "test_header", row: number, sort: string }
+export type Test = { type: "test", row: number, title: string, status: string, extra: string?, open: boolean }
+export type RowView = TestHeader | Test | FileHeader | HunkHeader | Tail | Line | SplitLine | Note
 
 local TAB = 2
 
@@ -118,6 +120,10 @@ end
 local function row_text(row: RowView): string
 	if row.type == "file_header" then
 		return row.path
+	elseif row.type == "test_header" then
+		return "Test"
+	elseif row.type == "test" then
+		return row.title
 	elseif row.type == "hunk_header" then
 		return row.text
 	elseif row.type == "tail" then

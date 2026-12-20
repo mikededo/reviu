@@ -716,6 +716,7 @@ local function view(
 					layout = layout,
 					scope = workspace_key,
 					attach_top = attach_top,
+					dispatch = dispatch,
 					on_expand = function()
 						dispatch("expand_context", row_now_peek())
 					end,
