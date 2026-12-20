@@ -15,6 +15,9 @@ export type Stats = {
 	files: number,
 	additions: number,
 	deletions: number,
+	-- Shortened for the row, as `196k`.
+	additions_text: string,
+	deletions_text: string,
 }
 
 -- A bookmark level under a workspace row with two or more of them.
@@ -443,13 +446,13 @@ local function project_tree(project: SidebarProject, current: State<SidebarProje
 	}
 end
 
-local function stats_content(row: State<WorkspaceItem>, prefix: string, field: "additions" | "deletions"): () -> string
+local function stats_content(row: State<WorkspaceItem>, prefix: string, field: "additions_text" | "deletions_text"): () -> string
 	return function(): string
 		local stats = row:get().stats
 		if stats == nil then
 			return ""
 		end
-		return `{prefix}{stats[field] or 0}`
+		return `{prefix}{stats[field]}`
 	end
 end
 
@@ -463,7 +466,7 @@ local function stats_row(row: State<WorkspaceItem>): Node
 			items = "center",
 			gap = "$space.3",
 			ui.text {
-				stats_content(row, "+", "additions"),
+				stats_content(row, "+", "additions_text"),
 				literal = true,
 				font = "$font.mono",
 				weight = "$font.weight.light",
@@ -473,7 +476,7 @@ local function stats_row(row: State<WorkspaceItem>): Node
 				shrink = 0,
 			},
 			ui.text {
-				stats_content(row, "−", "deletions"),
+				stats_content(row, "−", "deletions_text"),
 				literal = true,
 				font = "$font.mono",
 				weight = "$font.weight.light",

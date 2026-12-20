@@ -1,4 +1,5 @@
 use reviu_core::app::stack::Stack;
+use reviu_core::app::state::Comparison;
 use reviu_core::domain::workspace::{CommitId, StackGraph, StackNode};
 
 fn node(id: &str, parent: &str, label: &str) -> StackNode {
@@ -320,4 +321,34 @@ fn task_and_stack_must_agree_on_the_fork_and_real_checkout() {
     assert!(stack.matches_task(&task("0", "worktree:b:1234")));
     assert!(!stack.matches_task(&task("a", "b")));
     assert!(!stack.matches_task(&task("0", "worktree:c:1234")));
+}
+
+#[test]
+fn the_open_level_is_the_one_whose_range_is_shown() {
+    let stack = Stack::from_graph(graph("b")).expect("linear stack");
+    for index in 1..stack.levels.len() {
+        let (base, head) = stack.suggested_range(index);
+        let comparison = Comparison::Range {
+            base: base.clone(),
+            head: head.cloned(),
+        };
+        assert_eq!(stack.shown_level(&comparison), Some(index));
+    }
+    // The task spans auth and api: neither level is all of it.
+    let spanning = Comparison::Range {
+        base: CommitId::new("0"),
+        head: Some(CommitId::new("c")),
+    };
+    for comparison in [
+        Comparison::Task,
+        Comparison::SinceReview {
+            base: CommitId::new("a"),
+        },
+        spanning,
+    ] {
+        assert_eq!(stack.shown_level(&comparison), None);
+    }
+    // On the first level, the task is that level's range.
+    let first = Stack::from_graph(graph("a")).expect("stack from its first level");
+    assert_eq!(first.shown_level(&Comparison::Task), Some(first.current));
 }

@@ -104,9 +104,9 @@ local function columns_header(): Node
 	}
 end
 
-local function count_column(value: number, positive: boolean): Node
+local function count_column(value: number, short: string, positive: boolean): Node
 	local ink = if positive then "$reviu.add" else "$reviu.del"
-	local text = if value <= 0 then "" elseif positive then `+{value}` else `−{value}`
+	local text = if value <= 0 then "" elseif positive then `+{short}` else `−{short}`
 	return ui.text {
 		text,
 		w = ui.raw(48, "file change count column"),
@@ -159,8 +159,8 @@ local function file_row(file: any, props: Props): Node
 			items = "center",
 			justify = "end",
 			gap = "$space.4",
-			count_column(math.floor(tonumber(file.additions) or 0), true),
-			count_column(math.floor(tonumber(file.deletions) or 0), false),
+			count_column(math.floor(tonumber(file.additions) or 0), file.additions_text, true),
+			count_column(math.floor(tonumber(file.deletions) or 0), file.deletions_text, false),
 		},
 	}
 end

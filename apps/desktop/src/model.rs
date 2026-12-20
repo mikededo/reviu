@@ -193,6 +193,7 @@ fn comparison_value(state: &AppState) -> Value {
         }
     };
     let stack = open.stack.as_ref().map_or(Value::Nil, |stack| {
+        let shown = stack.shown_level(&open.comparison);
         let mut rows = Vec::with_capacity(stack.levels.len());
         for (index, (level, connectors)) in stack
             .levels
@@ -209,8 +210,10 @@ fn comparison_value(state: &AppState) -> Value {
             add_revision(&level.commit, &title);
             rows.push(Value::record([
                 ("index", count(index)),
+                ("commit", Value::from(level.commit.as_str())),
                 ("title", Value::from(title.as_str())),
                 ("active", Value::Bool(index == stack.current)),
+                ("shown", Value::Bool(shown == Some(index))),
                 ("base", Value::from(from.as_str())),
                 ("head", optional_text(to.map(|id| id.as_str()))),
                 ("parent", level.parent.map_or(Value::Nil, count)),
@@ -590,6 +593,8 @@ fn tree_value(row: &TreeRowView) -> Value {
         ),
         ("additions", number(row.additions)),
         ("deletions", number(row.deletions)),
+        ("additions_text", short_count(row.additions)),
+        ("deletions_text", short_count(row.deletions)),
         ("seen", Value::Bool(row.seen)),
         ("selected", Value::Bool(row.selected)),
         ("drafts", number(row.drafts)),
@@ -647,6 +652,8 @@ pub(crate) fn row_view_value(
             ("status", Value::from(file_status_name(*status))),
             ("additions", number(*additions)),
             ("deletions", number(*deletions)),
+            ("additions_text", short_count(*additions)),
+            ("deletions_text", short_count(*deletions)),
             ("seen", Value::Bool(*seen)),
             ("collapsed", Value::Bool(*collapsed)),
             ("selected", Value::Bool(*selected)),
@@ -863,6 +870,8 @@ fn sidebar_value(item: &SidebarItem) -> Value {
                     ("files", number(stats.files)),
                     ("additions", number(stats.additions)),
                     ("deletions", number(stats.deletions)),
+                    ("additions_text", short_count(stats.additions)),
+                    ("deletions_text", short_count(stats.deletions)),
                 ])
             }),
         ),
@@ -1193,6 +1202,10 @@ fn optional_text(value: Option<&str>) -> Value {
 
 fn number(value: u32) -> Value {
     Value::Num(f64::from(value))
+}
+
+pub(crate) fn short_count(value: u32) -> Value {
+    Value::from(reviu_core::app::view::short_count(value).as_str())
 }
 
 fn count(value: usize) -> Value {

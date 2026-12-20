@@ -88,7 +88,8 @@ local function path_nodes(payload: FileHeader): { Node }
 	return nodes
 end
 
-local function counts(additions: number, deletions: number): Node
+local function counts(payload: FileHeader): Node
+	local additions, deletions = payload.additions, payload.deletions
 	local props: { [any]: any } = {
 		font = "$font.mono",
 		weight = "$font.weight.light",
@@ -100,13 +101,13 @@ local function counts(additions: number, deletions: number): Node
 		shrink = 1,
 	}
 	if additions > 0 then
-		table.insert(props, ui.span { `+{additions}`, literal = true, color = "$reviu.add" })
+		table.insert(props, ui.span { `+{payload.additions_text}`, literal = true, color = "$reviu.add" })
 	end
 	if additions > 0 and deletions > 0 then
 		table.insert(props, ui.span { " ", literal = true })
 	end
 	if deletions > 0 then
-		table.insert(props, ui.span { `−{deletions}`, literal = true, color = "$reviu.del" })
+		table.insert(props, ui.span { `−{payload.deletions_text}`, literal = true, color = "$reviu.del" })
 	end
 	if #props == 0 then
 		return ui.text { "", font = "$font.mono", weight = "$font.weight.light", text_size = "$font.size.sm", shrink = 0 }
@@ -429,7 +430,7 @@ local Header = ui.component(function(props: { payload: FileHeader, current: (() 
 			end,
 			path_nodes(payload),
 		},
-		counts(payload.additions, payload.deletions),
+		counts(payload),
 	})
 	table.insert(row_props, ui.show(function(): boolean
 		return compact()

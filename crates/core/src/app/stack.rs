@@ -1,5 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::app::state::Comparison;
 use crate::domain::workspace::{CommitId, DiffRange, StackGraph, StackNode};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -186,6 +187,20 @@ impl Stack {
             .first()
             .is_some_and(|level| level.commit == range.base)
             && self.checkout.as_str() == range.head.checkout_id()
+    }
+
+    /// The level the open comparison shows: the one whose suggested range it
+    /// is. The task counts as the checkout's level only when that level's range
+    /// is the whole task. Any other comparison shows no single level, as the
+    /// sidebar leaves the fill on the workspace row then.
+    pub fn shown_level(&self, comparison: &Comparison) -> Option<usize> {
+        let trunk = &self.levels.first()?.commit;
+        let (base, head) = match comparison {
+            Comparison::Task => (trunk, None),
+            Comparison::Range { base, head } => (base, head.as_ref()),
+            Comparison::SinceReview { .. } => return None,
+        };
+        (1..self.levels.len()).find(|&index| self.suggested_range(index) == (base, head))
     }
 
     pub fn suggested_range(&self, index: usize) -> (&CommitId, Option<&CommitId>) {

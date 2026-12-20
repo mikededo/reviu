@@ -27,6 +27,9 @@ export type TreeRowView = {
 	status: string?,
 	additions: number,
 	deletions: number,
+	-- Shortened for the row, as `196k`.
+	additions_text: string,
+	deletions_text: string,
 	seen: boolean,
 	drafts: number,
 	selected: boolean,
@@ -742,7 +745,7 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 					return row_state:get().additions > 0
 				end, ui.text {
 					function(): string
-						return `+{row_state:get().additions}`
+						return `+{row_state:get().additions_text}`
 					end,
 					literal = true,
 					font = "$font.mono",
@@ -756,7 +759,7 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 					return row_state:get().deletions > 0
 				end, ui.text {
 					function(): string
-						return `−{row_state:get().deletions}`
+						return `−{row_state:get().deletions_text}`
 					end,
 					literal = true,
 					font = "$font.mono",
@@ -926,6 +929,7 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 			min_h = 0,
 			relative = true,
 			tree_list({
+				id = "changes-tree",
 				list_ref = list_ref,
 				heights = heights,
 				rows = rows,

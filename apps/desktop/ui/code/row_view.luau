@@ -34,6 +34,9 @@ export type FileHeader = {
 	status: FileStatus,
 	additions: number,
 	deletions: number,
+	-- Shortened for the header, as `196k`.
+	additions_text: string,
+	deletions_text: string,
 	seen: boolean,
 	collapsed: boolean,
 	selected: boolean,

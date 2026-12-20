@@ -7,8 +7,12 @@ local Metrics = require("../ds/metrics")
 
 type Level = {
 	index: number,
+	-- Its identity: a refresh can insert or reorder levels.
+	commit: string,
 	title: string,
 	active: boolean,
+	-- The level the open comparison shows.
+	shown: boolean,
 	base: string,
 	head: string?,
 	branch: boolean,
@@ -119,7 +123,7 @@ local function marker(level: Level, trunk: boolean): Node
 end
 
 local function view(read: () -> Model?, dispatch: Dispatch): Node
-	local function row(level: Level, open: State<boolean>): Node
+	local function row(level: Level, live: State<Level>, open: State<boolean>): Node
 		return Button {
 			id = `stack-level-{level.index}`,
 			row = true,
@@ -154,8 +158,12 @@ local function view(read: () -> Model?, dispatch: Dispatch): Node
 				literal = true,
 				font = "$font.sans",
 				text_size = "$font.size.md",
-				weight = if level.active then "$font.weight.medium" else "$font.weight.regular",
-				color = if level.active then "$text.primary" else "$text.secondary",
+				weight = function(): string
+					return if live:get().shown then "$font.weight.medium" else "$font.weight.regular"
+				end,
+				color = function(): string
+					return if live:get().shown then "$text.primary" else "$text.secondary"
+				end,
 				truncate = true,
 				min_w = 0,
 				grow = 1,
@@ -232,24 +240,51 @@ local function view(read: () -> Model?, dispatch: Dispatch): Node
 			rounded = Menu.STYLE.rounded,
 			shadow = Menu.STYLE.shadow,
 			build = function(): Node
-				local data = read()
-				local rows: { Node } = {}
-				if data then
-					for position = #data.levels, 1, -1 do
-						local level = data.levels[position]
-						if level.index == 0 then
-							table.insert(rows, trunk_row(level))
-						else
-							table.insert(rows, row(level, open))
+				-- Top level first. The rows follow the model while the stack is
+				-- open: a read that lands moves the mark, a refresh may add or
+				-- reorder levels. As `code/feedback.luau`'s thread menu.
+				local levels = ui.computed(function(): { Level }
+					local data = read()
+					local rows: { Level } = {}
+					if data then
+						for position = #data.levels, 1, -1 do
+							table.insert(rows, data.levels[position])
 						end
 					end
-				end
+					return rows
+				end)
 				return ui.scroll {
 					id = "stack-timeline",
-					h = math.min(#rows, 9) * row_height(),
+					h = function(): number
+						return math.min(#levels:get(), 9) * row_height()
+					end,
 					w_full = true,
 					scrollbar = false,
-					ui.column { w_full = true, gap = 0, rows },
+					ui.each(levels, function(level: Level, _: number, live: State<Level>): Node
+						return if level.index == 0 then trunk_row(level) else row(level, live, open)
+					end, {
+						-- Everything a row draws but its mark: a level that only gains
+						-- or loses the mark keeps its button, and the focus with it.
+						-- Any other change builds the row again.
+						key = function(level: Level): string
+							local spine = level.spine
+							return table.concat({
+								tostring(level.index),
+								level.commit,
+								level.title,
+								tostring(level.active),
+								level.base,
+								level.head or "",
+								tostring(level.branch),
+								if spine then `{spine.starts_at_marker}{spine.ends_at_marker}` else "",
+								tostring(level.elbow),
+								tostring(level.branch_rows),
+							}, "\0")
+						end,
+						direction = "column",
+						w_full = true,
+						gap = 0,
+					}),
 				}
 			end,
 		}

@@ -449,6 +449,19 @@ fn rail_selects_stops_and_marks_them_read_and_reviewed() {
         "other files did not render: {:?}",
         app.error()
     );
+    // Each count shows signed, from the text the host shortened.
+    let counts: Vec<_> = super::painted_texts(&app, "guide-files-table")
+        .into_iter()
+        .filter(|text| text.starts_with('+') || text.starts_with('−'))
+        .collect();
+    assert!(!counts.is_empty(), "no change counts");
+    for count in &counts {
+        let digits = count.trim_start_matches(['+', '−']);
+        assert!(
+            !digits.is_empty() && digits.chars().all(|c| c.is_ascii_digit()),
+            "{counts:?}"
+        );
+    }
     assert!(app.find("guide-review").is_some());
     app.click("guide-review");
     assert!(
@@ -1100,6 +1113,39 @@ fn decisions_and_questions_share_the_width_only_when_both_fit() {
             assert!(question.y > decision.y + decision.height);
         }
     }
+}
+
+#[test]
+fn the_files_table_shortens_a_large_change_count() {
+    let mut harness = harness(Some(sample_guide()));
+    Arc::get_mut(&mut harness.vcs).expect("unique vcs").diff = Box::new(|_, _| {
+        let mut diff = super::code_diff();
+        let mut patch = String::from(
+            "diff --git a/src/big.rs b/src/big.rs\nnew file mode 100644\n--- /dev/null\n+++ b/src/big.rs\n@@ -0,0 +1,12345 @@\n",
+        );
+        for line in 0..12_345 {
+            patch.push_str(&format!("+line {line}\n"));
+        }
+        diff.files
+            .extend(reviu_core::domain::diff::parse_git_patch(&patch).expect("patch parses"));
+        Ok(diff)
+    });
+    let (desktop, app) = open_workspace(&harness, (1100., 720.));
+    let (desktop, mut app) = open_guide(desktop, app);
+    app.click("guide-rail-files");
+    assert!(
+        app.wait_until(|_| rail_item(&desktop, "files").is_some_and(|item| item.current)),
+        "files position did not open"
+    );
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.find("guide-files-table").is_some()),
+        "other files did not render: {:?}",
+        app.error()
+    );
+    let texts = super::painted_texts(&app, "guide-files-table");
+    assert!(texts.iter().any(|text| text == "+12.3k"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "+12345"), "{texts:?}");
+    assert_eq!(app.error(), None);
 }
 
 #[test]

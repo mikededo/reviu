@@ -3741,6 +3741,26 @@ fn the_pinned_header_never_covers_the_next_one_in_the_frame_it_changes() {
 }
 
 #[test]
+fn large_change_counts_show_shortened_everywhere() {
+    let (_fixture, _desktop, mut app) = reading_files(&[12_345], 0, 0.);
+    let shown = |app: &mut TestApp, text: &str| app.texts().iter().filter(|t| *t == text).count();
+    assert!(
+        app.wait_until(|app| app.find(r#"#workspace-a >> "+12.3k""#).is_some()),
+        "the sidebar row: {:?}",
+        app.texts()
+    );
+    for surface in ["workspace-a", "changes-tree", "diff-list"] {
+        assert!(
+            app.find(&format!(r#"#{surface} >> "+12.3k""#)).is_some(),
+            "{surface}: {:?}",
+            app.texts()
+        );
+    }
+    assert_eq!(shown(&mut app, "+12345"), 0, "{:?}", app.texts());
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn marking_files_above_twice_in_a_frame_keeps_the_reader_still() {
     let (_fixture, desktop, app) = reading_files(&[20; 12], 5, 147.);
     let before = painted_diff(&app);
@@ -5144,6 +5164,42 @@ fn stack_level_applies_its_range_immediately_and_the_anchor_has_no_text() {
         "the closed stack keeps its button filled"
     );
 
+    // The levels whose label stands out: heavier than the rest, and brighter.
+    let marked = |app: &TestApp| {
+        let scene = app.ui.scene.borrow();
+        let labels: Vec<_> = (1..=3)
+            .filter_map(|level| Some((level, app.handle.find(&format!("stack-level-{level}"))?)))
+            .map(|(level, row)| {
+                let mut nodes = vec![row];
+                while let Some(node) = nodes.pop() {
+                    if let NodeKind::Text { color, .. } = scene.kind(node) {
+                        return (level, scene.font(node).weight, color.3);
+                    }
+                    nodes.extend(scene.children(node));
+                }
+                panic!("level {level} has no label");
+            })
+            .collect();
+        let regular = labels.iter().map(|label| label.1).min().expect("levels");
+        let dim = labels.iter().map(|label| label.2).min().expect("levels");
+        let marked: Vec<_> = labels
+            .iter()
+            .filter(|label| label.1 > regular)
+            .map(|label| label.0)
+            .collect();
+        for (level, weight, alpha) in &labels {
+            assert_eq!(*weight > regular, *alpha > dim, "level {level}: {labels:?}");
+        }
+        marked
+    };
+    // The task spans more than the checkout's level: no level is marked.
+    app.click("workspace-stack");
+    assert!(app.wait_until(|app| app.shown("stack-level-3")));
+    app.frames(16);
+    assert_eq!(marked(&app), Vec::<usize>::new());
+    app.keys("Escape");
+    assert!(app.wait_until(|app| !app.shown("stack-level-3")));
+
     for (index, expected) in [
         (
             3,
@@ -5181,7 +5237,69 @@ fn stack_level_applies_its_range_immediately_and_the_anchor_has_no_text() {
             displayed()
         );
         assert!(!app.shown("comparison-panel"));
+        // Opened again, the level it shows is the one that stands out.
+        app.click("workspace-stack");
+        assert!(app.wait_until(|app| app.shown(&format!("stack-level-{index}"))));
+        app.frames(16);
+        assert_eq!(marked(&app), [index], "after picking level {index}");
+        app.keys("Escape");
+        assert!(app.wait_until(|app| !app.shown("stack-level-3")));
     }
+    // A read that lands while the stack is open moves the mark there.
+    app.click("workspace-stack");
+    assert!(app.wait_until(|app| app.shown("stack-level-3")));
+    let top = Comparison::Range {
+        base: CommitId::new("bbbbbbbbbbbb2222"),
+        head: Some(CommitId::new("3333333333333333")),
+    };
+    // The keyboard on that level: the mark it gains keeps its button.
+    for _ in 0..8 {
+        if app.ui.input.focused() == app.find("stack-level-3") {
+            break;
+        }
+        app.keys("Tab");
+        app.frames(1);
+    }
+    let focused = app.find("stack-level-3");
+    assert_eq!(app.ui.input.focused(), focused, "Tab never reached level 3");
+    desktop.apply(Msg::SelectComparison(top.clone()));
+    assert!(app.wait_until(|_| displayed() == top));
+    app.frames(4);
+    assert!(app.shown("stack-level-3"), "the stack closed");
+    assert_eq!(marked(&app), [3]);
+    assert_eq!(
+        app.find("stack-level-3"),
+        focused,
+        "the marked row was built again"
+    );
+    assert_eq!(
+        app.ui.input.focused(),
+        focused,
+        "the focus left the marked row"
+    );
+    let title = app.text("stack-level-3");
+    // A refresh that drops a level below: the open stack follows, and the
+    // mark stays with its bookmark, now one row down the list.
+    {
+        let mut state = desktop.state.borrow_mut();
+        let stack = state
+            .open
+            .as_mut()
+            .and_then(|open| open.stack.as_mut())
+            .expect("a stack");
+        stack.levels.remove(1);
+        for level in &mut stack.levels[1..] {
+            level.parent = level.parent.map(|parent| parent.saturating_sub(1));
+        }
+        stack.current -= 1;
+    }
+    desktop.publish();
+    assert!(app.wait_until(|app| !app.shown("stack-level-3")));
+    app.frames(4);
+    assert_eq!(app.text("stack-level-2"), title);
+    assert_eq!(marked(&app), [2]);
+    app.keys("Escape");
+    assert!(app.wait_until(|app| !app.shown("stack-level-2")));
 
     app.click("workspace-range");
     assert!(

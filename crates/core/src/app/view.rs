@@ -472,6 +472,34 @@ pub fn can_launch(state: &AppState, app: LaunchApp) -> bool {
         .is_some()
 }
 
+/// A change count as the lists show it: in full below 10 000, else rounded
+/// to three digits with a `k` or `M`, as `12.3k`, `196k` or `1.23M`. Past
+/// 999.5 million the millions take a fourth digit, `4290M`: no unit beyond
+/// `M` reads the same in Spanish and English, and no diff gets there.
+pub fn short_count(value: u32) -> String {
+    if value < 10_000 {
+        return value.to_string();
+    }
+    let value = u64::from(value);
+    // Round once, half up, to three significant digits; the unit follows the
+    // rounded value, so 999 500 reads `1M`, not `1000k`.
+    let step = 10u64.pow(value.ilog10() - 2);
+    let rounded = (value + step / 2) / step * step;
+    let (unit, places, suffix) = if rounded < 1_000_000 {
+        (1_000, 3, "k")
+    } else {
+        (1_000_000, 6, "M")
+    };
+    let whole = (rounded / unit).to_string();
+    let fraction = format!("{:0places$}", rounded % unit);
+    let fraction = fraction[..3usize.saturating_sub(whole.len())].trim_end_matches('0');
+    if fraction.is_empty() {
+        format!("{whole}{suffix}")
+    } else {
+        format!("{whole}.{fraction}{suffix}")
+    }
+}
+
 /// `path` with the home folder written `~`, as a shell prompt shows it. A
 /// folder that only starts with the same letters, `/Users/me2` for
 /// `/Users/me`, keeps its whole path.

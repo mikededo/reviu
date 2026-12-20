@@ -7,7 +7,7 @@ use reviu_core::domain::guide::Tone;
 use reviu_core::domain::review::Side;
 use zgx_script::Value;
 
-use super::{count, line_kind_name, number, optional_text, workspace_key};
+use super::{count, line_kind_name, number, optional_text, short_count, workspace_key};
 
 fn tone_name(tone: Tone) -> &'static str {
     match tone {
@@ -557,6 +557,8 @@ pub(super) fn guide_value(state: &AppState, images_dir: Option<&Path>) -> Value 
                                 ("file", file.file.map_or(Value::Nil, count)),
                                 ("additions", number(file.additions)),
                                 ("deletions", number(file.deletions)),
+                                ("additions_text", short_count(file.additions)),
+                                ("deletions_text", short_count(file.deletions)),
                                 ("note", file.note.as_deref().map_or(Value::Nil, Value::from)),
                                 (
                                     "kind",
