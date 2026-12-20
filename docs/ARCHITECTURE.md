@@ -1,0 +1,17 @@
+# Architecture
+
+## Keep the review independent of the renderer
+
+A toolkit upgrade should not change which file opens or what a shortcut does. If a decision must survive replacing the window, make it in core. Keep focus, hover and pixel measurements in the view. For scroll restoration, core chooses **what** stays in view; the renderer works out **where** to draw it. See [ADR 0002](adr/0002-ui-decisions-live-in-core.md).
+
+## Prefer continuity without trusting stale data
+
+A cached task can make a switch feel immediate. It cannot prove that the same checkout still occupies a path. Before reading from that path, confirm the repository identity. Before applying a reply, check that it still belongs to the reader’s request. A workspace name or row number alone cannot establish either. See [ADR 0008](adr/0008-one-live-project-the-rest-as-overviews.md).
+
+Visibility is a reading preference. Derive filtered views from the accepted diff so changing a filter cannot invalidate a draft or make a file look newly reviewed.
+
+## Treat uncertainty as a separate outcome
+
+An unreadable review is not an empty review. Saving defaults over it could destroy feedback. A timeout after sending is not a rejection either: retrying could send the same message twice. Keep the draft and let the reader verify delivery.
+
+Read-only protects the reader’s files and history. A jj snapshot on refresh is intentional: without it, the review could omit uncommitted edits. See [ADR 0004](adr/0004-snapshot-on-open.md).

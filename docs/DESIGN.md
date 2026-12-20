@@ -1,0 +1,27 @@
+# Design System: Reviu
+
+## Overview
+
+**La mesa de revisión.** Code and the guide are the paper. Everything around them should help the reader keep their place. Aim for Linear’s density and precision without competing with the text.
+
+## Colors
+
+Reserve amber for the guide and blue for the reviewer’s own notes. Keep additions and deletions distinct from both. Use the same meanings in light and dark themes. Choose roles from [the theme](../apps/desktop/ui/ds/theme.luau), not literal colours.
+
+## Typography
+
+Use monospace for code and identifiers. Let names lead; truncate them before displacing actions. Prefer a short Spanish label or a count over a sentence explaining the interface.
+
+## Layout
+
+Align controls on a shared baseline. Reserve space for late data and hover actions so a target never moves under the pointer. Keep rows out of a list until they can appear in their final position.
+
+## Elevation & Depth
+
+Separate adjacent surfaces by tone or a single hairline. Avoid nested borders. Reserve shadows for menus and dialogs.
+
+## Components
+
+Start with the [shared controls](../apps/desktop/ui/ds/). Give keyboard users access to every action. A row should respond on the pointer’s first frame without changing its hit area.
+
+Show success where the action happened. Keep failures visible and actionable. Move a panel as one surface and reverse motion from its current position. Never animate between tasks at the expense of reading continuity.
