@@ -185,9 +185,16 @@ fn rust_attribute(text: &str) -> Option<(&str, &str)> {
     let mut rest = text;
     while let Some(c) = rest.chars().next() {
         match c {
-            '"' | '\'' => {
+            '"' => {
                 rest = &rest[quoted(rest)?.len() + 2..];
                 continue;
+            }
+            // A lifetime (`'static`) opens no literal, so only a char literal skips ahead.
+            '\'' => {
+                if let Some(len) = char_literal(rest) {
+                    rest = &rest[len..];
+                    continue;
+                }
             }
             '[' => depth += 1,
             ']' if depth == 0 => return Some((&text[..text.len() - rest.len()], &rest[1..])),
@@ -197,6 +204,17 @@ fn rust_attribute(text: &str) -> Option<(&str, &str)> {
         rest = &rest[c.len_utf8()..];
     }
     None
+}
+
+fn char_literal(text: &str) -> Option<usize> {
+    let body = &text[1..];
+    if body.starts_with('\\') {
+        return quoted(text).map(|inner| inner.len() + 2);
+    }
+    let c = body.chars().next()?;
+    body[c.len_utf8()..]
+        .starts_with('\'')
+        .then_some(c.len_utf8() + 2)
 }
 
 fn declaration(lines: &[&str], i: usize) -> Option<Declaration> {
@@ -762,6 +780,18 @@ mod tests {
                 0,
             ),
             ("#[rstest]\n#[case([1, 2])]\nfn array() {}", "array", "", 0),
+            (
+                "#[rstest]\n#[case(core::mem::size_of::<&'static str>())]\nfn lifetime() {}",
+                "lifetime",
+                "",
+                0,
+            ),
+            (
+                "#[rstest]\n#[case(']')]\nfn bracket_char() {}",
+                "bracket_char",
+                "",
+                0,
+            ),
             (
                 "#[test]\n#[should_panic(expected = \"bad ]\")]\nfn bad() {}",
                 "bad",
