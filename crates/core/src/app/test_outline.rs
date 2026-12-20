@@ -1,5 +1,4 @@
 use std::collections::BTreeMap;
-use std::hash::{DefaultHasher, Hash, Hasher};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -42,7 +41,9 @@ pub(crate) struct Test {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outline {
-    pub(crate) source: ExpandedFile,
+    pub(crate) source: Arc<FileDiff>,
+    old: Arc<[usize]>,
+    new: Arc<[usize]>,
     pub(crate) verified: ExpandedFile,
     pub(crate) tests: Vec<Test>,
     owned: Arc<[bool]>,
@@ -181,16 +182,57 @@ fn tagged(template: &str, table: &str) -> Option<(String, usize)> {
     Some((substitute(template, names.zip(values)), rows.count()))
 }
 
-fn rust_attribute(text: &str) -> Option<(&str, &str)> {
+fn rust_attribute<'a>(
+    mut rest: &'a str,
+    next: &mut impl FnMut() -> Option<&'a str>,
+) -> Option<&'a str> {
     let mut depth = 0usize;
-    let mut rest = text;
-    while let Some(c) = rest.chars().next() {
-        match c {
-            '"' => {
-                rest = &rest[quoted(rest)?.len() + 2..];
+    let mut comment = 0usize;
+    loop {
+        if rest.is_empty() || (comment == 0 && rest.starts_with("//")) {
+            rest = next()?;
+            continue;
+        }
+        if let Some(tail) = rest.strip_prefix("/*") {
+            comment += 1;
+            rest = tail;
+            continue;
+        }
+        let c = rest.chars().next()?;
+        if comment > 0 {
+            if let Some(tail) = rest.strip_prefix("*/") {
+                comment -= 1;
+                rest = tail;
+            } else {
+                rest = &rest[c.len_utf8()..];
+            }
+            continue;
+        }
+        let literal = rest.strip_prefix('b').unwrap_or(rest);
+        if let Some(raw) = literal.strip_prefix('r') {
+            let body = raw.trim_start_matches('#');
+            if let Some(content) = body.strip_prefix('"') {
+                let hashes = &raw[..raw.len() - body.len()];
+                rest = content;
+                loop {
+                    if let Some((_, tail)) = rest.split_once('"') {
+                        if let Some(end) = tail.strip_prefix(hashes) {
+                            rest = end;
+                            break;
+                        }
+                        rest = tail;
+                    } else {
+                        rest = next()?;
+                    }
+                }
                 continue;
             }
-            // A lifetime (`'static`) opens no literal, so only a char literal skips ahead.
+        }
+        if literal.starts_with('"') {
+            rest = &literal[quoted(literal)?.len() + 2..];
+            continue;
+        }
+        match c {
             '\'' => {
                 if let Some(len) = char_literal(rest) {
                     rest = &rest[len..];
@@ -198,13 +240,12 @@ fn rust_attribute(text: &str) -> Option<(&str, &str)> {
                 }
             }
             '[' => depth += 1,
-            ']' if depth == 0 => return Some((&text[..text.len() - rest.len()], &rest[1..])),
+            ']' if depth == 0 => return Some(&rest[1..]),
             ']' => depth -= 1,
             _ => {}
         }
         rest = &rest[c.len_utf8()..];
     }
-    None
 }
 
 fn char_literal(text: &str) -> Option<usize> {
@@ -258,22 +299,19 @@ fn declaration(lines: &[&str], i: usize) -> Option<Declaration> {
         let mut last = i;
         let mut test = false;
         let mut function = line;
-        let mut bytes = 0;
+        let mut bytes = line.len();
+        let mut next = || {
+            last += 1;
+            let line = *lines.get(last)?;
+            bytes += line.len();
+            (last - i < MAX_HEADER_LINES && bytes <= MAX_HEADER_BYTES).then_some(line)
+        };
         while let Some(attr) = function.strip_prefix("#[") {
-            let (attr, rest) = rust_attribute(attr)?;
-            let attr = attr.split('(').next()?;
-            test |= matches!(attr, "test" | "rstest") || attr.ends_with("::test");
-            function = rest.trim_start();
+            let name = attr.split(['(', ']']).next()?;
+            test |= matches!(name, "test" | "rstest") || name.ends_with("::test");
+            function = rust_attribute(attr, &mut next)?.trim_start();
             if function.is_empty() {
-                last += 1;
-                if last - i >= MAX_HEADER_LINES {
-                    return None;
-                }
-                function = lines.get(last)?.trim_start();
-                bytes += function.len();
-                if bytes > MAX_HEADER_BYTES {
-                    return None;
-                }
+                function = next()?.trim_start();
             }
         }
         if !test {
@@ -488,12 +526,12 @@ fn outside_test(runs: &[Hunk]) -> Test {
     }
 }
 
-fn outside_runs(lines: &[&Line], owned: &[bool], context: &[bool]) -> Vec<Hunk> {
+fn outside_runs(lines: &[Line], owned: &[bool], context: &[bool]) -> Vec<Hunk> {
     let mut runs = Vec::new();
     let mut run = Vec::new();
     for (i, line) in lines.iter().enumerate() {
         if !owned[i] && (line.kind != LineKind::Context || context.get(i) == Some(&true)) {
-            run.push((*line).clone());
+            run.push(line.clone());
         } else if !run.is_empty() {
             runs.push(hunk(std::mem::take(&mut run)));
         }
@@ -515,7 +553,10 @@ impl Outline {
 
     fn parse(verified: Arc<FileDiff>, syntax_key: u64) -> Option<Self> {
         let file = verified.as_ref();
-        let lines: Vec<_> = file.hunks.iter().flat_map(|h| &h.lines).collect();
+        let [whole] = file.hunks.as_slice() else {
+            return None;
+        };
+        let lines = &whole.lines;
         let side = |skip| {
             let indices: Vec<_> = lines
                 .iter()
@@ -527,6 +568,18 @@ impl Outline {
         };
         let (old, mut removed) = side(LineKind::Added);
         let (new, added) = side(LineKind::Removed);
+        for (indices, side) in [(&old, Side::Old), (&new, Side::New)] {
+            if indices.iter().enumerate().any(|(i, &index)| {
+                let line = &lines[index];
+                let number = match side {
+                    Side::Old => line.old_no,
+                    Side::New => line.new_no,
+                };
+                number != Some(i as u32 + 1)
+            }) {
+                return None;
+            }
+        }
         let mut tests = vec![];
         let mut hunks = vec![];
         let mut owned = vec![false; lines.len()];
@@ -573,7 +626,7 @@ impl Outline {
             });
             hunks.push(hunk(body));
         }
-        let outside = outside_runs(&lines, &owned, &[]);
+        let outside = outside_runs(lines, &owned, &[]);
         if !outside.is_empty() {
             tests.push(outside_test(&outside));
             hunks.extend(outside);
@@ -581,68 +634,69 @@ impl Outline {
         if tests.is_empty() {
             return None;
         }
-        let mut hash = DefaultHasher::new();
-        ("test-outline", syntax_key).hash(&mut hash);
-        let source = ExpandedFile {
-            file: Arc::new(FileDiff {
-                hunks,
-                ..file.clone()
-            }),
-            total: old.len() as u32,
-            syntax_key: hash.finish(),
-        };
+        let source = Arc::new(FileDiff {
+            hunks,
+            ..file.clone()
+        });
         Some(Self {
             verified: ExpandedFile {
                 file: verified,
-                total: source.total,
+                total: old.len() as u32,
                 syntax_key,
             },
             source,
             tests,
             owned: owned.into(),
+            old: old.into(),
+            new: new.into(),
         })
     }
 
-    fn mark_context(&self, lines: &[&Line], anchor: &Anchor, context: &mut [bool]) {
+    fn mark_context(&self, anchor: &Anchor, context: &mut [bool], targeted: &mut [bool]) {
         const PADDING: usize = 2;
-        let number = |line: &Line| match anchor.side {
-            Side::Old => line.old_no,
-            Side::New => line.new_no,
+        let side = match anchor.side {
+            Side::Old => &self.old,
+            Side::New => &self.new,
         };
-        let Some(first) = lines
-            .iter()
-            .position(|line| number(line) == Some(anchor.start))
-        else {
+        let Some(first) = anchor.start.checked_sub(1).map(|n| n as usize) else {
             return;
         };
-        let Some(last) = lines
-            .iter()
-            .rposition(|line| number(line) == Some(anchor.end))
-        else {
+        let end = anchor.end as usize;
+        if let Some(selected) = side.get(first..end.min(side.len())) {
+            for &i in selected {
+                targeted[i] = true;
+            }
+        }
+        let lines = &self.verified.file.hunks[0].lines;
+        let Some(span) = side.get(first..end).filter(|s| !s.is_empty()) else {
             return;
         };
-        if first > last || self.owned[first..=last].contains(&true) {
+        if lines[span[0]].text.as_str() != anchor.excerpt || span.iter().any(|&i| self.owned[i]) {
             return;
         }
-        let outside = |i: &usize| !self.owned[*i];
-        let on_side = |i: &usize| number(lines[*i]).is_some();
-        let start = (0..first)
+        let outside = |&&i: &&usize| !self.owned[i];
+        for &i in side[..first]
+            .iter()
             .rev()
-            .take_while(outside)
-            .filter(on_side)
             .take(PADDING)
-            .last()
-            .unwrap_or(first);
-        let end = (last + 1..lines.len())
             .take_while(outside)
-            .filter(on_side)
-            .take(PADDING)
-            .last()
-            .unwrap_or(last);
-        context[start..=end].fill(true);
+            .chain(span)
+            .chain(side[end..].iter().take(PADDING).take_while(outside))
+        {
+            context[i] = true;
+        }
     }
 
-    pub(crate) fn with_drafts(self: &Arc<Self>, drafts: &[Comment]) -> Arc<Self> {
+    pub(crate) fn source_index(&self, hunk: usize, line: usize) -> usize {
+        let line = &self.source.hunks[hunk].lines[line];
+        match (line.old_no, line.new_no) {
+            (Some(n), _) => self.old[n as usize - 1],
+            (_, Some(n)) => self.new[n as usize - 1],
+            _ => unreachable!("a verified line has a side"),
+        }
+    }
+
+    pub(crate) fn with_drafts(self: &Arc<Self>, drafts: &[Comment]) -> (Arc<Self>, Vec<bool>) {
         let file = self.verified.file.as_ref();
         let mut anchors = drafts
             .iter()
@@ -652,35 +706,42 @@ impl Outline {
             })
             .peekable();
         if anchors.peek().is_none() {
-            return self.clone();
+            return (self.clone(), vec![false; self.tests.len()]);
         }
-        let verified = super::view::file_lines(Some(file));
-        let lines: Vec<_> = file.hunks.iter().flat_map(|h| &h.lines).collect();
+        let lines = &file.hunks[0].lines;
         let mut context = vec![false; lines.len()];
-        for anchor in anchors.filter(|a| verified.matches(a)) {
-            self.mark_context(&lines, anchor, &mut context);
+        let mut targeted = vec![false; lines.len()];
+        for anchor in anchors {
+            self.mark_context(anchor, &mut context, &mut targeted);
         }
-        if !context.contains(&true) {
-            return self.clone();
-        }
-        let mut outline = self.as_ref().clone();
-        let mut hash = DefaultHasher::new();
-        (self.source.syntax_key, &context).hash(&mut hash);
-        outline.source.syntax_key = hash.finish();
-        let hunks = &mut Arc::make_mut(&mut outline.source.file).hunks;
-        outline.tests.retain(|test| test.key.is_some());
-        hunks.truncate(outline.tests.len());
-        let runs = outside_runs(&lines, &self.owned, &context);
-        outline.tests.push(outside_test(&runs));
-        hunks.extend(runs);
-        Arc::new(outline)
+        let outline = if context.contains(&true) {
+            let mut outline = self.as_ref().clone();
+            let hunks = &mut Arc::make_mut(&mut outline.source).hunks;
+            outline.tests.retain(|test| test.key.is_some());
+            hunks.truncate(outline.tests.len());
+            let runs = outside_runs(lines, &self.owned, &context);
+            outline.tests.push(outside_test(&runs));
+            hunks.extend(runs);
+            Arc::new(outline)
+        } else {
+            self.clone()
+        };
+        let drafts = (0..outline.tests.len())
+            .map(|index| {
+                outline.hunks(index).any(|hunk| {
+                    (0..outline.source.hunks[hunk].lines.len())
+                        .any(|line| targeted[outline.source_index(hunk, line)])
+                })
+            })
+            .collect();
+        (outline, drafts)
     }
 
-    pub(crate) fn order(&self, sort: TestSort, drafts: &[Comment]) -> Vec<usize> {
+    pub(crate) fn order(&self, sort: TestSort, drafts: &[bool]) -> Vec<usize> {
         let mut indices: Vec<_> = (0..self.tests.len())
             .filter(|&i| {
                 let test = &self.tests[i];
-                test.additions + test.deletions > 0 || self.has_draft(i, drafts)
+                test.additions + test.deletions > 0 || drafts.get(i) == Some(&true)
             })
             .collect();
         indices.sort_by_key(|&i| {
@@ -697,7 +758,7 @@ impl Outline {
 
     pub(crate) fn hunks(&self, index: usize) -> std::ops::Range<usize> {
         index..if self.tests[index].key.is_none() {
-            self.source.file.hunks.len()
+            self.source.hunks.len()
         } else {
             index + 1
         }
@@ -710,7 +771,7 @@ impl Outline {
     ) -> (PathBuf, RepoPath, Option<Key>) {
         (
             checkout.to_owned(),
-            self.source.file.path.clone(),
+            self.source.path.clone(),
             self.tests[index].key.clone(),
         )
     }
@@ -721,7 +782,7 @@ impl Outline {
         side: Side,
         range: std::ops::RangeInclusive<u32>,
     ) -> bool {
-        self.source.file.hunks[self.hunks(index)]
+        self.source.hunks[self.hunks(index)]
             .iter()
             .flat_map(|h| &h.lines)
             .any(|line| {
@@ -731,16 +792,6 @@ impl Outline {
                 };
                 number.is_some_and(|n| range.contains(&n))
             })
-    }
-
-    pub(crate) fn has_draft(&self, index: usize, drafts: &[Comment]) -> bool {
-        drafts.iter().any(|draft| {
-            let Target::Lines(anchor) = &draft.target else {
-                return false;
-            };
-            anchor.path == self.source.file.path
-                && self.covers(index, anchor.side, anchor.start..=anchor.end)
-        })
     }
 }
 
@@ -876,6 +927,31 @@ mod tests {
                 "",
                 0,
             ),
+            (
+                "#[rstest]\n#[case(1 /* don't ] we're */)]\nfn block() {}",
+                "block",
+                "",
+                0,
+            ),
+            (
+                "#[rstest]\n#[case(1 // don't ]\n)]\nfn comment() {}",
+                "comment",
+                "",
+                0,
+            ),
+            (
+                "#[rstest]\n#[case('a', '\\n', '\\u{1F600}')]\nfn chars() {}",
+                "chars",
+                "",
+                0,
+            ),
+            ("#[rstest]\n#[case(r#\"\" ]\"#)]\nfn raw() {}", "raw", "", 0),
+            (
+                "#[rstest]\n#[case(r\"]\", b\"]\", br###\"\"## ]\"###)]\nfn bytes() {}",
+                "bytes",
+                "",
+                0,
+            ),
             ("#[test] pub fn login() {}", "login", "", 0),
             (
                 "#[tokio::test]\npub(crate) async fn login() {}",
@@ -981,7 +1057,7 @@ mod tests {
             ),
             (1, 1)
         );
-        let body = &outline.source.file.hunks[modified];
+        let body = &outline.source.hunks[modified];
         assert_eq!(
             (body.old_start, body.new_start, body.old_len, body.new_len),
             (2, 3, 3, 3)

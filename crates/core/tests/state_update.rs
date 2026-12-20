@@ -5755,6 +5755,163 @@ fn unchanged_sibling_draft_is_valid_and_reveal_reopens_its_test() {
 }
 
 #[test]
+fn outside_draft_spans_an_opposite_side_test_in_split_view() {
+    use reviu_core::app::view::diff_target;
+    for (side, patch, source) in [
+        (
+            Side::Old,
+            "@@ -2 +2,2 @@\n+it('x', fn)\n two\n",
+            "one\ntwo\n",
+        ),
+        (
+            Side::New,
+            "@@ -2,2 +2 @@\n-it('x', fn)\n two\n",
+            "one\nit('x', fn)\ntwo\n",
+        ),
+    ] {
+        let mut state = state_with_workspaces(&["a"]);
+        update(&mut state, Msg::SetLayout(DiffLayout::Split));
+        load_modified_test(&mut state, patch, source);
+        update(
+            &mut state,
+            Msg::AddDraft {
+                workspace: "a".into(),
+                id: "span".into(),
+                base: CommitId::new("base"),
+                head: CommitId::new("a-head"),
+                path: RepoPath::new("a.test.ts"),
+                side,
+                start: 1,
+                end: 2,
+                body: "Check".into(),
+            },
+        );
+        update(
+            &mut state,
+            Msg::RevealDraft {
+                workspace: "a".into(),
+                id: "span".into(),
+            },
+        );
+        let first = open(&state).scroll_to.unwrap().row;
+        assert_eq!(first, 4);
+        assert_eq!(open(&state).rows.rows.len(), first + 2);
+        for i in 0..2 {
+            assert_eq!(
+                diff_target(&state, first + i, side).unwrap().line,
+                i as u32 + 1
+            );
+        }
+        let hunk = |row| match open(&state).rows.rows.get(row).unwrap() {
+            Row::SplitLine { hunk, .. } => hunk,
+            _ => panic!(),
+        };
+        assert_ne!(hunk(first), hunk(first + 1));
+    }
+}
+
+#[test]
+fn pending_outline_reveal_yields_to_newer_navigation() {
+    use reviu_core::domain::review::Anchor;
+    let reveal = |id: &str| Msg::RevealDraft {
+        workspace: "a".into(),
+        id: id.into(),
+    };
+    for trigger in [
+        "none", "leave", "guide", "code", "disable", "refresh", "checkout",
+    ] {
+        let mut state = state_with_workspaces(&["a", "b"]);
+        let path = RepoPath::new("a.test.ts");
+        for (id, target) in [
+            (
+                "line",
+                Target::Lines(Anchor {
+                    path: path.clone(),
+                    side: Side::New,
+                    start: 1,
+                    end: 1,
+                    excerpt: "x".into(),
+                }),
+            ),
+            (
+                "guide",
+                Target::Guide {
+                    point: "overview".into(),
+                    title: "Overview".into(),
+                },
+            ),
+            ("file", Target::File(path)),
+        ] {
+            state.workspaces[0].review.drafts.push(Comment {
+                id: id.into(),
+                target,
+                body: "Check".into(),
+                made_at: CommitId::new("a-head"),
+            });
+        }
+        update(&mut state, Msg::OpenWorkspace("a".into()));
+        let request = open(&state).request;
+        let mut diff = diff_of(&["a.test.ts"], "a-head");
+        let mut replies = update(
+            &mut state,
+            Msg::DiffLoaded {
+                request,
+                result: Ok(diff.clone()),
+            },
+        );
+        update(&mut state, reveal("line"));
+        assert_eq!(open(&state).scroll_to.unwrap().row, 0);
+        match trigger {
+            "none" => (),
+            "leave" => {
+                update(&mut state, Msg::SetTab(Tab::Files));
+            }
+            "guide" => {
+                update(&mut state, reveal("guide"));
+                assert!(matches!(
+                    state.route,
+                    Route::Workspace {
+                        tab: Tab::Guide,
+                        ..
+                    }
+                ));
+            }
+            "code" => {
+                update(&mut state, reveal("file"));
+            }
+            "disable" => {
+                update(&mut state, Msg::SetSimplifiedTests(false));
+                replies.extend(update(&mut state, Msg::SetSimplifiedTests(true)));
+            }
+            "refresh" => {
+                diff.range.base = CommitId::new("other");
+                replies.extend(update(
+                    &mut state,
+                    Msg::DiffLoaded {
+                        request,
+                        result: Ok(diff),
+                    },
+                ));
+            }
+            "checkout" => {
+                update(&mut state, Msg::OpenWorkspace("b".into()));
+                replies.extend(update(&mut state, Msg::OpenWorkspace("a".into())));
+            }
+            _ => unreachable!(),
+        }
+        update(&mut state, Msg::SetTab(Tab::Code));
+        let before = open(&state).scroll_to;
+        finish_added_outlines(&mut state, replies);
+        assert_eq!(open(&state).rows.rows.len(), 4, "{trigger}");
+        if trigger == "none" {
+            assert_eq!(open(&state).scroll_to.unwrap().row, 3);
+        } else {
+            assert_eq!(open(&state).scroll_to, before, "{trigger}");
+        }
+    }
+}
+
+#[test]
 fn outside_drafts_merge_verified_context_and_disappear_with_the_last_draft() {
     use reviu_core::app::view::{RowView, diff_target, row_view};
     let mut state = state_with_workspaces(&["a"]);

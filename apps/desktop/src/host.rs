@@ -318,7 +318,7 @@ impl std::hash::Hasher for RowIdsHasher {
 
 #[derive(PartialEq, Eq, Hash)]
 enum RowIdentity {
-    Patch(Row, u64, u64),
+    Patch(Row, u64, u64, Option<usize>),
     TestHeader(RepoPath),
     Test(RepoPath, Option<Box<reviu_core::app::test_outline::Key>>),
 }
@@ -1082,9 +1082,13 @@ impl Desktop {
         else {
             return Some(RowSyntax::default());
         };
-        match row {
+        match open.rows.source_row(row) {
             Row::Line { file, hunk, line } => {
-                let file = open.rows.file(diff, file)?;
+                let file = open
+                    .rows
+                    .projection(file)
+                    .map(|p| p.file.as_ref())
+                    .or_else(|| diff.files.get(file))?;
                 let removed = file
                     .hunks
                     .get(hunk)
@@ -1332,8 +1336,15 @@ impl Desktop {
         let mut next_id = self.next_row_key_id.get();
         let rows_len = open.rows.rows.len();
         let mut keys = Vec::with_capacity(rows_len);
+        let mut section = None;
         for row in &open.rows.rows {
             let file = row_file(&row);
+            // A shared context line can appear under two renamed tests.
+            match row {
+                Row::FileHeader { .. } => section = None,
+                Row::Test { index, .. } => section = Some(index),
+                _ => {}
+            }
             let fingerprint = fingerprints.get(file).copied().unwrap_or(0);
             let expansion = if matches!(row, Row::FileHeader { .. }) {
                 0
@@ -1348,7 +1359,7 @@ impl Desktop {
                     source.path.clone(),
                     open.rows.test_key(file, index).cloned().map(Box::new),
                 ),
-                _ => RowIdentity::Patch(row, fingerprint, expansion),
+                _ => RowIdentity::Patch(open.rows.source_row(row), fingerprint, expansion, section),
             };
             let entry = (token, identity);
             let id = if let Some((id, used)) = ids.get_mut(&entry) {

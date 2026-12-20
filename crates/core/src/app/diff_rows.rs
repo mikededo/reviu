@@ -384,7 +384,7 @@ impl OutlineView<'_> {
         file_index: usize,
         parsed: &Arc<Outline>,
     ) -> Arc<Outline> {
-        let outline = parsed.with_drafts(self.drafts);
+        let (outline, drafts) = parsed.with_drafts(self.drafts);
         let sort = self.session.sort;
         rows.push(
             1,
@@ -393,8 +393,8 @@ impl OutlineView<'_> {
                 sort,
             },
         );
-        for index in outline.order(sort, self.drafts) {
-            let draft = outline.has_draft(index, self.drafts);
+        for index in outline.order(sort, &drafts) {
+            let draft = drafts[index];
             let key = outline.identity(self.checkout, index);
             let open = self.session.open.get(&key).copied().unwrap_or(draft);
             rows.push(
@@ -412,7 +412,7 @@ impl OutlineView<'_> {
                         layout,
                         file_index,
                         hunk,
-                        &outline.source.file.hunks[hunk].lines,
+                        &outline.source.hunks[hunk].lines,
                     );
                 }
             }
@@ -487,15 +487,48 @@ impl DiffRows {
     }
 
     pub fn file<'a>(&'a self, diff: &'a Diff, index: usize) -> Option<&'a FileDiff> {
-        self.projection(index)
-            .map(|expanded| expanded.file.as_ref())
+        self.outlines
+            .get(&index)
+            .map(|outline| outline.source.as_ref())
+            .or_else(|| {
+                self.expanded
+                    .get(&index)
+                    .map(|expanded| expanded.file.as_ref())
+            })
             .or_else(|| diff.files.get(index))
+    }
+
+    /// Whole-file syntax and row identity use verified offsets, not the
+    /// transient runs shown under the outside section.
+    pub fn source_row(&self, row: Row) -> Row {
+        match row {
+            Row::Line { file, hunk, line } if self.outlines.contains_key(&file) => Row::Line {
+                file,
+                hunk: 0,
+                line: self.outlines[&file].source_index(hunk, line),
+            },
+            Row::SplitLine {
+                file,
+                hunk,
+                left,
+                right,
+            } if self.outlines.contains_key(&file) => {
+                let index = |line| self.outlines[&file].source_index(hunk, line);
+                Row::SplitLine {
+                    file,
+                    hunk: 0,
+                    left: left.map(index),
+                    right: right.map(index),
+                }
+            }
+            _ => row,
+        }
     }
 
     pub fn projection(&self, index: usize) -> Option<&ExpandedFile> {
         self.outlines
             .get(&index)
-            .map(|outline| &outline.source)
+            .map(|outline| &outline.verified)
             .or_else(|| self.expanded.get(&index))
     }
 
@@ -604,7 +637,7 @@ impl DiffRows {
 
     /// Keep the reader on the same row when the same patch is projected
     /// again (collapse, expand, layout or visibility changes). A row that is
-    /// gone falls back to its file's header without the old row's inset.
+    /// gone falls back to its section or file header without the old row's inset.
     pub fn restore_after_rebuild(
         &self,
         before: &Self,
@@ -613,10 +646,14 @@ impl DiffRows {
     ) -> Option<RowRestore> {
         let old = before.rows.get(row)?;
         let file = before.file_at(row)?;
-        if self.outlines.get(&file).map(|o| o.source.syntax_key)
-            != before.outlines.get(&file).map(|o| o.source.syntax_key)
-        {
+        if self.outlines.contains_key(&file) || before.outlines.contains_key(&file) {
             let start = self.row_of_file(file)?;
+            if matches!(old, Row::TestHeader { .. }) && self.outlines.contains_key(&file) {
+                return Some(RowRestore {
+                    row: start + 1,
+                    keep_inset: true,
+                });
+            }
             if let Some(mapped) = before
                 .source_anchor(diff, row)
                 .and_then(|anchor| self.locate(diff, &anchor))
@@ -624,6 +661,23 @@ impl DiffRows {
                 return Some(RowRestore {
                     row: mapped,
                     keep_inset: true,
+                });
+            }
+            if let Row::Line { hunk, .. } | Row::SplitLine { hunk, .. } = old
+                && let Some(previous) = before.outlines.get(&file)
+                && hunk >= previous.tests.len() - 1
+                && previous.tests.last()?.key.is_none()
+                && let Some(offset) = self
+                    .rows
+                    .iter_from(start + 1)
+                    .take_while(|r| !matches!(r, Row::FileHeader { .. }))
+                    .position(
+                        |r| matches!(r, Row::Test { index, .. } if self.test_key(file, index).is_none()),
+                    )
+            {
+                return Some(RowRestore {
+                    row: start + 1 + offset,
+                    keep_inset: false,
                 });
             }
             return Some(RowRestore {
@@ -634,21 +688,7 @@ impl DiffRows {
         let same = self
             .rows
             .iter()
-            .position(|candidate| {
-                candidate == old
-                    || match (candidate, old) {
-                        (
-                            Row::Test { file, index, .. },
-                            Row::Test {
-                                file: f, index: i, ..
-                            },
-                        ) => file == f && index == i,
-                        (Row::TestHeader { file, .. }, Row::TestHeader { file: f, .. }) => {
-                            file == f
-                        }
-                        _ => false,
-                    }
-            })
+            .position(|candidate| candidate == old)
             // A layout switch pairs lines differently, but the reader is
             // still inside the same source line and keeps its inset into it.
             .or_else(|| {

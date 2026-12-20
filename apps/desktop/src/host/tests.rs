@@ -4090,6 +4090,109 @@ fn row_projection_keys(desktop: &Desktop) -> Vec<u64> {
 }
 
 #[test]
+fn outline_edits_preserve_reading_and_row_keys() {
+    use reviu_core::domain::review::Side;
+    let mut harness = harness();
+    let vcs = Arc::get_mut(&mut harness.vcs).unwrap();
+    vcs.base_file = Some("one\ntwo\nthree\nfour\nfive\nsix\n".into());
+    vcs.diff = Box::new(|_, _| {
+        Ok(Diff {
+            files: parse_git_patch(
+                "diff --git a/a.test.ts b/a.test.ts\n--- a/a.test.ts\n+++ b/a.test.ts\n\
+                 @@ -6,0 +7,2 @@\n+outside\n+it('works', fn)\n",
+            )
+            .unwrap(),
+            ..empty_diff()
+        })
+    });
+    let (desktop, mut app) = mount_shell_at(&harness, Some((1000., 500.)));
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    let rows = || desktop.state.borrow().open.as_ref().unwrap().rows.clone();
+    assert!(app.wait_until(|_| rows().rows.len() == 4));
+    desktop.apply(Msg::ToggleTest(2));
+    let add = |line| Msg::AddDraft {
+        workspace: "a".into(),
+        id: format!("d{line}"),
+        base: CommitId::new("aaaaaaaaaaaa1111"),
+        head: CommitId::new("bbbbbbbbbbbb2222"),
+        path: RepoPath::new("a.test.ts"),
+        side: Side::New,
+        start: line,
+        end: line,
+        body: "Check".into(),
+    };
+    desktop.apply(add(5));
+    // Sort, test, outside header, outside context, test code, changed outside line.
+    for (action, msg, from, to) in [
+        ("add", add(1), [1, 2, 4, 5, 3, 9], [1, 2, 4, 7, 3, 11]),
+        (
+            "remove",
+            Msg::DeleteDraft {
+                workspace: "a".into(),
+                id: "d1".into(),
+            },
+            [1, 2, 4, 5, 3, 11],
+            [1, 2, 4, 4, 3, 9],
+        ),
+        (
+            "edit",
+            Msg::EditDraft {
+                workspace: "a".into(),
+                id: "d5".into(),
+                body: "Edited".into(),
+            },
+            [1, 2, 4, 5, 3, 9],
+            [1, 2, 4, 5, 3, 9],
+        ),
+        (
+            "disable",
+            Msg::SetSimplifiedTests(false),
+            [1, 2, 4, 5, 3, 9],
+            [0, 3, 2, 0, 3, 2],
+        ),
+    ] {
+        let before = rows();
+        let keys = row_projection_keys(&desktop);
+        desktop.apply(msg);
+        let after = rows();
+        let next = row_projection_keys(&desktop);
+        let state = desktop.state.borrow();
+        let diff = state.open.as_ref().unwrap().diff.ready().unwrap();
+        assert_eq!(keys[0], next[0]);
+        assert_eq!(
+            next.iter().collect::<std::collections::HashSet<_>>().len(),
+            next.len()
+        );
+        for (old, expected) in from.into_iter().zip(to) {
+            let restored = after
+                .restore_reading(&before, diff, diff, old, &mut None)
+                .unwrap();
+            let survives = expected != 0 && !(action == "remove" && old == 5);
+            assert_eq!(
+                (restored.row, restored.keep_inset),
+                (expected, survives),
+                "{action}: {old}"
+            );
+            if survives && action != "disable" {
+                assert_eq!(keys[old], next[expected], "{action}: {old}");
+            } else {
+                assert!(!next.contains(&keys[old]), "{action}: {old}");
+            }
+        }
+        if action != "disable" {
+            assert_eq!(
+                before.projection(0).unwrap().syntax_key,
+                after.projection(0).unwrap().syntax_key
+            );
+        }
+        if action == "edit" {
+            assert!(Arc::ptr_eq(&before, &after));
+        }
+    }
+}
+
+#[test]
 fn shipped_row_keys_are_unique_and_follow_rows_across_rebuilds() {
     use std::collections::HashSet;
 

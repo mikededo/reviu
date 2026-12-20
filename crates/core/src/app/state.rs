@@ -4084,6 +4084,9 @@ fn request_outlines(state: &mut AppState, effects: &mut Vec<Effect>) {
     let Some(open) = state.open.as_mut() else {
         return;
     };
+    if !matches!(&state.route, Route::Workspace { name, tab: Tab::Code } if name == &open.name) {
+        open.outlines.pending_reveal = None;
+    }
     if !state.settings.simplified_tests || state.recovery.contains(&open.name) {
         open.outlines.pending.clear();
         open.outlines.pending_reveal = None;
@@ -4396,6 +4399,9 @@ fn reveal_draft(state: &mut AppState, workspace: &str, id: &str) -> Vec<Effect> 
     else {
         return Vec::new();
     };
+    if let Some(open) = &mut state.open {
+        open.outlines.pending_reveal = None;
+    }
     if let Some(point) = draft.point {
         return guide::reveal_point(state, point);
     }
@@ -4840,11 +4846,9 @@ fn edit_draft(state: &mut AppState, workspace: String, id: String, body: String)
     if entry.review_error.is_some() {
         return Vec::new();
     }
-    let (edit, target) = if let Some(draft) =
-        entry.review.drafts.iter_mut().find(|draft| draft.id == id)
-    {
+    let edit = if let Some(draft) = entry.review.drafts.iter_mut().find(|draft| draft.id == id) {
         draft.body = body.clone();
-        (ReviewEdit::DraftEdited { id, body }, draft.target.clone())
+        ReviewEdit::DraftEdited { id, body }
     } else {
         let editor_open = state
             .open
@@ -4861,11 +4865,12 @@ fn edit_draft(state: &mut AppState, workspace: String, id: String, body: String)
         };
         draft.body = body;
         entry.review.drafts.push(draft.clone());
-        let target = draft.target.clone();
-        (ReviewEdit::DraftAdded(draft), target)
+        ReviewEdit::DraftAdded(draft)
     };
     let review = entry.review.clone();
-    rebuild_draft_rows(state, &workspace, [&target]);
+    if let ReviewEdit::DraftAdded(draft) = &edit {
+        rebuild_draft_rows(state, &workspace, [&draft.target]);
+    }
     record_review_edit(state, &workspace, edit);
     vec![Effect::SaveReview {
         repo,
