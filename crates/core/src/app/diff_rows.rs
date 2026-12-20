@@ -361,7 +361,6 @@ pub struct RowRestore {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffRows {
-    revealed: Option<(usize, ExpandedFile)>,
     waiting: BTreeSet<usize>,
     pub(crate) outlines: BTreeMap<usize, Arc<Outline>>,
     pub rows: RowIndex,
@@ -377,10 +376,94 @@ pub(crate) struct OutlineView<'a> {
     pub drafts: &'a [Comment],
 }
 
+impl OutlineView<'_> {
+    fn push_tests(
+        &self,
+        rows: &mut RowIndex,
+        layout: DiffLayout,
+        file_index: usize,
+        parsed: &Arc<Outline>,
+    ) -> Arc<Outline> {
+        let outline = parsed.with_drafts(self.drafts);
+        let sort = self.session.sort;
+        rows.push(
+            1,
+            RowKind::TestHeader {
+                file: file_index,
+                sort,
+            },
+        );
+        for index in outline.order(sort, self.drafts) {
+            let draft = outline.has_draft(index, self.drafts);
+            let key = outline.identity(self.checkout, index);
+            let open = self.session.open.get(&key).copied().unwrap_or(draft);
+            rows.push(
+                1,
+                RowKind::Test {
+                    file: file_index,
+                    index,
+                    open,
+                },
+            );
+            if open {
+                for hunk in outline.hunks(index) {
+                    push_lines(
+                        rows,
+                        layout,
+                        file_index,
+                        hunk,
+                        &outline.source.file.hunks[hunk].lines,
+                    );
+                }
+            }
+        }
+
+        outline
+    }
+}
+
 impl DiffRows {
+    pub(crate) fn rebuild_outline(
+        &mut self,
+        file: usize,
+        layout: DiffLayout,
+        view: &OutlineView<'_>,
+    ) {
+        let Some(Some(parsed)) = view.outlines.loaded.get(&file) else {
+            return;
+        };
+        let Some(position) = self.position_of(file) else {
+            return;
+        };
+        let start = self.file_starts[position] + 1;
+        let end = self
+            .file_starts
+            .get(position + 1)
+            .copied()
+            .unwrap_or(self.rows.len());
+        let mut body = RowIndex::empty();
+        let outline = view.push_tests(&mut body, layout, file, parsed);
+        self.outlines.insert(file, outline);
+        let chunks = &mut self.rows.chunks;
+        let first = chunks.partition_point(|c| c.start < start);
+        let after = chunks.partition_point(|c| c.start < end);
+        let shift = |offset: usize| offset - end + start + body.len;
+        for chunk in &mut chunks[after..] {
+            chunk.start = shift(chunk.start);
+        }
+        for offset in &mut self.file_starts[position + 1..] {
+            *offset = shift(*offset);
+        }
+        self.rows.len = shift(self.rows.len);
+        for chunk in &mut body.chunks {
+            chunk.start += start;
+        }
+        chunks.splice(first..after, body.chunks);
+        self.rows.hint.store(0, Ordering::Relaxed);
+    }
+
     pub fn empty() -> DiffRows {
         DiffRows {
-            revealed: None,
             waiting: BTreeSet::new(),
             outlines: BTreeMap::new(),
             rows: RowIndex::empty(),
@@ -413,12 +496,6 @@ impl DiffRows {
         self.outlines
             .get(&index)
             .map(|outline| &outline.source)
-            .or_else(|| {
-                self.revealed
-                    .as_ref()
-                    .filter(|(file, _)| *file == index)
-                    .map(|(_, context)| context)
-            })
             .or_else(|| self.expanded.get(&index))
     }
 
@@ -427,12 +504,6 @@ impl DiffRows {
             .keys()
             .filter(|index| !self.outlines.contains_key(index))
             .chain(self.outlines.keys())
-            .chain(
-                self.revealed
-                    .iter()
-                    .map(|(file, _)| file)
-                    .filter(|file| !self.expanded.contains_key(file)),
-            )
             .filter_map(|&index| Some((index, self.projection(index)?.syntax_key)))
     }
 
@@ -444,7 +515,6 @@ impl DiffRows {
         expanded: BTreeMap<usize, ExpandedFile>,
         mut view: Option<OutlineView<'_>>,
     ) -> DiffRows {
-        let mut revealed = None;
         let mut outlines = BTreeMap::new();
         let mut waiting = BTreeSet::new();
         let mut rows = RowIndex::empty();
@@ -471,7 +541,7 @@ impl DiffRows {
                 );
                 continue;
             }
-            let mut projection = expanded.get(&file_index);
+            let projection = expanded.get(&file_index);
             if let Some(view) = view.as_mut() {
                 match view.outlines.body(file_index, file) {
                     Body::Waiting => {
@@ -479,42 +549,8 @@ impl DiffRows {
                         continue;
                     }
                     Body::Normal => {}
-                    Body::Context(context) => {
-                        projection = Some(&revealed.insert((file_index, context)).1);
-                    }
                     Body::Tests(outline) => {
-                        let sort = view.session.sort;
-                        rows.push(
-                            1,
-                            RowKind::TestHeader {
-                                file: file_index,
-                                sort,
-                            },
-                        );
-                        for index in outline.order(sort, view.drafts) {
-                            let draft = outline.has_draft(index, view.drafts);
-                            let key = outline.identity(view.checkout, index);
-                            let open = view.session.open.get(&key).copied().unwrap_or(draft);
-                            rows.push(
-                                1,
-                                RowKind::Test {
-                                    file: file_index,
-                                    index,
-                                    open,
-                                },
-                            );
-                            if open {
-                                for hunk in outline.hunks(index) {
-                                    push_lines(
-                                        &mut rows,
-                                        layout,
-                                        file_index,
-                                        hunk,
-                                        &outline.source.file.hunks[hunk].lines,
-                                    );
-                                }
-                            }
-                        }
+                        let outline = view.push_tests(&mut rows, layout, file_index, &outline);
                         outlines.insert(file_index, outline);
                         continue;
                     }
@@ -537,7 +573,6 @@ impl DiffRows {
         }
         rows.chunks.shrink_to_fit();
         DiffRows {
-            revealed,
             waiting,
             outlines,
             expanded,
@@ -578,7 +613,9 @@ impl DiffRows {
     ) -> Option<RowRestore> {
         let old = before.rows.get(row)?;
         let file = before.file_at(row)?;
-        if self.outlines.contains_key(&file) != before.outlines.contains_key(&file) {
+        if self.outlines.get(&file).map(|o| o.source.syntax_key)
+            != before.outlines.get(&file).map(|o| o.source.syntax_key)
+        {
             let start = self.row_of_file(file)?;
             if let Some(mapped) = before
                 .source_anchor(diff, row)

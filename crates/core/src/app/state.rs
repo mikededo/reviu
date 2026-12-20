@@ -1944,7 +1944,10 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             {
                 open.outlines.pending.remove(&file);
                 open.outlines.loaded.insert(file, outline);
-                let reveal = open.outlines.reveal.take_if(|(index, _, _)| *index == file);
+                let reveal = open
+                    .outlines
+                    .pending_reveal
+                    .take_if(|(index, _, _)| *index == file);
                 rebuild_rows(state);
                 if let Some((_, id, scroll)) = reveal
                     && scroll == state.next_scroll
@@ -4082,9 +4085,8 @@ fn request_outlines(state: &mut AppState, effects: &mut Vec<Effect>) {
         return;
     };
     if !state.settings.simplified_tests || state.recovery.contains(&open.name) {
-        open.outlines.context_file = None;
         open.outlines.pending.clear();
-        open.outlines.reveal = None;
+        open.outlines.pending_reveal = None;
         open.outlines.needed.clear();
         return;
     }
@@ -4406,7 +4408,6 @@ fn reveal_draft(state: &mut AppState, workspace: &str, id: &str) -> Vec<Effect> 
     let line = draft.side.zip(draft.start).filter(|_| !draft.outdated);
     if let Some((side, number)) = line {
         open.collapsed.remove(&RepoPath::new(&draft.path));
-        open.outlines.context_file = None;
         if state.settings.simplified_tests
             && let Some(Some(outline)) = open.outlines.loaded.get(&file)
             && let Some(entry) = state
@@ -4414,16 +4415,17 @@ fn reveal_draft(state: &mut AppState, workspace: &str, id: &str) -> Vec<Effect> 
                 .iter()
                 .find(|e| e.workspace.name == workspace)
         {
-            open.outlines.context_file = Some(file);
-            for index in 0..outline.tests.len() {
-                if outline.covers(index, side, number..=number) {
-                    open.outlines.context_file = None;
-                    state
-                        .tests
-                        .open
-                        .insert(outline.identity(&entry.workspace.path, index), true);
-                }
-            }
+            let key = (0..outline.tests.len())
+                .find(|&index| outline.covers(index, side, number..=number))
+                .and_then(|index| outline.tests[index].key.clone());
+            state.tests.open.insert(
+                (
+                    entry.workspace.path.clone(),
+                    RepoPath::new(&draft.path),
+                    key,
+                ),
+                true,
+            );
         }
         rebuild_rows(state);
     }
@@ -4450,7 +4452,7 @@ fn reveal_draft(state: &mut AppState, workspace: &str, id: &str) -> Vec<Effect> 
         && open.rows.waiting_for(file)
         && draft.side.is_some()
     {
-        open.outlines.reveal = Some((file, id.to_owned(), state.next_scroll));
+        open.outlines.pending_reveal = Some((file, id.to_owned(), state.next_scroll));
     }
     effects
 }
@@ -4811,6 +4813,7 @@ fn add_draft(state: &mut AppState, draft: DraftInput) -> Vec<Effect> {
     };
     entry.review.drafts.push(comment.clone());
     let review = entry.review.clone();
+    rebuild_draft_rows(state, &workspace, [&comment.target]);
     record_review_edit(state, &workspace, ReviewEdit::DraftAdded(comment));
     vec![Effect::SaveReview {
         repo,
@@ -4837,9 +4840,11 @@ fn edit_draft(state: &mut AppState, workspace: String, id: String, body: String)
     if entry.review_error.is_some() {
         return Vec::new();
     }
-    let edit = if let Some(draft) = entry.review.drafts.iter_mut().find(|draft| draft.id == id) {
+    let (edit, target) = if let Some(draft) =
+        entry.review.drafts.iter_mut().find(|draft| draft.id == id)
+    {
         draft.body = body.clone();
-        ReviewEdit::DraftEdited { id, body }
+        (ReviewEdit::DraftEdited { id, body }, draft.target.clone())
     } else {
         let editor_open = state
             .open
@@ -4856,9 +4861,11 @@ fn edit_draft(state: &mut AppState, workspace: String, id: String, body: String)
         };
         draft.body = body;
         entry.review.drafts.push(draft.clone());
-        ReviewEdit::DraftAdded(draft)
+        let target = draft.target.clone();
+        (ReviewEdit::DraftAdded(draft), target)
     };
     let review = entry.review.clone();
+    rebuild_draft_rows(state, &workspace, [&target]);
     record_review_edit(state, &workspace, edit);
     vec![Effect::SaveReview {
         repo,
@@ -4897,7 +4904,7 @@ fn delete_draft(state: &mut AppState, workspace: String, id: String) -> Vec<Effe
     let Some(repo) = state.repo.ready().cloned() else {
         return Vec::new();
     };
-    let review = {
+    let (review, removed) = {
         let Some(entry) = state
             .workspaces
             .iter_mut()
@@ -4916,9 +4923,10 @@ fn delete_draft(state: &mut AppState, workspace: String, id: String) -> Vec<Effe
         else {
             return Vec::new();
         };
-        entry.review.drafts.remove(index);
-        entry.review.clone()
+        let removed = entry.review.drafts.remove(index);
+        (entry.review.clone(), removed)
     };
+    rebuild_draft_rows(state, &workspace, [&removed.target]);
     record_review_edit(state, &workspace, ReviewEdit::DraftDeleted { id });
     vec![Effect::SaveReview {
         repo,
@@ -5093,6 +5101,52 @@ pub(super) fn open_reviewed(state: &AppState) -> Option<(String, CommitId, bool)
     ))
 }
 
+fn rebuild_draft_rows<'a>(
+    state: &mut AppState,
+    workspace: &str,
+    targets: impl IntoIterator<Item = &'a Target>,
+) {
+    let Some(open) = state
+        .open
+        .as_mut()
+        .filter(|open| open.name == workspace && !open.rows.outlines.is_empty())
+    else {
+        return;
+    };
+    let Some(entry) = state
+        .workspaces
+        .iter()
+        .find(|e| e.workspace.name == workspace)
+    else {
+        return;
+    };
+    let files: BTreeSet<_> = targets
+        .into_iter()
+        .filter_map(|target| {
+            let Target::Lines(anchor) = target else {
+                return None;
+            };
+            open.rows.outlines.iter().find_map(|(&file, outline)| {
+                (outline.verified.file.path == anchor.path).then_some(file)
+            })
+        })
+        .collect();
+    if files.is_empty() {
+        return;
+    }
+    let view = OutlineView {
+        checkout: &entry.workspace.path,
+        outlines: &mut open.outlines,
+        session: &state.tests,
+        drafts: &entry.review.drafts,
+    };
+    let mut rows = open.rows.as_ref().clone();
+    for file in files {
+        rows.rebuild_outline(file, state.settings.layout, &view);
+    }
+    open.replace_rows(Arc::new(rows));
+}
+
 fn rebuild_rows(state: &mut AppState) {
     if let Some(open) = &state.open {
         rebuild_with_context(state, open.rows.expanded.clone());
@@ -5113,11 +5167,6 @@ fn rebuild_with_context(state: &mut AppState, expanded: BTreeMap<usize, Expanded
         && let Load::Ready(diff) = &open.diff
     {
         open.outlines.needed.clear();
-        if let Some(file) = open.outlines.context_file
-            && open.collapsed.contains(&diff.files[file].path)
-        {
-            open.outlines.context_file = None;
-        }
         let entry = workspaces.iter().find(|e| e.workspace.name == open.name);
         let rows = Arc::new(DiffRows::with_context(
             diff,

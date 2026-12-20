@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use crate::app::context::ExpandedFile;
 use crate::domain::diff::{Diff, FileDiff, Hunk, Line, LineKind};
-use crate::domain::review::{Comment, Side, Target};
+use crate::domain::review::{Anchor, Comment, Side, Target};
 use crate::domain::settings::{FileKind, file_kind};
 use crate::domain::workspace::RepoPath;
 
@@ -45,6 +45,7 @@ pub struct Outline {
     pub(crate) source: ExpandedFile,
     pub(crate) verified: ExpandedFile,
     pub(crate) tests: Vec<Test>,
+    owned: Arc<[bool]>,
 }
 
 struct Declaration {
@@ -475,6 +476,34 @@ fn hunk(lines: Vec<Line>) -> Hunk {
     }
 }
 
+fn outside_test(runs: &[Hunk]) -> Test {
+    let lines = runs.iter().flat_map(|h| &h.lines);
+    Test {
+        key: None,
+        title: "Fuera de los tests".into(),
+        status: Status::Modified,
+        extra: 0,
+        additions: lines.clone().filter(|l| l.kind == LineKind::Added).count(),
+        deletions: lines.filter(|l| l.kind == LineKind::Removed).count(),
+    }
+}
+
+fn outside_runs(lines: &[&Line], owned: &[bool], context: &[bool]) -> Vec<Hunk> {
+    let mut runs = Vec::new();
+    let mut run = Vec::new();
+    for (i, line) in lines.iter().enumerate() {
+        if !owned[i] && (line.kind != LineKind::Context || context.get(i) == Some(&true)) {
+            run.push((*line).clone());
+        } else if !run.is_empty() {
+            runs.push(hunk(std::mem::take(&mut run)));
+        }
+    }
+    if !run.is_empty() {
+        runs.push(hunk(run));
+    }
+    runs
+}
+
 impl Outline {
     pub fn from_patch(file: &FileDiff) -> Option<Arc<Self>> {
         Self::parse(Arc::new(file.clone()), file.fingerprint).map(Arc::new)
@@ -544,29 +573,10 @@ impl Outline {
             });
             hunks.push(hunk(body));
         }
-        // Each named test owns one hunk. The final row owns all remaining
-        // runs, separated so split layout never pairs edits across a gap.
-        let mut run = Vec::new();
-        for (line, owned) in lines.into_iter().zip(owned) {
-            if !owned && line.kind != LineKind::Context {
-                run.push(line.clone());
-            } else if !run.is_empty() {
-                hunks.push(hunk(std::mem::take(&mut run)));
-            }
-        }
-        if !run.is_empty() {
-            hunks.push(hunk(run));
-        }
-        let others = &hunks[tests.len()..];
-        if !others.is_empty() {
-            tests.push(Test {
-                key: None,
-                title: "Otros cambios".into(),
-                status: Status::Modified,
-                extra: 0,
-                additions: others.iter().map(|h| h.new_len as usize).sum(),
-                deletions: others.iter().map(|h| h.old_len as usize).sum(),
-            });
+        let outside = outside_runs(&lines, &owned, &[]);
+        if !outside.is_empty() {
+            tests.push(outside_test(&outside));
+            hunks.extend(outside);
         }
         if tests.is_empty() {
             return None;
@@ -589,7 +599,81 @@ impl Outline {
             },
             source,
             tests,
+            owned: owned.into(),
         })
+    }
+
+    fn mark_context(&self, lines: &[&Line], anchor: &Anchor, context: &mut [bool]) {
+        const PADDING: usize = 2;
+        let number = |line: &Line| match anchor.side {
+            Side::Old => line.old_no,
+            Side::New => line.new_no,
+        };
+        let Some(first) = lines
+            .iter()
+            .position(|line| number(line) == Some(anchor.start))
+        else {
+            return;
+        };
+        let Some(last) = lines
+            .iter()
+            .rposition(|line| number(line) == Some(anchor.end))
+        else {
+            return;
+        };
+        if first > last || self.owned[first..=last].contains(&true) {
+            return;
+        }
+        let outside = |i: &usize| !self.owned[*i];
+        let on_side = |i: &usize| number(lines[*i]).is_some();
+        let start = (0..first)
+            .rev()
+            .take_while(outside)
+            .filter(on_side)
+            .take(PADDING)
+            .last()
+            .unwrap_or(first);
+        let end = (last + 1..lines.len())
+            .take_while(outside)
+            .filter(on_side)
+            .take(PADDING)
+            .last()
+            .unwrap_or(last);
+        context[start..=end].fill(true);
+    }
+
+    pub(crate) fn with_drafts(self: &Arc<Self>, drafts: &[Comment]) -> Arc<Self> {
+        let file = self.verified.file.as_ref();
+        let mut anchors = drafts
+            .iter()
+            .filter_map(|draft| match &draft.target {
+                Target::Lines(anchor) if anchor.path == file.path => Some(anchor),
+                _ => None,
+            })
+            .peekable();
+        if anchors.peek().is_none() {
+            return self.clone();
+        }
+        let verified = super::view::file_lines(Some(file));
+        let lines: Vec<_> = file.hunks.iter().flat_map(|h| &h.lines).collect();
+        let mut context = vec![false; lines.len()];
+        for anchor in anchors.filter(|a| verified.matches(a)) {
+            self.mark_context(&lines, anchor, &mut context);
+        }
+        if !context.contains(&true) {
+            return self.clone();
+        }
+        let mut outline = self.as_ref().clone();
+        let mut hash = DefaultHasher::new();
+        (self.source.syntax_key, &context).hash(&mut hash);
+        outline.source.syntax_key = hash.finish();
+        let hunks = &mut Arc::make_mut(&mut outline.source.file).hunks;
+        outline.tests.retain(|test| test.key.is_some());
+        hunks.truncate(outline.tests.len());
+        let runs = outside_runs(&lines, &self.owned, &context);
+        outline.tests.push(outside_test(&runs));
+        hunks.extend(runs);
+        Arc::new(outline)
     }
 
     pub(crate) fn order(&self, sort: TestSort, drafts: &[Comment]) -> Vec<usize> {
@@ -668,8 +752,7 @@ pub(crate) struct Session {
 
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Outlines {
-    pub context_file: Option<usize>,
-    pub reveal: Option<(usize, String, u64)>,
+    pub pending_reveal: Option<(usize, String, u64)>,
     pub pending: BTreeMap<usize, u64>,
     pub needed: Vec<usize>,
     pub loaded: BTreeMap<usize, Option<Arc<Outline>>>,
@@ -678,7 +761,6 @@ pub(crate) struct Outlines {
 pub(crate) enum Body {
     Normal,
     Waiting,
-    Context(ExpandedFile),
     Tests(Arc<Outline>),
 }
 
@@ -686,8 +768,7 @@ impl Outlines {
     pub fn refresh(&mut self, previous: &Diff, current: &Diff) {
         self.needed.clear();
         self.pending.clear();
-        self.reveal = None;
-        self.context_file = None;
+        self.pending_reveal = None;
         // An identical patch on a different base doesn't verify the same context.
         if previous.range.base != current.range.base {
             self.loaded.clear();
@@ -716,9 +797,6 @@ impl Outlines {
             return Body::Normal;
         }
         match self.loaded.get(&index) {
-            Some(Some(outline)) if self.context_file == Some(index) => {
-                Body::Context(outline.verified.clone())
-            }
             Some(Some(outline)) => Body::Tests(outline.clone()),
             Some(None) => Body::Normal,
             None => {
@@ -886,8 +964,14 @@ mod tests {
                 .map(|i| outline.tests[i].title.as_str())
                 .collect::<Vec<_>>()
         };
-        assert_eq!(ordered(TestSort::Title), ["a", "b", "z", "Otros cambios"]);
-        assert_eq!(ordered(TestSort::Status), ["z", "b", "a", "Otros cambios"]);
+        assert_eq!(
+            ordered(TestSort::Title),
+            ["a", "b", "z", "Fuera de los tests"]
+        );
+        assert_eq!(
+            ordered(TestSort::Status),
+            ["z", "b", "a", "Fuera de los tests"]
+        );
         let modified = outline.order(TestSort::Title, &[])[1];
         assert_eq!(outline.tests[modified].status, Status::Modified);
         assert_eq!(

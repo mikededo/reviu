@@ -3265,7 +3265,9 @@ fn simplified_tests_toggle_between_the_list_and_the_patch() {
         Ok(diff_with(
             &[(
                 path,
-                added_patch(path).replace("+x", "+it('reads a file', () => {})"),
+                added_patch(path)
+                    .replace("+1 @@", "+1,2 @@")
+                    .replace("+x", "+import 'setup'\n+it('reads a file', () => {})"),
             )],
             "bbbbbbbbbbbb2222",
         ))
@@ -3279,6 +3281,7 @@ fn simplified_tests_toggle_between_the_list_and_the_patch() {
         app.error(),
         app.tree()
     );
+    assert!(app.find(r#"role:button "Fuera de los tests""#).is_some());
     app.click(title);
     assert!(
         app.wait_until(|app| app
@@ -3310,7 +3313,7 @@ fn simplified_tests_toggle_between_the_list_and_the_patch() {
     wait_settings_closed(&mut app);
     assert!(app.find(title).is_none());
     assert!(
-        app.find(r#"#diff-list >> "@@ −0,0 +1,1 @@""#).is_some(),
+        app.find(r#"#diff-list >> "@@ −0,0 +1,2 @@""#).is_some(),
         "{}",
         app.tree()
     );

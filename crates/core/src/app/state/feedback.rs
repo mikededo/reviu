@@ -679,6 +679,11 @@ fn delivered(
     };
     edit.apply(&mut entry.review);
     let review = entry.review.clone();
+    super::rebuild_draft_rows(
+        state,
+        &checkout.name,
+        edit.review.drafts.values().map(|d| &d.target),
+    );
     record_review_edit(
         state,
         &checkout.name,

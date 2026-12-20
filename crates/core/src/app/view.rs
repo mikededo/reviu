@@ -800,12 +800,12 @@ pub fn drafts(state: &AppState) -> Vec<DraftView> {
         .collect()
 }
 
-struct FileLines<'a> {
+pub(super) struct FileLines<'a> {
     old: BTreeMap<u32, &'a str>,
     new: BTreeMap<u32, &'a str>,
 }
 
-fn file_lines(file: Option<&FileDiff>) -> FileLines<'_> {
+pub(super) fn file_lines(file: Option<&FileDiff>) -> FileLines<'_> {
     let mut lines = FileLines {
         old: BTreeMap::new(),
         new: BTreeMap::new(),
@@ -827,7 +827,7 @@ fn file_lines(file: Option<&FileDiff>) -> FileLines<'_> {
 }
 
 impl FileLines<'_> {
-    fn matches(&self, anchor: &Anchor) -> bool {
+    pub(super) fn matches(&self, anchor: &Anchor) -> bool {
         if anchor.start == 0 || anchor.start > anchor.end {
             return false;
         }

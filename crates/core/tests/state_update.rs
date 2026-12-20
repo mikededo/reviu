@@ -5695,7 +5695,6 @@ fn unchanged_sibling_draft_is_valid_and_reveal_reopens_its_test() {
         "@@ -2,2 +2,2 @@\n it('a', fn)\n-it('b', fn)\n+it('c', fn)\n",
         "// header\nit('a', fn)\nit('b', fn)\n",
     );
-    // A verified context line that isn't part of any test has no display row.
     state.workspaces[0].review.drafts.push(Comment {
         id: "outside".into(),
         body: "Header".into(),
@@ -5733,13 +5732,127 @@ fn unchanged_sibling_draft_is_valid_and_reveal_reopens_its_test() {
     );
     let row = open(&state).scroll_to.unwrap().row;
     assert_eq!(diff_target(&state, row, Side::Old).unwrap().line, 1);
-    assert!(open(&state).rows.expanded.is_empty());
-    update(&mut state, Msg::ToggleCollapsed(0));
-    update(&mut state, Msg::ToggleCollapsed(0));
     assert!(matches!(
         open(&state).rows.rows.get(2),
         Some(Row::Test { open: true, .. })
     ));
+    assert_eq!(open(&state).rows.rows.len(), row + 1);
+    let outside = row - 1;
+    update(&mut state, Msg::ToggleTest(outside));
+    assert!(matches!(
+        open(&state).rows.rows.get(outside),
+        Some(Row::Test { open: false, .. })
+    ));
+    update(
+        &mut state,
+        Msg::RevealDraft {
+            workspace: "a".into(),
+            id: "outside".into(),
+        },
+    );
+    assert_eq!(open(&state).scroll_to.unwrap().row, row);
+    assert_eq!(diff_target(&state, row, Side::Old).unwrap().line, 1);
+}
+
+#[test]
+fn outside_drafts_merge_verified_context_and_disappear_with_the_last_draft() {
+    use reviu_core::app::view::{RowView, diff_target, row_view};
+    let mut state = state_with_workspaces(&["a"]);
+    load_modified_test(
+        &mut state,
+        "@@ -7 +7 @@\n-it('old', fn)\n+it('new', fn)\n",
+        "one\ntwo\nthree\nfour\nfive\nsix\nit('old', fn)\n",
+    );
+    let header = open(&state).rows.rows.len();
+    let add = |state: &mut AppState, line| {
+        update(
+            state,
+            Msg::AddDraft {
+                workspace: "a".into(),
+                id: format!("d{line}"),
+                base: CommitId::new("base"),
+                head: CommitId::new("a-head"),
+                path: RepoPath::new("a.test.ts"),
+                side: Side::New,
+                start: line,
+                end: line,
+                body: "Check".into(),
+            },
+        );
+    };
+    add(&mut state, 4);
+    assert!(
+        matches!(row_view(&state, header), Some(RowView::Test { title, status: "modified", open: true, .. }) if title == "Fuera de los tests")
+    );
+    let before = open(&state).rows.clone();
+    add(&mut state, 1);
+    let first = header + 1;
+    let rows = &open(&state).rows;
+    assert_eq!(rows.rows.len(), first + 6);
+    assert_eq!(diff_target(&state, first, Side::New).unwrap().line, 1);
+    assert_eq!(
+        rows.restore_after_rebuild(&before, open(&state).diff.ready().unwrap(), first)
+            .unwrap()
+            .row,
+        first + 1
+    );
+    update(&mut state, Msg::SetLayout(DiffLayout::Split));
+    let rows = &open(&state).rows;
+    let Some(Row::SplitLine { hunk, .. }) = rows.rows.get(first) else {
+        panic!()
+    };
+    for i in 0..6 {
+        assert_eq!(
+            rows.rows.get(first + i),
+            Some(Row::SplitLine {
+                file: 0,
+                hunk,
+                left: Some(i),
+                right: Some(i)
+            })
+        );
+        assert_eq!(
+            diff_target(&state, first + i, Side::Old).unwrap().line,
+            i as u32 + 1
+        );
+    }
+    for (id, len) in [("d4", first + 3), ("d1", header)] {
+        update(
+            &mut state,
+            Msg::DeleteDraft {
+                workspace: "a".into(),
+                id: id.into(),
+            },
+        );
+        assert_eq!(open(&state).rows.rows.len(), len);
+    }
+}
+
+#[test]
+fn stale_outside_draft_does_not_expose_context_or_open_unrelated_changes() {
+    use reviu_core::app::view::drafts;
+    use reviu_core::domain::review::Anchor;
+    let mut state = state_with_workspaces(&["a"]);
+    state.workspaces[0].review.drafts.push(Comment {
+        id: "stale".into(),
+        body: "Check".into(),
+        made_at: CommitId::new("earlier"),
+        target: Target::Lines(Anchor {
+            path: RepoPath::new("a.test.ts"),
+            side: Side::New,
+            start: 1,
+            end: 1,
+            excerpt: "previous header".into(),
+        }),
+    });
+    load_modified_test(&mut state, "@@ -2 +2 @@\n-old\n+new\n", "header\nold\n");
+    assert!(drafts(&state)[0].outdated);
+    assert!(matches!(
+        open(&state).rows.rows.get(2),
+        Some(Row::Test { open: false, .. })
+    ));
+    update(&mut state, Msg::ToggleTest(2));
+    assert_eq!(open(&state).rows.rows.len(), 5);
 }
 
 #[test]
@@ -5787,7 +5900,9 @@ fn outside_only_changes_keep_separate_runs_in_split_view() {
         "@@ -2,2 +2,2 @@\n-old\n it('same', fn)\n+new\n",
         "// header\nold\nit('same', fn)\n",
     );
-    assert!(matches!(row_view(&state,2),Some(RowView::Test{title,..}) if title=="Otros cambios"));
+    assert!(
+        matches!(row_view(&state,2),Some(RowView::Test{title,..}) if title=="Fuera de los tests")
+    );
     update(&mut state, Msg::ToggleTest(2));
     let rows = &open(&state).rows.rows;
     assert_eq!(rows.len(), 5);

@@ -1924,6 +1924,7 @@ fn add_guide_line_draft(
     };
     entry.review.drafts.push(comment.clone());
     let review = entry.review.clone();
+    super::rebuild_draft_rows(state, &workspace, [&comment.target]);
     super::record_review_edit(state, &workspace, super::ReviewEdit::DraftAdded(comment));
     vec![Effect::SaveReview {
         repo,
