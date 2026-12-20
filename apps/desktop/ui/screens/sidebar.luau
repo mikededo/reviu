@@ -502,11 +502,12 @@ local function level_row(project: string, row: State<WorkspaceItem>, dispatch: (
 		pl = function(): number
 			return stack_indent() * (if row:get().stacked then 2 else 1)
 		end,
+		py = Metrics.sidebar_row_gap() / 2,
 		Button {
 			row = true,
 			id = id,
 			w_full = true,
-			h = Metrics.sidebar_row(),
+			h = Metrics.sidebar_row() - Metrics.sidebar_row_gap(),
 			pl = "$space.4",
 			pr = "$space.4",
 			py = 0,
@@ -576,7 +577,7 @@ local function workspace_row(
 		row = true,
 		id = id,
 		w_full = true,
-		h = "$reviu.size.sidebarRow",
+		h = Metrics.sidebar_row() - Metrics.sidebar_row_gap(),
 		pl = "$space.4",
 		pr = "$space.4",
 		py = 0,
@@ -730,6 +731,7 @@ local function workspace_row(
 			local stacked = not empty and row:get().stacked == true
 			return stack_indent() * (if stacked then 2 else 1)
 		end,
+		py = Metrics.sidebar_row_gap() / 2,
 		button,
 	}
 end

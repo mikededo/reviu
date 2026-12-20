@@ -1017,7 +1017,8 @@ fn sidebar_search_fits_between_gutters_and_collapsed_controls_leave_tab_order() 
     assert_eq!(row, 30.);
     assert_eq!(app.bounds("settings-btn").height, row);
     assert_eq!(app.bounds("settings-btn").width, row);
-    assert_eq!(app.bounds("workspace-a").height, row);
+    // A workspace row's fill leaves 1 pt to the next row in the same pitch.
+    assert_eq!(app.bounds("workspace-a").height, row - 1.);
 
     let hidden_ids = [
         "sidebar-search",

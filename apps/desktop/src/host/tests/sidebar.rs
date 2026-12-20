@@ -990,15 +990,17 @@ fn bookmark_levels_hang_from_their_workspace_as_its_children() {
     let first = app.bounds(&format!("level-feature/{base}"));
     let second = app.bounds(&format!("level-feature/{head}"));
     let row = app.bounds("workspace-feature");
+    // Rows keep the 30 pt pitch; their fills are 1 pt apart.
+    let gap = 1.;
     assert!(
-        near(first.y, row.y + row.height) && near(second.y, first.y + first.height),
+        near(first.y, row.y + row.height + gap) && near(second.y, first.y + first.height + gap),
         "the sub-rows hang right below the workspace row: {row:?}, {first:?}, {second:?}"
     );
     for (label, sub) in [("first", first), ("second", second)] {
         assert!(
-            near(sub.height, 30.),
-            "{label} sub-row is {} pt high, not $reviu.size.sidebarRow",
-            sub.height
+            near(sub.height + gap, 30.),
+            "{label} sub-row's pitch is {} pt, not $reviu.size.sidebarRow",
+            sub.height + gap
         );
     }
 

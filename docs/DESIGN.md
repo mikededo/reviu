@@ -180,7 +180,7 @@ The window is the sidebar plus one rounded panel. On macOS the native inset titl
 
 Widths are fixed steps, not fluid: sidebar 288 pt and file tree 320 pt, or 232 and 264 pt at window widths up to 1260 pt. The folded sidebar is a 46 pt rail. The comments panel is at least 448 pt and at most 40% of the window. Loading and loaded views reserve the same widths.
 
-Rows have three heights: 26 pt lists, 30 pt sidebar rows, 36 pt bars (tabs, file headers, filters). Controls are 28 pt. A line number takes 36 pt and a unified sign 16 pt.
+Rows have three heights: 26 pt lists, 30 pt sidebar rows, 36 pt bars (tabs, file headers, filters). A sidebar workspace or level row's fill is 29 pt, centred in its 30 pt pitch, so a hovered row and the selected one never merge. Controls are 28 pt. A line number takes 36 pt and a unified sign 16 pt.
 
 **The Flush Rule.** Start with zero spacing where surfaces meet: separators, list edges and row fills are flush. Spacing goes inside controls and between distinct groups.
 

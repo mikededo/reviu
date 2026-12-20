@@ -74,6 +74,11 @@ return {
 	sidebar_row = function(): number
 		return measure("reviu.size.sidebarRow")
 	end,
+	-- Adjacent sidebar rows keep this much between their fills, so a hovered
+	-- row never merges with the selected one. The row's pitch stays the same.
+	sidebar_row_gap = function(): number
+		return 1
+	end,
 	stack_more_height = function(): number
 		return 20
 	end,
