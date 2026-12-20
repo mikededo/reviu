@@ -139,8 +139,9 @@ function M.switch_row(props: SwitchRowProps): Node
 			min_w = 0,
 			gap = "$space.1",
 			M.label(props.label),
-			-- Wrapped detail as in Zeron's ds/split_button.luau.
-			ui.text { props.description, literal = true, text_size = "$font.size.sm", color = "$text.tertiary", wrap = true },
+			-- Wrapped detail as in Zeron's ds/split_button.luau, at the top of the
+			-- Label scale: 11 pt under a 13 pt label reads as a footnote.
+			ui.text { props.description, literal = true, text_size = "$reviu.font.size.12", color = "$text.tertiary", wrap = true },
 		} else M.label(props.label),
 		Switch { switch_id = props.id, on = props.on },
 	}

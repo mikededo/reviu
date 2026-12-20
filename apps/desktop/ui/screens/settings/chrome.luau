@@ -328,35 +328,11 @@ function M.Groups(props: GroupsProps): Node
 	)
 end
 
-local function crumb(text: string | (() -> string), tone: string, shrink: number?): Node
-	local props: { [any]: any } = {
-		literal = type(text) == "string",
-		shrink = shrink or 0,
-		min_w = 0,
-		truncate = true,
-		-- The page's title: the size of the theme's name, which takes its place while editing.
-		text_size = "$font.size.lg",
-		color = tone,
-	}
-	if type(text) == "function" then
-		table.insert(props, text)
-	else
-		table.insert(props, text)
-	end
-	return ui.text(props)
-end
-
-local function breadcrumb(props: HeaderProps): Node
-	local items: { [any]: any } = {
-		id = "settings-breadcrumb",
-		grow = 1,
-		shrink = 1,
-		min_w = 0,
-		items = "center",
-		gap = "$space.3",
-		crumb("Ajustes", "$text.tertiary"),
-		crumb("/", "$text.tertiary"),
-		crumb(function(): string
+-- The section's name is the page's title: the dialog already says it is Ajustes. It
+-- takes the size of the theme's name, which takes its place while a theme is edited.
+local function title(props: HeaderProps): Node
+	return ui.text {
+		function(): string
 			local current = props.section()
 			if current == "code" then
 				return "Código"
@@ -366,9 +342,14 @@ local function breadcrumb(props: HeaderProps): Node
 				return "Visibilidad"
 			end
 			return "Apariencia"
-		end, "$text.primary", 1),
+		end,
+		id = "settings-title",
+		shrink = 1,
+		min_w = 0,
+		truncate = true,
+		text_size = "$font.size.lg",
+		color = "$text.primary",
 	}
-	return ui.row(items)
 end
 
 local function theme_name(props: HeaderProps): Node
@@ -539,7 +520,7 @@ function M.Header(props: HeaderProps): Node
 			ui.show(editing, function(): Node
 				return theme_name(props)
 			end, function(): Node
-				return breadcrumb(props)
+				return title(props)
 			end),
 		},
 		ui.show(editing, function(): Node

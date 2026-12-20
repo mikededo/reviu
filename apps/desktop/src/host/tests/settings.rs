@@ -3237,24 +3237,63 @@ fn the_first_frame_uses_the_saved_theme_not_the_system_appearance() {
     assert_eq!(first_frame_theme(ThemeChoice::Dark), ThemeKind::Dark);
 }
 
-/// The breadcrumb reads as the page's title, the size of the theme's name that takes its
-/// place while a theme is edited.
+/// The header names only the section, at the size of the theme's name that takes its place
+/// while a theme is edited: the dialog is already Ajustes.
 #[test]
-fn the_settings_breadcrumb_is_title_sized() {
+fn the_settings_title_is_the_section_name() {
     let harness = harness();
     let (_, mut app) = ready_shell(&harness);
     app.click("settings-btn");
     wait_settings_open(&mut app);
-    for text in ["Ajustes", "/", "Apariencia"] {
-        let node = app
-            .find(&format!(r##"#settings-breadcrumb >> "{text}""##))
-            .unwrap_or_else(|| panic!("no crumb {text}: {}", app.tree()));
-        let size = match app.ui.scene.borrow().kind(node) {
-            zgx::scene::NodeKind::Text { font_size, .. } => *font_size,
-            other => panic!("{text} is not text: {other:?}"),
-        };
-        assert_eq!(size, 14., "{text}");
-    }
+    assert!(
+        app.find(r#"#settings-header >> "Ajustes""#).is_none(),
+        "{}",
+        app.tree()
+    );
+    let node = app
+        .find(r#"#settings-header >> "Apariencia""#)
+        .unwrap_or_else(|| panic!("no title: {}", app.tree()));
+    let size = match app.ui.scene.borrow().kind(node) {
+        zgx::scene::NodeKind::Text { font_size, .. } => *font_size,
+        other => panic!("the title is not text: {other:?}"),
+    };
+    assert_eq!(size, 14.);
+}
+
+/// The sort header's labels sit on the test rows' columns: its sign over theirs, Test over
+/// the titles.
+#[test]
+fn the_test_header_lines_up_with_the_test_rows() {
+    let mut harness = harness();
+    Arc::get_mut(&mut harness.vcs).unwrap().diff = Box::new(|_, _| {
+        let path = "a.test.ts";
+        Ok(diff_with(
+            &[(
+                path,
+                added_patch(path).replace("+x", "+it('reads a file', () => {})"),
+            )],
+            "bbbbbbbbbbbb2222",
+        ))
+    });
+    let (_, mut app) = ready_shell(&harness);
+    open_workspace(&mut app, "workspace-a", "a");
+    let title = r#"#diff-list >> "reads a file""#;
+    assert!(
+        app.wait_until(|app| app.find(title).is_some()),
+        "{:?}\n{}",
+        app.error(),
+        app.tree()
+    );
+    let centre = |r: zgx::scene::Rect| r.x + r.width / 2.;
+    let header = app.bounds(r#"#diff-list >> "±""#);
+    let row = app.bounds(r#"#diff-list >> "+""#);
+    assert!(
+        (centre(header) - centre(row)).abs() < 0.5,
+        "{header:?} {row:?}"
+    );
+    let label = app.bounds(r#"#diff-list >> "Test""#);
+    let name = app.bounds(r#"role:button "reads a file" >> "reads a file""#);
+    assert!((label.x - name.x).abs() < 0.5, "{label:?} {name:?}");
 }
 
 #[test]

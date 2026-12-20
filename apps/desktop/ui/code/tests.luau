@@ -11,6 +11,9 @@ local Metrics = require("../ds/metrics")
 local SQUARE = Metrics.status()
 local STROKE = Metrics.hairline()
 local ICON = Metrics.body()
+-- The header's fills reach one icon gap past the labels they hold, so the labels
+-- stay on the test rows' columns.
+local BLEED = Metrics.icon_gap()
 local FOCUS = { outline = RING, outline_offset = ui.raw(-2, "keep the focus ring inside the row"), outline_color = "$focus.ring" }
 
 local function sign(status: string): Node
@@ -27,12 +30,17 @@ local function sign(status: string): Node
 end
 
 local function header(live: () -> rv.TestHeader, dispatch: Dispatch?): Node
+	-- The cells tile the row as a test row's columns do: the status cell is the
+	-- gutter, moved back by its bleed, and the title cell starts where titles start.
 	local function column(key: string, label: string, content: Node): Node
+		local status = key == "status"
 		return Button {
 			row = true,
 			label = label,
 			h_full = true,
-			w = if key == "status" then "$reviu.size.gutter" else nil,
+			w = if status then "$reviu.size.gutter" else nil,
+			ml = if status then -BLEED else nil,
+			pl = BLEED, pr = if status then 0 else BLEED,
 			items = "center", justify = "start", gap = "$space.2",
 			rounded = 0, bg = "transparent", color = "$text.secondary",
 			hover = { bg = "$hover" }, active = { bg = "$pressed" },

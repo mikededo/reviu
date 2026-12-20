@@ -239,15 +239,17 @@ A workspace row whose own changes hold two or more levels (commits with a bookma
 ### Diff and code
 One number column (two in unified diffs) plus the sign, the same type, line height and wrapping in the diff, the guide and Código. Line numbers are the comment targets. A selected range highlights gutter and lines as one block with no gaps. The side of a comparison without code shows faint diagonal lines (`ds/hatch`), unbroken from row to row.
 
+A simplified test file's sort header is a table header for its rows: its status sign sits over theirs and *Test* over the titles. Its hover fills reach one icon gap past the labels instead of moving them.
+
 ### Fields and toggles
-Settings use switches by default. Each switch row has a label with an optional one-line description below it. Reserve segmented controls for a choice between named modes (theme mode, diff view).
+Settings use switches by default. Each switch row has a 13 pt label with an optional one-line description below it in tertiary 12 pt; 11 pt reads as a footnote under the label. Reserve segmented controls for a choice between named modes (theme mode, diff view).
 
 Fields are inset with a 1 pt line and keep their text inset. `ds/switch` is a 32×18 track with a 14 pt knob inset 2 pt at either end, border included. `ds/seen` is a 14 pt checkbox that shows or hides its check instantly, without drawing or scaling.
 
 ### Menus, tooltips, dialogs
 - **Context menus** (`ds/menu`): a 264 pt panel on the overlay surface with a 1 pt line, 5 pt padding and 11 pt corners, concentric with its `rounded.md` rows (5 + 5 + the border). It opens with what it acts on, in tertiary mono 11 pt; rows are 28 pt with 10 pt sides and only their label; separators are a 1 pt line 6 pt in from each side with 5 pt above and below. Rows hover, press and take keyboard focus like ghost buttons (`$hover`, `$pressed`), never with a ring or an accent fill. Menus show no shortcut hints, and offer nothing that changes the repository. The thread picker's rows hover the same way.
 - **Tooltips** (`ds/tooltip`): near-black with centred off-white text in both themes, 6×4 pt padding, up to 320 pt wide, after 1 s on first hover and native timing between neighbours. Never repeat the visible label.
-- **Dialogs** (`ds/dialog`): settings, the palette and the comparison share one, after the reference app's `dialog.tsx`.
+- **Dialogs** (`ds/dialog`): settings, the palette and the comparison share one, after the reference app's `dialog.tsx`. Settings' header names only the section, in 14 pt regular: the dialog is already Ajustes, so no breadcrumb repeats it.
 
 ### Empty states
 `ds/empty`: a small quiet icon beside three faint diff lines, then the title, any counts and the action, left-aligned. The palette's empty results and the empty guide are centred.
