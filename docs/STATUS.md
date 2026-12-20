@@ -11,6 +11,7 @@ What is still unchecked and what Reviu knowingly does not do. How a check was do
 - **Real threads.** Neither feedback nor a guide request has been sent to a real T3 thread; tests use a fake `t3`.
 - **Large repositories.** The cost of the background pass has not been measured.
 - **Installed app.** The Dock icon with the app running.
+- **Intermittent host tests.** A save-ordering test and `a_sidebar_switch_reads_the_clicked_task_with_the_target_vcs_before_the_listing` have each failed once in a full `./check.sh` and passed alone and on the rerun. The cause is not found; suspect timing in the host harness.
 
 ## Known limits
 
