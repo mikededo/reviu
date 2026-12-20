@@ -57,7 +57,7 @@ input ──action──▶ Msg ──update──▶ AppState + Effects
 
 **The reading position is a decision.** After rows change, core chooses the row to keep in view and whether to keep its pixel inset; the host publishes it and the view applies it before the frame paints. A refresh maps the position by file path and offset within the file.
 
-**Settings filter projections, not data.** Hiding generated files, lockfiles or unchanged workspaces changes what the tree, the lists and navigation show. It never changes the diff, its identity, drafts or seen flags.
+**Settings filter projections, not data.** Hiding generated files, lockfiles or unchanged workspaces changes what the tree, the lists and navigation show. It never changes the diff, its identity, drafts or seen flags. Simplified tests are a projection too: draft anchors and comment targets are checked against the accepted diff and its verified context, never against the outline rows. The whole-file text an outline needs is read apart from the reader's own context expansion, a few files at a time, only once the checkout is confirmed, and parsed off the UI thread.
 
 **Lists take their final shape.** A list shows a row only once nothing still due can remove it, so no row appears and then leaves. Under `hide_empty`, a workspace whose stats are not known yet stays out until its first read answers. Core remembers the stats of each completed read by project root, workspace, checkout path and head (`AppState::known_stats`), so a reload or a project switch shows a known-empty workspace as empty at once rather than for the length of a read; a moved head or a failed read gets no fallback. A workspace no read will decide (a failed read, a live recovery entry) stays visible. An empty list is final only once every listing and first read behind it has answered (Home's `settled`), and an item moves at most once: a project with nothing to list goes after the others once its listing is known (`SidebarProject.inert`).
 
@@ -85,6 +85,8 @@ A switch never waits for what is already known. The clicked task's read starts a
 ## State on disk
 
 Reviu writes nothing inside the reviewed repositories. Reviews, guides, thread handoffs and settings live in the app's data directory (`~/Library/Application Support/reviu` on macOS), keyed by a sanitized name plus a hash of the repository root and of the original workspace name, so a rename keeps its review and a reused name at another path does not inherit a handoff. Settings are read before the views mount, so the first frame already has the saved theme and filters.
+
+Preferences (theme, diff, visibility, guide) live in `~/.reviu/config.toml`, the hand-edited file that also lists projects; custom themes, their assignments and window state stay in `settings.json` ([ADR 0012](adr/0012-preferences-in-config-toml.md)). Every writer of the config file validates every key Reviu knows under one lock before it writes, and an invalid file is never rewritten.
 
 ## Guide
 
