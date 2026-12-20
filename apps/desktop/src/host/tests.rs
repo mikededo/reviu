@@ -2709,6 +2709,92 @@ fn reading_follows_the_pinned_file_without_changing_selection_or_focus() {
 }
 
 #[test]
+fn a_solid_control_fades_into_its_hover_wash_without_a_flash() {
+    let (_desktop, mut app) = mount_shell_at(&harness(), Some((760., 500.)));
+    app.ui.scene.borrow_mut().resize(760., 500.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.shown("workspace-range")));
+    let fill = |app: &mut TestApp, id: &str| quad_style(app, id).expect("a filled box").fill;
+    let idle = fill(&mut app, "workspace-range");
+    assert_eq!(idle.3, 255, "the control's own fill is solid");
+    let backdrop = fill(&mut app, "reviu");
+    assert_eq!(backdrop.3, 255, "the shell's backdrop is solid");
+    // What shows: a frame's fill over the shell behind the control.
+    let shown = |c: zgx::scene::Color| {
+        let a = f32::from(c.3) / 255.;
+        f32::from(c.0) * a + f32::from(backdrop.0) * (1. - a)
+    };
+    app.hover("workspace-range");
+    // The pointer's frame first, then each display frame.
+    let mut frames = vec![fill(&mut app, "workspace-range")];
+    for _ in 0..16 {
+        app.frame();
+        frames.push(fill(&mut app, "workspace-range"));
+    }
+    let hot = *frames.last().expect("frames");
+    assert_eq!(frames[frames.len() - 2], hot, "the fade settles");
+    assert!(hot.3 < 255, "the hover is a translucent wash");
+    let (from, to) = (shown(idle), shown(hot));
+    let (low, high) = (from.min(to), from.max(to));
+    assert!(high - low > 4., "the hover shows: {from} to {to}");
+    for frame in &frames {
+        let red = shown(*frame);
+        assert!(
+            red >= low - 1. && red <= high + 1.,
+            "a frame showed {red} outside {from} to {to}: {frames:?}"
+        );
+    }
+    assert!(
+        frames
+            .iter()
+            .any(|frame| (shown(*frame) - low).min(high - shown(*frame)) > 1.),
+        "the hover snapped instead of fading: {frames:?}"
+    );
+    assert_ne!(frames[0], idle, "the pointer's frame showed no hover");
+    // The largest move a frame makes as it fades in, from the idle fill on.
+    let step = std::iter::once(idle)
+        .chain(frames.iter().copied())
+        .collect::<Vec<_>>()
+        .windows(2)
+        .map(|pair| (shown(pair[1]) - shown(pair[0])).abs())
+        .fold(0., f32::max);
+    // Left halfway and entered again halfway back: each reversal goes on from
+    // where the fill is, with no jump.
+    app.hover("workspace-title");
+    app.frames(16);
+    assert_eq!(
+        fill(&mut app, "workspace-range"),
+        idle,
+        "the fade out settles"
+    );
+    app.hover("workspace-range");
+    let mut path = vec![fill(&mut app, "workspace-range")];
+    for (target, frames) in [("workspace-title", 3), ("workspace-range", 1)] {
+        for _ in 0..frames {
+            app.frame();
+            path.push(fill(&mut app, "workspace-range"));
+        }
+        app.hover(target);
+        path.push(fill(&mut app, "workspace-range"));
+    }
+    for _ in 0..16 {
+        app.frame();
+        path.push(fill(&mut app, "workspace-range"));
+    }
+    assert_eq!(*path.last().expect("path"), hot, "the fade in settles");
+    for pair in path.windows(2) {
+        let moved = (shown(pair[1]) - shown(pair[0])).abs();
+        assert!(moved <= step + 1., "the fill jumped {moved}: {path:?}");
+    }
+    // A reversal turns where the fill is: its own frame moves nothing.
+    for at in [4, 6] {
+        assert_eq!(path[at], path[at - 1], "reversal {at} jumped: {path:?}");
+    }
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn review_progress_animates_from_its_current_width_and_respects_reduced_motion() {
     let mut fixture = harness();
     Arc::get_mut(&mut fixture.vcs).expect("unique vcs").diff =
@@ -3538,6 +3624,118 @@ fn collapsing_the_pinned_file_starts_from_where_it_was() {
         }
         app.frames(6);
         assert_eq!(settled, painted_diff(&app), "{case}");
+        assert_eq!(app.error(), None);
+    }
+}
+
+#[test]
+fn the_pinned_header_never_covers_the_next_one_in_the_frame_it_changes() {
+    // Scrolled back over a file's header, the one before is pinned again,
+    // pushed up by it from its first painted frame on: in small steps, and in
+    // steps that bring the next header in from out of view.
+    let names = ["f00.rs", "f01.rs", "f02.rs"];
+    // Each file name the window paints in `root`, inside its clip, and where.
+    let headers = |app: &TestApp, root: &str| {
+        let scene = app.ui.scene.borrow();
+        let root = app.handle.find(root).expect("painted root");
+        let clip = scene.bounds(root);
+        let mut nodes = vec![root];
+        let mut found = Vec::new();
+        while let Some(node) = nodes.pop() {
+            let bounds = scene.hit_bounds(node);
+            if let NodeKind::Text { text, .. } = scene.kind(node)
+                && names.contains(&text.as_ref())
+                && bottom_edge(bounds) > clip.y
+                && bounds.y < bottom_edge(clip)
+            {
+                found.push((text.to_string(), bounds.y.round() as i32));
+            }
+            nodes.extend(scene.children(node));
+        }
+        found
+    };
+    // Last, from below the last file's header, out of view until the first
+    // step brings it back 7 pt under the top.
+    for (step, start) in [(6., 0.), (47., 0.), (47., 40.)] {
+        let (_fixture, _desktop, mut app) = reading_files(&[3, 3, 40], 2, start);
+        let sticky = app.bounds("diff-sticky");
+        // How far down its row a header's name sits.
+        let inset = headers(&app, "diff-sticky")[0].1 - sticky.y.round() as i32;
+        let mut pinned_on_the_way_up = vec![headers(&app, "diff-sticky")[0].0.clone()];
+        let steps = (240. / step) as usize + 1;
+        for dy in std::iter::repeat_n(-step, steps).chain(std::iter::repeat_n(step, steps)) {
+            let list = app.handle.find("diff-list").expect("diff list");
+            let view = app.ui.scene.borrow().bounds(list);
+            app.ui.dispatch(zgx::input::InputEvent::Scroll {
+                x: view.x + view.width / 2.,
+                y: view.y + view.height / 2.,
+                delta_x: 0.,
+                delta_y: dy,
+            });
+            app.settle();
+            app.ui.prepare_frame();
+            let pinned = headers(&app, "diff-sticky");
+            assert!(pinned.len() <= 1, "step {step} from {start}: {pinned:?}");
+            let name = pinned.first().map(|(name, _)| name.clone());
+            // The pinned header's box, pushed or not; its name may be pushed
+            // out of view while the box still shows.
+            let shifted = {
+                let scene = app.ui.scene.borrow();
+                let overlay = app.handle.find("diff-sticky").expect("pinned header");
+                scene.hit_bounds(scene.children(overlay)[0])
+            };
+            assert!(
+                shifted.y <= sticky.y + 0.5 && bottom_edge(shifted) > sticky.y,
+                "step {step} from {start}: the pinned header left its place: {shifted:?}"
+            );
+            let mut listed = headers(&app, "diff-list");
+            listed.sort_by_key(|(_, y)| *y);
+            // The file the top of the list is in: the one before the first
+            // header below the top.
+            if let (Some(name), Some((below, _))) = (
+                name.as_ref(),
+                listed
+                    .iter()
+                    .find(|(_, y)| (y - inset) as f32 > sticky.y + 0.5),
+            ) {
+                let index = names.iter().position(|n| n == below).expect("a file");
+                if index > 0 {
+                    assert_eq!(
+                        name,
+                        names[index - 1],
+                        "step {step} from {start}: {listed:?}"
+                    );
+                }
+            }
+            for (other, y) in listed {
+                let row = (y - inset) as f32;
+                if Some(&other) != name.as_ref() && row >= sticky.y - 0.5 {
+                    assert!(
+                        bottom_edge(shifted) <= row + 1.,
+                        "step {step} from {start}: pinned {name:?} down to {} covers {other} at {row}",
+                        bottom_edge(shifted)
+                    );
+                }
+            }
+            let Some(name) = name else {
+                app.frame();
+                continue;
+            };
+            if dy < 0. && pinned_on_the_way_up.last() != Some(&name) {
+                pinned_on_the_way_up.push(name);
+            }
+            app.frame();
+        }
+        // Long steps may pass a short file while its header is pushed.
+        let mut expected = vec!["f02.rs", "f01.rs", "f00.rs"];
+        if step > 6. {
+            expected.retain(|name| pinned_on_the_way_up.iter().any(|seen| seen == name));
+            assert_eq!(
+                (expected.first(), expected.last()),
+                (Some(&"f02.rs"), Some(&"f00.rs"))
+            );
+        }
+        assert_eq!(pinned_on_the_way_up, expected, "step {step} from {start}");
         assert_eq!(app.error(), None);
     }
 }
@@ -4728,11 +4926,14 @@ fn a_row_projection_observer_can_dispatch_back_into_the_desktop() {
     let projection = desktop.row_projection.clone();
     let initial = projection.get();
     let target = Rc::downgrade(&desktop);
+    let runtime = app.ui.runtime.clone();
     let _observer = app.ui.runtime.effect(move || {
         if projection.get() != initial
             && let Some(desktop) = target.upgrade()
         {
-            desktop.apply(Msg::ToggleProject(repo().root));
+            // The observer follows the projection only, not what the
+            // dispatch reads.
+            runtime.untracked(|| desktop.apply(Msg::ToggleProject(repo().root)));
         }
     });
     desktop.apply(Msg::OpenWorkspace("a".into()));

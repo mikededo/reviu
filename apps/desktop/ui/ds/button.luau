@@ -25,35 +25,89 @@ local Control = ui.component(function(props: { control: Props }): Node
 	if not p.hover or row then
 		return ui.button(p)
 	end
-	-- A raised surface fades into a translucent wash. The native tween mixes
-	-- premultiplied colours, so the intermediate frames cannot flash.
-	if p.bg == "$surface.raised" and p.hover.bg == "$pressed" then
-		return ui.show(ui.prefers.reduced_motion, ui.button(p), function(): Node
-			local over = ui.use_state(false)
-			local animated = table.clone(p)
-			animated.hover = table.clone(p.hover)
-			animated.hover.bg = nil
-			animated.on_hover = function(inside: boolean)
-				over:set(inside)
+	-- A solid fill fading into a translucent wash flashes under `ds/hover`, whose
+	-- anime tween mixes straight RGBA: the early frames are nearly opaque and far
+	-- lighter than either end. This one mixes premultiplied colours, so no frame
+	-- can flash. A fill that is a function or a colour name, or a hover that
+	-- also moves the border or the opacity, stays with `ds/hover`.
+	if
+		Hover.blends(p.bg)
+		and Hover.blends(p.hover.bg)
+		and p.hover.border_color == nil
+		and p.hover.opacity == nil
+	then
+		-- One plain button, as the other branches return: a wrapper that swaps
+		-- on a preference or a token would rebuild the button whenever its
+		-- props change, and drop the focus it holds. `anime` runs the progress,
+		-- so each hover reads the motion tokens and reduced motion as `ds/hover`
+		-- does; the ends are the tokens themselves, which follow the theme.
+		local progress = ui.use_state(0)
+		local goal = 0
+		local clip: any = nil
+		-- Which run is current, by number: a clip its own callback held would
+		-- keep itself alive.
+		local run = 0
+		local function stop()
+			run += 1
+			if clip then
+				clip:cancel()
+				clip = nil
 			end
-			return ui.presence(function(): string
-				local duration = (ui.theme.get("motion.duration.fast") :: number?) or 120
-				local ease = (ui.theme.get("motion.ease.standard") :: string?) or "out(3)"
-				return `{duration}|{ease}`
-			end, function(key: string): Node
-				local separator = string.find(key, "|", 1, true) or #key
-				local duration = tonumber(string.sub(key, 1, separator - 1)) or 120
-				local ease = string.sub(key, separator + 1)
-				local copy = table.clone(animated)
-				copy.bg = ui.tween(over, {
-					from = p.bg,
-					to = p.hover.bg,
-					duration = duration,
-					ease = ease,
-				})
-				return ui.button(copy)
-			end)
+		end
+		ui.on_cleanup(stop)
+		ui.effect(function()
+			if ui.prefers.reduced_motion:get() then
+				stop()
+				progress:set(goal)
+			end
 		end)
+		local hot = p.hover.bg
+		p.hover = table.clone(p.hover)
+		p.hover.bg = nil
+		p.on_hover = function(inside: boolean)
+			goal = if inside then 1 else 0
+			if ui.prefers.reduced_motion:peek() then
+				stop()
+				progress:set(goal)
+				return
+			end
+			-- A reversal plays the running fade back from where it is.
+			if clip then
+				clip:alternate()
+				return
+			end
+			local duration = (ui.theme.get("motion.duration.fast") :: number?) or 120
+			if duration <= 0 then
+				progress:set(goal)
+				return
+			end
+			local own = run
+			clip = anime.animate(progress, {
+				value = goal,
+				duration = duration,
+				ease = ui.theme.get("motion.ease.standard"),
+				onComplete = function()
+					if run == own then
+						clip = nil
+					end
+				end,
+			})
+			-- The pointer's frame already shows the hover start, as `ds/hover`.
+			if inside then
+				clip:seek(duration * Hover.INITIAL_PROGRESS)
+			end
+		end
+		local base = p.bg
+		p.bg = function(): string
+			local t = progress:get()
+			if t <= 0 then
+				return base
+			elseif t >= 1 then
+				return hot
+			end
+			return Hover.blend(base, hot, t)
+		end
+		return ui.button(p)
 	end
 	local ref = p.ref or ui.ref()
 	p.ref = ref

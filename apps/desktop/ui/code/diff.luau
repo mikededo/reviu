@@ -159,6 +159,15 @@ local function view(
 	-- exceed the estimate and would otherwise land in the following file.
 	local scroll_offset = ui.use_state(if restore_row then (restore_row - 1) * line_height() else 0)
 	local top_row = ui.use_state(0)
+	-- The top row as the next paint shows it, for the pinned header only.
+	-- `top_row` is what the reader left and is saved; it follows `on_visible`,
+	-- after the paint. This one also follows each layout, before the paint,
+	-- and saves nothing, so it cannot race a restore.
+	local paint_top = ui.use_state(0)
+	local function set_top(row: number)
+		top_row:set(row)
+		paint_top:set(row)
+	end
 	local list_ref = ui.ref()
 	ui.effect(function()
 		local width = list_ref.width
@@ -166,6 +175,14 @@ local function view(
 	end)
 	local tearing_down = false
 	local cancel_sticky_shift: (() -> ())? = nil
+	-- `on_visible` and `ui.after(0)` come after the paint, too late to place a
+	-- restored row or push the pinned header. A followed size changes between
+	-- layout and paint, so this box's height is bumped to hear when the rows
+	-- are laid out.
+	local layout_ref = ui.ref()
+	local layout_pass = ui.use_state(0)
+	-- The pinned header's push waits for the layout of the scroll it follows.
+	local sticky_due = false
 
 	local sticky_info: any
 	local function compute_sticky(model: any): any
@@ -194,14 +211,6 @@ local function view(
 	sticky_info = ui.computed(function(): any
 		return compute_sticky(read())
 	end)
-
-	local function sticky_for_top(top: number, info: any?): number?
-		if top < 1 then
-			top = 1
-		end
-		local data = info or sticky_data()
-		return sticky_before(data.rows, top)
-	end
 
 	local function sticky_contains(rows_list: { number }, row: number): boolean
 		local found = sticky_before(rows_list, row)
@@ -270,7 +279,7 @@ local function view(
 		local current = if min == math.huge then 0 else math.floor(min)
 		if current ~= top_row:peek() then
 			measure_top(current)
-			top_row:set(current)
+			set_top(current)
 		end
 		if not tearing_down and current >= 1 and workspace_key ~= "" then
 			local stored: any = row_by_key:peek()[workspace_key]
@@ -416,19 +425,30 @@ local function view(
 		Comments.compose_file(read(), path)
 	end
 
-	local function header_element_at(index: number): any?
-		local key = row_key_at(index)
-		if key == nil then
+	-- What this layout shows, read from the rows' refs rather than from what
+	-- `on_visible` last said: the top row and the headers in view. Nil
+	-- without a laid-out list.
+	local function laid_view(): { top: number, headers: { [number]: any } }?
+		local list = list_ref:peek()
+		if not list or not list.y or not list.height then
 			return nil
 		end
-		local entry = visible_rows[key]
-		if entry and entry.header and entry.visible and entry.element ~= nil then
-			return entry.element
+		local top_y, bottom_y = list.y, list.y + list.height
+		local top, headers = math.huge, {}
+		for entry in built_rows do
+			local el = entry.ref:peek()
+			if el and el.mounted and el.y and el.height and el.y + el.height > top_y and el.y < bottom_y then
+				local at = math.floor(entry.index:peek())
+				top = math.min(top, at)
+				if entry.header then
+					headers[at] = el
+				end
+			end
 		end
-		return nil
+		return { top = if top == math.huge then 0 else top, headers = headers }
 	end
 
-	local function sticky_shift_for_top(top: number, info: any): number
+	local function sticky_shift_for_top(top: number, info: any, header_at: (number) -> any?): number
 		local active = sticky_before(info.rows, top)
 		if not active then
 			return 0
@@ -437,7 +457,7 @@ local function view(
 		if not following then
 			return 0
 		end
-		local el = header_element_at(following)
+		local el = header_at(following)
 		if not el or not el.mounted then
 			return 0
 		end
@@ -457,41 +477,45 @@ local function view(
 		return math.min(0, (top_y - list_y) - height)
 	end
 
-	ui.effect(function()
-		local top = top_row:get()
-		local _ = header_tick:get()
-		local _bar = header_height()
-		local info = sticky_info:get()
-		local active = sticky_for_top(math.floor(top), info)
-		local following = if active then sticky_next_after(info.rows, active) else nil
-		local el = if following then header_element_at(following) else nil
-		if not el or not el.mounted then
-			if cancel_sticky_shift then
-				cancel_sticky_shift()
-				cancel_sticky_shift = nil
-			end
-			if sticky_shift:peek() ~= 0 then
-				sticky_shift:set(0)
-			end
+	-- Pin and push the header for this layout, before it is painted.
+	local function place_sticky()
+		local view = laid_view()
+		if not view then
 			return
 		end
+		if view.top >= 1 and paint_top:peek() ~= view.top then
+			paint_top:set(view.top)
+		end
+		local current = math.floor(paint_top:peek())
+		local value = sticky_shift_for_top(current, sticky_data(), function(index: number): any?
+			return view.headers[index]
+		end)
+		if sticky_shift:peek() ~= value then
+			sticky_shift:set(value)
+		end
+	end
+
+	ui.effect(function()
+		local _top = paint_top:get()
+		local _ = header_tick:get()
+		local _bar = header_height()
+		local _info = sticky_info:get()
 		local _offset = scroll_offset:get()
+		-- Until the list lays out this scroll, the rows stand where the last
+		-- layout put them: a header pinned from them shows a frame over the
+		-- next one. Place it in that layout, before it is painted.
+		if not landing_row then
+			sticky_due = true
+			layout_pass:set(layout_pass:peek() + 1)
+		end
+		-- Rows measured in that layout may still move the next header.
 		if cancel_sticky_shift then
 			cancel_sticky_shift()
 		end
 		cancel_sticky_shift = ui.after(0, function()
 			cancel_sticky_shift = nil
-			if generation ~= view_generation then
-				return
-			end
-			local current_top = math.floor(top_row:peek())
-			local current_info = sticky_data()
-			local current_active = sticky_before(current_info.rows, current_top)
-			local current_following = if current_active then sticky_next_after(current_info.rows, current_active) else nil
-			local current_el = if current_following then header_element_at(current_following) else nil
-			local value = if current_el and current_el.mounted then sticky_shift_for_top(current_top, current_info) else 0
-			if sticky_shift:peek() ~= value then
-				sticky_shift:set(value)
+			if generation == view_generation and not landing_row then
+				place_sticky()
 			end
 		end)
 	end)
@@ -761,7 +785,7 @@ local function view(
 
 	local active_sticky = ui.computed(function(): number?
 		local info = sticky_info:get()
-		local top = math.floor(top_row:get())
+		local top = math.floor(paint_top:get())
 		return sticky_before(info.rows, top)
 	end)
 	local sticky_presence_key = ui.computed(function(): number?
@@ -843,23 +867,15 @@ local function view(
 		end
 	end)
 
-	-- `on_visible` and `ui.after(0)` come after the paint, too late to place a
-	-- restored row. A followed size changes between layout and paint, so this
-	-- box's height is bumped to hear when the rows are laid out.
-	local layout_ref = ui.ref()
-	local layout_pass = ui.use_state(0)
 	local laid_count = -1
 
-	local function finish_landing()
-		if restore_row == landing_row then
-			restore_row = nil
-		end
-		landing_row = nil
-		landing_passes = 0
+	-- Which rows show and which is on top, from this layout. `on_visible`
+	-- tells the same after the paint. False without a laid-out list.
+	local function sync_visible(): boolean
 		local list = list_ref:peek()
 		if not list or not list.y or not list.height then
 			recompute_top()
-			return
+			return false
 		end
 		local top, bottom = list.y, list.y + list.height
 		for entry in built_rows do
@@ -876,11 +892,31 @@ local function view(
 			end
 		end
 		recompute_top()
-		local current = top_row:peek()
-		-- Rows above may have come or gone: the saved inset counts from here.
-		measure_top(current)
-		sticky_shift:set(sticky_shift_for_top(current, sticky_data()))
+		return true
 	end
+
+	local function finish_landing()
+		if restore_row == landing_row then
+			restore_row = nil
+		end
+		landing_row = nil
+		landing_passes = 0
+		if not sync_visible() then
+			return
+		end
+		-- Rows above may have come or gone: the saved inset counts from here.
+		measure_top(top_row:peek())
+		place_sticky()
+	end
+
+	ui.effect(function()
+		local _ = layout_ref.height
+		if not sticky_due or landing_row or generation ~= view_generation then
+			return
+		end
+		sticky_due = false
+		place_sticky()
+	end)
 
 	ui.effect(function()
 		local _ = layout_ref.height
@@ -942,7 +978,7 @@ local function view(
 			end
 			landing_passes = LANDING_PASSES
 			laid_count = -1
-			top_row:set(row)
+			set_top(row)
 			list:scroll_to_row(row, { align = "start" })
 			layout_pass:set(layout_pass:peek() + 1)
 		end)

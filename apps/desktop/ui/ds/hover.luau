@@ -86,4 +86,64 @@ local function row(selected: () -> boolean): (() -> string, (boolean) -> ())
 	end
 end
 
-return { motion = motion, row = row }
+local HEX_DIGITS = { [3] = 1, [4] = 1, [6] = 2, [8] = 2 }
+
+-- A colour as `#rgb`, `#rgba`, `#rrggbb` or `#rrggbbaa`, in 0 to 255.
+local function channels(value: any): { number }?
+	local hex = resolve(value)
+	if type(hex) ~= "string" or not string.match(hex, "^#%x+$") then
+		return nil
+	end
+	local digits = HEX_DIGITS[#hex - 1]
+	if not digits then
+		return nil
+	end
+	local out: { number } = {}
+	for i = 2, #hex, digits do
+		local pair = string.sub(hex, i, i + digits - 1)
+		local n = tonumber(pair, 16) or 0
+		table.insert(out, if digits == 1 then n * 17 else n)
+	end
+	if #out == 3 then
+		table.insert(out, 255)
+	end
+	return out
+end
+
+-- Whether `blend` can mix this fill: a theme token or a hex colour, not a
+-- function, `transparent` or a colour name.
+local function blends(value: any): boolean
+	if type(value) ~= "string" or value == "transparent" then
+		return false
+	end
+	if string.sub(value, 1, 1) == "$" then
+		return true
+	end
+	return channels(value) ~= nil
+end
+
+-- `from` to `to` at `t`, mixed premultiplied as a compositor mixes them: a
+-- solid fill fading into a translucent one never shows lighter than either.
+local function blend(from: string, to: string, t: number): string
+	local a, b = channels(from), channels(to)
+	if not a or not b then
+		return if t < 0.5 then from else to
+	end
+	local alpha = a[4] * (1 - t) + b[4] * t
+	if alpha <= 0 then
+		return "#00000000"
+	end
+	local function mix(i: number): number
+		local value = (a[i] * a[4] * (1 - t) + b[i] * b[4] * t) / alpha
+		return math.clamp(math.floor(value + 0.5), 0, 255)
+	end
+	return string.format("#%02x%02x%02x%02x", mix(1), mix(2), mix(3), math.floor(alpha + 0.5))
+end
+
+return {
+	motion = motion,
+	row = row,
+	blend = blend,
+	blends = blends,
+	INITIAL_PROGRESS = HOVER_INITIAL_PROGRESS,
+}

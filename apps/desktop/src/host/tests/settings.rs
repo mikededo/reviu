@@ -3357,3 +3357,33 @@ fn simplified_tests_toggle_between_the_list_and_the_patch() {
         app.tree()
     );
 }
+
+#[test]
+fn a_mounted_solid_control_follows_reduced_motion_as_it_changes() {
+    let (_, mut app) = ready_shell_with(&harness(), false);
+    open_workspace(&mut app, "workspace-a", "a");
+    let control = "workspace-range";
+    let fill = |app: &mut TestApp| super::quad_style(app, control).expect("filled").fill;
+    let idle = fill(&mut app);
+    app.hover(control);
+    app.frames(1);
+    assert!(app.clock.wants_frame(), "the hover fades in");
+    // Turned on mid-fade: the fill lands at once.
+    set_reduced_motion(&mut app, true);
+    assert!(
+        !app.clock.wants_frame(),
+        "the fade went on under reduced motion"
+    );
+    let hot = fill(&mut app);
+    assert_ne!(hot, idle);
+    app.hover("workspace-title");
+    assert_eq!(fill(&mut app), idle, "the fill left at once");
+    assert!(!app.clock.wants_frame());
+    set_reduced_motion(&mut app, false);
+    app.hover(control);
+    app.frames(1);
+    assert!(app.clock.wants_frame(), "the fade came back with motion");
+    app.frames(16);
+    assert_eq!(fill(&mut app), hot);
+    assert_eq!(app.error(), None);
+}
