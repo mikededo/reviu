@@ -89,13 +89,37 @@ fn state_with_workspaces(names: &[&str]) -> AppState {
 fn open_diff(state: &mut AppState, name: &str, diff: Diff) {
     update(state, Msg::OpenWorkspace(name.to_string()));
     let request = state.open.as_ref().expect("open workspace").request;
-    update(
+    let effects = update(
         state,
         Msg::DiffLoaded {
             request,
             result: Ok(diff),
         },
     );
+    finish_added_outlines(state, effects);
+}
+
+fn finish_added_outlines(state: &mut AppState, effects: Vec<Effect>) {
+    for effect in effects {
+        if let Effect::LoadContext {
+            request,
+            file,
+            diff,
+            whole: true,
+            ..
+        } = effect
+            && diff.files[file].status == reviu_core::domain::diff::FileStatus::Added
+        {
+            update(
+                state,
+                Msg::OutlineLoaded {
+                    request,
+                    file,
+                    outline: reviu_core::app::test_outline::Outline::from_patch(&diff.files[file]),
+                },
+            );
+        }
+    }
 }
 
 fn open(state: &AppState) -> &reviu_core::app::state::OpenWorkspace {
@@ -5700,6 +5724,22 @@ fn unchanged_sibling_draft_is_valid_and_reveal_reopens_its_test() {
     );
     let row = open(&state).scroll_to.unwrap().row;
     assert_eq!(diff_target(&state, row, Side::New).unwrap().line, 2);
+    update(
+        &mut state,
+        Msg::RevealDraft {
+            workspace: "a".into(),
+            id: "outside".into(),
+        },
+    );
+    let row = open(&state).scroll_to.unwrap().row;
+    assert_eq!(diff_target(&state, row, Side::Old).unwrap().line, 1);
+    assert!(open(&state).rows.expanded.is_empty());
+    update(&mut state, Msg::ToggleCollapsed(0));
+    update(&mut state, Msg::ToggleCollapsed(0));
+    assert!(matches!(
+        open(&state).rows.rows.get(2),
+        Some(Row::Test { open: true, .. })
+    ));
 }
 
 #[test]
@@ -5783,7 +5823,8 @@ fn test_expansion_belongs_to_the_checkout() {
         open(&state).rows.rows.get(2),
         Some(Row::Test { open: false, .. })
     ));
-    update(&mut state, Msg::OpenWorkspace("a".into()));
+    let effects = update(&mut state, Msg::OpenWorkspace("a".into()));
+    finish_added_outlines(&mut state, effects);
     assert!(matches!(
         open(&state).rows.rows.get(2),
         Some(Row::Test { open: true, .. })
@@ -5794,7 +5835,9 @@ fn test_expansion_belongs_to_the_checkout() {
 fn outline_reads_share_a_bound_and_refill_as_workers_finish() {
     let mut state = state_with_workspaces(&["a"]);
     let mut diff = diff_of(&[], "a-head");
-    let patch:String=(0..12).map(|i|format!("diff --git a/{i}.test.ts b/{i}.test.ts\n--- a/{i}.test.ts\n+++ b/{i}.test.ts\n@@ -1 +1 @@\n-old\n+new\n")).collect();
+    let mut patch = added_patch("added.test.ts").replace("+x", "+it('added', fn)");
+    patch.push_str("diff --git a/deleted.test.ts b/deleted.test.ts\ndeleted file mode 100644\n--- a/deleted.test.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-it('deleted', fn)\n");
+    patch.extend((0..12).map(|i|format!("diff --git a/z{i}.test.ts b/z{i}.test.ts\n--- a/z{i}.test.ts\n+++ b/z{i}.test.ts\n@@ -1 +1 @@\n-old\n+new\n")));
     diff.files = parse_git_patch(&patch).unwrap();
     update(&mut state, Msg::OpenWorkspace("a".into()));
     let request = open(&state).request;
@@ -5819,7 +5862,10 @@ fn outline_reads_share_a_bound_and_refill_as_workers_finish() {
             result: Ok(diff),
         },
     ));
+    assert_eq!(open(&state).rows.rows.len(), 14);
     assert_eq!(started.len(), 4);
+    assert!(started.iter().any(|&(_, file)| file == 0));
+    assert!(started.iter().any(|&(_, file)| file == 1));
     let (request, file) = started[0];
     let next = reads(update(
         &mut state,

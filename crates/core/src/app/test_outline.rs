@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::app::context::ExpandedFile;
-use crate::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
+use crate::domain::diff::{Diff, FileDiff, Hunk, Line, LineKind};
 use crate::domain::review::{Comment, Side, Target};
 use crate::domain::settings::{FileKind, file_kind};
 use crate::domain::workspace::RepoPath;
@@ -43,7 +43,7 @@ pub(crate) struct Test {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outline {
     pub(crate) source: ExpandedFile,
-    pub(crate) verified: Arc<FileDiff>,
+    pub(crate) verified: ExpandedFile,
     pub(crate) tests: Vec<Test>,
 }
 
@@ -180,6 +180,25 @@ fn tagged(template: &str, table: &str) -> Option<(String, usize)> {
     Some((substitute(template, names.zip(values)), rows.count()))
 }
 
+fn rust_attribute(text: &str) -> Option<(&str, &str)> {
+    let mut depth = 0usize;
+    let mut rest = text;
+    while let Some(c) = rest.chars().next() {
+        match c {
+            '"' | '\'' => {
+                rest = &rest[quoted(rest)?.len() + 2..];
+                continue;
+            }
+            '[' => depth += 1,
+            ']' if depth == 0 => return Some((&text[..text.len() - rest.len()], &rest[1..])),
+            ']' => depth -= 1,
+            _ => {}
+        }
+        rest = &rest[c.len_utf8()..];
+    }
+    None
+}
+
 fn declaration(lines: &[&str], i: usize) -> Option<Declaration> {
     let line = lines[i].trim_start();
     if line.len() > MAX_HEADER_BYTES {
@@ -222,7 +241,7 @@ fn declaration(lines: &[&str], i: usize) -> Option<Declaration> {
         let mut function = line;
         let mut bytes = 0;
         while let Some(attr) = function.strip_prefix("#[") {
-            let (attr, rest) = attr.split_once(']')?;
+            let (attr, rest) = rust_attribute(attr)?;
             let attr = attr.split('(').next()?;
             test |= matches!(attr, "test" | "rstest") || attr.ends_with("::test");
             function = rest.trim_start();
@@ -439,6 +458,10 @@ fn hunk(lines: Vec<Line>) -> Hunk {
 }
 
 impl Outline {
+    pub fn from_patch(file: &FileDiff) -> Option<Arc<Self>> {
+        Self::parse(Arc::new(file.clone()), file.fingerprint).map(Arc::new)
+    }
+
     pub fn from_context(context: ExpandedFile) -> Option<Arc<Self>> {
         Self::parse(context.file, context.syntax_key).map(Arc::new)
     }
@@ -541,8 +564,12 @@ impl Outline {
             syntax_key: hash.finish(),
         };
         Some(Self {
+            verified: ExpandedFile {
+                file: verified,
+                total: source.total,
+                syntax_key,
+            },
             source,
-            verified,
             tests,
         })
     }
@@ -623,6 +650,7 @@ pub(crate) struct Session {
 
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Outlines {
+    pub context_file: Option<usize>,
     pub reveal: Option<(usize, String, u64)>,
     pub pending: BTreeMap<usize, u64>,
     pub needed: Vec<usize>,
@@ -632,6 +660,7 @@ pub(crate) struct Outlines {
 pub(crate) enum Body {
     Normal,
     Waiting,
+    Context(ExpandedFile),
     Tests(Arc<Outline>),
 }
 
@@ -640,6 +669,7 @@ impl Outlines {
         self.needed.clear();
         self.pending.clear();
         self.reveal = None;
+        self.context_file = None;
         // An identical patch on a different base doesn't verify the same context.
         if previous.range.base != current.range.base {
             self.loaded.clear();
@@ -667,12 +697,10 @@ impl Outlines {
         if file.binary || file_kind(file.path.as_str()) != Some(FileKind::Test) {
             return Body::Normal;
         }
-        if matches!(file.status, FileStatus::Added | FileStatus::Deleted) {
-            self.loaded.entry(index).or_insert_with(|| {
-                Outline::parse(Arc::new(file.clone()), file.fingerprint).map(Arc::new)
-            });
-        }
         match self.loaded.get(&index) {
+            Some(Some(outline)) if self.context_file == Some(index) => {
+                Body::Context(outline.verified.clone())
+            }
             Some(Some(outline)) => Body::Tests(outline.clone()),
             Some(None) => Body::Normal,
             None => {
@@ -730,6 +758,13 @@ mod tests {
             (
                 "async def test_login():\n    await login()",
                 "test_login",
+                "",
+                0,
+            ),
+            ("#[rstest]\n#[case([1, 2])]\nfn array() {}", "array", "", 0),
+            (
+                "#[test]\n#[should_panic(expected = \"bad ]\")]\nfn bad() {}",
+                "bad",
                 "",
                 0,
             ),

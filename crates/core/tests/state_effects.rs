@@ -14,7 +14,9 @@ use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::guide::Guide;
 use reviu_core::domain::review::WorkspaceReview;
 use reviu_core::domain::settings::{DiffLayout, Settings, ThemeChoice};
-use reviu_core::domain::workspace::{ChangeId, CommitId, DiffRange, Repo, Revision, Workspace};
+use reviu_core::domain::workspace::{
+    ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace,
+};
 use reviu_core::ports::{
     GuideStore, PortError, ReviewStore, SettingsStore, Snapshot, ThreadInfo, Threads, Vcs,
 };
@@ -61,6 +63,11 @@ impl Vcs for FakeVcs {
         self.log
             .push(format!("diff:{}:{}:{snapshot:?}", repo.name, ws.name));
         self.diff.clone().map_err(port_err)
+    }
+
+    fn file_at(&self, _: &Workspace, _: &CommitId, path: &RepoPath) -> Result<String, PortError> {
+        self.log.push(format!("file_at:{}", path.as_str()));
+        Err(PortError::InvalidData("no file content".into()))
     }
 
     fn compare(
@@ -364,6 +371,39 @@ fn new_harness() -> Harness {
         }),
         log,
     }
+}
+
+#[test]
+fn patch_only_outlines_need_no_file_content_from_vcs() {
+    let harness = new_harness();
+    let ports = harness.ports();
+    let mut diff = diff_of(&[], "a-head");
+    let patch = added_patch("added.test.ts").replace("+x", "+it('added', fn)")
+        + "diff --git a/deleted.test.ts b/deleted.test.ts\ndeleted file mode 100644\n--- a/deleted.test.ts\n+++ /dev/null\n@@ -1 +0,0 @@\n-it('deleted', fn)\n";
+    diff.files = parse_git_patch(&patch).unwrap();
+    let diff = Arc::new(diff);
+    for file in 0..2 {
+        let reply = run_effect(
+            &ports,
+            Effect::LoadContext {
+                request: 1,
+                workspace: workspace("a"),
+                diff: diff.clone(),
+                file,
+                gap: 0,
+                whole: true,
+                previous: None,
+            },
+        );
+        assert!(matches!(
+            reply,
+            Msg::OutlineLoaded {
+                outline: Some(_),
+                ..
+            }
+        ));
+    }
+    assert!(harness.calls().is_empty());
 }
 
 #[test]

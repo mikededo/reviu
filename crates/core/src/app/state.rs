@@ -34,7 +34,7 @@ use crate::app::projects::ProjectSlot;
 use crate::app::stack::Stack;
 use crate::app::test_outline::{Outline, Outlines, Session, TestSort};
 use crate::domain::config::{Config, LaunchApp};
-use crate::domain::diff::{Diff, FileDiff, Hunk, Line, LineKind};
+use crate::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
 use crate::domain::review::{
     Anchor, Comment, GuideRequest, ReviewStatus, Side, Target, WorkspaceReview,
 };
@@ -472,7 +472,7 @@ impl OpenWorkspace {
             .loaded
             .get(&index)
             .and_then(Option::as_ref)
-            .map(|outline| outline.verified.as_ref())
+            .map(|outline| outline.verified.file.as_ref())
             .or_else(|| {
                 self.rows
                     .expanded
@@ -1486,6 +1486,16 @@ pub fn run_effect(ports: &Ports, effect: Effect) -> Msg {
             whole,
             previous,
         } => {
+            if whole
+                && let Some(original) = diff.files.get(file)
+                && matches!(original.status, FileStatus::Added | FileStatus::Deleted)
+            {
+                return Msg::OutlineLoaded {
+                    request,
+                    file,
+                    outline: Outline::from_patch(original),
+                };
+            }
             let result = diff
                 .files
                 .get(file)
@@ -4072,6 +4082,7 @@ fn request_outlines(state: &mut AppState, effects: &mut Vec<Effect>) {
         return;
     };
     if !state.settings.simplified_tests || state.recovery.contains(&open.name) {
+        open.outlines.context_file = None;
         open.outlines.pending.clear();
         open.outlines.reveal = None;
         open.outlines.needed.clear();
@@ -4395,14 +4406,18 @@ fn reveal_draft(state: &mut AppState, workspace: &str, id: &str) -> Vec<Effect> 
     let line = draft.side.zip(draft.start).filter(|_| !draft.outdated);
     if let Some((side, number)) = line {
         open.collapsed.remove(&RepoPath::new(&draft.path));
-        if let Some(Some(outline)) = open.outlines.loaded.get(&file)
+        open.outlines.context_file = None;
+        if state.settings.simplified_tests
+            && let Some(Some(outline)) = open.outlines.loaded.get(&file)
             && let Some(entry) = state
                 .workspaces
                 .iter()
                 .find(|e| e.workspace.name == workspace)
         {
+            open.outlines.context_file = Some(file);
             for index in 0..outline.tests.len() {
                 if outline.covers(index, side, number..=number) {
+                    open.outlines.context_file = None;
                     state
                         .tests
                         .open
@@ -5098,6 +5113,11 @@ fn rebuild_with_context(state: &mut AppState, expanded: BTreeMap<usize, Expanded
         && let Load::Ready(diff) = &open.diff
     {
         open.outlines.needed.clear();
+        if let Some(file) = open.outlines.context_file
+            && open.collapsed.contains(&diff.files[file].path)
+        {
+            open.outlines.context_file = None;
+        }
         let entry = workspaces.iter().find(|e| e.workspace.name == open.name);
         let rows = Arc::new(DiffRows::with_context(
             diff,

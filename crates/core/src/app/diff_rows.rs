@@ -361,6 +361,7 @@ pub struct RowRestore {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffRows {
+    revealed: Option<(usize, ExpandedFile)>,
     waiting: BTreeSet<usize>,
     pub(crate) outlines: BTreeMap<usize, Arc<Outline>>,
     pub rows: RowIndex,
@@ -379,6 +380,7 @@ pub(crate) struct OutlineView<'a> {
 impl DiffRows {
     pub fn empty() -> DiffRows {
         DiffRows {
+            revealed: None,
             waiting: BTreeSet::new(),
             outlines: BTreeMap::new(),
             rows: RowIndex::empty(),
@@ -411,6 +413,12 @@ impl DiffRows {
         self.outlines
             .get(&index)
             .map(|outline| &outline.source)
+            .or_else(|| {
+                self.revealed
+                    .as_ref()
+                    .filter(|(file, _)| *file == index)
+                    .map(|(_, context)| context)
+            })
             .or_else(|| self.expanded.get(&index))
     }
 
@@ -419,6 +427,12 @@ impl DiffRows {
             .keys()
             .filter(|index| !self.outlines.contains_key(index))
             .chain(self.outlines.keys())
+            .chain(
+                self.revealed
+                    .iter()
+                    .map(|(file, _)| file)
+                    .filter(|file| !self.expanded.contains_key(file)),
+            )
             .filter_map(|&index| Some((index, self.projection(index)?.syntax_key)))
     }
 
@@ -430,6 +444,7 @@ impl DiffRows {
         expanded: BTreeMap<usize, ExpandedFile>,
         mut view: Option<OutlineView<'_>>,
     ) -> DiffRows {
+        let mut revealed = None;
         let mut outlines = BTreeMap::new();
         let mut waiting = BTreeSet::new();
         let mut rows = RowIndex::empty();
@@ -456,6 +471,7 @@ impl DiffRows {
                 );
                 continue;
             }
+            let mut projection = expanded.get(&file_index);
             if let Some(view) = view.as_mut() {
                 match view.outlines.body(file_index, file) {
                     Body::Waiting => {
@@ -463,6 +479,9 @@ impl DiffRows {
                         continue;
                     }
                     Body::Normal => {}
+                    Body::Context(context) => {
+                        projection = Some(&revealed.insert((file_index, context)).1);
+                    }
                     Body::Tests(outline) => {
                         let sort = view.session.sort;
                         rows.push(
@@ -501,7 +520,6 @@ impl DiffRows {
                     }
                 }
             }
-            let projection = expanded.get(&file_index);
             let file = projection.map_or(file, |entry| entry.file.as_ref());
             for (hunk_index, hunk) in file.hunks.iter().enumerate() {
                 rows.push(
@@ -519,6 +537,7 @@ impl DiffRows {
         }
         rows.chunks.shrink_to_fit();
         DiffRows {
+            revealed,
             waiting,
             outlines,
             expanded,
