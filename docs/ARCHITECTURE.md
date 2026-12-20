@@ -79,6 +79,7 @@ A switch never waits for what is already known. The clicked task's read starts a
 
 - **Selection.** The nearest enclosing repository marker decides the adapter (`.jj` wins a tie with `.git`). Reviu never switches adapters on a failed command.
 - **Read-only.** jj is loaded in process ([ADR 0011](adr/0011-read-jj-in-process.md)). A refresh snapshots the working copy the way `jj` would; every other read leaves it. Git reads never touch the index, refs or worktree.
+- **Renames.** Both adapters detect renames on a best-effort basis, so a moved file usually shows as one renamed file, not a deletion and an addition, and an unchanged move has no hunks. jj skips detection when either endpoint is conflicted (its Git backend reads only the first side of a conflict), and never pairs symlinks or empty files.
 - **The task.** The diff runs from the fork point of the workspace with trunk to its working copy: what a pull request would show, including uncommitted edits. An explicit comparison replaces both endpoints for the open view.
 - **Git snapshots.** A dirty worktree is not a commit. Its review key combines HEAD and a fingerprint of the patch, and is never shown as a commit id.
 

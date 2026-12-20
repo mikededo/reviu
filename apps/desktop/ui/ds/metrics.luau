@@ -47,6 +47,16 @@ return {
 	unified_start = function(): number
 		return measure("reviu.size.unifiedGutter") + measure("reviu.space.3")
 	end,
+	-- Where a diff line's code starts. A file on one side only has one number column.
+	code_start = function(layout: string, one_sided: boolean): number
+		if layout == "split" then
+			return measure("reviu.size.gutter") + measure("reviu.space.compact")
+		end
+		if one_sided then
+			return measure("reviu.size.gutter") + measure("reviu.size.sign") + measure("reviu.space.3")
+		end
+		return measure("reviu.size.unifiedGutter") + measure("reviu.space.3")
+	end,
 	split_start = function(): number
 		return measure("reviu.size.gutter") + measure("reviu.space.compact")
 	end,

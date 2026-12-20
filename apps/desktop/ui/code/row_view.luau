@@ -55,6 +55,7 @@ export type Line = {
 	old_no: number?,
 	new_no: number?,
 	text: string,
+	one_sided: boolean,
 	spans: { SyntaxSpan }?,
 	across: Across?,
 }
@@ -65,6 +66,7 @@ export type SplitLine = {
 	row: number?,
 	left: SideLine?,
 	right: SideLine?,
+	one_sided: boolean,
 }
 
 export type Note = {

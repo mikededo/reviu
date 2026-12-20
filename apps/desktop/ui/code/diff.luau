@@ -703,9 +703,10 @@ local function view(
 					new_selected = Comments.selected_reader(row_now, "new", new),
 				})
 				if node then
-					local inline, shown_drafts = Comments.inline(read, drafts, row_now, old, new, layout, dispatch)
+					local indent = rows.code_start(current_payload, layout)
+					local inline, shown_drafts = Comments.inline(read, drafts, row_now, old, new, indent, dispatch)
 					entry.inline_drafts = shown_drafts
-					local composer = Comments.composer_slot(read, dispatch, row_now, old, new, layout, list_ref)
+					local composer = Comments.composer_slot(read, dispatch, row_now, old, new, current_payload.one_sided, list_ref)
 					return ui.column {
 						w_full = true,
 						gap = 0,

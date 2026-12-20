@@ -510,7 +510,10 @@ local function line(row: Line, env: Env): Node
 	local old, new = env.old_selected, env.new_selected
 	local margin: { Node } = {}
 	local no = row.old_no or row.new_no
-	if row.old_no and row.new_no then
+	if row.one_sided and no then
+		local side = if row.old_no then "old" else "new"
+		table.insert(margin, gutter(row.row, side, no, row.kind, env, { number_cell(no), sign }))
+	elseif row.old_no and row.new_no then
 		table.insert(margin, gutter(row.row, "old", row.old_no, row.kind, env, { number_cell(row.old_no) }))
 		table.insert(margin, gutter(row.row, "new", row.new_no, row.kind, env, { number_cell(row.new_no), sign }))
 	elseif no then
@@ -612,6 +615,13 @@ local function note(row: Note, env: Env): Node
 	}
 end
 
+local function code_start(row: rv.RowView, layout: Layout): () -> number
+	local one_sided = (row.type == "line" or row.type == "split_line") and row.one_sided
+	return function(): number
+		return Metrics.code_start(layout, one_sided)
+	end
+end
+
 local function render(row: rv.RowView, env: Env): Node?
 	if row.type == "hunk_header" or row.type == "tail" then
 		return hunk(row, env)
@@ -627,6 +637,7 @@ end
 
 return {
 	render = render,
+	code_start = code_start,
 	render_code = render_code,
 	columns_of = columns_of,
 	LINE_H = LINE_H,

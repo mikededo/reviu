@@ -66,6 +66,9 @@ local focus_reserved_for_reader = false
 local composer_reveal: ComposerReveal = "pending"
 local composer_session = ui.state("comments.composer_session", 0)
 local inline_mounted = ui.state("comments.inline_mounted", 0)
+-- Whether the row a composer opened under has one number column. It outlives the row, which a
+-- scroll can recycle while the composer stays open.
+local anchor_one_sided = ui.state("comments.anchor_one_sided", { session = 0, one_sided = false })
 local inline_shown = ui.state("comments.inline_shown", 0)
 local closing_mode = ui.state("comments.closing_mode", "")
 local closing_placement = ui.state("comments.closing_placement", nil :: any)
@@ -476,12 +479,16 @@ end
 local function composer_placement(read: () -> any, has_anchor: boolean): any
 	local snapshot = read()
 	local layout = if type(snapshot) == "table" and snapshot.layout == "split" then "split" else "unified"
-	local indent = if layout == "split" then Metrics.split_start() else Metrics.unified_start()
+	local anchored = anchor_one_sided:get()
+	local indent = Metrics.code_start(
+		layout,
+		has_anchor and anchored.session == composer_session:get() and anchored.one_sided
+	)
 	local panel_open = list_open:get() or panel_progress:get() > 0
 	local width = list_width:get()
 	local body = body_width_state:get()
 	local panel = if panel_open then panel_width(snapshot) else 0
-	local key = `{tostring(has_anchor)}|{tostring(panel_open)}|{tostring(width)}|{layout}|{tostring(body)}|{panel}`
+	local key = `{tostring(has_anchor)}|{tostring(panel_open)}|{tostring(width)}|{layout}|{indent}|{tostring(body)}|{panel}`
 	if placement_cache.key == key then
 		return placement_cache.value
 	end
@@ -1630,7 +1637,7 @@ function M.composer_slot(
 	row: number | (() -> number),
 	old: number?,
 	new: number?,
-	layout: string,
+	one_sided: boolean,
 	list_ref: Ref
 ): Node
 	local function row_now(): number
@@ -1682,6 +1689,10 @@ function M.composer_slot(
 		if inline_anchor_row(target, read()) ~= row_now() then
 			return
 		end
+		local anchored = anchor_one_sided:peek()
+		if anchored.session ~= session or anchored.one_sided ~= one_sided then
+			anchor_one_sided:set({ session = session, one_sided = one_sided })
+		end
 		if inline_mounted:peek() ~= session then
 			inline_mounted:set(session)
 		end
@@ -1691,7 +1702,11 @@ function M.composer_slot(
 			end
 		end)
 	end)
-	local indent = if layout == "split" then Metrics.split_start else Metrics.unified_start
+	local function indent(): number
+		local snapshot = read()
+		local layout = if type(snapshot) == "table" and snapshot.layout == "split" then "split" else "unified"
+		return Metrics.code_start(layout, one_sided)
+	end
 	local function max_width(): number
 		if target_state:get() == nil and type(closing_target:get()) == "table" then
 			local frozen = closing_placement:get()
@@ -1808,12 +1823,7 @@ function M.composer_slot(
 	end)
 end
 
-local function inline_indent(layout: string): () -> number
-	return if layout == "split" then Metrics.split_start else Metrics.unified_start
-end
-
-function M.inline_preview(drafts: { any }, layout: string): { Node }
-	local indent = inline_indent(layout)
+function M.inline_preview(drafts: { any }, indent: () -> number): { Node }
 	local cards: { Node } = {}
 	for _, draft in drafts do
 		table.insert(cards, inline_card(draft, indent, nil))
@@ -1827,10 +1837,9 @@ function M.inline(
 	row: number | (() -> number),
 	old: number?,
 	new: number?,
-	layout: string,
+	indent: () -> number,
 	dispatch: Dispatch
 ): (Node, () -> { any })
-	local indent = inline_indent(layout)
 	local function row_now(): number
 		if type(row) == "function" then
 			return math.floor((row :: () -> number)())

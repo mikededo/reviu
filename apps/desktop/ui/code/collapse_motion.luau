@@ -89,7 +89,7 @@ local function view(
 					row_index = zero,
 					attach_top = piece.attach_top,
 				}),
-				Comments.inline_preview(piece.drafts, layout),
+				Comments.inline_preview(piece.drafts, Rows.code_start(piece.payload, layout)),
 			})
 		end
 		-- The body closes toward its header while the files after it rise with
@@ -178,7 +178,7 @@ local function unfold_view(
 					row_index = zero,
 					attach_top = piece.attach_top,
 				}),
-			if piece.header then nil else Comments.inline_preview(piece.drafts, layout),
+			if piece.header then nil else Comments.inline_preview(piece.drafts, Rows.code_start(piece.payload, layout)),
 		})
 	end
 	return ui.div {

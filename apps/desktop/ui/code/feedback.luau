@@ -132,7 +132,12 @@ local function picker(read: () -> Panel?, dispatch: Dispatch): Node
 			items = "center",
 			border = 1,
 			border_color = function(): string return if target().selected then "transparent" else "$border.strong" end,
-			bg = function(): string return if target().selected then "transparent" else "$surface.raised" end,
+			bg = function(): string
+				if menu:get() then
+					return "$hover"
+				end
+				return if target().selected then "transparent" else "$surface.raised"
+			end,
 			hover = { bg = "$hover" },
 			active = { bg = "$pressed" },
 			focus = RING,

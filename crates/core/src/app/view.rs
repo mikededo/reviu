@@ -1236,10 +1236,12 @@ pub enum RowView {
         old_no: Option<u32>,
         new_no: Option<u32>,
         text: String,
+        one_sided: bool,
     },
     SplitLine {
         left: Option<SideLine>,
         right: Option<SideLine>,
+        one_sided: bool,
     },
     Note {
         note: FileNote,
@@ -1673,6 +1675,7 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
             })
         }
         Row::Line { file, hunk, line } => {
+            let one_sided = one_sided(diff.files.get(file)?);
             let line = open
                 .rows
                 .file(diff, file)?
@@ -1685,6 +1688,7 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
                 old_no: line.old_no,
                 new_no: line.new_no,
                 text: line.text.as_str().to_string(),
+                one_sided,
             })
         }
         Row::SplitLine {
@@ -1696,7 +1700,11 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
             let lines = &open.rows.file(diff, file)?.hunks.get(hunk)?.lines;
             let left = left.and_then(|index| lines.get(index).map(|line| side_line(line, true)));
             let right = right.and_then(|index| lines.get(index).map(|line| side_line(line, false)));
-            Some(RowView::SplitLine { left, right })
+            Some(RowView::SplitLine {
+                left,
+                right,
+                one_sided: one_sided(diff.files.get(file)?),
+            })
         }
         Row::Note { file, note } => {
             diff.files.get(file)?;
@@ -1841,6 +1849,10 @@ fn hunk_text(hunk: &Hunk) -> String {
     } else {
         format!("{base} {}", hunk.heading)
     }
+}
+
+fn one_sided(file: &FileDiff) -> bool {
+    matches!(file.status, FileStatus::Added | FileStatus::Deleted)
 }
 
 fn side_line(line: &Line, old_side: bool) -> SideLine {

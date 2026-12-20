@@ -157,6 +157,33 @@ fn shift_click(app: &mut TestApp, id: &str) {
 }
 
 #[test]
+fn an_added_file_drops_the_empty_old_number_column_in_unified() {
+    let harness = code_harness(Settings::default());
+    let (_desktop, mut app) = open_shell(&harness);
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.find(r#"#diff-list >> "one""#).is_some()),
+        "the added file did not render: {:?}",
+        app.error()
+    );
+    let column = (0..16)
+        .find_map(|row| {
+            let id = format!("line-gutter-old-{row}");
+            app.find(&id)?;
+            app.find(&format!("line-gutter-new-{row}"))?;
+            Some(app.bounds(&id).width)
+        })
+        .expect("a context line with both numbers");
+    let start = |app: &mut TestApp, text: &str| app.bounds(&format!(r#"#diff-list >> "{text}""#)).x;
+    let modified = start(&mut app, "added");
+    assert_eq!(start(&mut app, "ctx"), modified);
+    let added = start(&mut app, "one");
+    assert!(
+        (modified - added - column).abs() < 0.5,
+        "an added file's code starts at {added}, a modified file's at {modified}, a number column is {column}"
+    );
+}
+
+#[test]
 fn gutter_clicks_save_single_and_range_drafts_across_unified_and_split() {
     let harness = code_harness(Settings::default());
     let (desktop, mut app) = open_shell(&harness);

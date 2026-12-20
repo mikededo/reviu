@@ -4929,8 +4929,19 @@ fn stack_level_applies_its_range_immediately_and_the_anchor_has_no_text() {
     app.hover("stack-level-3");
     app.frames(90);
     assert_eq!(app.texts(), texts, "hovering a stack row shows a tooltip");
+    let fill = |app: &mut TestApp| quad_style(app, "workspace-stack").map_or(0, |quad| quad.fill.3);
+    assert!(
+        fill(&mut app) > 0,
+        "the stack button lost its fill while its popover is open"
+    );
     app.keys("Escape");
     assert!(app.wait_until(|app| !app.shown("stack-level-3")));
+    app.frames(30);
+    assert_eq!(
+        fill(&mut app),
+        0,
+        "the closed stack keeps its button filled"
+    );
 
     for (index, expected) in [
         (

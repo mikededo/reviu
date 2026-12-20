@@ -709,6 +709,7 @@ fn row_view_maps_every_unified_variant_and_handles_missing_states() {
             old_no: Some(10),
             new_no: Some(10),
             text: "ctx".to_string(),
+            one_sided: false,
         })
     );
     assert_eq!(
@@ -718,6 +719,7 @@ fn row_view_maps_every_unified_variant_and_handles_missing_states() {
             old_no: Some(11),
             new_no: None,
             text: "old".to_string(),
+            one_sided: false,
         })
     );
     assert_eq!(
@@ -727,6 +729,7 @@ fn row_view_maps_every_unified_variant_and_handles_missing_states() {
             old_no: None,
             new_no: Some(11),
             text: "new".to_string(),
+            one_sided: false,
         })
     );
     assert_eq!(
@@ -736,6 +739,7 @@ fn row_view_maps_every_unified_variant_and_handles_missing_states() {
             old_no: None,
             new_no: Some(12),
             text: "added".to_string(),
+            one_sided: false,
         })
     );
     assert_eq!(
@@ -777,6 +781,43 @@ fn row_view_rebuilds_hunk_header_without_trailing_space() {
             text: "@@ -1,1 +1,1 @@".to_string(),
         })
     );
+}
+
+#[test]
+fn row_view_marks_lines_of_added_and_deleted_files_as_one_sided() {
+    let patch = format!(
+        "{}diff --git a/gone.rs b/gone.rs\n\
+deleted file mode 100644\n\
+--- a/gone.rs\n\
++++ /dev/null\n\
+@@ -1 +0,0 @@\n\
+-y\n",
+        added_patch("new.rs")
+    );
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(
+        &mut state,
+        "a",
+        Diff {
+            range: DiffRange {
+                base: CommitId::new("base"),
+                head: CommitId::new("a-head"),
+            },
+            files: parse_git_patch(&patch).expect("fixture patch parses"),
+        },
+    );
+    let one_sided = |state: &AppState, row| match row_view(state, row) {
+        Some(RowView::Line { one_sided, .. } | RowView::SplitLine { one_sided, .. }) => one_sided,
+        other => panic!("expected a line, got {other:?}"),
+    };
+    assert!(one_sided(&state, 2));
+    assert!(one_sided(&state, 5));
+    update(&mut state, Msg::SetLayout(DiffLayout::Split));
+    assert!(one_sided(&state, 2));
+    assert!(one_sided(&state, 5));
+
+    open_diff(&mut state, "a", no_heading_diff());
+    assert!(!one_sided(&state, 2));
 }
 
 #[test]
@@ -839,6 +880,7 @@ fn row_view_maps_split_lines_with_old_and_new_numbers() {
                 no: 10,
                 text: "ctx".to_string(),
             }),
+            one_sided: false,
         })
     );
     assert_eq!(
@@ -854,6 +896,7 @@ fn row_view_maps_split_lines_with_old_and_new_numbers() {
                 no: 11,
                 text: "new".to_string(),
             }),
+            one_sided: false,
         })
     );
     assert_eq!(
@@ -865,6 +908,7 @@ fn row_view_maps_split_lines_with_old_and_new_numbers() {
                 no: 12,
                 text: "added".to_string(),
             }),
+            one_sided: false,
         })
     );
     assert_eq!(row_count(&state), 9);
@@ -1373,7 +1417,7 @@ fn line_row_and_sidebar_item_json_pin_the_ui_field_names() {
         serde_json::to_string(&row_view(&state, 4).expect("line row")).expect("line json");
     assert_eq!(
         line_json,
-        r#"{"type":"line","kind":"added","old_no":null,"new_no":11,"text":"new"}"#
+        r#"{"type":"line","kind":"added","old_no":null,"new_no":11,"text":"new","one_sided":false}"#
     );
     assert_eq!(
         state.route,

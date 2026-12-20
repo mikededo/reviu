@@ -14,6 +14,7 @@ use jj_cli::diff_util::DiffFormat;
 use jj_cli::diff_util::DiffRenderer;
 use jj_cli::diff_util::LineDiffOptions;
 use jj_cli::diff_util::UnifiedDiffOptions;
+use jj_cli::diff_util::get_copy_records;
 use jj_cli::formatter::PlainTextFormatter;
 use jj_cli::revset_util::RevsetExpressionEvaluator;
 use jj_cli::revset_util::default_symbol_resolver;
@@ -410,7 +411,22 @@ impl Session {
         let head_commit = self.commit_hex(head)?;
         let before = base_commit.tree();
         let after = head_commit.tree();
-        let patch = git_diff(&self.repo, &before, &after)?;
+        let mut copies = CopyRecords::default();
+        // The Git backend finds renames in the first tree of a conflicted commit only, which can
+        // pair a deletion with a file that did not change in the merged tree.
+        if !base_commit.has_conflict() && !head_commit.has_conflict() {
+            copies.add_records(
+                get_copy_records(
+                    self.repo.store(),
+                    base_commit.id(),
+                    head_commit.id(),
+                    &EverythingMatcher,
+                )
+                .block_on()
+                .map_err(repo_error)?,
+            );
+        }
+        let patch = git_diff(&self.repo, &before, &after, &copies)?;
         let files = parse_git_patch(&patch)
             .map_err(|error| invalid(format!("invalid git patch: {error}")))?;
         Ok(ReviewDiff {
@@ -727,6 +743,7 @@ fn git_diff(
     repo: &ReadonlyRepo,
     before: &MergedTree,
     after: &MergedTree,
+    copies: &CopyRecords,
 ) -> Result<String, PortError> {
     let converter = RepoPathUiConverter::Fs {
         cwd: PathBuf::from("/"),
@@ -745,14 +762,13 @@ fn git_diff(
     );
     let mut buffer = Vec::new();
     let mut formatter = PlainTextFormatter::new(&mut buffer);
-    let copies = CopyRecords::default();
     renderer
         .show_diff(
             &Ui::null(),
             &mut formatter,
             Diff { before, after },
             &EverythingMatcher,
-            &copies,
+            copies,
             80,
         )
         .block_on()

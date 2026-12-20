@@ -256,7 +256,9 @@ return ui.component(function(props: Props): Node
 		shrink = 0,
 		rounded = "$radius.sm",
 		border = 1,
-		border_color = "$border.strong",
+		border_color = function(): string
+			return if open:get() then "$text.tertiary" else "$border.strong"
+		end,
 		bg = function(): string
 			return local_hex:get()
 		end,

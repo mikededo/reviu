@@ -667,6 +667,7 @@ pub(crate) fn row_view_value(
             old_no,
             new_no,
             text,
+            one_sided,
         } => Value::record([
             ("type", Value::from("line")),
             row_field,
@@ -675,12 +676,18 @@ pub(crate) fn row_view_value(
             ("old_no", old_no.map_or(Value::Nil, number)),
             ("new_no", new_no.map_or(Value::Nil, number)),
             ("text", Value::from(text.as_str())),
+            ("one_sided", Value::Bool(*one_sided)),
             ("spans", spans_value(syntax.map(|s| s.line.as_slice()))),
         ]),
-        RowView::SplitLine { left, right } => Value::record([
+        RowView::SplitLine {
+            left,
+            right,
+            one_sided,
+        } => Value::record([
             ("type", Value::from("split_line")),
             row_field,
             across,
+            ("one_sided", Value::Bool(*one_sided)),
             (
                 "left",
                 left.as_ref().map_or(Value::Nil, |line| {

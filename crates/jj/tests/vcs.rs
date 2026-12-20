@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use reviu_core::domain::diff::{Diff, LineKind};
+use reviu_core::domain::diff::{Diff, FileStatus, LineKind};
 use reviu_core::domain::workspace::{BookmarkLevel, CommitId, Workspace, WorkspaceBookmarks};
 use reviu_core::ports::{PortError, Snapshot, Vcs};
 use reviu_jj::JjCli;
@@ -265,6 +265,77 @@ fn diff_refresh_snapshots_unrecorded_changes() {
             .flat_map(|hunk| &hunk.lines)
             .any(|line| { line.kind == LineKind::Added && line.text == "task changed on disk" })
     );
+}
+
+#[test]
+fn diff_shows_a_moved_file_as_one_rename() {
+    if !jj_available() {
+        return;
+    }
+    let fixture = setup();
+    let cli = JjCli::new();
+    let repo = cli.repo(&fixture.root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let default = find_workspace(&workspaces, "default").clone();
+
+    fs::create_dir(fixture.root.join("moved")).expect("create dir");
+    fs::rename(
+        fixture.root.join("base.txt"),
+        fixture.root.join("moved/base.txt"),
+    )
+    .expect("move base");
+
+    let diff = cli
+        .diff(&repo, &default, Snapshot::Refresh)
+        .expect("refresh diff");
+    let moved = diff
+        .files
+        .iter()
+        .find(|file| file.path.as_str() == "moved/base.txt")
+        .expect("moved file");
+    assert_eq!(moved.status, FileStatus::Renamed);
+    assert_eq!(
+        moved.old_path.as_ref().map(|path| path.as_str()),
+        Some("base.txt")
+    );
+    assert!(moved.hunks.is_empty());
+    assert!(!paths(&diff).contains(&"base.txt"));
+}
+
+#[test]
+fn diff_of_a_conflicted_head_does_not_guess_renames() {
+    if !jj_available() {
+        return;
+    }
+    let fixture = setup();
+    let root = &fixture.root;
+    let mut sides = Vec::new();
+    for side in ["left", "right"] {
+        run_jj(root, &["new", "main", "-m", side]);
+        fs::write(root.join("conflict.txt"), format!("{side}\n")).expect("write side");
+        let change = run_jj(root, &["log", "-r", "@", "--no-graph", "-T", "change_id"]);
+        sides.push(change.trim().to_string());
+    }
+    run_jj(root, &["new", &sides[0], &sides[1]]);
+    fs::create_dir(root.join("moved")).expect("create dir");
+    fs::rename(root.join("base.txt"), root.join("moved/base.txt")).expect("move base");
+
+    let cli = JjCli::new();
+    let repo = cli.repo(root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let default = find_workspace(&workspaces, "default").clone();
+    let diff = cli
+        .diff(&repo, &default, Snapshot::Refresh)
+        .expect("refresh diff");
+    assert!(
+        diff.files
+            .iter()
+            .all(|file| file.status != FileStatus::Renamed),
+        "{:?}",
+        paths(&diff)
+    );
+    assert!(paths(&diff).contains(&"base.txt"));
+    assert!(paths(&diff).contains(&"moved/base.txt"));
 }
 
 #[test]

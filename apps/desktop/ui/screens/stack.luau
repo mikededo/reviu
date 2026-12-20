@@ -210,8 +210,12 @@ local function view(read: () -> Model?, dispatch: Dispatch): Node
 				items = "center",
 				justify = "center",
 				cursor = "pointer",
-				bg = "transparent",
-				color = "$text.secondary",
+				bg = function(): string
+					return if open:get() then "$hover" else "transparent"
+				end,
+				color = function(): string
+					return if open:get() then "$text.primary" else "$text.secondary"
+				end,
 				hover = { bg = "$hover", color = "$text.primary" },
 				active = { bg = "$pressed" },
 				focus = RING,
