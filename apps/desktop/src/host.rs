@@ -2606,6 +2606,10 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "save_guide_rules" => Some(Msg::SaveGuideRules),
         "set_repo_guide_rules" => Some(Msg::SetRepoGuideRules(as_text(value?)?.to_string())),
         "save_repo_guide_rules" => Some(Msg::SaveRepoGuideRules),
+        "set_large_diff_lines" => {
+            let lines = u32::try_from(as_u64(value?)?).ok()?;
+            Some(Msg::SetLargeDiffLines(lines))
+        }
         "set_guide_days" => {
             let days = u32::try_from(as_u64(value?)?).ok()?;
             Some(Msg::SetGuideDays(days))
@@ -2666,6 +2670,7 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         }
         "toggle_seen" => Some(Msg::ToggleSeen(file_arg(state, value?)?)),
         "toggle_collapsed" => Some(Msg::ToggleCollapsed(file_arg(state, value?)?)),
+        "show_large_file" => Some(Msg::ShowLargeFile(file_arg(state, value?)?)),
         "set_all_collapsed" => {
             let value = value?;
             Some(Msg::SetAllCollapsed {

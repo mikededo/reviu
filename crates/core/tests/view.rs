@@ -745,6 +745,7 @@ fn row_view_maps_every_unified_variant_and_handles_missing_states() {
     assert_eq!(
         row_view(&state, 7),
         Some(RowView::Note {
+            file: 1,
             note: reviu_core::app::diff_rows::FileNote::Binary,
         })
     );
@@ -765,6 +766,7 @@ fn row_view_maps_every_unified_variant_and_handles_missing_states() {
     assert_eq!(
         row_view(&state, 9),
         Some(RowView::Note {
+            file: 2,
             note: reviu_core::app::diff_rows::FileNote::RenamedOnly,
         })
     );

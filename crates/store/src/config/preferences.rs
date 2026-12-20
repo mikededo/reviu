@@ -81,6 +81,15 @@ impl FileConfigStore {
         settings.files.generated = hidden("generated", defaults.files.generated)?;
         settings.files.vendored = hidden("vendored", defaults.files.vendored)?;
         settings.files.agent_config = hidden("agent_config", defaults.files.agent_config)?;
+        settings.large_diff_lines = match visibility.get("large_diff_lines") {
+            None => defaults.large_diff_lines,
+            Some(item) => item
+                .as_integer()
+                .and_then(|lines| u32::try_from(lines).ok())
+                .ok_or_else(|| {
+                    self.invalid("visibility.large_diff_lines must be a non-negative integer")
+                })?,
+        };
         settings.guide_days = match guide.get("keep_days") {
             None => defaults.guide_days,
             Some(item) => item
@@ -98,6 +107,7 @@ impl FileConfigStore {
         };
         owns |= doc.contains_key("theme")
             || code.contains_key("layout")
+            || visibility.contains_key("large_diff_lines")
             || guide.contains_key("keep_days")
             || guide.contains_key("rules");
         Ok(owns.then_some(settings))
@@ -131,6 +141,11 @@ impl FileConfigStore {
         set(visibility, "set_apart", settings.set_apart);
         set(visibility, "simplified_tests", settings.simplified_tests);
         set(visibility, "hide_empty_workspaces", settings.hide_empty);
+        set(
+            visibility,
+            "large_diff_lines",
+            i64::from(settings.large_diff_lines),
+        );
         let hide = section(visibility, "hide")?;
         set(hide, "tests", settings.files.tests);
         set(hide, "lockfiles", settings.files.lockfiles);

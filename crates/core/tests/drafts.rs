@@ -2700,10 +2700,42 @@ fn reveal_draft_unfolds_and_scrolls_to_the_first_anchored_line_without_a_compose
         state.route,
         Route::Workspace { tab: Tab::Code, .. }
     ));
-    let open = open(&state);
-    assert!(!open.collapsed.contains(&RepoPath::new("src/a.rs")));
-    let request = open.scroll_to.expect("reveal scroll");
+    let open_view = open(&state);
+    assert!(!open_view.collapsed.contains(&RepoPath::new("src/a.rs")));
+    let request = open_view.scroll_to.expect("reveal scroll");
     assert_eq!(request.align, ScrollAlign::Start);
+    assert!(matches!(
+        view::row_view(&state, request.row),
+        Some(view::RowView::Line {
+            old_no: Some(2),
+            ..
+        })
+    ));
+
+    // That jump showed no held file, so src/a.rs (three changed lines) still
+    // follows a lower limit; a jump while it is held shows it.
+    let size_note = |state: &AppState| {
+        open(state).rows.rows.iter().any(|row| {
+            matches!(
+                row,
+                reviu_core::app::diff_rows::Row::Note {
+                    file: 0,
+                    note: reviu_core::app::diff_rows::FileNote::Large { lines: 3 },
+                }
+            )
+        })
+    };
+    update(&mut state, Msg::SetLargeDiffLines(2));
+    assert!(size_note(&state));
+    update(
+        &mut state,
+        Msg::RevealDraft {
+            workspace: "a".into(),
+            id: "range".into(),
+        },
+    );
+    assert!(!size_note(&state));
+    let request = open(&state).scroll_to.expect("reveal scroll");
     assert!(matches!(
         view::row_view(&state, request.row),
         Some(view::RowView::Line {

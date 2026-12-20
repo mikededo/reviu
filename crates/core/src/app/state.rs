@@ -27,7 +27,7 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use crate::app::context::{self, ExpandedFile};
-use crate::app::diff_rows::{DiffRows, OutlineView, Row};
+use crate::app::diff_rows::{DiffRows, OutlineView, Row, held_back};
 use crate::app::file_tree::{TreeKind, TreeRow, file_tree_filtered};
 use crate::app::palette::{self, Command, PaletteMsg, PaletteState};
 use crate::app::projects::ProjectSlot;
@@ -449,6 +449,10 @@ pub struct OpenWorkspace {
     pub filter: String,
     pub collapsed: BTreeSet<RepoPath>,
     pub collapsed_dirs: BTreeSet<RepoPath>,
+    /// Large files the reader asked to see, by the patch they asked for, until
+    /// the reader leaves the workspace: unlike the rest of the view, it is not
+    /// cached, so no background read can bring an old reveal back.
+    pub shown_large: BTreeMap<RepoPath, u64>,
     pub selected: BTreeSet<usize>,
     pub select_anchor: Option<usize>,
     outlines: Outlines,
@@ -500,6 +504,7 @@ impl OpenWorkspace {
             filter: String::new(),
             collapsed: BTreeSet::new(),
             collapsed_dirs: BTreeSet::new(),
+            shown_large: BTreeMap::new(),
             selected: BTreeSet::new(),
             select_anchor: None,
             outlines: Outlines::default(),
@@ -1076,6 +1081,10 @@ pub enum Msg {
         result: Result<ExpandedFile, String>,
     },
     ToggleCollapsed(usize),
+    /// Shows a file held back for its size, until its patch changes.
+    ShowLargeFile(usize),
+    /// 0 holds back no file.
+    SetLargeDiffLines(u32),
     /// Collapses or expands every visible file at once. `from_row` is the
     /// row being read, so its file stays in view after the rows change.
     SetAllCollapsed {
@@ -1994,6 +2003,17 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         Msg::ToggleCollapsed(file) => {
             toggle_collapsed(state, file);
             Vec::new()
+        }
+        Msg::ShowLargeFile(file) => {
+            show_large_file(state, file);
+            Vec::new()
+        }
+        Msg::SetLargeDiffLines(lines) => {
+            if state.settings.large_diff_lines != lines {
+                state.settings.large_diff_lines = lines;
+                rebuild_rows(state);
+            }
+            save_settings_if_loaded(state)
         }
         Msg::SetAllCollapsed {
             collapsed,
@@ -2929,6 +2949,14 @@ fn open_workspace_with_comparison(
     };
     state.next_request += 1;
     let request = state.next_request;
+    // Another comparison of the same workspace is no visit's end: a patch that
+    // is the same in both stays shown.
+    let carried = state
+        .open
+        .as_mut()
+        .filter(|open| open.name == name)
+        .map(|open| std::mem::take(&mut open.shown_large))
+        .unwrap_or_default();
     if comparison == Comparison::Task {
         if !restore_ready_task(state, &name, request) {
             state.open = Some(OpenWorkspace::new(name.clone(), request));
@@ -2946,6 +2974,13 @@ fn open_workspace_with_comparison(
         open.revisions = Load::Idle;
         open.revisions_request = None;
         open.stack = None;
+    }
+    if !carried.is_empty()
+        && let Some(open) = state.open.as_mut()
+        && open.name == name
+    {
+        open.shown_large = carried;
+        rebuild_rows(state);
     }
     state.route = Route::Workspace {
         name,
@@ -3688,6 +3723,11 @@ fn install_open_diff(
     let prepared = crate::app::palette::prepare_files(&diff);
     if let Some(open) = state.open.as_mut() {
         open.palette_files = prepared;
+        // Only a fresh read moves the patch on: a cached diff shown while it
+        // loads must not end a reveal the fresh one still matches.
+        if !open.shown_large.is_empty() {
+            prune_shown_large(&mut open.shown_large, &diff);
+        }
     }
     let old_diff = match state.open.as_ref().map(|open| &open.diff) {
         Some(Load::Ready(old)) => Some(Arc::clone(old)),
@@ -3805,10 +3845,17 @@ fn install_open_diff(
 }
 
 fn leave_open(state: &mut AppState) {
+    let mut revealed = false;
     if let Some(open) = state.open.as_mut() {
         open.scroll_to = None;
         open.composer_scroll = None;
         open.composer_session = None;
+        revealed = !open.shown_large.is_empty();
+        open.shown_large.clear();
+    }
+    // Home keeps the workspace open behind it: its rows must hold the files back too.
+    if revealed {
+        rebuild_rows(state);
     }
     remember_open(state);
 }
@@ -3938,6 +3985,7 @@ fn restore_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u
         open.revisions = std::mem::replace(&mut previous.revisions, Load::Idle);
         open.revisions_request = previous.revisions_request.take();
         open.stack = previous.stack.take();
+        open.shown_large = std::mem::take(&mut previous.shown_large);
     }
     open.diff = Load::Ready(Arc::clone(&cached.diff));
     open.diff_bytes = cached.diff_bytes;
@@ -3982,6 +4030,16 @@ fn restore_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u
     prune_hidden_selection(state);
     rebuild_with_context(state, view.expanded);
     rebuild_tree(state);
+}
+
+/// A reveal is for one patch: once the diff moves on, it never comes back.
+fn prune_shown_large(shown: &mut BTreeMap<RepoPath, u64>, diff: &Diff) {
+    let current: BTreeMap<&RepoPath, u64> = diff
+        .files
+        .iter()
+        .map(|file| (&file.path, file.fingerprint))
+        .collect();
+    shown.retain(|path, fingerprint| current.get(path) == Some(fingerprint));
 }
 
 fn remap_view(old: &Diff, new: &Diff, mut view: CachedView) -> CachedView {
@@ -4227,6 +4285,20 @@ fn toggle_collapsed(state: &mut AppState, file_index: usize) {
     rebuild_rows(state);
 }
 
+fn show_large_file(state: &mut AppState, file_index: usize) {
+    let Some(open) = state.open.as_mut() else {
+        return;
+    };
+    let Load::Ready(diff) = &open.diff else {
+        return;
+    };
+    let Some(file) = diff.files.get(file_index) else {
+        return;
+    };
+    open.shown_large.insert(file.path.clone(), file.fingerprint);
+    rebuild_rows(state);
+}
+
 fn set_all_collapsed(state: &mut AppState, collapsed: bool, from_row: Option<usize>) {
     let AppState { open, settings, .. } = &mut *state;
     let Some(open) = open.as_mut() else {
@@ -4414,6 +4486,17 @@ fn reveal_draft(state: &mut AppState, workspace: &str, id: &str) -> Vec<Effect> 
     let line = draft.side.zip(draft.start).filter(|_| !draft.outdated);
     if let Some((side, number)) = line {
         open.collapsed.remove(&RepoPath::new(&draft.path));
+        // A draft on a line asks for that line, whatever the file's size. Only
+        // a held file is shown: one on screen keeps following the limit.
+        if let Some((path, fingerprint)) = open
+            .diff
+            .ready()
+            .and_then(|diff| diff.files.get(file))
+            .filter(|target| held_back(target, state.settings.large_diff_lines, &open.shown_large))
+            .map(|target| (target.path.clone(), target.fingerprint))
+        {
+            open.shown_large.insert(path, fingerprint);
+        }
         if state.settings.simplified_tests
             && let Some(Some(outline)) = open.outlines.loaded.get(&file)
             && let Some(entry) = state
@@ -5173,11 +5256,13 @@ fn rebuild_with_context(state: &mut AppState, expanded: BTreeMap<usize, Expanded
     {
         open.outlines.needed.clear();
         let entry = workspaces.iter().find(|e| e.workspace.name == open.name);
+        let shown_large = &open.shown_large;
         let rows = Arc::new(DiffRows::with_context(
             diff,
             layout,
             &open.collapsed,
             |file| !settings.hides_file(file.path.as_str()),
+            |file| held_back(file, settings.large_diff_lines, shown_large),
             expanded,
             entry
                 .filter(|_| settings.simplified_tests && !recovery.contains(&open.name))

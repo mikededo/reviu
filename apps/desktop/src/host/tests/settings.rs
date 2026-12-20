@@ -3124,6 +3124,99 @@ fn guide_page_saves_general_and_repo_rules_once_when_closing_and_grows_fields() 
 }
 
 #[test]
+fn a_large_file_waits_behind_its_note_until_shown_and_the_limit_saves() {
+    // src/a.rs changes three lines: above a limit of two it waits.
+    let harness = harness_with(Settings {
+        large_diff_lines: 2,
+        ..Settings::default()
+    });
+    let (_, mut app) = ready_shell(&harness);
+    open_workspace(&mut app, "workspace-a", "a");
+    let note = r#"#diff-list >> "No se muestra por su tamaño: 3 líneas cambiadas""#;
+    assert!(app.wait_until(|app| app.shown(note)), "{}", app.tree());
+    assert!(app.find(r#"#diff-list >> "added""#).is_none());
+    // The button sits at the end of the note's row, against the right edge.
+    let button = app.bounds("show-large-1");
+    let text = app.bounds(note);
+    assert!(text.x + text.width <= button.x, "{text:?} {button:?}");
+    assert!(
+        (button.y + button.height / 2. - (text.y + text.height / 2.)).abs() < 1.,
+        "{text:?} {button:?}"
+    );
+    let seen = app.bounds(r#"#diff-list row 1 >> role:checkbox"#);
+    assert!(
+        (button.x + button.width - (seen.x + seen.width)).abs() < 0.5,
+        "{button:?} {seen:?}"
+    );
+
+    app.click("show-large-1");
+    assert!(app.wait_until(|app| app.shown(r#"#diff-list >> "added""#)));
+    assert!(app.find(note).is_none());
+    assert!(
+        harness.saved().is_empty(),
+        "showing one file is not a setting"
+    );
+
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    ensure_visibility(&mut app);
+    app.scroll("settings-content", 600.);
+    app.frames(2);
+    // 2 is no offered option: none reads as chosen.
+    assert_eq!(
+        semantic_checked(
+            &mut app,
+            r#"#settings-large-diff-lines >> role:radio "5.000""#
+        ),
+        Some(false)
+    );
+    app.click(r#"#settings-large-diff-lines >> role:radio "Sin límite""#);
+    wait_saved(&mut app, &harness, |settings| {
+        settings.large_diff_lines == 0
+    });
+    assert_eq!(
+        semantic_checked(
+            &mut app,
+            r#"#settings-large-diff-lines >> role:radio "Sin límite""#
+        ),
+        Some(true)
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_custom_large_limit_is_its_own_option_and_keyboard_entry_keeps_it() {
+    let harness = harness_with(Settings {
+        large_diff_lines: 7_500,
+        ..Settings::default()
+    });
+    let (_, mut app) = ready_shell(&harness);
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    ensure_visibility(&mut app);
+    app.scroll("settings-content", 600.);
+    app.frames(2);
+    let options: Vec<String> = ["2.000", "5.000", "7.500", "10.000", "Sin límite"]
+        .iter()
+        .map(|label| format!(r#"#settings-large-diff-lines >> role:radio "{label}""#))
+        .collect();
+    let order: Vec<f32> = options.iter().map(|option| app.bounds(option).x).collect();
+    assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
+    assert_eq!(semantic_checked(&mut app, &options[2]), Some(true));
+    // Tab enters the group on its checked option, which saves nothing.
+    for _ in 0..40 {
+        if app.ui.input.focused() == app.find(&options[2]) {
+            break;
+        }
+        app.keys("Tab");
+    }
+    assert_eq!(app.ui.input.focused(), app.find(&options[2]));
+    app.frames(4);
+    assert!(harness.saved().is_empty(), "{:?}", harness.saved());
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn guide_days_option_dispatches_and_keeps_other_settings() {
     let initial = Settings {
         theme: ThemeChoice::Dark,

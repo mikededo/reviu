@@ -485,6 +485,10 @@ impl CachedModel {
             ("file_rules", file_rules_value(&input.files)),
             ("hide_empty", Value::Bool(input.hide_empty)),
             ("guide_days", Value::Num(input.guide_days as f64)),
+            (
+                "large_diff_lines",
+                Value::Num(input.large_diff_lines as f64),
+            ),
             ("guide_rail_open", Value::Bool(input.guide_rail_open)),
             ("guide_rules", Value::from(input.guide_rules.as_str())),
             (
@@ -521,6 +525,7 @@ struct ScalarInput {
     files: FileRules,
     hide_empty: bool,
     guide_days: u32,
+    large_diff_lines: u32,
     guide_rail_open: bool,
     guide_rules: String,
     repo_guide_rules: Option<reviu_core::app::state::RepoGuideRulesView>,
@@ -545,6 +550,7 @@ impl ScalarInput {
             files: state.settings.files,
             hide_empty: state.settings.hide_empty,
             guide_days: state.settings.guide_days,
+            large_diff_lines: state.settings.large_diff_lines,
             guide_rail_open: state.settings.guide_rail_open,
             guide_rules: state.guide_rules.general.clone(),
             repo_guide_rules: reviu_core::app::state::repo_guide_rules_view(state),
@@ -568,6 +574,7 @@ impl ScalarInput {
             && self.files == state.settings.files
             && self.hide_empty == state.settings.hide_empty
             && self.guide_days == state.settings.guide_days
+            && self.large_diff_lines == state.settings.large_diff_lines
             && self.guide_rail_open == state.settings.guide_rail_open
             && self.guide_rules == state.guide_rules.general
             && self.repo_guide_rules == reviu_core::app::state::repo_guide_rules_view(state)

@@ -3,6 +3,7 @@
 -- the count of currently hidden files.
 
 require("../../ds/theme")
+local Segmented = require("../../ds/segmented")
 local Layout = require("./layout")
 local Model = require("./model")
 
@@ -19,6 +20,14 @@ local KINDS = {
 	{ kind = "agent_config", label = "Configuración de agentes", description = "AGENTS.md, CLAUDE.md, .claude/, .cursor/" },
 }
 
+-- Changed lines above which a file waits behind a note; "0" holds back none.
+local LARGE = {
+	{ label = "2.000", value = "2000" },
+	{ label = "5.000", value = "5000" },
+	{ label = "10.000", value = "10000" },
+	{ label = "Sin límite", value = "0" },
+}
+
 local function snapshot(read: () -> any): any
 	return Model.snapshot(read)
 end
@@ -33,6 +42,45 @@ local function hidden_files(read: () -> any): number
 		return math.floor(code.hidden_files)
 	end
 	return 0
+end
+
+local function large_value(read: () -> any): string
+	local value = snapshot(read).large_diff_lines
+	return if type(value) == "number" and value >= 0 then tostring(math.floor(value)) else "5000"
+end
+
+-- 7500 reads 7.500, as the offered options do.
+local function thousands(value: string): string
+	local out = value
+	while true do
+		local next, count = string.gsub(out, "^(%d+)(%d%d%d)", "%1.%2")
+		if count == 0 then
+			return out
+		end
+		out = next
+	end
+end
+
+-- A limit set in config.toml outside the presets is an option of its own, in
+-- order: with nothing checked, focus would land on the first preset and save it.
+local function large_options(read: () -> any): { Segmented.Option }
+	local current = large_value(read)
+	for _, option in LARGE do
+		if option.value == current then
+			return LARGE
+		end
+	end
+	local options: { Segmented.Option } = {}
+	local placed = false
+	for _, option in LARGE do
+		local preset = tonumber(option.value) or 0
+		if not placed and (preset == 0 or preset > (tonumber(current) or 0)) then
+			table.insert(options, { label = thousands(current), value = current })
+			placed = true
+		end
+		table.insert(options, option)
+	end
+	return options
 end
 
 local Visibility = ui.component(function(props: Props): Node
@@ -90,6 +138,37 @@ local Visibility = ui.component(function(props: Props): Node
 		Layout.section("Workspaces", Layout.rows {
 			switch("settings-hide-empty", "Ocultar los que no tienen cambios", "hide_empty"),
 		}),
+		ui.column {
+			w_full = true,
+			gap = "$space.2",
+			items = "stretch",
+			Layout.section("Archivos grandes", Layout.rows {
+				Layout.row("Mostrar hasta", Segmented.view {
+					id = "settings-large-diff-lines",
+					label = "Mostrar hasta",
+					value = function(): string
+						return large_value(props.read)
+					end,
+					-- Read as the page mounts; reopening the page reads a newer value.
+					options = large_options(props.read),
+					on_change = function(value: string)
+						local lines = tonumber(value)
+						if lines ~= nil then
+							props.dispatch("set_large_diff_lines", math.floor(lines))
+						end
+					end,
+				}),
+			}),
+			ui.text {
+				id = "settings-large-diff-lines-help",
+				"Líneas cambiadas. Un archivo con más sale cerrado en el diff, con un botón para mostrarlo.",
+				literal = true,
+				pl = "$space.5",
+				pr = "$space.5",
+				text_size = "$font.size.sm",
+				color = "$text.tertiary",
+			},
+		},
 	}
 end)
 

@@ -1107,6 +1107,26 @@ fn a_partial_config_defaults_missing_keys_and_preserves_future_keys_and_comments
 }
 
 #[test]
+fn the_large_diff_limit_lives_in_the_config_and_rejects_negatives() {
+    let dir = tempdir().unwrap();
+    let store = FsStore::new(dir.path().to_owned());
+    let toml = dir.path().join("config.toml");
+    fs::write(&toml, "[visibility]\nlarge_diff_lines = 0\n").unwrap();
+    let mut settings = load_settings(&store);
+    assert_eq!(settings.large_diff_lines, 0);
+    settings.large_diff_lines = 10_000;
+    save_settings(&store, &settings);
+    assert!(
+        fs::read_to_string(&toml)
+            .unwrap()
+            .contains("large_diff_lines = 10000")
+    );
+    assert_eq!(load_settings(&store).large_diff_lines, 10_000);
+    fs::write(&toml, "[visibility]\nlarge_diff_lines = -1\n").unwrap();
+    assert!(SettingsStore::load(&store).is_err());
+}
+
+#[test]
 fn all_config_writers_reject_invalid_recognised_keys() {
     let dir = tempdir().unwrap();
     let store = FsStore::new(dir.path().to_owned());

@@ -74,6 +74,10 @@ pub(crate) fn full_value_with_images(
         ("hide_empty", Value::Bool(state.settings.hide_empty)),
         ("guide_days", Value::Num(state.settings.guide_days as f64)),
         (
+            "large_diff_lines",
+            Value::Num(state.settings.large_diff_lines as f64),
+        ),
+        (
             "guide_rail_open",
             Value::Bool(state.settings.guide_rail_open),
         ),
@@ -708,10 +712,18 @@ pub(crate) fn row_view_value(
                 }),
             ),
         ]),
-        RowView::Note { note } => Value::record([
+        RowView::Note { file, note } => Value::record([
             ("type", Value::from("note")),
             row_field,
+            ("file", count(*file)),
             ("note", Value::from(file_note_name(*note))),
+            (
+                "lines",
+                match note {
+                    FileNote::Large { lines } => short_count(*lines),
+                    _ => Value::Nil,
+                },
+            ),
         ]),
     }
 }
@@ -766,6 +778,7 @@ fn file_note_name(note: FileNote) -> &'static str {
         FileNote::ModeOnly => "mode_only",
         FileNote::RenamedOnly => "renamed_only",
         FileNote::Empty => "empty",
+        FileNote::Large { .. } => "large",
     }
 }
 

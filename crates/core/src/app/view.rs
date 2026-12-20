@@ -1272,6 +1272,7 @@ pub enum RowView {
         one_sided: bool,
     },
     Note {
+        file: usize,
         note: FileNote,
     },
 }
@@ -1736,7 +1737,7 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
         }
         Row::Note { file, note } => {
             diff.files.get(file)?;
-            Some(RowView::Note { note })
+            Some(RowView::Note { file, note })
         }
     }
 }

@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use reviu_core::app::diff_rows::{DiffRows, Row};
+use reviu_core::app::diff_rows::{DiffRows, FileNote, Row};
 use reviu_core::app::file_tree::{TreeKind, file_tree};
 use reviu_core::app::palette::{Command as PaletteCommand, items as palette_items};
 use reviu_core::app::state::{
@@ -1515,6 +1515,288 @@ fn set_filter_and_toggle_dir_rebuild_the_tree() {
     let workspace = open(&state);
     assert!(workspace.collapsed_dirs.is_empty());
     assert!(workspace.tree.iter().any(|row| row.name == "a.rs"));
+}
+
+#[test]
+fn a_large_file_waits_behind_a_note_until_shown_and_again_when_its_patch_changes() {
+    fn patch(lines: usize) -> Diff {
+        let added: String = (0..lines).map(|line| format!("+{line}\n")).collect();
+        let big = format!(
+            "diff --git a/big.pen b/big.pen\nnew file mode 100644\n--- /dev/null\n+++ b/big.pen\n@@ -0,0 +1,{lines} @@\n{added}"
+        );
+        Diff {
+            range: DiffRange {
+                base: CommitId::new("base"),
+                head: CommitId::new("a-head"),
+            },
+            files: parse_git_patch(&format!("{}{big}", added_patch("a.rs")))
+                .expect("fixture patch parses"),
+        }
+    }
+    fn reload(state: &mut AppState, diff: Diff) {
+        update(state, Msg::Reload);
+        let request = open(state).request;
+        update(
+            state,
+            Msg::DiffLoaded {
+                request,
+                result: Ok(diff),
+            },
+        );
+    }
+    fn big_rows(state: &AppState) -> Vec<Row> {
+        open(state)
+            .rows
+            .rows
+            .iter()
+            .filter(|row| match row {
+                Row::FileHeader { file }
+                | Row::Note { file, .. }
+                | Row::Line { file, .. }
+                | Row::HunkHeader { file, .. } => *file == 1,
+                _ => false,
+            })
+            .collect()
+    }
+    let held = vec![
+        Row::FileHeader { file: 1 },
+        Row::Note {
+            file: 1,
+            note: FileNote::Large { lines: 3 },
+        },
+    ];
+
+    let mut state = state_with_workspaces(&["a", "b"]);
+    assert_eq!(state.settings.large_diff_lines, 5_000);
+    let effects = update(&mut state, Msg::SetLargeDiffLines(2));
+    assert!(
+        matches!(effects.as_slice(), [Effect::SaveSettings(saved)] if saved.large_diff_lines == 2)
+    );
+    open_diff(&mut state, "a", patch(3));
+    assert_eq!(big_rows(&state), held);
+    assert!(
+        open(&state)
+            .rows
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::Line { file: 0, .. })),
+        "a small file shows as before"
+    );
+
+    assert!(update(&mut state, Msg::ShowLargeFile(1)).is_empty());
+    assert_eq!(
+        big_rows(&state).len(),
+        2 + 3,
+        "header, hunk and three lines"
+    );
+    // The same patch again keeps it shown, as does another tab.
+    reload(&mut state, patch(3));
+    assert_eq!(big_rows(&state).len(), 5);
+    update(&mut state, Msg::SetTab(Tab::Guide));
+    update(&mut state, Msg::SetTab(Tab::Code));
+    assert_eq!(big_rows(&state).len(), 5);
+    // Collapsing still wins over a shown file.
+    update(&mut state, Msg::ToggleCollapsed(1));
+    assert_eq!(big_rows(&state), vec![Row::FileHeader { file: 1 }]);
+    update(&mut state, Msg::ToggleCollapsed(1));
+
+    // A changed patch is a new one: it waits again.
+    reload(&mut state, patch(4));
+    assert_eq!(
+        big_rows(&state),
+        vec![
+            Row::FileHeader { file: 1 },
+            Row::Note {
+                file: 1,
+                note: FileNote::Large { lines: 4 },
+            },
+        ]
+    );
+    // The old patch back is not the one asked for any more.
+    reload(&mut state, patch(3));
+    assert_eq!(big_rows(&state), held);
+    // Next change stops at the note: the file's changes are behind it.
+    let note_row = open(&state)
+        .rows
+        .rows
+        .iter()
+        .position(|row| matches!(row, Row::Note { file: 1, .. }))
+        .expect("note row");
+    let rows = open(&state).rows.clone();
+    let diff = open(&state).diff.ready().expect("diff").clone();
+    assert_eq!(rows.next_change(&diff, note_row - 1), Some(note_row));
+    assert_eq!(rows.prev_change(&diff, note_row + 1), Some(note_row));
+    reload(&mut state, patch(4));
+    // At the limit a file shows; 0 holds back none.
+    update(&mut state, Msg::SetLargeDiffLines(4));
+    assert_eq!(big_rows(&state).len(), 2 + 4);
+    update(&mut state, Msg::SetLargeDiffLines(3));
+    assert_eq!(big_rows(&state).len(), 2);
+    update(&mut state, Msg::SetLargeDiffLines(0));
+    assert_eq!(big_rows(&state).len(), 2 + 4);
+}
+
+#[test]
+fn leaving_a_workspace_ends_its_reveals() {
+    let added: String = (0..3).map(|line| format!("+{line}\n")).collect();
+    let big = parse_git_patch(&format!(
+        "diff --git a/big.pen b/big.pen\nnew file mode 100644\n--- /dev/null\n+++ b/big.pen\n@@ -0,0 +1,3 @@\n{added}"
+    ))
+    .expect("fixture patch parses");
+    let diff = Diff {
+        range: DiffRange {
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+        },
+        files: big,
+    };
+    let held = |state: &AppState| {
+        open(state)
+            .rows
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::Note { file: 0, .. }))
+    };
+    // Home keeps the workspace open behind it; another workspace caches it.
+    for away in ["home", "b"] {
+        let mut state = state_with_workspaces(&["a", "b"]);
+        update(&mut state, Msg::SetLargeDiffLines(2));
+        open_diff(&mut state, "a", diff.clone());
+        update(&mut state, Msg::ShowLargeFile(0));
+        assert!(!held(&state));
+        if away == "home" {
+            update(&mut state, Msg::GoHome);
+            assert!(held(&state), "the rows Home keeps hold it back too");
+        } else {
+            open_diff(&mut state, "b", diff_of(&["b.rs"], "b-head"));
+        }
+        update(&mut state, Msg::OpenWorkspace("a".into()));
+        assert!(held(&state), "{away}: the reveal outlived the visit");
+    }
+}
+
+#[test]
+fn another_comparison_of_the_same_workspace_keeps_an_unchanged_reveal() {
+    use reviu_core::app::state::Comparison;
+    let added: String = (0..3).map(|line| format!("+{line}\n")).collect();
+    let big = |base: &str| {
+        Diff {
+        range: DiffRange {
+            base: CommitId::new(base),
+            head: CommitId::new("a-head"),
+        },
+        files: parse_git_patch(&format!(
+            "diff --git a/big.pen b/big.pen\nnew file mode 100644\n--- /dev/null\n+++ b/big.pen\n@@ -0,0 +1,3 @@\n{added}"
+        ))
+        .expect("fixture patch parses"),
+    }
+    };
+    let held = |state: &AppState| {
+        open(state)
+            .rows
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::Note { file: 0, .. }))
+    };
+    let deliver = |state: &mut AppState, diff: Diff| {
+        let request = open(state).request;
+        update(
+            state,
+            Msg::DiffLoaded {
+                request,
+                result: Ok(diff),
+            },
+        );
+    };
+    let mut state = state_with_workspaces(&["a"]);
+    update(&mut state, Msg::SetLargeDiffLines(2));
+    open_diff(&mut state, "a", big("base"));
+    update(&mut state, Msg::ShowLargeFile(0));
+    let reviewed = CommitId::new("b".repeat(40));
+    state.workspaces[0].review.reviewed_at = Some(reviewed.clone());
+    update(
+        &mut state,
+        Msg::SelectComparison(Comparison::SinceReview {
+            base: reviewed.clone(),
+        }),
+    );
+    deliver(&mut state, big(reviewed.as_str()));
+    assert!(matches!(
+        open(&state).comparison,
+        Comparison::SinceReview { .. }
+    ));
+    assert!(!held(&state), "the same patch since the review");
+    update(&mut state, Msg::SelectComparison(Comparison::Task));
+    deliver(&mut state, big("base"));
+    assert!(!held(&state), "the task picked again");
+    update(
+        &mut state,
+        Msg::SelectComparison(Comparison::SinceReview {
+            base: reviewed.clone(),
+        }),
+    );
+    deliver(&mut state, big(reviewed.as_str()));
+    // The sidebar row of the workspace on screen opens its task again.
+    update(&mut state, Msg::OpenWorkspace("a".into()));
+    deliver(&mut state, big("base"));
+    assert_eq!(open(&state).comparison, Comparison::Task);
+    assert!(!held(&state), "back on the task");
+}
+
+#[test]
+fn a_cached_task_shown_while_it_reloads_keeps_a_reveal_the_fresh_task_matches() {
+    use reviu_core::app::state::Comparison;
+    let big = |base: &str, text: &str| {
+        let added: String = (0..3).map(|line| format!("+{text}{line}\n")).collect();
+        Diff {
+            range: DiffRange {
+                base: CommitId::new(base),
+                head: CommitId::new("a-head"),
+            },
+            files: parse_git_patch(&format!(
+                "diff --git a/big.pen b/big.pen\nnew file mode 100644\n--- /dev/null\n+++ b/big.pen\n@@ -0,0 +1,3 @@\n{added}"
+            ))
+            .expect("fixture patch parses"),
+        }
+    };
+    let held = |state: &AppState| {
+        open(state)
+            .rows
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::Note { file: 0, .. }))
+    };
+    let deliver = |state: &mut AppState, diff: Diff| {
+        let request = open(state).request;
+        update(
+            state,
+            Msg::DiffLoaded {
+                request,
+                result: Ok(diff),
+            },
+        );
+    };
+    let mut state = state_with_workspaces(&["a"]);
+    update(&mut state, Msg::SetLargeDiffLines(2));
+    open_diff(&mut state, "a", big("base", "old"));
+    let reviewed = CommitId::new("b".repeat(40));
+    state.workspaces[0].review.reviewed_at = Some(reviewed.clone());
+    update(
+        &mut state,
+        Msg::SelectComparison(Comparison::SinceReview {
+            base: reviewed.clone(),
+        }),
+    );
+    deliver(&mut state, big(reviewed.as_str(), "new"));
+    assert!(matches!(
+        open(&state).comparison,
+        Comparison::SinceReview { .. }
+    ));
+    update(&mut state, Msg::ShowLargeFile(0));
+    update(&mut state, Msg::SelectComparison(Comparison::Task));
+    deliver(&mut state, big("base", "new"));
+    assert_eq!(open(&state).comparison, Comparison::Task);
+    assert!(!held(&state));
 }
 
 #[test]

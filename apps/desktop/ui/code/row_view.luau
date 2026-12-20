@@ -3,7 +3,7 @@
 
 export type LineKind = "context" | "added" | "removed"
 export type FileStatus = "added" | "modified" | "deleted" | "renamed" | "copied"
-export type FileNote = "binary" | "mode_only" | "renamed_only" | "empty"
+export type FileNote = "binary" | "mode_only" | "renamed_only" | "empty" | "large"
 
 export type SyntaxSpan = {
 	start: number,
@@ -75,7 +75,9 @@ export type SplitLine = {
 export type Note = {
 	type: "note",
 	row: number?,
+	file: number,
 	note: FileNote,
+	lines: string?,
 }
 
 export type TestHeader = { type: "test_header", row: number, sort: string }
@@ -103,8 +105,11 @@ local function expand_tabs(text: string): string
 	return table.concat(out)
 end
 
-local function note_label(note: FileNote): string
-	if note == "binary" then
+-- `lines` is the changed-line count a large file shows, already shortened.
+local function note_label(note: FileNote, lines: string?): string
+	if note == "large" then
+		return `No se muestra por su tamaño: {lines or "muchas"} líneas cambiadas`
+	elseif note == "binary" then
 		return "Archivo binario"
 	elseif note == "mode_only" then
 		return "Solo cambian los permisos"
@@ -147,7 +152,7 @@ local function row_text(row: RowView): string
 		end
 		return ""
 	end
-	return note_label(row.note)
+	return note_label(row.note, row.lines)
 end
 
 return {

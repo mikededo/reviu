@@ -57,6 +57,10 @@ pub enum FileNote {
     ModeOnly,
     RenamedOnly,
     Empty,
+    /// Held back for its size until the reader asks for it.
+    Large {
+        lines: u32,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -483,7 +487,15 @@ impl DiffRows {
         collapsed: &BTreeSet<RepoPath>,
         visible: impl Fn(&FileDiff) -> bool,
     ) -> DiffRows {
-        Self::with_context(diff, layout, collapsed, visible, BTreeMap::new(), None)
+        Self::with_context(
+            diff,
+            layout,
+            collapsed,
+            visible,
+            |_| false,
+            BTreeMap::new(),
+            None,
+        )
     }
 
     pub fn file<'a>(&'a self, diff: &'a Diff, index: usize) -> Option<&'a FileDiff> {
@@ -545,6 +557,7 @@ impl DiffRows {
         layout: DiffLayout,
         collapsed: &BTreeSet<RepoPath>,
         visible: impl Fn(&FileDiff) -> bool,
+        held: impl Fn(&FileDiff) -> bool,
         expanded: BTreeMap<usize, ExpandedFile>,
         mut view: Option<OutlineView<'_>>,
     ) -> DiffRows {
@@ -562,6 +575,18 @@ impl DiffRows {
             file_indices.push(file_index);
             rows.push(1, RowKind::FileHeader { file: file_index });
             if collapsed.contains(&file.path) {
+                continue;
+            }
+            if held(file) {
+                rows.push(
+                    1,
+                    RowKind::Note {
+                        file: file_index,
+                        note: FileNote::Large {
+                            lines: changed_lines(file),
+                        },
+                    },
+                );
                 continue;
             }
             if file.hunks.is_empty() {
@@ -1048,6 +1073,16 @@ impl DiffRows {
     }
 }
 
+pub fn changed_lines(file: &FileDiff) -> u32 {
+    file.additions.saturating_add(file.deletions)
+}
+
+/// Whether `file` waits behind a size note: it changes more lines than
+/// `limit` (0 is no limit) and this exact patch was not asked for.
+pub fn held_back(file: &FileDiff, limit: u32, shown: &BTreeMap<RepoPath, u64>) -> bool {
+    limit > 0 && changed_lines(file) > limit && shown.get(&file.path) != Some(&file.fingerprint)
+}
+
 fn file_note(file: &FileDiff) -> FileNote {
     if file.binary {
         return FileNote::Binary;
@@ -1183,6 +1218,11 @@ fn row_is_change(rows: &DiffRows, diff: &Diff, row: Row) -> bool {
                 .any(is_changed)
         }
         Row::Test { open, .. } => !open,
+        // A held file's changes are behind its note: stop there, as at a closed test.
+        Row::Note {
+            note: FileNote::Large { .. },
+            ..
+        } => true,
         Row::TestHeader { .. }
         | Row::Tail { .. }
         | Row::FileHeader { .. }

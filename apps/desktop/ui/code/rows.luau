@@ -596,22 +596,51 @@ end
 
 -- Against the right edge, ending where the header's controls end.
 local function note(row: Note, env: Env): Node
-	return ui.row {
+	local props: { [any]: any } = {
 		w_full = true,
 		items = "center",
 		justify = "end",
+		gap = "$space.4",
 		pl = "$reviu.size.contentInset",
 		pr = "$space.5",
 		py = "$space.3",
 		on_visible = env.on_visible,
 		ui.text {
-			rv.note_label(row.note),
+			rv.note_label(row.note, row.lines),
 			literal = true,
+			min_w = 0,
+			shrink = 1,
+			truncate = true,
 			font = "$font.sans",
 			text_size = "$font.size.sm",
 			color = "$text.tertiary",
 		},
 	}
+	local dispatch = env.dispatch
+	if row.note == "large" and dispatch and not env.preview then
+		table.insert(props, Button {
+			id = `show-large-{row.file}`,
+			label = "Mostrar el diff",
+			h = 22,
+			px = "$space.4",
+			py = 0,
+			shrink = 0,
+			items = "center",
+			border = 1,
+			border_color = "$border.strong",
+			color = "$text.secondary",
+			bg = "transparent",
+			hover = { bg = "$hover" },
+			active = { bg = "$pressed" },
+			focus = { outline = 2, outline_offset = 0, outline_color = "$focus.ring" },
+			cursor = "pointer",
+			on_click = function()
+				dispatch("show_large_file", row.file)
+			end,
+			ui.text { "Mostrar", text_size = "$font.size.sm" },
+		})
+	end
+	return ui.row(props)
 end
 
 local function code_start(row: rv.RowView, layout: Layout): () -> number

@@ -326,6 +326,7 @@ fn remove_preferences(state: &mut serde_json::Value) {
             "guide_rules",
             "guide_days",
             "wrap_code",
+            "large_diff_lines",
         ] {
             fields.remove(key);
         }

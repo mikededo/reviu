@@ -125,8 +125,18 @@ pub struct Settings {
     pub comments_panel_width: Option<u32>,
     #[serde(skip_serializing_if = "is_true")]
     pub wrap_code: bool,
+    /// Above this many changed lines a file waits behind a note until asked
+    /// for; 0 shows every file.
+    #[serde(skip_serializing_if = "is_default_large_diff_lines")]
+    pub large_diff_lines: u32,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub projects: Vec<Repo>,
+}
+
+pub const DEFAULT_LARGE_DIFF_LINES: u32 = 5_000;
+
+fn is_default_large_diff_lines(lines: &u32) -> bool {
+    *lines == DEFAULT_LARGE_DIFF_LINES
 }
 
 fn is_true(value: &bool) -> bool {
@@ -151,6 +161,7 @@ impl Default for Settings {
             guide_rail_open: false,
             comments_panel_width: None,
             wrap_code: true,
+            large_diff_lines: DEFAULT_LARGE_DIFF_LINES,
             projects: Vec::new(),
         }
     }
@@ -176,6 +187,7 @@ struct SettingsJson {
     guide_rail_open: bool,
     comments_panel_width: Option<u32>,
     wrap_code: bool,
+    large_diff_lines: u32,
     projects: Vec<Repo>,
 }
 
@@ -200,6 +212,7 @@ impl Default for SettingsJson {
             guide_rail_open: defaults.guide_rail_open,
             comments_panel_width: defaults.comments_panel_width,
             wrap_code: defaults.wrap_code,
+            large_diff_lines: defaults.large_diff_lines,
             projects: defaults.projects,
         }
     }
@@ -227,6 +240,7 @@ impl<'de> Deserialize<'de> for Settings {
             guide_rail_open: json.guide_rail_open,
             comments_panel_width: json.comments_panel_width,
             wrap_code: json.wrap_code,
+            large_diff_lines: json.large_diff_lines,
             projects: json.projects,
         };
         if json.files.is_none() {
