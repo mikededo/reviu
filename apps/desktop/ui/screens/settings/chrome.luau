@@ -334,7 +334,8 @@ local function crumb(text: string | (() -> string), tone: string, shrink: number
 		shrink = shrink or 0,
 		min_w = 0,
 		truncate = true,
-		text_size = "$font.size.sm",
+		-- The page's title: the size of the theme's name, which takes its place while editing.
+		text_size = "$font.size.lg",
 		color = tone,
 	}
 	if type(text) == "function" then
@@ -347,6 +348,7 @@ end
 
 local function breadcrumb(props: HeaderProps): Node
 	local items: { [any]: any } = {
+		id = "settings-breadcrumb",
 		grow = 1,
 		shrink = 1,
 		min_w = 0,

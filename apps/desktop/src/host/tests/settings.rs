@@ -3236,3 +3236,23 @@ fn the_first_frame_uses_the_saved_theme_not_the_system_appearance() {
     );
     assert_eq!(first_frame_theme(ThemeChoice::Dark), ThemeKind::Dark);
 }
+
+/// The breadcrumb reads as the page's title, the size of the theme's name that takes its
+/// place while a theme is edited.
+#[test]
+fn the_settings_breadcrumb_is_title_sized() {
+    let harness = harness();
+    let (_, mut app) = ready_shell(&harness);
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    for text in ["Ajustes", "/", "Apariencia"] {
+        let node = app
+            .find(&format!(r##"#settings-breadcrumb >> "{text}""##))
+            .unwrap_or_else(|| panic!("no crumb {text}: {}", app.tree()));
+        let size = match app.ui.scene.borrow().kind(node) {
+            zgx::scene::NodeKind::Text { font_size, .. } => *font_size,
+            other => panic!("{text} is not text: {other:?}"),
+        };
+        assert_eq!(size, 14., "{text}");
+    }
+}
