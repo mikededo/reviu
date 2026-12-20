@@ -1,3 +1,5 @@
+mod preferences;
+
 use std::env;
 use std::fs::{self, File, OpenOptions};
 use std::io::ErrorKind;
@@ -11,6 +13,7 @@ use super::write_atomic;
 
 const PROJECTS: &str = "projects";
 
+#[derive(Clone)]
 pub struct FileConfigStore {
     path: PathBuf,
     home: Option<PathBuf>,

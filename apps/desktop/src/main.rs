@@ -50,9 +50,9 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let cwd = std::env::current_dir()?;
     let args: Vec<OsString> = std::env::args_os().collect();
     let vcs_dir = cli::workspace_directory(&args, &cwd);
-    let store = Arc::new(FsStore::default_location()?);
     let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
     let config = FileConfigStore::new(PathBuf::from(home).join(".reviu/config.toml"));
+    let store = Arc::new(FsStore::default_location()?.with_config(config.clone()));
     let data_dir = store.base().to_path_buf();
     let ports = Ports {
         vcs: repository::vcs(&vcs_dir),

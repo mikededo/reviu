@@ -41,17 +41,19 @@ struct CachedReview {
 #[derive(Clone)]
 pub struct FsStore {
     base: PathBuf,
+    config: FileConfigStore,
     clock: Clock,
     reviews: Arc<Mutex<HashMap<PathBuf, CachedReview>>>,
 }
 
 impl FsStore {
     pub fn new(base: PathBuf) -> Self {
-        Self {
-            base,
-            clock: Arc::new(OffsetDateTime::now_utc),
-            reviews: Arc::new(Mutex::new(HashMap::new())),
-        }
+        Self::with_clock(base, OffsetDateTime::now_utc)
+    }
+
+    pub fn with_config(mut self, config: FileConfigStore) -> Self {
+        self.config = config;
+        self
     }
 
     pub fn with_clock(
@@ -59,6 +61,7 @@ impl FsStore {
         clock: impl Fn() -> OffsetDateTime + Send + Sync + 'static,
     ) -> Self {
         Self {
+            config: FileConfigStore::new(base.join("config.toml")),
             base,
             clock: Arc::new(clock),
             reviews: Arc::new(Mutex::new(HashMap::new())),
@@ -309,9 +312,10 @@ impl ReviewStore for FsStore {
 impl SettingsStore for FsStore {
     fn load(&self) -> Result<Settings, PortError> {
         let path = self.settings_path();
-        let content = match fs::read_to_string(&path) {
-            Ok(content) => content,
-            Err(error) if error.kind() == ErrorKind::NotFound => return Ok(Settings::default()),
+        let mut settings = match fs::read_to_string(&path) {
+            Ok(content) => serde_json::from_str(&content)
+                .map_err(|error| PortError::InvalidData(format!("{}: {error}", path.display())))?,
+            Err(error) if error.kind() == ErrorKind::NotFound => Settings::default(),
             Err(error) => {
                 return Err(PortError::InvalidData(format!(
                     "{}: {error}",
@@ -319,14 +323,29 @@ impl SettingsStore for FsStore {
                 )));
             }
         };
-        serde_json::from_str(&content)
-            .map_err(|error| PortError::InvalidData(format!("{}: {error}", path.display())))
+        self.config.load_preferences(&mut settings)?;
+        Ok(settings)
     }
 
     fn save(&self, settings: &Settings) -> Result<(), PortError> {
+        self.config.save_preferences(settings)?;
         let path = self.settings_path();
-        let json = serde_json::to_string_pretty(settings)
-            .map_err(|error| PortError::InvalidData(format!("{}: {error}", path.display())))?;
+        let invalid = |error| PortError::InvalidData(format!("{}: {error}", path.display()));
+        let mut state = serde_json::to_value(settings).map_err(invalid)?;
+        if let Some(fields) = state.as_object_mut() {
+            fields.retain(|key, _| {
+                matches!(
+                    key.as_str(),
+                    "themes"
+                        | "dark_theme"
+                        | "light_theme"
+                        | "guide_rail_open"
+                        | "comments_panel_width"
+                        | "projects"
+                )
+            });
+        }
+        let json = serde_json::to_string_pretty(&state).map_err(invalid)?;
         write_atomic(&path, &json)
     }
 

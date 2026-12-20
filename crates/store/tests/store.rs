@@ -11,8 +11,10 @@ use reviu_core::domain::review::{Anchor, Comment, FeedbackThread, Side, Target, 
 use reviu_core::domain::settings::{DiffLayout, FileRules, Settings, ThemeChoice};
 use reviu_core::domain::theme::{Appearance, CustomTheme, ThemeId};
 use reviu_core::domain::workspace::{CommitId, Repo, RepoPath};
-use reviu_core::ports::{GuideStore, PortError, ReviewStore, SettingsStore, ThreadCandidates};
-use reviu_store::FsStore;
+use reviu_core::ports::{
+    ConfigStore, GuideStore, PortError, ReviewStore, SettingsStore, ThreadCandidates,
+};
+use reviu_store::{FileConfigStore, FsStore};
 use tempfile::tempdir;
 use time::OffsetDateTime;
 use time::format_description::well_known::Rfc3339;
@@ -436,7 +438,10 @@ fn settings_round_trip_and_corrupt_settings_are_invalid() {
             lockfiles: false,
             ..FileRules::default()
         },
-        guide_rules: "Español".to_string(),
+        guide_rules: "Español\nUna más".to_string(),
+        wrap_code: false,
+        set_apart: false,
+        simplified_tests: false,
         guide_days: 30,
         ..Settings::default()
     };
@@ -466,7 +471,8 @@ fn legacy_settings_load_and_are_written_in_the_new_shape() {
     let written = fs::read_to_string(dir.path().join("settings.json")).unwrap();
     assert!(!written.contains("hide_generated"));
     assert!(!written.contains("hide_lockfiles"));
-    assert!(written.contains("\"files\""));
+    assert!(!written.contains("\"files\""));
+    assert_eq!(load_settings(&store), settings);
 }
 
 #[test]
@@ -1039,4 +1045,89 @@ fn old_settings_file_without_theme_fields_loads_with_defaults() {
         fs::read_to_string(dir.path().join("settings.json")).unwrap(),
         original
     );
+}
+
+#[test]
+fn preferences_migrate_once_without_moving_projects_or_losing_comments() {
+    let dir = tempdir().unwrap();
+    let store = FsStore::new(dir.path().to_owned());
+    let json = dir.path().join("settings.json");
+    let toml = dir.path().join("config.toml");
+    let original = "# mine\r\nprojects = [ '/work' ] # keep\r\neditor = 'Zed'\r\n";
+    fs::write(&toml, original).unwrap();
+    fs::write(&json,r#"{"theme":"dark","layout":"split","files":{"tests":"apart","generated":"fold","lockfiles":"show"},"hide_empty":true,"guide_days":20,"guide_rail_open":true,"guide_rules":"One\nTwo"}"#).unwrap();
+    let settings = load_settings(&store);
+    assert_eq!(settings.theme, ThemeChoice::Dark);
+    assert_eq!(settings.layout, DiffLayout::Split);
+    assert!(settings.files.tests && !settings.files.generated && !settings.files.lockfiles);
+    assert!(settings.hide_empty && settings.guide_rail_open);
+    assert_eq!(settings.guide_days, 20);
+    save_settings(&store, &settings);
+    let text = fs::read_to_string(&toml).unwrap();
+    assert!(text.starts_with(original));
+    assert!(!text.replace("\r\n", "").contains('\n'));
+    assert!(text.contains("One\r\nTwo"), "{text}");
+    assert_eq!(
+        fs::read_to_string(&json).unwrap(),
+        "{\n  \"guide_rail_open\": true\n}"
+    );
+    assert_eq!(load_settings(&store), settings);
+}
+
+#[test]
+fn a_partial_config_defaults_missing_keys_and_preserves_future_keys_and_comments() {
+    let dir = tempdir().unwrap();
+    let store = FsStore::new(dir.path().to_owned());
+    let toml = dir.path().join("config.toml");
+    fs::write(
+        dir.path().join("settings.json"),
+        r#"{"theme":"dark","guide_rail_open":true}"#,
+    )
+    .unwrap();
+    fs::write(
+        &toml,
+        "[code]\nwrap = false # long lines\nfuture = 1\n[guide]\nkeep_days = 500\n",
+    )
+    .unwrap();
+    let mut settings = load_settings(&store);
+    assert_eq!(settings.theme, ThemeChoice::System);
+    assert!(settings.guide_rail_open && !settings.wrap_code);
+    assert_eq!(settings.guide_days, 365);
+    settings.wrap_code = true;
+    save_settings(&store, &settings);
+    let config = FileConfigStore::new(toml.clone());
+    config.add_project(Path::new("/work")).unwrap();
+    assert_eq!(
+        config.load().unwrap().projects,
+        vec![PathBuf::from("/work")]
+    );
+    let text = fs::read_to_string(toml).unwrap();
+    assert!(text.contains("wrap = true # long lines\nfuture = 1"));
+    assert_eq!(load_settings(&store), settings);
+}
+
+#[test]
+fn invalid_preferences_block_both_writes() {
+    let dir = tempdir().unwrap();
+    let store = FsStore::new(dir.path().to_owned());
+    let toml = dir.path().join("config.toml");
+    let json = dir.path().join("settings.json");
+    let legacy = r#"{"theme":"dark"}"#;
+    fs::write(&json, legacy).unwrap();
+    for (input, key) in [
+        ("theme = 'sepia'", "theme"),
+        ("[visibility]\nset_apart = 1", "visibility.set_apart"),
+        ("code = false", "code"),
+        ("[code]\nlayout = 'other'", "code.layout"),
+        ("[visibility.hide]\ntests = 'yes'", "visibility.hide.tests"),
+    ] {
+        fs::write(&toml, input).unwrap();
+        let error = SettingsStore::load(&store).unwrap_err();
+        assert!(
+            matches!(error,PortError::InvalidData(ref detail) if detail.contains(key)&&detail.contains("config.toml"))
+        );
+        assert!(SettingsStore::save(&store, &Settings::default()).is_err());
+        assert_eq!(fs::read_to_string(&toml).unwrap(), input);
+        assert_eq!(fs::read_to_string(&json).unwrap(), legacy);
+    }
 }
