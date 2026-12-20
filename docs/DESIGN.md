@@ -225,6 +225,9 @@ Quiet until touched. `ds/action` for text commands (raised, ghost, inline, prima
 ### View pills
 Cambios, Guía and Código: 26 pt pills with a full radius and only their label, regular weight, 10 pt each side. The selected one is filled with the primary colour; no underline.
 
+### Segmented controls
+`ds/segmented`, in settings and the header's Vista switch: a 28 pt control like its neighbours, a sunken track with a 1 pt subtle line and a 2 pt inset round 22 pt options. The selected option takes the raised fill; others only brighten their ink on hover. An icon option is square and names itself in its tooltip. A toggle that is no choice between the options (*Ajustar las líneas largas*) may share the track after a hairline, styled as an option.
+
 ### Status circle
 `ds/status_circle`, 14 pt, fills up as the review advances, after Linear: working (a grey ring open at the top, never animated), no changes (dashed ring), unreviewed (empty ring), new changes (amber, half), feedback sent (blue, three quarters), reviewed (green disc with a check). The sidebar, the header, Home and the palette use the same one.
 

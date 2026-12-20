@@ -4,6 +4,7 @@ local Button = require("../ds/button")
 local Action = require("../ds/action")
 local IconAction = require("../ds/icon_action")
 local Icon = require("../ds/icon")
+local Segmented = require("../ds/segmented")
 local Home = require("./home")
 local StatusCircle = require("../ds/status_circle")
 local Sidebar = require("./sidebar")
@@ -16,7 +17,7 @@ local Pane = require("../code/pane")
 local FilesPane = require("../files/pane")
 local Comments = require("../code/comments")
 
--- 26 holds the icon-only layout switch and centres the 22 px revision box; fixed
+-- 28 holds the header's controls and centres the 22 px revision box; fixed
 -- so loading or error labels never change the header height.
 local HEADER_LINE = 40
 -- In a narrower window the title needs the room: settings and the palette still wrap.
@@ -289,81 +290,40 @@ local function workspace_tabs(
 	}
 end
 
-local function view_button(
-	id: string,
-	label: string,
-	icon_name: Icon.Name,
-	active: () -> boolean,
-	on_click: () -> ()
-): Node
-	return Button {
-		id = id,
-		w = 20,
-		h = 20,
-		p = 0,
-		gap = 0,
-		shrink = 0,
-		items = "center",
-		justify = "center",
-		border = 1,
-		border_color = function(): string
-			return if active() then "$border.strong" else TRANSPARENT
-		end,
-		bg = function(): string
-			return if active() then "$surface.raised" else TRANSPARENT
-		end,
-		color = function(): string
-			return if active() then "$text.primary" else "$text.tertiary"
-		end,
-		cursor = "pointer",
-		hover = { bg = "$hover", color = "$text.primary" },
-		active = { bg = "$pressed", color = "$text.primary" },
-		focus = { outline = 2, outline_offset = 0, outline_color = "$focus.ring" },
-		pressed = active,
-		label = label,
-		tooltip = label,
-		on_click = on_click,
-		Icon.view(icon_name, 12),
-	}
-end
-
 local function layout_control(read: () -> Model, dispatch: (kind: string, value: any?) -> ()): Node
-	local function layout_button(id: string, label: string, value: "unified" | "split"): Node
-		return view_button(id, label, value, function(): boolean
-			return current_layout(read) == value
-		end, function()
-			dispatch("set_layout", value)
-		end)
-	end
 	local function wrap(): boolean
 		local code = read().code
 		return code == nil or code.wrap ~= false
 	end
-	return ui.row {
+	return Segmented.view {
 		id = "workspace-layout",
-		items = "center",
-		gap = "$space.1",
-		p = "$space.1",
-		border = 1,
-		border_color = "$border",
-		rounded = "$radius.full",
-		bg = "$surface.sunken",
-		shrink = 0,
-		selectable = false,
-		role = "group",
 		label = "Vista",
-		layout_button("view-unified", "Unificado", "unified"),
-		layout_button("view-split", "Dividido", "split"),
-		ui.show(function(): boolean
+		value = function(): string
+			return current_layout(read)
+		end,
+		options = {
+			{ id = "view-unified", label = "Unificado", value = "unified", icon = "unified" },
+			{ id = "view-split", label = "Dividido", value = "split", icon = "split" },
+		},
+		on_change = function(value: string)
+			dispatch("set_layout", value)
+		end,
+		extra = ui.show(function(): boolean
 			return ui.window.size:get().width > WRAP_MIN_W
 		end, function(): Node
 			return ui.row {
 				items = "center",
 				gap = "$space.1",
-				ui.div { w = 1, h = 12, shrink = 0, bg = "$border" },
-				view_button("view-wrap", "Ajustar las líneas largas", "wrap", wrap, function()
-					dispatch("set_wrap_code", not wrap())
-				end),
+				Segmented.divider(),
+				Segmented.toggle {
+					id = "view-wrap",
+					label = "Ajustar las líneas largas",
+					icon = "wrap",
+					on = wrap,
+					on_toggle = function()
+						dispatch("set_wrap_code", not wrap())
+					end,
+				},
 			}
 		end),
 	}

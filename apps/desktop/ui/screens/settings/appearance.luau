@@ -239,7 +239,7 @@ return {
 			gap = "$space.7",
 			items = "stretch",
 			Layout.rows {
-				Layout.row("Modo", Segmented {
+				Layout.row("Modo", Segmented.view {
 					id = "settings-theme",
 					label = "Modo",
 					value = function(): string

@@ -63,7 +63,7 @@ local Visibility = ui.component(function(props: Props): Node
 	end
 	local files: { Node } = {}
 	for _, entry in KINDS do
-		table.insert(files, Layout.row(entry.label, Segmented {
+		table.insert(files, Layout.row(entry.label, Segmented.view {
 			id = `settings-files-{entry.kind}-control`,
 			label = entry.label,
 			value = function(): string

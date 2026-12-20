@@ -29,7 +29,7 @@ local Code = ui.component(function(props: Props): Node
 		w_full = true,
 		items = "stretch",
 		Layout.section("Diff", Layout.rows {
-			Layout.row("Vista", Segmented {
+			Layout.row("Vista", Segmented.view {
 				id = "settings-layout",
 				label = "Vista",
 				value = function(): string

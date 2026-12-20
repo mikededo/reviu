@@ -694,13 +694,13 @@ fn settings_controls_change_theme_layout_and_compact_headers_and_save() {
 
     ensure_code(&mut app);
     {
-        let id = r#"role:radio "Unificado""#;
+        let id = r#"#settings-layout >> role:radio "Unificado""#;
         let style = super::quad_style(&mut app, id).expect("selected option");
         let bounds = app.bounds(id);
         assert!(style.radius >= bounds.height / 2., "{id} {bounds:?}");
     }
 
-    app.click(r#"role:radio "Dividido""#);
+    app.click(r#"#settings-layout >> role:radio "Dividido""#);
     wait_saved(&mut app, &harness, |s| s.layout == DiffLayout::Split);
     assert!(
         app.wait_until(|app| {
@@ -711,7 +711,9 @@ fn settings_controls_change_theme_layout_and_compact_headers_and_save() {
         app.tree()
     );
 
-    let split = app.find(r#"role:radio "Dividido""#).expect("split option");
+    let split = app
+        .find(r#"#settings-layout >> role:radio "Dividido""#)
+        .expect("split option");
     app.ui.input.focus(&app.ui.scene, Some(split));
     app.keys("Left");
     wait_saved(&mut app, &harness, |s| s.layout == DiffLayout::Unified);

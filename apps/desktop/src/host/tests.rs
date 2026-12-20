@@ -1328,8 +1328,22 @@ fn assert_header_layout(app: &mut TestApp, boxes: HeaderBoxes) {
         "layout {:?} is not centred on the title row {title_mid}",
         boxes.layout
     );
-    assert!(app.find("view-unified").is_some());
-    assert!(app.find("view-split").is_some());
+    // A control like its neighbours (The Baseline Rule): a 28 pt track, its options 22 pt
+    // inside the border and inset, as the settings' segmented controls.
+    assert!(
+        near(boxes.layout.height, boxes.mark_done.height),
+        "layout {:?} is not as tall as mark done {:?}",
+        boxes.layout,
+        boxes.mark_done
+    );
+    for id in ["view-unified", "view-split"] {
+        let option = app.bounds(id);
+        assert!(
+            near(option.height, 22.) && near(option.width, 22.),
+            "{id} {option:?}"
+        );
+        assert!(near(center_y(option), title_mid), "{id} {option:?}");
+    }
 
     let panel = app.bounds("main-panel");
     // The header's own 44 pt row is the gap: the panel starts right under it.

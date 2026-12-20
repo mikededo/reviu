@@ -265,7 +265,7 @@ local Guide = ui.component(function(props: Props): Node
 			gap = "$space.2",
 			items = "stretch",
 			Layout.section("Conservación", Layout.rows {
-				Layout.row("Borrar guías terminadas", Segmented {
+				Layout.row("Borrar guías terminadas", Segmented.view {
 					id = "settings-guide-days",
 					label = "Borrar guías terminadas",
 					value = function(): string
