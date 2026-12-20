@@ -3288,9 +3288,9 @@ fn simplified_tests_toggle_between_the_list_and_the_patch() {
         app.error(),
         app.tree()
     );
+    let button = app.find(title).unwrap();
+    app.ui.input.focus(&app.ui.scene, Some(button));
     for (key, visible) in [("Enter", false), ("Space", true)] {
-        let button = app.find(title).unwrap();
-        app.ui.input.focus(&app.ui.scene, Some(button));
         app.keys(key);
         assert!(
             app.wait_until(|app| app

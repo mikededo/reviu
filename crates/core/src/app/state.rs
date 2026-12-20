@@ -467,6 +467,21 @@ pub struct OpenWorkspace {
 }
 
 impl OpenWorkspace {
+    pub(super) fn anchor_file(&self, index: usize) -> Option<&FileDiff> {
+        self.outlines
+            .loaded
+            .get(&index)
+            .and_then(Option::as_ref)
+            .map(|outline| outline.verified.as_ref())
+            .or_else(|| {
+                self.rows
+                    .expanded
+                    .get(&index)
+                    .map(|entry| entry.file.as_ref())
+            })
+            .or_else(|| self.diff.ready()?.files.get(index))
+    }
+
     pub fn new(name: String, request: u64) -> Self {
         Self {
             name,
@@ -601,6 +616,7 @@ pub struct AppState {
     pub open: Option<OpenWorkspace>,
     pub settings: Settings,
     tests: Session,
+    outline_reads: BTreeSet<u64>,
     pub settings_load: Load<()>,
     pub config: Load<Config>,
     pub projects: Vec<ProjectSlot>,
@@ -671,6 +687,7 @@ impl AppState {
             open: None,
             settings: Settings::default(),
             tests: Session::default(),
+            outline_reads: BTreeSet::new(),
             settings_load: Load::Idle,
             config: Load::Idle,
             projects: Vec::new(),
@@ -1047,6 +1064,11 @@ pub enum Msg {
     },
     ExpandContext {
         row: usize,
+    },
+    OutlineLoaded {
+        request: u64,
+        file: usize,
+        outline: Option<Arc<Outline>>,
     },
     ContextLoaded {
         request: u64,
@@ -1484,10 +1506,18 @@ pub fn run_effect(ports: &Ports, effect: Effect) -> Msg {
                     }
                     .ok_or_else(|| "context does not match the patch".to_owned())
                 });
-            Msg::ContextLoaded {
-                request,
-                file,
-                result,
+            if whole {
+                Msg::OutlineLoaded {
+                    request,
+                    file,
+                    outline: result.ok().and_then(Outline::from_context),
+                }
+            } else {
+                Msg::ContextLoaded {
+                    request,
+                    file,
+                    result,
+                }
             }
         }
         Effect::LoadDiff {
@@ -1892,6 +1922,32 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             Vec::new()
         }
         Msg::ExpandContext { row } => expand_context(state, row).into_iter().collect(),
+        Msg::OutlineLoaded {
+            request,
+            file,
+            outline,
+        } => {
+            state.outline_reads.remove(&request);
+            if state.settings.simplified_tests
+                && let Some(open) = &mut state.open
+                && open.outlines.pending.get(&file) == Some(&request)
+            {
+                open.outlines.pending.remove(&file);
+                open.outlines.loaded.insert(file, outline);
+                let reveal = open.outlines.reveal.take_if(|(index, _, _)| *index == file);
+                rebuild_rows(state);
+                if let Some((_, id, scroll)) = reveal
+                    && scroll == state.next_scroll
+                    && let Route::Workspace {
+                        name,
+                        tab: Tab::Code,
+                    } = state.route.clone()
+                {
+                    return reveal_draft(state, &name, &id);
+                }
+            }
+            Vec::new()
+        }
         Msg::ContextLoaded {
             request,
             file,
@@ -1906,17 +1962,18 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             Vec::new()
         }
         Msg::ToggleTest(row) => {
-            if let Some(rows) = state.open.as_ref().map(|open| &open.rows)
-                && let Some(Row::Test { file, index, open }) = rows.rows.get(row)
-                && let Some(outline) = rows.outlines.get(&file)
+            if let Some(workspace) = state.open.as_ref()
+                && let Some(entry) = state
+                    .workspaces
+                    .iter()
+                    .find(|e| e.workspace.name == workspace.name)
+                && let Some(Row::Test { file, index, open }) = workspace.rows.rows.get(row)
+                && let Some(outline) = workspace.rows.outlines.get(&file)
             {
-                state.tests.open.insert(
-                    (
-                        outline.source.file.path.clone(),
-                        outline.tests[index].key.clone(),
-                    ),
-                    !open,
-                );
+                state
+                    .tests
+                    .open
+                    .insert(outline.identity(&entry.workspace.path, index), !open);
                 rebuild_rows(state);
             }
             Vec::new()
@@ -3636,7 +3693,7 @@ fn install_open_diff(
             let diff_arc = Arc::new(diff);
             if let Some(open) = state.open.as_mut() {
                 open.pending_context.clear();
-                open.outlines = Outlines::default();
+                open.outlines.refresh(old, &diff_arc);
                 open.diff = Load::Ready(diff_arc);
                 open.diff_bytes = measured;
                 open.expanded_bytes = 0;
@@ -3721,7 +3778,11 @@ fn install_open_diff(
     open.diff_bytes = measured;
     open.expanded_bytes = 0;
     open.pending_context.clear();
-    open.outlines = Outlines::default();
+    if let Some(old) = old_diff {
+        open.outlines.refresh(&old, &diff_arc);
+    } else {
+        open.outlines = Outlines::default();
+    }
     open.composer_scroll = None;
     if let Some(tree) = tree {
         open.tree = tree;
@@ -4010,7 +4071,13 @@ fn request_outlines(state: &mut AppState, effects: &mut Vec<Effect>) {
     let Some(open) = state.open.as_mut() else {
         return;
     };
-    if open.outlines.needed.is_empty() {
+    if !state.settings.simplified_tests || state.recovery.contains(&open.name) {
+        open.outlines.pending.clear();
+        open.outlines.reveal = None;
+        open.outlines.needed.clear();
+        return;
+    }
+    if state.provisional_listing.is_some() || open.outlines.needed.is_empty() {
         return;
     }
     let Some(diff) = open.diff.ready() else {
@@ -4023,12 +4090,12 @@ fn request_outlines(state: &mut AppState, effects: &mut Vec<Effect>) {
     else {
         return;
     };
-    for file in std::mem::take(&mut open.outlines.needed) {
-        if open.outlines.pending.contains_key(&file) {
-            continue;
-        }
+    const MAX_READS: usize = 4;
+    let count = (MAX_READS - state.outline_reads.len()).min(open.outlines.needed.len());
+    for file in open.outlines.needed.drain(..count) {
         state.next_request += 1;
         let request = state.next_request;
+        state.outline_reads.insert(request);
         open.outlines.pending.insert(file, request);
         effects.push(Effect::LoadContext {
             request,
@@ -4089,18 +4156,6 @@ fn context_loaded(
     let Some(open) = &mut state.open else {
         return;
     };
-    if open.outlines.pending.get(&file) == Some(&request) {
-        open.outlines.pending.remove(&file);
-        let outline = result
-            .ok()
-            .and_then(|entry| Outline::parse(&entry.file, entry.syntax_key))
-            .map(Arc::new);
-        open.outlines.loaded.insert(file, outline);
-        if state.settings.simplified_tests {
-            rebuild_rows(state);
-        }
-        return;
-    }
     if open.pending_context.get(&file) != Some(&request) {
         return;
     }
@@ -4338,7 +4393,23 @@ fn reveal_draft(state: &mut AppState, workspace: &str, id: &str) -> Vec<Effect> 
         return Vec::new();
     };
     let line = draft.side.zip(draft.start).filter(|_| !draft.outdated);
-    if line.is_some() && open.collapsed.remove(&RepoPath::new(&draft.path)) {
+    if let Some((side, number)) = line {
+        open.collapsed.remove(&RepoPath::new(&draft.path));
+        if let Some(Some(outline)) = open.outlines.loaded.get(&file)
+            && let Some(entry) = state
+                .workspaces
+                .iter()
+                .find(|e| e.workspace.name == workspace)
+        {
+            for index in 0..outline.tests.len() {
+                if outline.covers(index, side, number..=number) {
+                    state
+                        .tests
+                        .open
+                        .insert(outline.identity(&entry.workspace.path, index), true);
+                }
+            }
+        }
         rebuild_rows(state);
     }
     let effects = update(state, Msg::SetTab(Tab::Code));
@@ -4360,6 +4431,12 @@ fn reveal_draft(state: &mut AppState, workspace: &str, id: &str) -> Vec<Effect> 
         })
         .or_else(|| state.open.as_ref()?.rows.row_of_file(file));
     set_scroll(state, row);
+    if let Some(open) = &mut state.open
+        && open.rows.waiting_for(file)
+        && draft.side.is_some()
+    {
+        open.outlines.reveal = Some((file, id.to_owned(), state.next_scroll));
+    }
     effects
 }
 
@@ -4677,7 +4754,7 @@ fn add_draft(state: &mut AppState, draft: DraftInput) -> Vec<Effect> {
         let Some(index) = diff.files.iter().position(|file| file.path == path) else {
             return Err(stale_target);
         };
-        let Some(file) = open.rows.file(diff, index) else {
+        let Some(file) = open.anchor_file(index) else {
             return Err(stale_target);
         };
         match target {
@@ -5020,20 +5097,22 @@ fn rebuild_with_context(state: &mut AppState, expanded: BTreeMap<usize, Expanded
     if let Some(open) = open.as_mut()
         && let Load::Ready(diff) = &open.diff
     {
+        open.outlines.needed.clear();
+        let entry = workspaces.iter().find(|e| e.workspace.name == open.name);
         let rows = Arc::new(DiffRows::with_context(
             diff,
             layout,
             &open.collapsed,
             |file| !settings.hides_file(file.path.as_str()),
             expanded,
-            (settings.simplified_tests && !recovery.contains(&open.name)).then(|| OutlineView {
-                outlines: &mut open.outlines,
-                session: tests,
-                drafts: workspaces
-                    .iter()
-                    .find(|e| e.workspace.name == open.name)
-                    .map_or(&[], |e| e.review.drafts.as_slice()),
-            }),
+            entry
+                .filter(|_| settings.simplified_tests && !recovery.contains(&open.name))
+                .map(|entry| OutlineView {
+                    checkout: &entry.workspace.path,
+                    outlines: &mut open.outlines,
+                    session: tests,
+                    drafts: &entry.review.drafts,
+                }),
         ));
         open.replace_rows(rows);
     }

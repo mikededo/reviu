@@ -1107,6 +1107,59 @@ fn a_partial_config_defaults_missing_keys_and_preserves_future_keys_and_comments
 }
 
 #[test]
+fn all_config_writers_reject_invalid_recognised_keys() {
+    let dir = tempdir().unwrap();
+    let store = FsStore::new(dir.path().to_owned());
+    let toml = dir.path().join("config.toml");
+    let config = FileConfigStore::new(toml.clone());
+    for input in [
+        "projects=false",
+        "roots=[1]",
+        "editor=false",
+        "terminal=1",
+        "theme='sepia'",
+    ] {
+        fs::write(&toml, input).unwrap();
+        assert!(SettingsStore::save(&store, &Settings::default()).is_err());
+        assert!(config.add_project(Path::new("/work")).is_err());
+        assert!(config.remove_project(Path::new("/work")).is_err());
+        assert!(config.seed_projects(&[]).is_err());
+        assert_eq!(fs::read_to_string(&toml).unwrap(), input);
+    }
+}
+
+#[test]
+fn only_known_leaves_supersede_legacy_preferences() {
+    let dir = tempdir().unwrap();
+    let store = FsStore::new(dir.path().to_owned());
+    let json = dir.path().join("settings.json");
+    fs::write(
+        dir.path().join("config.toml"),
+        "[code]\nfuture=1\n[visibility.hide]\nfuture=true\n[guide]\nfuture=2",
+    )
+    .unwrap();
+    fs::write(&json, r#"{"theme":"dark","wrap_code":false}"#).unwrap();
+    let settings = load_settings(&store);
+    assert_eq!(settings.theme, ThemeChoice::Dark);
+    assert!(!settings.wrap_code);
+    save_settings(&store, &settings);
+    fs::write(
+        &json,
+        r#"{"theme":"sepia","files":false,"guide_rail_open":true}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        load_settings(&store),
+        Settings {
+            guide_rail_open: true,
+            ..settings
+        }
+    );
+    fs::write(&json, r#"{"unknown_session_field":0}"#).unwrap();
+    assert!(SettingsStore::load(&store).is_err());
+}
+
+#[test]
 fn invalid_preferences_block_both_writes() {
     let dir = tempdir().unwrap();
     let store = FsStore::new(dir.path().to_owned());

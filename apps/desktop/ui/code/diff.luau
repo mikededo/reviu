@@ -5,6 +5,7 @@
 local Metrics = require("../ds/metrics")
 local header = require("./header")
 local rows = require("./rows")
+local Tests = require("./tests")
 local rv = require("./row_view")
 local Comments = require("./comments")
 local CollapseMotion = require("./collapse_motion")
@@ -661,6 +662,12 @@ local function view(
 				on_visible = set_visible,
 				ref = entry.ref,
 			}, live_payload)
+		end
+		if payload.type == "test" or payload.type == "test_header" then
+			return ui.column {
+				ref = entry.ref, w_full = true, on_visible = set_visible,
+				Tests.view(payload, row_now, dispatch, live_payload),
+			}
 		end
 		local function render_content(current_payload: rv.RowView, current_at: number): Node
 			local attach_top = current_at > 1 and sticky_contains(sticky_data().rows, current_at - 1)

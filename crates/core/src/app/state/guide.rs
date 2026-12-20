@@ -1876,7 +1876,7 @@ fn add_guide_line_draft(
         let file_index = diff.files.iter().position(|file| {
             file.path == reference_path || file.old_path.as_ref() == Some(&reference_path)
         });
-        let displayed = file_index.and_then(|index| open.rows.file(diff, index));
+        let displayed = file_index.and_then(|index| open.anchor_file(index));
         let line_matches = displayed.is_some_and(|file| {
             file.hunks.iter().flat_map(|hunk| &hunk.lines).any(|line| {
                 let number_match = match side {

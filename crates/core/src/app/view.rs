@@ -723,11 +723,11 @@ pub fn drafts(state: &AppState) -> Vec<DraftView> {
     if entry.review.drafts.is_empty() {
         return Vec::new();
     }
-    let Some((rows, diff)) = state
+    let Some((open, diff)) = state
         .open
         .as_ref()
         .filter(|open| open.name == *name)
-        .and_then(|open| Some((&open.rows, open.diff.ready()?)))
+        .and_then(|open| Some((open, open.diff.ready()?)))
     else {
         return entry
             .review
@@ -741,7 +741,7 @@ pub fn drafts(state: &AppState) -> Vec<DraftView> {
         .iter()
         .enumerate()
         .map(|(index, file)| {
-            let displayed = rows.file(diff, index).unwrap_or(file);
+            let displayed = open.anchor_file(index).unwrap_or(file);
             (file.path.as_str(), displayed)
         })
         .collect();

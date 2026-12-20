@@ -309,11 +309,41 @@ impl ReviewStore for FsStore {
     }
 }
 
+// Keep unknown state fields for Settings' strict decoder to reject. Only
+// superseded preferences may be ignored, even when their old types are gone.
+fn remove_preferences(state: &mut serde_json::Value) {
+    if let Some(fields) = state.as_object_mut() {
+        for key in [
+            "theme",
+            "layout",
+            "compact_headers",
+            "hide_empty",
+            "hide_generated",
+            "hide_lockfiles",
+            "files",
+            "set_apart",
+            "simplified_tests",
+            "guide_rules",
+            "guide_days",
+            "wrap_code",
+        ] {
+            fields.remove(key);
+        }
+    }
+}
+
 impl SettingsStore for FsStore {
     fn load(&self) -> Result<Settings, PortError> {
         let path = self.settings_path();
-        let mut settings = match fs::read_to_string(&path) {
+        let preferences = self.config.load_preferences()?;
+        let state: Settings = match fs::read_to_string(&path) {
             Ok(content) => serde_json::from_str(&content)
+                .and_then(|mut value| {
+                    if preferences.is_some() {
+                        remove_preferences(&mut value);
+                    }
+                    serde_json::from_value(value)
+                })
                 .map_err(|error| PortError::InvalidData(format!("{}: {error}", path.display())))?,
             Err(error) if error.kind() == ErrorKind::NotFound => Settings::default(),
             Err(error) => {
@@ -323,8 +353,18 @@ impl SettingsStore for FsStore {
                 )));
             }
         };
-        self.config.load_preferences(&mut settings)?;
-        Ok(settings)
+        let Some(preferences) = preferences else {
+            return Ok(state);
+        };
+        Ok(Settings {
+            themes: state.themes,
+            dark_theme: state.dark_theme,
+            light_theme: state.light_theme,
+            guide_rail_open: state.guide_rail_open,
+            comments_panel_width: state.comments_panel_width,
+            projects: state.projects,
+            ..preferences
+        })
     }
 
     fn save(&self, settings: &Settings) -> Result<(), PortError> {
@@ -332,19 +372,7 @@ impl SettingsStore for FsStore {
         let path = self.settings_path();
         let invalid = |error| PortError::InvalidData(format!("{}: {error}", path.display()));
         let mut state = serde_json::to_value(settings).map_err(invalid)?;
-        if let Some(fields) = state.as_object_mut() {
-            fields.retain(|key, _| {
-                matches!(
-                    key.as_str(),
-                    "themes"
-                        | "dark_theme"
-                        | "light_theme"
-                        | "guide_rail_open"
-                        | "comments_panel_width"
-                        | "projects"
-                )
-            });
-        }
+        remove_preferences(&mut state);
         let json = serde_json::to_string_pretty(&state).map_err(invalid)?;
         write_atomic(&path, &json)
     }

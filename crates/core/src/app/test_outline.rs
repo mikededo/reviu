@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::app::context::ExpandedFile;
-use crate::domain::diff::{FileDiff, FileStatus, Hunk, Line, LineKind};
+use crate::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
 use crate::domain::review::{Comment, Side, Target};
 use crate::domain::settings::{FileKind, file_kind};
 use crate::domain::workspace::RepoPath;
@@ -22,8 +23,8 @@ pub(crate) enum Status {
     Removed,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) struct Key {
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct Key {
     suites: Vec<String>,
     template: String,
     occurrence: usize,
@@ -40,9 +41,10 @@ pub(crate) struct Test {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Outline {
-    pub source: ExpandedFile,
-    pub tests: Vec<Test>,
+pub struct Outline {
+    pub(crate) source: ExpandedFile,
+    pub(crate) verified: Arc<FileDiff>,
+    pub(crate) tests: Vec<Test>,
 }
 
 struct Declaration {
@@ -104,13 +106,30 @@ fn cases(text: &str) -> Option<(Vec<&str>, &str)> {
     None
 }
 
-fn example(template: &str, first: &str) -> String {
-    if let Some(value) = quoted(first) {
-        return template.replacen("%s", value, 1);
-    }
-    let Some(fields) = first.strip_prefix('{').and_then(|s| s.strip_suffix('}')) else {
-        return template.to_owned();
-    };
+// Bound speculative lookahead on broken arrays, attributes and tagged tables.
+const MAX_HEADER_BYTES: usize = 64 * 1024;
+const MAX_HEADER_LINES: usize = 512;
+
+fn literal(text: &str) -> Option<&str> {
+    let text = text.trim();
+    let text = text
+        .strip_prefix("${")
+        .and_then(|v| v.strip_suffix('}'))
+        .unwrap_or(text)
+        .trim();
+    quoted(text).or_else(|| {
+        (!text.is_empty()
+            && text
+                .chars()
+                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '-' | '+')))
+        .then_some(text)
+    })
+}
+
+fn substitute<'a>(template: &str, fields: impl Iterator<Item = (&'a str, &'a str)>) -> String {
+    let fields: std::collections::HashMap<_, _> = fields
+        .filter_map(|(name, value)| Some((name.trim(), literal(value)?)))
+        .collect();
     let mut title = String::new();
     let mut rest = template;
     while let Some((before, after)) = rest.split_once('$') {
@@ -119,14 +138,10 @@ fn example(template: &str, first: &str) -> String {
             .find(|c: char| !c.is_alphanumeric() && c != '_')
             .unwrap_or(after.len());
         let field = &after[..end];
-        let value = fields.match_indices(field).find_map(|(i, _)| {
-            let prefix = fields[..i].trim_end();
-            if !prefix.is_empty() && !prefix.ends_with(',') {
-                return None;
+        if let Some(value) = fields.get(field) {
+            if title.len() + value.len() > MAX_HEADER_BYTES {
+                return template.to_owned();
             }
-            quoted(fields[i + field.len()..].trim_start().strip_prefix(':')?)
-        });
-        if let Some(value) = value {
             title.push_str(value);
         } else {
             title.push('$');
@@ -138,8 +153,38 @@ fn example(template: &str, first: &str) -> String {
     title
 }
 
+fn example(template: &str, first: &str) -> String {
+    if let Some(fields) = first.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
+        let wrapped = format!("[{fields}])");
+        if let Some((entries, _)) = cases(&wrapped) {
+            return substitute(
+                template,
+                entries
+                    .into_iter()
+                    .filter_map(|field| field.split_once(':')),
+            );
+        }
+    }
+    let first = first.strip_prefix('[').unwrap_or(first);
+    let value = quoted(first).or_else(|| literal(first.split([',', ']']).next()?));
+    value.map_or_else(
+        || template.to_owned(),
+        |value| template.replacen("%s", value, 1),
+    )
+}
+
+fn tagged(template: &str, table: &str) -> Option<(String, usize)> {
+    let mut rows = table.lines().map(str::trim).filter(|line| !line.is_empty());
+    let names = rows.next()?.split('|');
+    let values = rows.next()?.split('|');
+    Some((substitute(template, names.zip(values)), rows.count()))
+}
+
 fn declaration(lines: &[&str], i: usize) -> Option<Declaration> {
     let line = lines[i].trim_start();
+    if line.len() > MAX_HEADER_BYTES {
+        return None;
+    }
     let named = |name: &str, suite, last| Declaration {
         template: name.to_owned(),
         title: name.to_owned(),
@@ -147,7 +192,11 @@ fn declaration(lines: &[&str], i: usize) -> Option<Declaration> {
         suite,
         last,
     };
-    if let Some(name) = line.strip_prefix("def test_") {
+    if let Some(name) = line
+        .strip_prefix("async ")
+        .unwrap_or(line)
+        .strip_prefix("def test_")
+    {
         return Some(named(
             &format!("test_{}", name.split_once('(')?.0),
             false,
@@ -170,19 +219,33 @@ fn declaration(lines: &[&str], i: usize) -> Option<Declaration> {
     if line.starts_with("#[") {
         let mut last = i;
         let mut test = false;
-        while let Some(attr) = lines
-            .get(last)
-            .map(|s| s.trim())
-            .and_then(|s| s.strip_prefix("#["))
-        {
-            let attr = attr.split(['(', ']']).next()?;
+        let mut function = line;
+        let mut bytes = 0;
+        while let Some(attr) = function.strip_prefix("#[") {
+            let (attr, rest) = attr.split_once(']')?;
+            let attr = attr.split('(').next()?;
             test |= matches!(attr, "test" | "rstest") || attr.ends_with("::test");
-            last += 1;
+            function = rest.trim_start();
+            if function.is_empty() {
+                last += 1;
+                if last - i >= MAX_HEADER_LINES {
+                    return None;
+                }
+                function = lines.get(last)?.trim_start();
+                bytes += function.len();
+                if bytes > MAX_HEADER_BYTES {
+                    return None;
+                }
+            }
         }
         if !test {
             return None;
         }
-        let function = lines.get(last)?.trim_start();
+        let function = if let Some(scope) = function.strip_prefix("pub(") {
+            scope.split_once(')')?.1.trim_start()
+        } else {
+            function.strip_prefix("pub ").unwrap_or(function)
+        };
         let name = function
             .strip_prefix("async ")
             .unwrap_or(function)
@@ -200,29 +263,38 @@ fn declaration(lines: &[&str], i: usize) -> Option<Declaration> {
     let mut last = i;
     let mut rest = &line[at..];
     let mut entries = vec![];
+    let mut table = None;
     let joined;
-    if rest.starts_with('.') && rest.contains(".each(") {
-        let split = rest.find(".each(")?;
-        let args = &rest[split + 6..];
-        if args.trim() == "[" {
-            let mut array = args.to_owned();
-            loop {
-                last += 1;
-                let next = lines.get(last)?.trim();
-                array.push('\n');
-                array.push_str(next);
-                if next.starts_with("])") {
-                    break;
-                }
-                if !next.is_empty() && indent(lines[last]) <= indent(lines[i]) {
-                    return None;
-                }
+    if let Some((_, tail)) = rest.split_once(".each")
+        && (tail.trim() == "([" || tail.trim() == "`")
+    {
+        let tagged = tail.trim() == "`";
+        let mut header = rest.to_owned();
+        loop {
+            last += 1;
+            let next = lines.get(last)?.trim();
+            if last - i >= MAX_HEADER_LINES || header.len() + next.len() > MAX_HEADER_BYTES {
+                return None;
             }
-            joined = format!("{}.each({array}", &rest[..split]);
-            rest = &joined;
+            header.push('\n');
+            header.push_str(next);
+            if (tagged && next.contains('`')) || (!tagged && next.starts_with("])")) {
+                break;
+            }
+            if next.starts_with("it.") || next.starts_with("test.") {
+                return None;
+            }
         }
+        joined = header;
+        rest = &joined;
     }
     while let Some(chain) = rest.strip_prefix('.') {
+        if let Some(args) = chain.strip_prefix("each`") {
+            let (body, next) = args.split_once('`')?;
+            table = Some(body);
+            rest = next.trim_start();
+            continue;
+        }
         if let Some(args) = chain.strip_prefix("each(") {
             if args.trim_start().starts_with('[') {
                 (entries, rest) = cases(args)?;
@@ -244,7 +316,9 @@ fn declaration(lines: &[&str], i: usize) -> Option<Declaration> {
     }
     let template = quoted(args)?;
     let mut result = named(template, suite, last);
-    if let Some(first) = entries.first() {
+    if let Some(table) = table {
+        (result.title, result.extra) = tagged(template, table)?;
+    } else if let Some(first) = entries.first() {
         result.extra = entries.len() - 1;
         result.title = example(template, first);
     }
@@ -262,61 +336,85 @@ fn indent(line: &str) -> usize {
 }
 
 fn declarations(lines: &[&str]) -> BTreeMap<Key, Span> {
-    let mut suites = Vec::<(usize, String)>::new();
-    let mut found = BTreeMap::new();
+    // Find each declaration once. Even a malformed body ends before the next
+    // declaration; only Go's nested subtests turn a test into a suite.
+    let mut headers = Vec::new();
     let mut i = 0;
     while i < lines.len() {
-        let line = lines[i];
-        if line.trim().is_empty() {
+        if let Some(decl) = declaration(lines, i) {
+            let next = decl.last + 1;
+            headers.push((i, decl));
+            i = next;
+        } else {
             i += 1;
+        }
+    }
+    let mut found = BTreeMap::new();
+    let mut occurrences = std::collections::HashMap::new();
+    let mut suites = Vec::<(usize, String)>::new();
+    let mut previous = 0;
+    let mut iter = headers.into_iter().peekable();
+    while let Some((start, decl)) = iter.next() {
+        for line in &lines[previous..=start] {
+            if !line.trim().is_empty() {
+                while suites
+                    .last()
+                    .is_some_and(|(level, _)| *level >= indent(line))
+                {
+                    suites.pop();
+                }
+            }
+        }
+        previous = decl.last + 1;
+        let line = lines[start].trim_start();
+        let depth = indent(lines[start]);
+        let limit = iter.peek().map_or(lines.len(), |(at, _)| *at);
+        let go = line.starts_with("func Test") || line.starts_with("t.Run(");
+        let nested =
+            go && lines.get(limit).is_some_and(|next| {
+                indent(next) > depth && next.trim_start().starts_with("t.Run(")
+            }) && lines[previous..limit]
+                .iter()
+                .all(|l| l.trim().is_empty() || indent(l) > depth);
+        if decl.suite || nested {
+            if suites.len() < 64 {
+                suites.push((depth, decl.template));
+            }
             continue;
         }
-        let depth = indent(line);
-        suites.retain(|(level, _)| *level < depth);
-        let Some(decl) = declaration(lines, i) else {
-            i += 1;
-            continue;
-        };
-        let start = i;
-        i = decl.last + 1;
-        if decl.suite {
-            suites.push((depth, decl.template));
-            continue;
-        }
-        let mut end = i;
-        while let Some(next) = lines.get(end) {
+        let python = line.starts_with("def ") || line.starts_with("async def ");
+        let mut end = previous;
+        while end < limit {
+            let next = lines[end];
             if next.trim().is_empty() || indent(next) > depth {
                 end += 1;
                 continue;
             }
-            if indent(next) == depth
-                && !line.trim_start().starts_with("def ")
-                && (next.trim_start().starts_with(['}', ')', ']'])
-                    || next.trim_start().starts_with("end"))
-            {
+            let closer = if python {
+                false
+            } else if line.starts_with("#[") || line.starts_with("func Test") {
+                next.trim() == "}"
+            } else {
+                next.trim_start().starts_with(['}', ')', ']'])
+            };
+            if indent(next) == depth && closer {
                 end += 1;
             }
             break;
         }
-        while end > i && lines[end - 1].trim().is_empty() {
+        while end > previous && lines[end - 1].trim().is_empty() {
             end -= 1;
         }
-        if line.trim_start().starts_with("func Test")
-            && lines[i..end]
-                .iter()
-                .any(|line| line.trim_start().starts_with("t.Run("))
-        {
-            suites.push((depth, decl.template));
-            continue;
-        }
-        let mut key = Key {
-            suites: suites.iter().map(|(_, name)| name.clone()).collect(),
+        let path: Vec<_> = suites.iter().map(|(_, name)| name.clone()).collect();
+        let occurrence = occurrences
+            .entry((path.clone(), decl.template.clone()))
+            .or_insert(0);
+        let key = Key {
+            suites: path,
             template: decl.template,
-            occurrence: 0,
+            occurrence: *occurrence,
         };
-        while found.contains_key(&key) {
-            key.occurrence += 1;
-        }
+        *occurrence += 1;
         found.insert(
             key,
             Span {
@@ -325,7 +423,6 @@ fn declarations(lines: &[&str]) -> BTreeMap<Key, Span> {
                 range: start..end,
             },
         );
-        i = end;
     }
     found
 }
@@ -342,7 +439,12 @@ fn hunk(lines: Vec<Line>) -> Hunk {
 }
 
 impl Outline {
-    pub fn parse(file: &FileDiff, syntax_key: u64) -> Option<Self> {
+    pub fn from_context(context: ExpandedFile) -> Option<Arc<Self>> {
+        Self::parse(context.file, context.syntax_key).map(Arc::new)
+    }
+
+    fn parse(verified: Arc<FileDiff>, syntax_key: u64) -> Option<Self> {
+        let file = verified.as_ref();
         let lines: Vec<_> = file.hunks.iter().flat_map(|h| &h.lines).collect();
         let side = |skip| {
             let indices: Vec<_> = lines
@@ -358,22 +460,6 @@ impl Outline {
         let mut tests = vec![];
         let mut hunks = vec![];
         let mut owned = vec![false; lines.len()];
-        let mut push = |key, status, title, extra, body: Vec<Line>| {
-            let additions = body.iter().filter(|l| l.kind == LineKind::Added).count();
-            let deletions = body.iter().filter(|l| l.kind == LineKind::Removed).count();
-            if status == Status::Modified && additions + deletions == 0 {
-                return;
-            }
-            tests.push(Test {
-                key,
-                title,
-                status,
-                extra,
-                additions,
-                deletions,
-            });
-            hunks.push(hunk(body));
-        };
         let pairs: Vec<_> = added
             .into_iter()
             .map(|(key, new)| {
@@ -400,23 +486,48 @@ impl Outline {
             }
             indices.sort_unstable();
             indices.dedup();
-            let body = indices
+            let body: Vec<_> = indices
                 .into_iter()
                 .map(|i| {
                     owned[i] = true;
                     lines[i].clone()
                 })
                 .collect();
-            push(Some(key), status, span.title.clone(), span.extra, body);
+            tests.push(Test {
+                key: Some(key),
+                title: span.title.clone(),
+                status,
+                extra: span.extra,
+                additions: body.iter().filter(|l| l.kind == LineKind::Added).count(),
+                deletions: body.iter().filter(|l| l.kind == LineKind::Removed).count(),
+            });
+            hunks.push(hunk(body));
         }
-        let others = lines
-            .iter()
-            .enumerate()
-            .filter(|(i, l)| !owned[*i] && l.kind != LineKind::Context)
-            .map(|(_, l)| (*l).clone())
-            .collect();
-        push(None, Status::Modified, "Otros cambios".into(), 0, others);
-        if !tests.iter().any(|t| t.key.is_some()) {
+        // Each named test owns one hunk. The final row owns all remaining
+        // runs, separated so split layout never pairs edits across a gap.
+        let mut run = Vec::new();
+        for (line, owned) in lines.into_iter().zip(owned) {
+            if !owned && line.kind != LineKind::Context {
+                run.push(line.clone());
+            } else if !run.is_empty() {
+                hunks.push(hunk(std::mem::take(&mut run)));
+            }
+        }
+        if !run.is_empty() {
+            hunks.push(hunk(run));
+        }
+        let others = &hunks[tests.len()..];
+        if !others.is_empty() {
+            tests.push(Test {
+                key: None,
+                title: "Otros cambios".into(),
+                status: Status::Modified,
+                extra: 0,
+                additions: others.iter().map(|h| h.new_len as usize).sum(),
+                deletions: others.iter().map(|h| h.old_len as usize).sum(),
+            });
+        }
+        if tests.is_empty() {
             return None;
         }
         let mut hash = DefaultHasher::new();
@@ -429,36 +540,77 @@ impl Outline {
             total: old.len() as u32,
             syntax_key: hash.finish(),
         };
-        Some(Self { source, tests })
+        Some(Self {
+            source,
+            verified,
+            tests,
+        })
     }
 
-    pub fn order(&self, sort: TestSort) -> Vec<usize> {
-        let mut indices: Vec<_> = (0..self.tests.len()).collect();
+    pub(crate) fn order(&self, sort: TestSort, drafts: &[Comment]) -> Vec<usize> {
+        let mut indices: Vec<_> = (0..self.tests.len())
+            .filter(|&i| {
+                let test = &self.tests[i];
+                test.additions + test.deletions > 0 || self.has_draft(i, drafts)
+            })
+            .collect();
         indices.sort_by_key(|&i| {
             let test = &self.tests[i];
             (
                 test.key.is_none(),
                 (sort == TestSort::Status).then_some(test.status),
-                test.key.as_ref().map(|key| &key.suites),
                 &test.title,
+                test.key.as_ref().map(|key| (&key.suites, key.occurrence)),
             )
         });
         indices
     }
 
-    pub fn has_draft(&self, index: usize, drafts: &[Comment]) -> bool {
+    pub(crate) fn hunks(&self, index: usize) -> std::ops::Range<usize> {
+        index..if self.tests[index].key.is_none() {
+            self.source.file.hunks.len()
+        } else {
+            index + 1
+        }
+    }
+
+    pub(crate) fn identity(
+        &self,
+        checkout: &std::path::Path,
+        index: usize,
+    ) -> (PathBuf, RepoPath, Option<Key>) {
+        (
+            checkout.to_owned(),
+            self.source.file.path.clone(),
+            self.tests[index].key.clone(),
+        )
+    }
+
+    pub(crate) fn covers(
+        &self,
+        index: usize,
+        side: Side,
+        range: std::ops::RangeInclusive<u32>,
+    ) -> bool {
+        self.source.file.hunks[self.hunks(index)]
+            .iter()
+            .flat_map(|h| &h.lines)
+            .any(|line| {
+                let number = match side {
+                    Side::Old => line.old_no,
+                    Side::New => line.new_no,
+                };
+                number.is_some_and(|n| range.contains(&n))
+            })
+    }
+
+    pub(crate) fn has_draft(&self, index: usize, drafts: &[Comment]) -> bool {
         drafts.iter().any(|draft| {
             let Target::Lines(anchor) = &draft.target else {
                 return false;
             };
             anchor.path == self.source.file.path
-                && self.source.file.hunks[index].lines.iter().any(|line| {
-                    let number = match anchor.side {
-                        Side::Old => line.old_no,
-                        Side::New => line.new_no,
-                    };
-                    number.is_some_and(|n| (anchor.start..=anchor.end).contains(&n))
-                })
+                && self.covers(index, anchor.side, anchor.start..=anchor.end)
         })
     }
 }
@@ -466,11 +618,12 @@ impl Outline {
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Session {
     pub sort: TestSort,
-    pub open: BTreeMap<(RepoPath, Option<Key>), bool>,
+    pub open: BTreeMap<(PathBuf, RepoPath, Option<Key>), bool>,
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Outlines {
+    pub reveal: Option<(usize, String, u64)>,
     pub pending: BTreeMap<usize, u64>,
     pub needed: Vec<usize>,
     pub loaded: BTreeMap<usize, Option<Arc<Outline>>>,
@@ -483,14 +636,41 @@ pub(crate) enum Body {
 }
 
 impl Outlines {
+    pub fn refresh(&mut self, previous: &Diff, current: &Diff) {
+        self.needed.clear();
+        self.pending.clear();
+        self.reveal = None;
+        // An identical patch on a different base doesn't verify the same context.
+        if previous.range.base != current.range.base {
+            self.loaded.clear();
+            return;
+        }
+        let indices: BTreeMap<_, _> = current
+            .files
+            .iter()
+            .enumerate()
+            .map(|(index, file)| ((&file.path, file.fingerprint), index))
+            .collect();
+        self.loaded = std::mem::take(&mut self.loaded)
+            .into_iter()
+            .filter_map(|(index, outline)| {
+                let file = previous.files.get(index)?;
+                Some((
+                    *indices.get(&(&file.path, file.fingerprint))?,
+                    Some(outline?),
+                ))
+            })
+            .collect();
+    }
+
     pub fn body(&mut self, index: usize, file: &FileDiff) -> Body {
         if file.binary || file_kind(file.path.as_str()) != Some(FileKind::Test) {
             return Body::Normal;
         }
         if matches!(file.status, FileStatus::Added | FileStatus::Deleted) {
-            self.loaded
-                .entry(index)
-                .or_insert_with(|| Outline::parse(file, file.fingerprint).map(Arc::new));
+            self.loaded.entry(index).or_insert_with(|| {
+                Outline::parse(Arc::new(file.clone()), file.fingerprint).map(Arc::new)
+            });
         }
         match self.loaded.get(&index) {
             Some(Some(outline)) => Body::Tests(outline.clone()),
@@ -547,6 +727,38 @@ mod tests {
                 0,
             ),
             ("func TestWrite(t *testing.T) {}", "TestWrite", "", 0),
+            (
+                "async def test_login():\n    await login()",
+                "test_login",
+                "",
+                0,
+            ),
+            ("#[test] pub fn login() {}", "login", "", 0),
+            (
+                "#[tokio::test]\npub(crate) async fn login() {}",
+                "login",
+                "",
+                0,
+            ),
+            ("test.each([['A', 1], ['B', 2]])('%s', fn)", "A", "", 1),
+            (
+                "test.each([{count: 42, mode: FAST}])('$mode $count', fn)",
+                "FAST 42",
+                "",
+                0,
+            ),
+            (
+                "test.each`\n name | age\n ${'A'} | ${1}\n ${'B'} | ${2}\n`('$name $age', fn)",
+                "A 1",
+                "",
+                1,
+            ),
+            (
+                "func TestRead(t *testing.T) {\n  t.Run(\"outer\", func(t *testing.T) {\n    t.Run(\"inner\", fn)\n  })\n}",
+                "inner",
+                "TestRead/outer",
+                0,
+            ),
         ] {
             let lines = text.lines().collect::<Vec<_>>();
             let found = declarations(&lines);
@@ -567,20 +779,51 @@ mod tests {
     }
 
     #[test]
+    fn broken_bodies_and_tables_recover_at_the_next_declaration() {
+        for first in ["it('broken', () => {", "test.each([", "test.each([[[[[[[["] {
+            let found = declarations(&[first, "    it('next', fn)"]);
+            assert!(
+                found
+                    .values()
+                    .any(|span| span.title == "next" && span.range == (1..2))
+            );
+            assert!(found.values().all(|span| span.range.len() == 1));
+        }
+        let long = "[".repeat(MAX_HEADER_BYTES + 1);
+        assert_eq!(declarations(&[&long, "test('next', fn)"]).len(), 1);
+        let same = vec!["it('same', fn)"; 2000];
+        assert_eq!(
+            declarations(&same).last_key_value().unwrap().0.occurrence,
+            1999
+        );
+    }
+
+    #[test]
+    fn title_precedes_suite_when_sorting() {
+        let patch = "diff --git a/a.test.ts b/a.test.ts\n--- a/a.test.ts\n+++ b/a.test.ts\n@@ -0,0 +1,6 @@\n+describe('a', () => {\n+  it('z', fn)\n+})\n+describe('b', () => {\n+  it('a', fn)\n+})\n";
+        let file = parse_git_patch(patch).unwrap().remove(0);
+        let outline = Outline::parse(Arc::new(file), 0).unwrap();
+        assert_eq!(
+            outline.tests[outline.order(TestSort::Title, &[])[0]].title,
+            "a"
+        );
+    }
+
+    #[test]
     fn pairs_by_template_and_keeps_unowned_changes_last() {
         let patch = "diff --git a/a.test.ts b/a.test.ts\n--- a/a.test.ts\n+++ b/a.test.ts\n@@ -1,5 +1,6 @@\n+import 'x'\n-it('a', fn)\n+it('z', fn)\n it('b', () => {\n-  old()\n+  new()\n })\n it('same', fn)\n";
         let file = parse_git_patch(patch).unwrap().remove(0);
-        let outline = Outline::parse(&file, 0).unwrap();
+        let outline = Outline::parse(Arc::new(file), 0).unwrap();
         let ordered = |sort| {
             outline
-                .order(sort)
+                .order(sort, &[])
                 .into_iter()
                 .map(|i| outline.tests[i].title.as_str())
                 .collect::<Vec<_>>()
         };
         assert_eq!(ordered(TestSort::Title), ["a", "b", "z", "Otros cambios"]);
         assert_eq!(ordered(TestSort::Status), ["z", "b", "a", "Otros cambios"]);
-        let modified = outline.order(TestSort::Title)[1];
+        let modified = outline.order(TestSort::Title, &[])[1];
         assert_eq!(outline.tests[modified].status, Status::Modified);
         assert_eq!(
             (

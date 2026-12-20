@@ -1,6 +1,6 @@
 use crate::app::context::{self, ExpandedFile};
 use crate::app::file_tree::file_display_order;
-use crate::app::test_outline::{Body, Outline, Outlines, Session, TestSort};
+use crate::app::test_outline::{Body, Key, Outline, Outlines, Session, TestSort};
 use crate::domain::review::Comment;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
@@ -361,6 +361,7 @@ pub struct RowRestore {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffRows {
+    waiting: BTreeSet<usize>,
     pub(crate) outlines: BTreeMap<usize, Arc<Outline>>,
     pub rows: RowIndex,
     pub file_starts: Vec<usize>,
@@ -369,6 +370,7 @@ pub struct DiffRows {
 }
 
 pub(crate) struct OutlineView<'a> {
+    pub checkout: &'a std::path::Path,
     pub outlines: &'a mut Outlines,
     pub session: &'a Session,
     pub drafts: &'a [Comment],
@@ -377,6 +379,7 @@ pub(crate) struct OutlineView<'a> {
 impl DiffRows {
     pub fn empty() -> DiffRows {
         DiffRows {
+            waiting: BTreeSet::new(),
             outlines: BTreeMap::new(),
             rows: RowIndex::empty(),
             file_starts: Vec::new(),
@@ -428,6 +431,7 @@ impl DiffRows {
         mut view: Option<OutlineView<'_>>,
     ) -> DiffRows {
         let mut outlines = BTreeMap::new();
+        let mut waiting = BTreeSet::new();
         let mut rows = RowIndex::empty();
         let mut file_starts = Vec::with_capacity(diff.files.len());
         let mut file_indices = Vec::with_capacity(diff.files.len());
@@ -454,7 +458,10 @@ impl DiffRows {
             }
             if let Some(view) = view.as_mut() {
                 match view.outlines.body(file_index, file) {
-                    Body::Waiting => continue,
+                    Body::Waiting => {
+                        waiting.insert(file_index);
+                        continue;
+                    }
                     Body::Normal => {}
                     Body::Tests(outline) => {
                         let sort = view.session.sort;
@@ -465,14 +472,10 @@ impl DiffRows {
                                 sort,
                             },
                         );
-                        for index in outline.order(sort) {
-                            let key = (file.path.clone(), outline.tests[index].key.clone());
-                            let open = view
-                                .session
-                                .open
-                                .get(&key)
-                                .copied()
-                                .unwrap_or_else(|| outline.has_draft(index, view.drafts));
+                        for index in outline.order(sort, view.drafts) {
+                            let draft = outline.has_draft(index, view.drafts);
+                            let key = outline.identity(view.checkout, index);
+                            let open = view.session.open.get(&key).copied().unwrap_or(draft);
                             rows.push(
                                 1,
                                 RowKind::Test {
@@ -482,13 +485,15 @@ impl DiffRows {
                                 },
                             );
                             if open {
-                                push_lines(
-                                    &mut rows,
-                                    layout,
-                                    file_index,
-                                    index,
-                                    &outline.source.file.hunks[index].lines,
-                                );
+                                for hunk in outline.hunks(index) {
+                                    push_lines(
+                                        &mut rows,
+                                        layout,
+                                        file_index,
+                                        hunk,
+                                        &outline.source.file.hunks[hunk].lines,
+                                    );
+                                }
                             }
                         }
                         outlines.insert(file_index, outline);
@@ -514,6 +519,7 @@ impl DiffRows {
         }
         rows.chunks.shrink_to_fit();
         DiffRows {
+            waiting,
             outlines,
             expanded,
             rows,
@@ -554,35 +560,15 @@ impl DiffRows {
         let old = before.rows.get(row)?;
         let file = before.file_at(row)?;
         if self.outlines.contains_key(&file) != before.outlines.contains_key(&file) {
-            // Outlines group the same source into different hunks. A hunk
-            // index no longer identifies a line across this setting change.
             let start = self.row_of_file(file)?;
-            let previous = before.file(diff, file)?;
-            let current = self.file(diff, file)?;
-            let source = source_lines(previous, old);
-            let anchor = source
-                .iter()
-                .find(|line| is_changed(line))
-                .or_else(|| source.first());
-            if let Some(anchor) = anchor {
-                let matches = |line: &Line| {
-                    (anchor.new_no.is_some() && anchor.new_no == line.new_no)
-                        || (anchor.old_no.is_some() && anchor.old_no == line.old_no)
-                };
-                for (offset, candidate) in self.rows.iter_from(start + 1).enumerate() {
-                    if matches!(candidate, Row::FileHeader { .. }) {
-                        break;
-                    }
-                    if matches!(candidate, Row::Test { open: true, .. }) {
-                        continue;
-                    }
-                    if source_lines(current, candidate).iter().any(matches) {
-                        return Some(RowRestore {
-                            row: start + 1 + offset,
-                            keep_inset: true,
-                        });
-                    }
-                }
+            if let Some(mapped) = before
+                .source_anchor(diff, row)
+                .and_then(|anchor| self.locate(diff, &anchor))
+            {
+                return Some(RowRestore {
+                    row: mapped,
+                    keep_inset: true,
+                });
             }
             return Some(RowRestore {
                 row: start,
@@ -647,7 +633,14 @@ impl DiffRows {
         current: &Diff,
         row: usize,
     ) -> Option<RowRestore> {
-        self.row_after_refresh(before, previous, current, row)
+        let outline = before
+            .file_at(row)
+            .is_some_and(|i| before.outlines.contains_key(&i));
+        outline
+            .then(|| before.source_anchor(previous, row))
+            .flatten()
+            .and_then(|anchor| self.locate(current, &anchor))
+            .or_else(|| self.row_after_refresh(before, previous, current, row))
             .map(|row| RowRestore {
                 row,
                 keep_inset: true,
@@ -789,19 +782,149 @@ impl DiffRows {
     }
 }
 
-fn source_lines(file: &FileDiff, row: Row) -> &[Line] {
-    match row {
-        Row::Line { hunk, line, .. } => &file.hunks[hunk].lines[line..=line],
-        Row::SplitLine {
-            hunk, left, right, ..
-        } => {
-            let Some(line) = right.or(left) else {
-                return &[];
+/// A header can temporarily stand for a body while its whole file is in flight.
+#[derive(Debug, Clone)]
+pub struct SourceAnchor {
+    path: RepoPath,
+    old: Option<u32>,
+    new: Option<u32>,
+    test: Option<Option<Key>>,
+}
+
+impl DiffRows {
+    pub(crate) fn waiting_for(&self, file: usize) -> bool {
+        self.waiting.contains(&file)
+    }
+
+    pub fn test_key(&self, file: usize, index: usize) -> Option<&Key> {
+        self.outlines.get(&file)?.tests.get(index)?.key.as_ref()
+    }
+
+    fn source_anchor(&self, diff: &Diff, row: usize) -> Option<SourceAnchor> {
+        let file = self.file_at(row)?;
+        let source = self.file(diff, file)?;
+        let mut anchor = SourceAnchor {
+            path: source.path.clone(),
+            old: None,
+            new: None,
+            test: None,
+        };
+        let line = match self.rows.get(row)? {
+            Row::Line { hunk, line, .. } => &source.hunks[hunk].lines[line],
+            Row::SplitLine {
+                hunk, left, right, ..
+            } => {
+                let lines = &source.hunks[hunk].lines;
+                anchor.old = left.and_then(|i| lines[i].old_no);
+                anchor.new = right.and_then(|i| lines[i].new_no);
+                return Some(anchor);
+            }
+            Row::Test { index, .. } => {
+                anchor.test = Some(self.test_key(file, index).cloned());
+                let lines = &source.hunks[index].lines;
+                lines
+                    .iter()
+                    .find(|line| is_changed(line))
+                    .or_else(|| lines.first())?
+            }
+            _ => return None,
+        };
+        anchor.old = line.old_no;
+        anchor.new = line.new_no;
+        Some(anchor)
+    }
+
+    fn locate(&self, diff: &Diff, anchor: &SourceAnchor) -> Option<usize> {
+        let file = diff.files.iter().position(|f| f.path == anchor.path)?;
+        let source = self.file(diff, file)?;
+        let start = self.row_of_file(file)? + 1;
+        let mut fallback = None;
+        for (offset, row) in self.rows.iter_from(start).enumerate() {
+            let at = start + offset;
+            let (new, old) = match row {
+                Row::FileHeader { .. } => break,
+                Row::Test { index, open, .. } => {
+                    if anchor
+                        .test
+                        .as_ref()
+                        .is_some_and(|key| key.as_ref() == self.test_key(file, index))
+                    {
+                        return Some(at);
+                    }
+                    if open {
+                        continue;
+                    }
+                    let hunks = self.outlines.get(&file)?.hunks(index);
+                    let mut lines = source.hunks[hunks].iter().flat_map(|h| &h.lines);
+                    (
+                        anchor.new.is_some() && lines.clone().any(|l| l.new_no == anchor.new),
+                        anchor.old.is_some() && lines.any(|l| l.old_no == anchor.old),
+                    )
+                }
+                Row::Line { hunk, line, .. } => {
+                    let l = &source.hunks[hunk].lines[line];
+                    (
+                        anchor.new.is_some() && l.new_no == anchor.new,
+                        anchor.old.is_some() && l.old_no == anchor.old,
+                    )
+                }
+                Row::SplitLine {
+                    hunk, left, right, ..
+                } => {
+                    let lines = &source.hunks[hunk].lines;
+                    (
+                        right
+                            .is_some_and(|i| anchor.new.is_some() && lines[i].new_no == anchor.new),
+                        left.is_some_and(|i| anchor.old.is_some() && lines[i].old_no == anchor.old),
+                    )
+                }
+                _ => continue,
             };
-            &file.hunks[hunk].lines[line..=line]
+            if new {
+                return Some(at);
+            }
+            if old {
+                fallback = Some(at);
+            }
         }
-        Row::Test { index, .. } => &file.hunks[index].lines,
-        _ => &[],
+        fallback
+    }
+
+    pub fn restore_reading(
+        &self,
+        before: &Self,
+        previous: &Diff,
+        current: &Diff,
+        row: usize,
+        pending: &mut Option<SourceAnchor>,
+    ) -> Option<RowRestore> {
+        let saved = pending.take();
+        let old = before.file_at(row)?;
+        let path = &previous.files.get(old)?.path;
+        let file = current.files.iter().position(|f| &f.path == path)?;
+        let carried = saved.filter(|anchor| before.waiting.contains(&old) && &anchor.path == path);
+        if self.waiting.contains(&file) {
+            *pending = carried.or_else(|| before.source_anchor(previous, row));
+            return Some(RowRestore {
+                row: self.row_of_file(file)?,
+                keep_inset: true,
+            });
+        }
+        if let Some(anchor) = carried
+            && let Some(row) = self.locate(current, &anchor)
+        {
+            return Some(RowRestore {
+                row,
+                keep_inset: true,
+            });
+        }
+        if !std::ptr::eq(previous, current) {
+            self.restore_after_refresh(before, previous, current, row)
+        } else if before.expanded != self.expanded {
+            self.restore_after_context(before, current, row)
+        } else {
+            self.restore_after_rebuild(before, current, row)
+        }
     }
 }
 

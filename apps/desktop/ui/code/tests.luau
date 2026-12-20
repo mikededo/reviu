@@ -6,14 +6,19 @@ local Icon = require("../ds/icon")
 local rv = require("./row_view")
 
 type Dispatch = (string, any?) -> ()
-local FOCUS = { outline = 2, outline_offset = -2, outline_color = "$focus.ring" }
+local RING = ui.raw(2, "match the inset focus ring on diff controls")
+local Metrics = require("../ds/metrics")
+local SQUARE = Metrics.status()
+local STROKE = Metrics.hairline()
+local ICON = Metrics.body()
+local FOCUS = { outline = RING, outline_offset = ui.raw(-2, "keep the focus ring inside the row"), outline_color = "$focus.ring" }
 
 local function sign(status: string): Node
 	local color = if status == "added" then "$reviu.add" elseif status == "removed" then "$reviu.del" else "$text.secondary"
 	return ui.div {
-		w = 14, h = 14, shrink = 0,
+		w = SQUARE, h = SQUARE, shrink = 0,
 		items = "center", justify = "center",
-		rounded = "$radius.sm", border = 1, border_color = color,
+		rounded = "$radius.sm", border = STROKE, border_color = color,
 		ui.text {
 			if status == "added" then "+" elseif status == "removed" then "−" else "±",
 			color = color, text_size = "$font.size.sm",
@@ -21,7 +26,7 @@ local function sign(status: string): Node
 	}
 end
 
-local function header(row: rv.TestHeader, dispatch: Dispatch?): Node
+local function header(live: () -> rv.TestHeader, dispatch: Dispatch?): Node
 	local function column(key: string, label: string, content: Node): Node
 		return Button {
 			row = true,
@@ -36,7 +41,7 @@ local function header(row: rv.TestHeader, dispatch: Dispatch?): Node
 				if dispatch then dispatch("sort_tests", key) end
 			end,
 			content,
-			if row.sort == key then Icon.view("down", 12) else nil,
+			ui.show(function(): boolean return live().sort == key end, Icon.view("down", ICON)),
 		}
 	end
 	return ui.row {
@@ -47,8 +52,8 @@ local function header(row: rv.TestHeader, dispatch: Dispatch?): Node
 	}
 end
 
-local function view(row: rv.TestHeader | rv.Test, index: () -> number, dispatch: Dispatch?): Node
-	if row.type == "test_header" then return header(row, dispatch) end
+local function view(row: rv.TestHeader | rv.Test, index: () -> number, dispatch: Dispatch?, live: () -> any): Node
+	if row.type == "test_header" then return header(live, dispatch) end
 	return Button {
 		row = true, label = row.title,
 		w_full = true, h = "$control.height", px = "$reviu.size.contentInset",
@@ -66,7 +71,9 @@ local function view(row: rv.TestHeader | rv.Test, index: () -> number, dispatch:
 		},
 		ui.row {
 			pl = "$space.3", gap = "$space.3", items = "center", shrink = 0,
-			Icon.view(if row.open then "chevD" else "chevR", 12, "$text.tertiary"),
+			ui.show(function(): boolean
+				return live().open
+			end, Icon.view("chevD", ICON, "$text.tertiary"), Icon.view("chevR", ICON, "$text.tertiary")),
 			if row.extra then ui.text { row.extra, literal = true, text_size = "$font.size.sm", color = "$text.tertiary" } else nil,
 		},
 	}

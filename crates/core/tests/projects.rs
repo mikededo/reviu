@@ -2861,6 +2861,131 @@ fn a_cached_task_of_another_project_shows_before_its_project_lists() {
 }
 
 #[test]
+fn cached_outline_lifecycle() {
+    use reviu_core::app::context::expand;
+    use reviu_core::app::view::{RowView, row_view};
+    let read = |effects: &[Effect]| {
+        effects.iter().find_map(|effect| match effect {
+            Effect::LoadContext {
+                request,
+                whole: true,
+                ..
+            } => Some(*request),
+            _ => None,
+        })
+    };
+    for (enabled, success, changed) in [
+        (false, true, false),
+        (true, false, false),
+        (true, true, false),
+        (true, true, true),
+    ] {
+        let mut state = known_unstacked_project();
+        update(&mut state, Msg::SetSimplifiedTests(false));
+        let effects = update(&mut state, Msg::OpenWorkspace("kept".into()));
+        let mut diff = stats_diff(&CommitId::new("a-head"), 1);
+        let patch = "diff --git a/a.test.ts b/a.test.ts\n--- a/a.test.ts\n+++ b/a.test.ts\n@@ -2 +2 @@\n-it('a', fn)\n+it('z', fn)\n";
+        diff.files = parse_git_patch(patch).unwrap();
+        update(
+            &mut state,
+            Msg::DiffLoaded {
+                request: task_read(&effects, "a", "kept").unwrap(),
+                result: Ok(diff.clone()),
+            },
+        );
+        update(&mut state, open("b", "feature"));
+        let effects = arrive(&mut state, "b", vec![entry("b", "feature")]);
+        answer_task(&mut state, &effects, "b", "feature");
+        update(&mut state, Msg::SetSimplifiedTests(enabled));
+        let early = switch_from_cache(&mut state, "a", "kept");
+        assert_eq!(read(&early), None, "unconfirmed checkout");
+        let listed = live(&mut state, "a", vec![entry("a", "kept")]);
+        assert_eq!(read(&listed).is_some(), enabled);
+        let request = read(&listed)
+            .unwrap_or_else(|| read(&update(&mut state, Msg::SetSimplifiedTests(true))).unwrap());
+        let reply = |request| Msg::OutlineLoaded {
+            request,
+            file: 0,
+            outline: if success {
+                reviu_core::app::test_outline::Outline::from_context(
+                    expand(&diff.files[0], 0, "// comment\nit('a', fn)\n").unwrap(),
+                )
+            } else {
+                None
+            },
+        };
+        update(&mut state, Msg::SetSimplifiedTests(false));
+        let raw = state.open.as_ref().unwrap().rows.clone();
+        update(&mut state, reply(request));
+        let next = read(&update(&mut state, Msg::SetSimplifiedTests(true)))
+            .expect("disabled result discarded");
+        let pending = state.open.as_ref().unwrap().rows.clone();
+        let mut anchor = None;
+        let position = pending
+            .restore_reading(&raw, &diff, &diff, 3, &mut anchor)
+            .unwrap();
+        update(&mut state, reply(request));
+        assert_eq!(state.open.as_ref().unwrap().rows, pending);
+        update(&mut state, reply(next));
+        let loaded = state.open.as_ref().unwrap().rows.clone();
+        let restored = loaded
+            .restore_reading(&pending, &diff, &diff, position.row, &mut anchor)
+            .unwrap();
+        assert_eq!(restored.row, 3);
+        if !success {
+            continue;
+        }
+        assert!(matches!(row_view(&state, 3), Some(RowView::Test { .. })));
+        update(&mut state, Msg::ToggleTest(3));
+        let reading = state.open.as_ref().unwrap().rows.clone();
+        let mut refreshed = diff.clone();
+        refreshed.range.head = CommitId::new("fresh");
+        if changed {
+            let patch = patch.replace("+2 @@", "+2,2 @@") + "+it('b', fn)\n";
+            refreshed.files = parse_git_patch(&patch).unwrap();
+        }
+        let request = state.open.as_ref().unwrap().request;
+        let refresh = update(
+            &mut state,
+            Msg::DiffLoaded {
+                request,
+                result: Ok(refreshed.clone()),
+            },
+        );
+        assert_eq!(read(&refresh).is_some(), changed);
+        let rows = state.open.as_ref().unwrap().rows.clone();
+        let mut position = rows
+            .restore_reading(&reading, &diff, &refreshed, 4, &mut anchor)
+            .unwrap();
+        if let Some(request) = read(&refresh) {
+            let context = expand(&refreshed.files[0], 0, "// comment\nit('a', fn)\n").unwrap();
+            update(
+                &mut state,
+                Msg::OutlineLoaded {
+                    request,
+                    file: 0,
+                    outline: reviu_core::app::test_outline::Outline::from_context(context),
+                },
+            );
+            position = state
+                .open
+                .as_ref()
+                .unwrap()
+                .rows
+                .restore_reading(&rows, &refreshed, &refreshed, position.row, &mut anchor)
+                .unwrap();
+        }
+        assert!(matches!(
+            row_view(&state, position.row),
+            Some(RowView::Line {
+                new_no: Some(2),
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
 fn nothing_reads_the_checkout_of_a_cached_switch_before_its_listing_confirms_it() {
     let (mut state, read) = cached_in_another_project();
     switch_from_cache(&mut state, "a", "kept");

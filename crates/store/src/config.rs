@@ -44,6 +44,16 @@ impl FileConfigStore {
         }
     }
 
+    fn read_for_write(&self) -> Result<(DocumentMut, bool), PortError> {
+        let (doc, crlf) = self.read()?;
+        self.paths(&doc, PROJECTS)?;
+        self.paths(&doc, "roots")?;
+        self.app(&doc, "editor")?;
+        self.app(&doc, "terminal")?;
+        self.preferences(&doc)?;
+        Ok((doc, crlf))
+    }
+
     fn lock(&self) -> Result<File, PortError> {
         let parent = self
             .path
@@ -124,7 +134,7 @@ impl ConfigStore for FileConfigStore {
 
     fn add_project(&self, path: &Path) -> Result<(), PortError> {
         let _lock = self.lock()?;
-        let (mut doc, crlf) = self.read()?;
+        let (mut doc, crlf) = self.read_for_write()?;
         let expanded = self.expand(path);
         let resolved = fs::canonicalize(&expanded).ok();
         if self.paths(&doc, PROJECTS)?.iter().any(|listed| {
@@ -153,7 +163,7 @@ impl ConfigStore for FileConfigStore {
             return Ok(());
         }
         let _lock = self.lock()?;
-        let (mut doc, crlf) = self.read()?;
+        let (mut doc, crlf) = self.read_for_write()?;
         let path = self.expand(path);
         let matches: Vec<_> = self
             .paths(&doc, PROJECTS)?
@@ -176,7 +186,7 @@ impl ConfigStore for FileConfigStore {
 
     fn seed_projects(&self, paths: &[PathBuf]) -> Result<bool, PortError> {
         let _lock = self.lock()?;
-        let (mut doc, crlf) = self.read()?;
+        let (mut doc, crlf) = self.read_for_write()?;
         if doc.contains_key(PROJECTS) {
             return Ok(false);
         }

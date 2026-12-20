@@ -96,6 +96,7 @@ pub(crate) fn install(
             Value::record(std::iter::empty::<(&str, Value)>()),
         ),
         reading_anchors: RefCell::new(HashMap::new()),
+        pending_reading: RefCell::new(None),
         reading_rows: host.shared(
             "diff.row_by_workspace_key",
             Value::record(std::iter::empty::<(&str, Value)>()),
@@ -210,6 +211,7 @@ pub(crate) struct Desktop {
     model_publisher: RefCell<model::Publisher>,
     composing: Shared,
     reading_anchors: RefCell<HashMap<String, (RepoPath, usize)>>,
+    pending_reading: RefCell<Option<reviu_core::app::diff_rows::SourceAnchor>>,
     reading_rows: Shared,
     row_projection: Shared,
     rows_active: Shared,
@@ -314,8 +316,15 @@ impl std::hash::Hasher for RowIdsHasher {
     }
 }
 
+#[derive(PartialEq, Eq, Hash)]
+enum RowIdentity {
+    Patch(Row, u64, u64),
+    TestHeader(RepoPath),
+    Test(RepoPath, Option<Box<reviu_core::app::test_outline::Key>>),
+}
+
 type RowKeyIds =
-    HashMap<(u64, Row, u64, u64), (u64, u64), std::hash::BuildHasherDefault<RowIdsHasher>>;
+    HashMap<(u64, RowIdentity), (u64, u64), std::hash::BuildHasherDefault<RowIdsHasher>>;
 
 struct CodePresentation {
     workspace: String,
@@ -1331,7 +1340,17 @@ impl Desktop {
             } else {
                 expansion_by_file.get(file).copied().unwrap_or(0)
             };
-            let entry = (token, row, fingerprint, expansion);
+            let identity = match (row, diff.and_then(|diff| diff.files.get(file))) {
+                (Row::TestHeader { .. }, Some(source)) => {
+                    RowIdentity::TestHeader(source.path.clone())
+                }
+                (Row::Test { index, .. }, Some(source)) => RowIdentity::Test(
+                    source.path.clone(),
+                    open.rows.test_key(file, index).cloned().map(Box::new),
+                ),
+                _ => RowIdentity::Patch(row, fingerprint, expansion),
+            };
+            let entry = (token, identity);
             let id = if let Some((id, used)) = ids.get_mut(&entry) {
                 *used = generation;
                 *id
@@ -1509,6 +1528,7 @@ impl Desktop {
         state: &AppState,
         reading_key: &str,
     ) {
+        let mut pending = self.pending_reading.take();
         let (Some(before), Some(open)) = (previous, state.open.as_ref()) else {
             return;
         };
@@ -1530,14 +1550,10 @@ impl Desktop {
         let Some(old_row) = positions.field(old_key).and_then(one_based_index) else {
             return;
         };
-        let restored = if !Arc::ptr_eq(before_diff, diff) {
+        let restored =
             open.rows
-                .restore_after_refresh(&before.rows, before_diff, diff, old_row)
-        } else if before.rows.expanded != open.rows.expanded {
-            open.rows.restore_after_context(&before.rows, diff, old_row)
-        } else {
-            open.rows.restore_after_rebuild(&before.rows, diff, old_row)
-        };
+                .restore_reading(&before.rows, before_diff, diff, old_row, &mut pending);
+        self.pending_reading.replace(pending);
         let mut updated = positions;
         if old_key != reading_key
             && let Ok(next) = updated.set_path(&[PathKey::Key(old_key.into())], Value::Nil)

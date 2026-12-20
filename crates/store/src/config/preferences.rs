@@ -5,15 +5,8 @@ use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 use super::FileConfigStore;
 
 impl FileConfigStore {
-    pub(crate) fn load_preferences(&self, settings: &mut Settings) -> Result<(), PortError> {
-        let (doc, _) = self.read()?;
-        if ["theme", "code", "visibility", "guide"]
-            .iter()
-            .any(|key| doc.contains_key(key))
-        {
-            self.preferences(&doc, settings)?;
-        }
-        Ok(())
+    pub(crate) fn load_preferences(&self) -> Result<Option<Settings>, PortError> {
+        self.preferences(&self.read()?.0)
     }
 
     fn table<'a>(
@@ -30,7 +23,8 @@ impl FileConfigStore {
         }
     }
 
-    fn preferences(&self, doc: &DocumentMut, settings: &mut Settings) -> Result<(), PortError> {
+    pub(super) fn preferences(&self, doc: &DocumentMut) -> Result<Option<Settings>, PortError> {
+        let mut settings = Settings::default();
         let defaults = Settings::default();
         let empty = Table::new();
 
@@ -38,8 +32,10 @@ impl FileConfigStore {
         let visibility = self.table(&empty, doc.get("visibility"), "visibility")?;
         let hide = self.table(&empty, visibility.get("hide"), "visibility.hide")?;
         let guide = self.table(&empty, doc.get("guide"), "guide")?;
-        let flag = |item: Option<&Item>, key: &str, default| {
+        let mut owns = false;
+        let mut flag = |item: Option<&Item>, key: &str, default| {
             item.map_or(Ok(default), |item| {
+                owns = true;
                 item.as_bool()
                     .ok_or_else(|| self.invalid(&format!("{key} must be true or false")))
             })
@@ -78,7 +74,7 @@ impl FileConfigStore {
             "visibility.hide_empty_workspaces",
             defaults.hide_empty,
         )?;
-        let hidden =
+        let mut hidden =
             |key: &str, default| flag(hide.get(key), &format!("visibility.hide.{key}"), default);
         settings.files.tests = hidden("tests", defaults.files.tests)?;
         settings.files.lockfiles = hidden("lockfiles", defaults.files.lockfiles)?;
@@ -100,13 +96,16 @@ impl FileConfigStore {
                 .ok_or_else(|| self.invalid("guide.rules must be a string"))?
                 .replace("\r\n", "\n"),
         };
-        Ok(())
+        owns |= doc.contains_key("theme")
+            || code.contains_key("layout")
+            || guide.contains_key("keep_days")
+            || guide.contains_key("rules");
+        Ok(owns.then_some(settings))
     }
 
     pub(crate) fn save_preferences(&self, settings: &Settings) -> Result<(), PortError> {
         let _lock = self.lock()?;
-        let (mut doc, crlf) = self.read()?;
-        self.preferences(&doc, &mut Settings::default())?;
+        let (mut doc, crlf) = self.read_for_write()?;
         let root = doc.as_table_mut();
         set(
             root,

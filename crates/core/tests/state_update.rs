@@ -5611,6 +5611,228 @@ fn settings_applied_before_started_are_not_read_again_and_hide_unread_rows_from_
     );
 }
 
+fn load_modified_test(state: &mut AppState, patch: &str, source: &str) {
+    use reviu_core::app::{context::expand, test_outline::Outline};
+    let mut diff = diff_of(&[], "a-head");
+    diff.files = parse_git_patch(&format!(
+        "diff --git a/a.test.ts b/a.test.ts\n--- a/a.test.ts\n+++ b/a.test.ts\n{patch}"
+    ))
+    .unwrap();
+    let context = expand(&diff.files[0], 0, source).unwrap();
+    update(state, Msg::OpenWorkspace("a".into()));
+    let request = open(state).request;
+    let effects = update(
+        state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(diff),
+        },
+    );
+    let request = effects
+        .iter()
+        .find_map(|e| match e {
+            Effect::LoadContext {
+                request,
+                whole: true,
+                ..
+            } => Some(*request),
+            _ => None,
+        })
+        .unwrap();
+    update(
+        state,
+        Msg::OutlineLoaded {
+            request,
+            file: 0,
+            outline: Outline::from_context(context),
+        },
+    );
+}
+
+#[test]
+fn unchanged_sibling_draft_is_valid_and_reveal_reopens_its_test() {
+    use reviu_core::app::view::{diff_target, drafts};
+    use reviu_core::domain::review::Anchor;
+    let mut state = state_with_workspaces(&["a"]);
+    state.workspaces[0].review.drafts.push(Comment {
+        id: "mine".into(),
+        body: "Check".into(),
+        made_at: CommitId::new("a-head"),
+        target: Target::Lines(Anchor {
+            path: RepoPath::new("a.test.ts"),
+            side: Side::New,
+            start: 2,
+            end: 2,
+            excerpt: "it('a', fn)".into(),
+        }),
+    });
+    load_modified_test(
+        &mut state,
+        "@@ -2,2 +2,2 @@\n it('a', fn)\n-it('b', fn)\n+it('c', fn)\n",
+        "// header\nit('a', fn)\nit('b', fn)\n",
+    );
+    // A verified context line that isn't part of any test has no display row.
+    state.workspaces[0].review.drafts.push(Comment {
+        id: "outside".into(),
+        body: "Header".into(),
+        made_at: CommitId::new("a-head"),
+        target: Target::Lines(Anchor {
+            path: RepoPath::new("a.test.ts"),
+            side: Side::Old,
+            start: 1,
+            end: 1,
+            excerpt: "// header".into(),
+        }),
+    });
+    assert!(drafts(&state).iter().all(|draft| !draft.outdated));
+    assert_eq!(diff_target(&state, 3, Side::New).unwrap().line, 2);
+    update(&mut state, Msg::ToggleTest(2));
+    assert!(matches!(
+        open(&state).rows.rows.get(2),
+        Some(Row::Test { open: false, .. })
+    ));
+    update(
+        &mut state,
+        Msg::RevealDraft {
+            workspace: "a".into(),
+            id: "mine".into(),
+        },
+    );
+    let row = open(&state).scroll_to.unwrap().row;
+    assert_eq!(diff_target(&state, row, Side::New).unwrap().line, 2);
+}
+
+#[test]
+fn pending_split_anchor_uses_the_old_line_when_the_new_side_disappears() {
+    use reviu_core::app::view::{RowView, row_view};
+    let mut state = state_with_workspaces(&["a"]);
+    update(&mut state, Msg::SetLayout(DiffLayout::Split));
+    update(&mut state, Msg::SetSimplifiedTests(false));
+    let mut diff = diff_of(&[], "a-head");
+    diff.files=parse_git_patch("diff --git a/a.test.ts b/a.test.ts\n--- a/a.test.ts\n+++ b/a.test.ts\n@@ -2 +2 @@\n-it('old', fn)\n+it('new', fn)\n").unwrap();
+    open_diff(&mut state, "a", diff.clone());
+    let raw = open(&state).rows.clone();
+    update(&mut state, Msg::SetSimplifiedTests(true));
+    let pending = open(&state).rows.clone();
+    let mut anchor = None;
+    let header = pending
+        .restore_reading(&raw, &diff, &diff, 2, &mut anchor)
+        .unwrap();
+    load_modified_test(
+        &mut state,
+        "@@ -2 +1,0 @@\n-it('old', fn)\n",
+        "// header\nit('old', fn)\n",
+    );
+    let current = open(&state);
+    let restored = current
+        .rows
+        .restore_reading(
+            &pending,
+            &diff,
+            current.diff.ready().unwrap(),
+            header.row,
+            &mut anchor,
+        )
+        .unwrap();
+    assert!(matches!(row_view(&state,restored.row),Some(RowView::Test{title,..}) if title=="old"));
+}
+
+#[test]
+fn outside_only_changes_keep_separate_runs_in_split_view() {
+    use reviu_core::app::view::{RowView, row_view};
+    let mut state = state_with_workspaces(&["a"]);
+    update(&mut state, Msg::SetLayout(DiffLayout::Split));
+    load_modified_test(
+        &mut state,
+        "@@ -2,2 +2,2 @@\n-old\n it('same', fn)\n+new\n",
+        "// header\nold\nit('same', fn)\n",
+    );
+    assert!(matches!(row_view(&state,2),Some(RowView::Test{title,..}) if title=="Otros cambios"));
+    update(&mut state, Msg::ToggleTest(2));
+    let rows = &open(&state).rows.rows;
+    assert_eq!(rows.len(), 5);
+    assert!(matches!(
+        rows.get(3),
+        Some(Row::SplitLine {
+            left: Some(_),
+            right: None,
+            ..
+        })
+    ));
+    assert!(matches!(
+        rows.get(4),
+        Some(Row::SplitLine {
+            left: None,
+            right: Some(_),
+            ..
+        })
+    ));
+}
+
+#[test]
+fn test_expansion_belongs_to_the_checkout() {
+    let mut state = state_with_workspaces(&["a", "b"]);
+    let mut diff = diff_of(&[], "a-head");
+    diff.files =
+        parse_git_patch(&added_patch("a.test.ts").replace("+x", "+it('one', fn)")).unwrap();
+    open_diff(&mut state, "a", diff.clone());
+    update(&mut state, Msg::ToggleTest(2));
+    diff.range.head = CommitId::new("b-head");
+    open_diff(&mut state, "b", diff);
+    assert!(matches!(
+        open(&state).rows.rows.get(2),
+        Some(Row::Test { open: false, .. })
+    ));
+    update(&mut state, Msg::OpenWorkspace("a".into()));
+    assert!(matches!(
+        open(&state).rows.rows.get(2),
+        Some(Row::Test { open: true, .. })
+    ));
+}
+
+#[test]
+fn outline_reads_share_a_bound_and_refill_as_workers_finish() {
+    let mut state = state_with_workspaces(&["a"]);
+    let mut diff = diff_of(&[], "a-head");
+    let patch:String=(0..12).map(|i|format!("diff --git a/{i}.test.ts b/{i}.test.ts\n--- a/{i}.test.ts\n+++ b/{i}.test.ts\n@@ -1 +1 @@\n-old\n+new\n")).collect();
+    diff.files = parse_git_patch(&patch).unwrap();
+    update(&mut state, Msg::OpenWorkspace("a".into()));
+    let request = open(&state).request;
+    let reads = |effects: Vec<Effect>| {
+        effects
+            .into_iter()
+            .filter_map(|e| match e {
+                Effect::LoadContext {
+                    request,
+                    file,
+                    whole: true,
+                    ..
+                } => Some((request, file)),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let started = reads(update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(diff),
+        },
+    ));
+    assert_eq!(started.len(), 4);
+    let (request, file) = started[0];
+    let next = reads(update(
+        &mut state,
+        Msg::OutlineLoaded {
+            request,
+            file,
+            outline: None,
+        },
+    ));
+    assert_eq!(next.len(), 1);
+    assert!(!started.iter().any(|(_, file)| *file == next[0].1));
+}
+
 #[test]
 fn test_rows_keep_draft_targets_open_and_user_choices_across_refreshes() {
     use reviu_core::app::view::{RowView, diff_target, row_view};
@@ -5735,20 +5957,20 @@ fn test_context_is_request_scoped_and_never_replaces_manual_context() {
     let current = load(&mut state, diff.clone());
     update(
         &mut state,
-        Msg::ContextLoaded {
+        Msg::OutlineLoaded {
             request: stale,
             file: 0,
-            result: Err("old".into()),
+            outline: None,
         },
     );
     assert_eq!(open(&state).rows.rows.len(), 1);
     let expanded = expand(&diff.files[0], 0, "// comment\nit('a', fn)\n").unwrap();
     update(
         &mut state,
-        Msg::ContextLoaded {
+        Msg::OutlineLoaded {
             request: current,
             file: 0,
-            result: Ok(expanded.clone()),
+            outline: reviu_core::app::test_outline::Outline::from_context(expanded.clone()),
         },
     );
     assert!(matches!(row_view(&state,2),Some(RowView::Test{title,..}) if title=="a"));
@@ -5784,10 +6006,10 @@ fn test_context_is_request_scoped_and_never_replaces_manual_context() {
     let failed = load(&mut state, diff);
     update(
         &mut state,
-        Msg::ContextLoaded {
+        Msg::OutlineLoaded {
             request: failed,
             file: 0,
-            result: Err("missing".into()),
+            outline: None,
         },
     );
     assert!(matches!(
