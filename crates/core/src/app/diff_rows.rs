@@ -885,6 +885,10 @@ pub struct SourceAnchor {
     old: Option<u32>,
     new: Option<u32>,
     test: Option<Option<Key>>,
+    /// The outline section a code row sat in. A renamed test shows its
+    /// unchanged lines in two sections, so a line number alone can land in
+    /// the wrong copy.
+    section: Option<Option<Key>>,
 }
 
 impl DiffRows {
@@ -904,8 +908,16 @@ impl DiffRows {
             old: None,
             new: None,
             test: None,
+            section: None,
         };
-        let line = match self.rows.get(row)? {
+        let row = self.rows.get(row)?;
+        if let Row::Line { hunk, .. } | Row::SplitLine { hunk, .. } = row
+            && let Some(outline) = self.outlines.get(&file)
+            && let Some(last) = outline.tests.len().checked_sub(1)
+        {
+            anchor.section = Some(outline.tests[hunk.min(last)].key.clone());
+        }
+        let line = match row {
             Row::Line { hunk, line, .. } => &source.hunks[hunk].lines[line],
             Row::SplitLine {
                 hunk, left, right, ..
@@ -934,12 +946,16 @@ impl DiffRows {
         let file = diff.files.iter().position(|f| f.path == anchor.path)?;
         let source = self.file(diff, file)?;
         let start = self.row_of_file(file)? + 1;
-        let mut fallback = None;
+        // Best match first: new side in the anchor's section, old side in
+        // it, then the same two anywhere else in the file.
+        let mut found: [Option<usize>; 4] = [None; 4];
+        let mut current: Option<Option<&Key>> = None;
         for (offset, row) in self.rows.iter_from(start).enumerate() {
             let at = start + offset;
             let (new, old) = match row {
                 Row::FileHeader { .. } => break,
                 Row::Test { index, open, .. } => {
+                    current = Some(self.test_key(file, index));
                     if anchor
                         .test
                         .as_ref()
@@ -976,14 +992,22 @@ impl DiffRows {
                 }
                 _ => continue,
             };
+            let home = anchor
+                .section
+                .as_ref()
+                .is_none_or(|section| current == Some(section.as_ref()));
+            let rank = if home { 0 } else { 2 };
             if new {
-                return Some(at);
+                found[rank].get_or_insert(at);
             }
             if old {
-                fallback = Some(at);
+                found[rank + 1] = Some(at);
+            }
+            if found[0].is_some() {
+                break;
             }
         }
-        fallback
+        found.into_iter().flatten().next()
     }
 
     pub fn restore_reading(

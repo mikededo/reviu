@@ -6335,3 +6335,42 @@ fn test_context_is_request_scoped_and_never_replaces_manual_context() {
         Some(RowView::HunkHeader { .. })
     ));
 }
+
+#[test]
+fn rebuild_keeps_the_reader_in_its_copy_of_a_renamed_test() {
+    use reviu_core::app::view::diff_target;
+    // Rows by title: a (removed) at 2, b (added) at 6, z at 10. Both copies
+    // of the renamed test show the unchanged line 3.
+    for (fold_first, reader) in [(false, 8), (true, 5)] {
+        let mut state = state_with_workspaces(&["a"]);
+        load_modified_test(
+            &mut state,
+            "@@ -2,6 +2,6 @@\n-it('a', () => {\n+it('b', () => {\n   same\n });\n it('z', () => {\n-  old\n+  new\n });\n",
+            "// top\nit('a', () => {\n  same\n});\nit('z', () => {\n  old\n});\n",
+        );
+        for row in [4, 3, 2] {
+            update(&mut state, Msg::ToggleTest(row));
+        }
+        if fold_first {
+            update(&mut state, Msg::ToggleTest(2));
+        }
+        assert_eq!(diff_target(&state, reader, Side::New).unwrap().line, 3);
+        let before = open(&state).rows.clone();
+        let z = before
+            .rows
+            .iter()
+            .enumerate()
+            .filter(|(_, row)| matches!(row, Row::Test { .. }))
+            .last()
+            .unwrap()
+            .0;
+        update(&mut state, Msg::ToggleTest(z));
+        let after = open(&state).rows.clone();
+        let diff = open(&state).diff.ready().unwrap();
+        let restored = after
+            .restore_reading(&before, diff, diff, reader, &mut None)
+            .unwrap();
+        assert_eq!(restored.row, reader, "fold_first: {fold_first}");
+        assert!(restored.keep_inset);
+    }
+}
