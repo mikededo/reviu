@@ -594,15 +594,14 @@ local function split(row: SplitLine, env: Env): Node
 	}
 end
 
+-- Against the right edge, ending where the header's controls end.
 local function note(row: Note, env: Env): Node
-	local left_pad = if env.layout == "split"
-		then Metrics.split_start
-		else Metrics.unified_start
 	return ui.row {
 		w_full = true,
 		items = "center",
-		pl = left_pad,
-		pr = "$reviu.size.contentInset",
+		justify = "end",
+		pl = "$reviu.size.contentInset",
+		pr = "$space.5",
 		py = "$space.3",
 		on_visible = env.on_visible,
 		ui.text {

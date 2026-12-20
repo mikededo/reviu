@@ -4220,16 +4220,18 @@ fn unrelated_model_updates_do_not_republish_row_keys() {
 }
 
 #[test]
-fn a_mode_only_note_follows_the_layout_indent_in_place() {
+fn a_rename_note_ends_where_the_header_does_in_both_layouts() {
+    // The file with a hunk shows which layout is on screen: only split draws `split-*` sides.
+    let patch = concat!(
+        "diff --git a/old.rs b/app.rs\nsimilarity index 100%\nrename from old.rs\nrename to app.rs\n",
+        "diff --git a/main.rs b/main.rs\n--- a/main.rs\n+++ b/main.rs\n@@ -1 +1 @@\n-old\n+new\n",
+    );
     let diff = Diff {
         range: DiffRange {
             base: CommitId::new("aaaaaaaaaaaa1111"),
             head: CommitId::new("bbbbbbbbbbbb2222"),
         },
-        files: parse_git_patch(
-            "diff --git a/script.sh b/script.sh\nold mode 100644\nnew mode 100755\n",
-        )
-        .expect("mode patch parses"),
+        files: parse_git_patch(patch).expect("rename patch parses"),
     };
     let mut fixture = harness();
     Arc::get_mut(&mut fixture.vcs).expect("unique vcs").diff =
@@ -4238,23 +4240,29 @@ fn a_mode_only_note_follows_the_layout_indent_in_place() {
     app.ui.scene.borrow_mut().resize(1000., 500.);
     assert!(app.wait_until(|app| app.shown("workspace-a")));
     app.click("workspace-a");
-    let note = r#"#diff-list >> "Solo cambian los permisos""#;
+    let note = r#"#diff-list >> "Sin cambios de contenido""#;
     assert!(app.wait_until(|app| app.shown(note)));
-    let list = app.find("diff-list").expect("diff list");
-    let unified_x = app.bounds(note).x;
-    app.click("view-split");
-    assert!(app.wait_until(|app| app.find("diff-list") == Some(list)));
-    let split_x = app.bounds(note).x;
-    assert!(
-        split_x < unified_x - 10.,
-        "mode-only note kept the unified indent: {unified_x} -> {split_x}"
-    );
-    app.click("view-unified");
-    assert!(app.wait_until(|app| app.find("diff-list") == Some(list)));
-    assert!(
-        (app.bounds(note).x - unified_x).abs() < 0.01,
-        "mode-only note did not return to the unified indent"
-    );
+    let split_side = |app: &mut TestApp| (0..8).any(|row| app.shown(&format!("split-right-{row}")));
+    for (layout, split) in [("view-split", true), ("view-unified", false)] {
+        app.click(layout);
+        assert!(
+            app.wait_until(|app| split_side(app) == split),
+            "{layout} is not on screen"
+        );
+        // The seen box is the header's last control; the rename header comes first.
+        let seen = app.bounds(r#"#diff-list row 1 >> role:checkbox"#);
+        let box_ = app.bounds(note);
+        assert!(
+            seen.y < box_.y && box_.y - seen.y < 60.,
+            "{layout}: not the rename header: {seen:?} {box_:?}"
+        );
+        assert!(
+            (box_.x + box_.width - (seen.x + seen.width)).abs() < 0.5,
+            "{layout}: the note ends at {}, the header at {}",
+            box_.x + box_.width,
+            seen.x + seen.width
+        );
+    }
     assert_eq!(app.error(), None);
 }
 
