@@ -308,7 +308,6 @@ local function draw_diff(c: Canvas, w: number, h: number)
 	local rule = tint("reviu.line", 1)
 	local hunk = tint("reviu.hunk", 1)
 	local hunk_accent = tint("reviu.accent", 0.55)
-	local guide = tint("reviu.guide", 0.5)
 	local add_bg = tint("reviu.add.bg", 1)
 	local add_gut = tint("reviu.add.gut", 1)
 	local add_bar = tint("reviu.add.line", 0.62)
@@ -334,7 +333,7 @@ local function draw_diff(c: Canvas, w: number, h: number)
 		rect(0, block[1], 96, block[2], add_gut)
 		rect(96, block[1], 664, block[2], add_bg)
 	end
-	rect(0, 220, 3, 24, guide)
+	rect(0, 220, 3, 24, hunk_accent)
 
 	for _, rule_line in RULES do
 		line(rule_line[1], rule_line[2], rule_line[3], rule_line[4], rule, 1)

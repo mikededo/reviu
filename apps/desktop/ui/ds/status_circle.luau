@@ -34,7 +34,7 @@ local INK: { [Status]: string } = {
 	empty = "$text.tertiary",
 	new = "$text.secondary",
 	changed = "$warning",
-	sent = "$reviu.hue.blue",
+	sent = "$success",
 	done = "$success",
 }
 

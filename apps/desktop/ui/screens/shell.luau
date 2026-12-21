@@ -373,7 +373,12 @@ local function header_view(
 		pr = "$space.4",
 		shrink = 0,
 		border = 1,
-		border_color = "$border",
+		border_color = function(): string
+			return if display() == "changed" then "$reviu.warn.line" else "$border"
+		end,
+		bg = function(): string
+			return if display() == "changed" then "$reviu.warn.bg" else TRANSPARENT
+		end,
 		rounded = "$radius.full",
 		StatusCircle.view(display, 12),
 		ui.text {

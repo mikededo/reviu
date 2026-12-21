@@ -641,7 +641,7 @@ local Composer = ui.component(function(props: ComposerProps): Node
 				on_click = close,
 			},
 			Action {
-				tone = "primary",
+				tone = "note",
 				id = "guide-comment-save",
 				label = "Guardar comentario",
 				text = "Guardar",

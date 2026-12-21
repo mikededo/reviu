@@ -1,11 +1,11 @@
 --!strict
 -- Text actions over ds/button: raised and ghost for standalone commands, inline and
--- primary for inline actions.
+-- primary for inline actions, and note for saving the reader's feedback.
 
 local Metrics = require("./metrics")
 local Button = require("./button")
 
-export type Tone = "raised" | "ghost" | "inline" | "primary"
+export type Tone = "raised" | "ghost" | "inline" | "primary" | "note"
 
 export type Props = {
 	id: string?,
@@ -30,14 +30,22 @@ return function(props: Props): Node
 	local tone = props.tone or "raised"
 	local raised = tone == "raised"
 	local primary = tone == "primary"
-	local inline = tone == "inline" or primary
-	local color = if primary then "$reviu.mine.text" elseif raised then "$text.primary" else props.color or "$text.secondary"
+	local note = tone == "note"
+	local inline = tone == "inline" or primary or note
+	local color = if primary then "$reviu.primary.text"
+		elseif note then "$reviu.mine.text"
+		elseif raised then "$text.primary"
+		else props.color or "$text.secondary"
 	local hover: Styles = { bg = "$hover" }
 	local active: Styles = { bg = "$pressed" }
 	if raised then
 		hover.bg = "$pressed"
 		active.bg = "$selection.item"
 	elseif primary then
+		hover.bg = "$reviu.primary.hover"
+		active.bg = "$reviu.primary.hover"
+		active.scale = 0.97
+	elseif note then
 		hover.bg = "$reviu.mine.line"
 		hover.border_color = "$reviu.mine"
 		active.border_color = "$reviu.mine"
@@ -55,8 +63,11 @@ return function(props: Props): Node
 		items = "center",
 		justify = "center",
 		border = 1,
-		border_color = if raised then "$border.strong" elseif primary then "$reviu.mine.line" else "transparent",
-		bg = if raised then "$surface.raised" elseif primary then "$reviu.mine.bg" else "transparent",
+		border_color = if raised then "$border.strong" elseif note then "$reviu.mine.line" else "transparent",
+		bg = if raised then "$surface.raised"
+			elseif primary then "$reviu.primary.bg"
+			elseif note then "$reviu.mine.bg"
+			else "transparent",
 		color = color,
 		cursor = if props.on_click then "pointer" else nil,
 		disabled = props.disabled,

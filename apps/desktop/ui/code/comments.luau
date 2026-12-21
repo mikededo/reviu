@@ -1091,13 +1091,18 @@ local function list_card(item: any, path: string?, read: () -> any, dispatch: Di
 			gap = "$space.1",
 			px = "$space.2",
 			pb = "$space.2",
-			if item.outdated then ui.text {
+			if item.outdated then ui.row {
 				id = `comment-outdated-{id}`,
-				"Desactualizado",
-				pl = "$space.3",
+				px = "$space.2",
+				gap = "$space.2",
 				shrink = 0,
-				text_size = "$font.size.xs",
-				color = "$warning",
+				items = "center",
+				rounded = "$radius.md",
+				bg = "$reviu.warn.bg",
+				border = 1,
+				border_color = "$reviu.warn.line",
+				Icon.view("warning", 12, "$warning"),
+				ui.text { "Desactualizado", text_size = "$font.size.xs", color = "$warning" },
 			} else nil,
 			ui.div { grow = 1, min_w = 0 },
 			Action {
@@ -1541,7 +1546,7 @@ local function composer_body(
 				on_click = park_composer,
 			},
 			Action {
-				tone = "primary",
+				tone = "note",
 				id = "comment-composer-save",
 				label = "Guardar comentario",
 				text = "Guardar",

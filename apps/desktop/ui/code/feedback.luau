@@ -62,7 +62,7 @@ local function open_link(url: string, on_open: ((string) -> boolean)?): Node
 		id = "feedback-open-thread",
 		on_link_open = on_open,
 		text_size = "$reviu.font.size.12",
-		color = "$reviu.mine.text",
+		color = "$reviu.accent.ink",
 		ui.span { "Abrir hilo", href = url },
 	}
 end
@@ -275,7 +275,6 @@ local function listing_error(read: () -> Panel?, dispatch: Dispatch): Node
 			id = "feedback-retry-list",
 			text = "Reintentar",
 			tone = "inline",
-			color = "$reviu.mine.text",
 			on_click = function()
 				local panel = read()
 				if panel then dispatch("feedback_retry_candidates", panel.ticket) end
@@ -426,9 +425,11 @@ function Feedback.footer(read: () -> Panel?, message: () -> string, dispatch: Di
 				gap = "$space.4",
 				items = "center",
 				cursor = "pointer",
-				bg = function(): string return if enabled() then "$reviu.primary.bg" else "$surface.raised" end,
-				color = function(): string return if enabled() then "$reviu.primary.text" else "$text.secondary" end,
-				hover = { bg = "$reviu.primary.hover" },
+				border = 1,
+				border_color = function(): string return if enabled() then "$reviu.mine.line" else "transparent" end,
+				bg = function(): string return if enabled() then "$reviu.mine.bg" else "$surface.raised" end,
+				color = function(): string return if enabled() then "$reviu.mine.text" else "$text.secondary" end,
+				hover = { bg = "$reviu.mine.line", border_color = "$reviu.mine" },
 				active = { opacity = 0.82 },
 				focus = RING,
 				dim = false,

@@ -6,7 +6,7 @@
 
 ## Colors
 
-Reserve amber for the guide and blue for the reviewer’s own notes. Keep additions and deletions distinct from both. Use the same meanings in light and dark themes. Choose roles from [the theme](../apps/desktop/ui/ds/theme.luau), not literal colours.
+Reserve amber for the guide and blue for the reviewer’s own notes. Keep additions and deletions distinct from both. Use the same meanings in light and dark themes. Choose roles from [the theme](../apps/desktop/ui/ds/theme.luau), not literal colours. Green marks additions and completed states, red marks deletions and errors, the accent marks controls and selection, and warnings are neutral.
 
 ## Typography
 
