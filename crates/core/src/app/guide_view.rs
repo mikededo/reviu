@@ -618,7 +618,7 @@ fn build_ready(
         label: if changed == 1 {
             format!("{explained} de 1 archivo explicado")
         } else {
-            format!("Explica {explained} de {changed} archivos")
+            format!("{explained} de {changed} archivos explicados")
         },
     });
     GuideView {

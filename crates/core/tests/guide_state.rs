@@ -540,7 +540,7 @@ fn load_guide_resolves_code_pairs_and_other_files() {
     assert_eq!(view.rail.len(), 3);
     let coverage = view.coverage.as_ref().expect("coverage");
     assert_eq!((coverage.explained, coverage.changed), (1, 2));
-    assert_eq!(coverage.label, "Explica 1 de 2 archivos");
+    assert_eq!(coverage.label, "1 de 2 archivos explicados");
     assert_eq!(view.rail[0].area, "1 parada");
     assert_eq!(view.rail[2].title, "Otros archivos");
     let GuidePosition::Overview { title, cards, .. } = &view.position else {
