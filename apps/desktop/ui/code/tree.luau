@@ -10,6 +10,7 @@ local Icon = require("../ds/icon")
 local Empty = require("../ds/empty")
 local FileIcon = require("./file_icon")
 local Diff = require("./diff")
+local Shortcuts = require("../shortcuts")
 local Tooltip = require("../ds/tooltip")
 
 local CHEVRON: number = 10
@@ -574,27 +575,39 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 	end
 
 
+	local function perform(action: string): boolean
+		if action == "focus_file_search" then
+			local field = filter_ref:peek()
+			if not field then
+				return false
+			end
+			field:focus()
+		else
+			move(if action == "next_tree_item" then 1 else -1)
+		end
+		return true
+	end
+
+	Shortcuts.listen("code_tree", perform)
+
 	local function on_tree_key(e: any): boolean?
 		if e.editing then
 			return nil
 		end
 		local key = e.key
-		if key == "/" or (e.cmd and not e.shift and not e.alt and key == "f") then
-			local field = filter_ref:peek()
-			if field then
-				field:focus()
-				return true
-			end
+		local action = Shortcuts.resolve("code_tree", e)
+		if action then
+			return perform(action)
+		elseif e.cmd and not e.shift and not e.alt and key == "f" then
+			return perform("focus_file_search")
 		end
 		if e.cmd or e.ctrl or e.meta or e.alt or e.shift then
 			return nil
 		end
-		if key == "ArrowDown" or key == "j" then
-			move(1)
-			return true
-		elseif key == "ArrowUp" or key == "k" then
-			move(-1)
-			return true
+		if key == "ArrowDown" then
+			return perform("next_tree_item")
+		elseif key == "ArrowUp" then
+			return perform("prev_tree_item")
 		elseif key == "Home" then
 			focus_index(rows, cursor, list_ref, row_refs, 1)
 			return true

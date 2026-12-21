@@ -2041,25 +2041,25 @@ function M.compose_at_cursor(snapshot: any, row: number?)
 	end
 end
 
-function M.resize_range(grow: boolean)
+function M.resize_range(grow: boolean): boolean
 	local current = target_state:peek()
 	if not current or current.mode ~= "create" or current.side == nil then
-		return
+		return false
 	end
 	local finish = ui.call_sync("diff.comment_end", {
 		workspace = current.workspace, base = current.base, head = current.head,
 		path = current.path, side = current.side, line = current.start,
 		["end"] = current["end"], grow = grow,
 	})
-	if type(finish) == "number" then
-		local next_target = table.clone(current)
-		next_target["end"] = finish
-		if buffer(next_target, "read", nil) ~= nil then
-			return
-		end
-		selection:set(next_target)
-		target_state:set(next_target)
+	if type(finish) ~= "number" then
+		return false
 	end
+	local next_target = table.clone(current)
+	next_target["end"] = finish
+	selection:set(next_target)
+	target_state:set(next_target)
+	send_composer_session()
+	return true
 end
 
 function M.drag_start(row: number?, side: string, generation: number): any

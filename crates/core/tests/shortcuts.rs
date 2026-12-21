@@ -12,6 +12,9 @@ fn bare_keys_resolve_by_surface_and_never_while_editing() {
         (Surface::Code, "p", false, "prev_change"),
         (Surface::Code, "v", false, "toggle_seen"),
         (Surface::Code, "d", false, "toggle_layout"),
+        (Surface::CodeTree, "j", false, "next_tree_item"),
+        (Surface::CodeTree, "k", false, "prev_tree_item"),
+        (Surface::CodeTree, "/", true, "focus_file_search"),
         (Surface::Code, "c", false, "comment_line"),
         (Surface::Code, "J", true, "grow_comment"),
         (Surface::Code, "K", true, "shrink_comment"),
@@ -27,7 +30,7 @@ fn bare_keys_resolve_by_surface_and_never_while_editing() {
         (Surface::FileViewer, "k", false, "prev_line"),
         (Surface::FileViewer, " ", false, "page_down"),
         (Surface::FileViewer, " ", true, "page_up"),
-        (Surface::FileViewer, "b", false, "blame_line"),
+        (Surface::Files, "b", false, "blame_line"),
     ] {
         let event = |editing, modified| Key {
             key,

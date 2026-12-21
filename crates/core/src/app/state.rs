@@ -493,8 +493,8 @@ pub struct OpenWorkspace {
     diff_bytes: usize,
     expanded_bytes: usize,
     pub scroll_to: Option<ScrollRequest>,
-    composer_session: Option<u64>,
-    composer_lines: Option<ComposerLines>,
+    pub(super) composer_session: Option<u64>,
+    pub(super) composer_lines: Option<ComposerLines>,
     composer_scroll: Option<ComposerScroll>,
     rows_generation: u64,
     pub guide_stop: String,
@@ -717,6 +717,7 @@ pub struct AppState {
     pub theme_draft: Option<ThemeDraft>,
     pub palette: Option<PaletteState>,
     pub palette_shortcut: Option<super::shortcuts::Request>,
+    pub palette_diff_row: usize,
     pub notice: Option<Notice>,
     notice_parts: Vec<NoticePart>,
     deleted_draft: Option<comment_editors::DeletedDraft>,
@@ -792,6 +793,7 @@ impl AppState {
             theme_draft: None,
             palette: None,
             palette_shortcut: None,
+            palette_diff_row: 0,
             notice: None,
             notice_parts: Vec::new(),
             deleted_draft: None,
@@ -1862,6 +1864,10 @@ fn load_repo(
 }
 
 pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
+    let shortcuts = state
+        .palette
+        .as_ref()
+        .map(|_| palette::shortcut_actions(state).collect::<Vec<_>>());
     let mut effects = reduce(state, msg);
     if let Some(open) = &mut state.open
         && let Some(preview) = &open.preview
@@ -1875,6 +1881,12 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             open.tree = Arc::default();
             open.scroll_to = None;
         }
+    }
+    if let Some(shortcuts) = shortcuts
+        && state.palette.is_some()
+        && shortcuts.into_iter().ne(palette::shortcut_actions(state))
+    {
+        refresh_palette(state);
     }
     feedback::route_changed(state, &mut effects);
     request_outlines(state, &mut effects);
@@ -5633,12 +5645,22 @@ fn palette_update(state: &mut AppState, msg: PaletteMsg) -> Vec<Effect> {
                 Command::SetTab(tab) => update(state, Msg::SetTab(tab)),
                 Command::SetLayout(layout) => update(state, Msg::SetLayout(layout)),
                 Command::Shortcut { surface, action } => {
-                    state.next_request += 1;
-                    state.palette_shortcut = Some(super::shortcuts::Request {
-                        id: state.next_request,
+                    if let Some(request) = super::shortcuts::Request::issue(
+                        state,
+                        state.next_request + 1,
                         surface,
                         action,
-                    });
+                    ) {
+                        state.next_request += 1;
+                        state.palette_shortcut = Some(request);
+                    } else {
+                        let items = palette::items(state, &palette.query);
+                        state.palette = Some(PaletteState {
+                            items,
+                            selected: 0,
+                            ..palette
+                        });
+                    }
                     Vec::new()
                 }
                 Command::SetWrapCode(wrap) => update(state, Msg::SetWrapCode(wrap)),

@@ -205,7 +205,11 @@ fn section_with(state: &AppState, rows: Option<Value>) -> Value {
             Load::Failed(text) => ("failed", Some(text.as_str()), None, None, None, None),
             Load::Ready(content) => match content.as_ref() {
                 FileContent::Text(text) => (
-                    "text",
+                    if tab.has_text_pane() {
+                        "text"
+                    } else {
+                        "empty_file"
+                    },
                     None,
                     None,
                     Some(text.line_count()),

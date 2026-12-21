@@ -365,7 +365,7 @@ fn candidates(state: &AppState) -> Vec<PaletteItem> {
                     .with_key(shortcuts::hint(Surface::Workspace, name)),
             );
         }
-        items.push(action(Command::SendFeedback, "Enviar feedback").with_key(Some("⌘↵")));
+        items.push(action(Command::SendFeedback, "Enviar feedback"));
         if let Some(open) = &state.open
             && super::state::guide::stale_guide(open).is_some()
             && super::state::guide_view_request(state, &open.name).is_none()
@@ -377,7 +377,7 @@ fn candidates(state: &AppState) -> Vec<PaletteItem> {
         DiffLayout::Unified => (DiffLayout::Split, "Vista: Dividido"),
         DiffLayout::Split => (DiffLayout::Unified, "Vista: Unificado"),
     };
-    let layout_key = matches!(state.route, Route::Workspace { tab: Tab::Code, .. })
+    let layout_key = shortcuts::available(state, Surface::Code, "toggle_layout")
         .then(|| shortcuts::hint(Surface::Code, "toggle_layout"))
         .flatten();
     items.push(action(Command::SetLayout(other_layout), layout_title).with_key(layout_key));
@@ -423,23 +423,36 @@ fn candidates(state: &AppState) -> Vec<PaletteItem> {
         };
         items.push(action(Command::ShowHidden(!state.show_hidden), title));
     }
-    if let Route::Workspace { tab, .. } = &state.route {
-        for binding in shortcuts::bindings(*tab) {
-            if !binding.action.starts_with("tab_") && binding.action != "toggle_layout" {
-                items.push(
-                    action(
-                        Command::Shortcut {
-                            surface: binding.surface,
-                            action: binding.action,
-                        },
-                        binding.title,
-                    )
-                    .with_key(Some(binding.hint)),
-                );
-            }
-        }
+    for binding in shortcut_bindings(state).filter(|binding| binding.action != "toggle_layout") {
+        items.push(
+            action(
+                Command::Shortcut {
+                    surface: binding.surface,
+                    action: binding.action,
+                },
+                binding.title,
+            )
+            .with_key(Some(binding.hint)),
+        );
     }
     items
+}
+
+fn shortcut_bindings(state: &AppState) -> impl Iterator<Item = &'static shortcuts::Binding> {
+    let tab = match state.route {
+        Route::Workspace { tab, .. } => Some(tab),
+        Route::Home => None,
+    };
+    tab.into_iter()
+        .flat_map(shortcuts::bindings)
+        .filter(|binding| {
+            !binding.action.starts_with("tab_")
+                && shortcuts::available(state, binding.surface, binding.action)
+        })
+}
+
+pub(super) fn shortcut_actions(state: &AppState) -> impl Iterator<Item = (Surface, &'static str)> {
+    shortcut_bindings(state).map(|binding| (binding.surface, binding.action))
 }
 
 fn action(command: Command, title: impl Into<String>) -> PaletteItem {

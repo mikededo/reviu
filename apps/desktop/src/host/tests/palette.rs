@@ -53,6 +53,60 @@ fn palette_renders_a_bare_key_and_executes_its_command() {
     );
 }
 
+#[test]
+fn cambios_tree_shortcuts_move_focus_without_moving_the_diff() {
+    let mut harness = harness();
+    Arc::get_mut(&mut harness.vcs).expect("unique vcs").diff = Box::new(|_, _| Ok(code_diff()));
+    let mut app = ready_shell(&harness);
+    app.click("workspace-a");
+    let first = r#"role:treeitem "a.rs""#;
+    let second = r#"role:treeitem "b.rs""#;
+    assert!(app.wait_until(|app| app.shown(first) && app.shown(second)));
+    app.click(first);
+    app.frames(3);
+    let reading_file = app.text("diff-sticky");
+    for (key, target) in [("j", second), ("k", first), ("/", "filter")] {
+        app.keys(key);
+        assert!(
+            app.wait_until(|app| app.ui.input.focused() == app.find(target)),
+            "{key}: {}",
+            app.tree()
+        );
+        assert_eq!(app.text("diff-sticky"), reading_file);
+    }
+}
+
+#[test]
+fn palette_range_commands_follow_the_open_composers_range() {
+    let mut harness = harness();
+    Arc::get_mut(&mut harness.vcs).expect("unique vcs").diff = Box::new(|_, _| Ok(code_diff()));
+    let mut app = ready_shell(&harness);
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.shown("line-gutter-new-5")));
+    app.keys("cmd+k");
+    wait_palette_open(&mut app);
+    app.fill("palette-input", ">Ampliar el rango del comentario");
+    assert!(app.wait_until(|app| app.shown("palette-empty")));
+    app.keys("Escape");
+    wait_palette_closed(&mut app);
+
+    app.click("line-gutter-new-5");
+    assert!(app.wait_until(|app| app.shown("comment-composer-input")));
+    for (command, key, place) in [
+        ("Ampliar el rango del comentario", "⇧J", "L2–L3"),
+        ("Reducir el rango del comentario", "⇧K", "L2"),
+    ] {
+        app.keys("cmd+k");
+        wait_palette_open(&mut app);
+        app.fill("palette-input", &format!(">{command}"));
+        wait_item(&mut app, 0, command);
+        assert_eq!(app.text("palette-key-0"), key);
+        app.keys("Enter");
+        wait_palette_closed(&mut app);
+        assert!(app.wait_until(|app| app.text("comment-composer-place").ends_with(place)));
+    }
+}
+
 fn wait_palette_closed(app: &mut TestApp) {
     let closed = app.wait_until(|app| !app.shown("command-palette"));
     assert!(closed, "palette stayed open: {}", app.tree());

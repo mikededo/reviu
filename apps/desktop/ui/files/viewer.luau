@@ -295,6 +295,7 @@ local FileText = ui.component(function(props: {
 	end
 
 	Shortcuts.listen("file_viewer", perform)
+	Shortcuts.listen("files", perform)
 
 	local function on_scroll_key(e: KeyEvent): boolean
 		if e.editing or e.cmd or e.ctrl or e.meta or e.alt then
@@ -698,14 +699,7 @@ local Viewer = ui.component(function(props: { read: () -> any, wrap: () -> boole
 			return "empty"
 		end
 		local state = tostring(current.state or "loading")
-		if state == "text" then
-			local lines = tonumber(current.lines) or 0
-			local columns = tonumber(current.columns) or 0
-			if lines <= 0 or (lines <= 1 and columns == 0) then
-				return "empty_file"
-			end
-			return "text"
-		elseif state == "binary" or state == "too_large" or state == "missing" or state == "failed" then
+		if state == "text" or state == "empty_file" or state == "binary" or state == "too_large" or state == "missing" or state == "failed" then
 			return state
 		end
 		return if loading_shown:get() then "loading" else "loading_idle"

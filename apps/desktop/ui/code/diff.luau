@@ -375,7 +375,7 @@ local function view(
 		if action == "comment_line" then
 			Comments.compose_at_cursor(read(), current_row())
 		elseif action == "grow_comment" or action == "shrink_comment" then
-			Comments.resize_range(action == "grow_comment")
+			return Comments.resize_range(action == "grow_comment")
 		elseif action == "toggle_layout" then
 			dispatch(action)
 		else

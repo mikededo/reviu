@@ -1541,8 +1541,9 @@ fn a_keyboard_reader_can_show_blame_on_the_visible_line_without_hover() {
         ),
     );
     let (_desktop, mut app) = open_viewer_file(&fixture, "a.rs");
-    let viewer = app.find("files-lines").expect("file text pane");
-    app.ui.input.focus(&app.ui.scene, Some(viewer));
+    let focused = app.find(r#"role:treeitem "a.rs""#).expect("file tree row");
+    app.ui.input.focus(&app.ui.scene, Some(focused));
+    assert_eq!(app.ui.input.focused(), Some(focused));
     assert_eq!(fixture.log.count("files.blame"), 0);
     app.keys("b");
     assert!(

@@ -27,7 +27,9 @@ use crate::domain::theme::{
     Appearance, CustomTheme, ThemeId, ThemeNameError, TokenGroup, TokenKind, catalog,
     check_theme_name, resolve_custom, valid_tokens,
 };
-use crate::domain::workspace::{CommitId, Repo, WorkspaceBookmarks, WorkspaceParent};
+use crate::domain::workspace::{
+    CommitId, DiffRange, Repo, RepoPath, WorkspaceBookmarks, WorkspaceParent,
+};
 
 pub fn notice_text(state: &AppState) -> Option<&str> {
     if state.draft_undo_token().is_some() {
@@ -1244,9 +1246,25 @@ pub fn resize_comment_range(
         line: next,
         ..start
     };
+    let workspace = start.workspace;
+    let line = start.line;
     let first = composer_row(state, start)?;
     let last = composer_row(state, end_anchor)?;
-    range_target(state, first, last, side).map(|target| target.line)
+    let target = range_target(state, first, last, side)?;
+    let scope = super::state::workspace_identity(&state.repo.ready()?.root, workspace);
+    let place = super::state::DiffBufferPlace {
+        range: DiffRange {
+            base: target.base,
+            head: target.head,
+        },
+        path: RepoPath::new(target.path),
+        lines: Some((side, line, target.line)),
+    };
+    state
+        .comment_buffers
+        .read_diff(&scope, &place)
+        .is_none()
+        .then_some(target.line)
 }
 
 pub fn diff_target(state: &AppState, row: usize, side: Side) -> Option<DiffTarget> {

@@ -156,6 +156,13 @@ pub struct OpenFile {
     blame_request: Option<u64>,
 }
 
+impl OpenFile {
+    pub fn has_text_pane(&self) -> bool {
+        matches!(self.content.ready().map(AsRef::as_ref), Some(FileContent::Text(text))
+            if text.line_count() > 0 && (text.line_count() > 1 || text.columns() > 0))
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum FilesMsg {
     Filter(String),

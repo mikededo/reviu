@@ -4,6 +4,7 @@
 local Tree = require("./tree")
 local Strip = require("./strip")
 local Viewer = require("./viewer")
+local Shortcuts = require("../shortcuts")
 
 export type Dispatch = (kind: string, value: unknown) -> ()
 
@@ -31,6 +32,10 @@ local Pane = ui.component(function(props: { read: () -> any, dispatch: Dispatch,
 
 	return ui.row {
 		id = "files-pane",
+		on_key = function(e: KeyEvent): boolean
+			local action = Shortcuts.resolve("files", e)
+			return action ~= nil and Shortcuts.perform("files", action)
+		end,
 		w_full = true,
 		h_full = true,
 		grow = 1,

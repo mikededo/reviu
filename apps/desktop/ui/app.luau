@@ -5,6 +5,7 @@ local comparison = require("./screens/comparison")
 local settings = require("./screens/settings.luau")
 local Theme = require("./ds/theme")
 local FileTree = require("./files/tree")
+local Diff = require("./code/diff")
 local Feedback = require("./code/feedback")
 local Guide = require("./screens/guide")
 local Comments = require("./code/comments")
@@ -17,7 +18,8 @@ local model = ui.computed(function(): any
 end)
 
 local function host_dispatch(kind: string, value: any?)
-	ui.invoke("app.dispatch", { kind = kind, value = value })
+	local row = if string.sub(kind, 1, 8) == "palette_" then Diff.current_row() else nil
+	ui.invoke("app.dispatch", { kind = kind, value = value, reading_row = row })
 end
 
 local function is_comma(e: KeyEvent): boolean
@@ -264,7 +266,11 @@ ui.effect(function()
 		if current == nil or current.palette_shortcut == nil or current.palette_shortcut.id ~= request.id then
 			return
 		end
+		local current_target = ui.call_sync("shortcut.current", { id = request.id, reading_row = Diff.current_row() }) == true
 		dispatch("palette_shortcut_handled", request.id)
+		if not current_target then
+			return
+		end
 		if request.surface == "guide" then
 			Guide.shortcut(function() return model:peek() end, dispatch, request.action)
 		else

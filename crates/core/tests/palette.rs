@@ -445,25 +445,40 @@ fn palette_icons_describe_the_command_target() {
 }
 
 #[test]
-fn palette_exposes_the_active_tab_shortcuts_with_their_keys() {
-    use reviu_core::app::shortcuts::bindings;
+fn palette_exposes_only_shortcuts_that_can_run_in_the_active_tab() {
+    use reviu_core::app::shortcuts::Surface;
+
+    let shown = |state: &AppState, surface, action| {
+        items(state, ">")
+            .iter()
+            .find(|item| item.command == Command::Shortcut { surface, action })
+            .and_then(|item| item.key)
+    };
+    let mut loading = state_with_workspaces(&["a"]);
+    update(&mut loading, Msg::OpenWorkspace("a".into()));
+    assert_eq!(shown(&loading, Surface::Code, "next_file"), None);
+    assert_eq!(shown(&loading, Surface::Code, "comment_line"), None);
 
     let mut state = workspace_state();
+    assert_eq!(shown(&state, Surface::Code, "next_file"), Some("j"));
+    assert_eq!(shown(&state, Surface::Code, "comment_line"), Some("c"));
+    assert_eq!(shown(&state, Surface::Code, "grow_comment"), None);
+    assert_eq!(shown(&state, Surface::Code, "shrink_comment"), None);
     for tab in [Tab::Code, Tab::Guide, Tab::Files] {
         update(&mut state, Msg::SetTab(tab));
         let list = items(&state, ">");
-        for binding in bindings(tab).filter(|binding| !binding.action.starts_with("tab_")) {
-            let item = list
-                .iter()
-                .find(|item| match &item.command {
-                    Command::SetLayout(_) => binding.action == "toggle_layout",
-                    Command::Shortcut { surface, action } => {
-                        *surface == binding.surface && *action == binding.action
-                    }
-                    _ => false,
-                })
-                .expect(binding.action);
-            assert_eq!(item.key, Some(binding.hint));
+        if tab == Tab::Guide {
+            assert_eq!(shown(&state, Surface::Guide, "next_stop"), None);
+        }
+        if tab == Tab::Files {
+            assert_eq!(shown(&state, Surface::FileViewer, "next_line"), None);
+            assert!(!list.iter().any(|item| matches!(
+                item.command,
+                Command::Shortcut {
+                    action: "blame_line",
+                    ..
+                }
+            )));
         }
         for (target, key) in [(Tab::Code, "1"), (Tab::Guide, "2"), (Tab::Files, "3")] {
             assert_eq!(
@@ -476,9 +491,53 @@ fn palette_exposes_the_active_tab_shortcuts_with_their_keys() {
         assert!(list.iter().all(|item| !matches!(item.command, Command::Shortcut { surface, .. } if !surface.applies(tab))));
         assert!(
             list.iter()
-                .any(|item| item.command == Command::SendFeedback && item.key == Some("⌘↵"))
+                .any(|item| item.command == Command::SendFeedback && item.key.is_none())
         );
     }
+}
+
+#[test]
+fn a_deferred_diff_shortcut_cannot_run_in_another_file_or_checkout() {
+    let mut state = workspace_state();
+    let open = &state.open.as_ref().unwrap();
+    let first = open.rows.row_of_file(0).unwrap();
+    let second = open.rows.row_of_file(1).unwrap();
+    let diff = (**open.diff.ready().unwrap()).clone();
+    state.palette_diff_row = first;
+    update(&mut state, Msg::Palette(PaletteMsg::Open));
+    update(
+        &mut state,
+        Msg::Palette(PaletteMsg::Query(">Comentar la línea actual".into())),
+    );
+    update(&mut state, Msg::Palette(PaletteMsg::Confirm));
+    let request = state.palette_shortcut.clone().unwrap();
+    assert!(request.applies(&state, first));
+    assert!(!request.applies(&state, second));
+
+    let mut replacement = entry("a");
+    replacement.workspace.path = "/another/checkout/a".into();
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![replacement]))));
+    open_diff(&mut state, "a", diff);
+    assert!(!request.applies(&state, first));
+}
+
+#[test]
+fn confirming_a_shortcut_that_can_no_longer_run_leaves_the_palette_open() {
+    let mut state = workspace_state();
+    update(&mut state, Msg::Palette(PaletteMsg::Open));
+    update(
+        &mut state,
+        Msg::Palette(PaletteMsg::Query(">Archivo siguiente".into())),
+    );
+    assert_eq!(state.palette.as_ref().unwrap().items.len(), 1);
+    let rows = &state.open.as_ref().unwrap().rows;
+    state.palette_diff_row = rows
+        .row_of_file(0)
+        .unwrap()
+        .max(rows.row_of_file(1).unwrap());
+    assert!(update(&mut state, Msg::Palette(PaletteMsg::Confirm)).is_empty());
+    assert!(state.palette_shortcut.is_none());
+    assert!(state.palette.as_ref().unwrap().items.is_empty());
 }
 
 #[test]
@@ -1029,6 +1088,12 @@ fn confirm_maps_every_command_to_the_same_state_and_effects_as_the_message() {
     );
     assert_confirm_matches(&workspace, "", &Command::GoHome, Msg::GoHome);
     assert_confirm_matches(&workspace, ">", &Command::Reload, Msg::Reload);
+    assert_confirm_matches(
+        &workspace,
+        ">Enviar feedback",
+        &Command::SendFeedback,
+        Msg::Feedback(reviu_core::app::state::feedback::FeedbackMsg::Open),
+    );
     assert_confirm_matches(
         &workspace,
         "",

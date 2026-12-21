@@ -1152,7 +1152,7 @@ pub(super) fn guide_load_effect(state: &mut AppState, foreground: bool) -> Vec<E
     }]
 }
 
-fn rail_ids(resolved: &ResolvedGuide) -> Vec<String> {
+pub(in crate::app) fn rail_ids(resolved: &ResolvedGuide) -> Vec<String> {
     let mut ids = vec!["overview".to_string()];
     ids.extend(
         resolved

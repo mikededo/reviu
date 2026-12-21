@@ -207,6 +207,21 @@ pub(crate) fn install(
         "draft.has_diff_buffers",
         call(|desktop, _| Value::Bool(desktop.state.borrow().comment_buffers.has_diff_buffers())),
     );
+    host.function(
+        "shortcut.current",
+        call(|desktop, value| {
+            let state = desktop.state.borrow();
+            let current = state.palette_shortcut.as_ref().is_some_and(|request| {
+                let row = value.field("reading_row").and_then(one_based_index);
+                Some(request.id) == value.field("id").and_then(as_u64)
+                    && request.applies(
+                        &state,
+                        row.unwrap_or_else(|| desktop.palette_diff_row(&state)),
+                    )
+            });
+            Value::Bool(current)
+        }),
+    );
     host.function("shortcut.resolve", |value| {
         shortcut_action(&value).map_or(Value::Nil, Value::from)
     });
@@ -925,7 +940,7 @@ impl Desktop {
             parse_dispatch(&arg, &state)
         };
         if let Some(msg) = msg {
-            self.apply(msg);
+            self.apply_at(msg, arg.field("reading_row").and_then(one_based_index));
         }
     }
 
@@ -937,8 +952,9 @@ impl Desktop {
         let Some(delta) = delta else {
             return;
         };
-        self.apply(Msg::Palette(PaletteMsg::Move(delta)));
-        self.apply(Msg::Palette(PaletteMsg::Confirm));
+        let row = arg.field("reading_row").and_then(one_based_index);
+        self.apply_at(Msg::Palette(PaletteMsg::Move(delta)), row);
+        self.apply_at(Msg::Palette(PaletteMsg::Confirm), row);
     }
 
     fn row(&self, arg: Value) -> Value {
@@ -1655,12 +1671,24 @@ impl Desktop {
         ]));
     }
 
-    pub(crate) fn apply(&self, msg: Msg) {
-        // Shared signals can dispatch back into the host before a write returns.
-        self.runtime.batch(|| self.apply_message(msg));
+    fn palette_diff_row(&self, state: &AppState) -> usize {
+        self.reading_rows
+            .get()
+            .field(&model::reading_key(state))
+            .and_then(one_based_index)
+            .unwrap_or(0)
     }
 
-    fn apply_message(&self, msg: Msg) {
+    pub(crate) fn apply(&self, msg: Msg) {
+        self.apply_at(msg, None);
+    }
+
+    fn apply_at(&self, msg: Msg, reading_row: Option<usize>) {
+        // Shared signals can dispatch back into the host before a write returns.
+        self.runtime.batch(|| self.apply_message(msg, reading_row));
+    }
+
+    fn apply_message(&self, msg: Msg, reading_row: Option<usize>) {
         if self.shutting_down.get() && matches!(msg, Msg::Feedback(_)) {
             return;
         }
@@ -1722,6 +1750,10 @@ impl Desktop {
             } else {
                 None
             };
+            if matches!(msg, Msg::Palette(_)) {
+                state.palette_diff_row =
+                    reading_row.unwrap_or_else(|| self.palette_diff_row(&state));
+            }
             let effects = update(&mut state, msg);
             if let Some((key, anchor)) = task
                 && key != model::reading_key(&state)
@@ -3012,7 +3044,9 @@ fn shortcut_action(value: &Value) -> Option<&'static str> {
     let surface = match as_text(value.field("surface")?)? {
         "workspace" => Surface::Workspace,
         "code" => Surface::Code,
+        "code_tree" => Surface::CodeTree,
         "guide" => Surface::Guide,
+        "files" => Surface::Files,
         "file_tree" => Surface::FileTree,
         "file_viewer" => Surface::FileViewer,
         _ => return None,
