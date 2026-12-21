@@ -167,20 +167,18 @@ local function edited(target: any, body: string): boolean
 	return type(target) == "table" and body ~= (target.original_body or "")
 end
 
-local function draft_place(target: any): string
-	if target.mode == "edit" then
-		return `diff:edit:{target.id}`
-	end
-	return string.format("diff:new:%q:%q:%q:%q:%d:%d",
-		target.base, target.head, target.path, target.side or "", target.start or 0, target["end"] or 0)
+local function buffer(target: any, op: string, body: string?): any
+	return ui.call_sync("draft.buffer", {
+		op = op, workspace = target.workspace_key,
+		place = if target.mode == "edit" then `diff:edit:{target.id}` else nil,
+		diff = if target.mode == "create" then target else nil,
+		body = body, original = target.original_body or "",
+	})
 end
 
 local function keep_body(target: any)
 	if type(target) == "table" then
-		ui.call_sync("draft.buffer", {
-			op = "keep", workspace = target.workspace_key, place = draft_place(target),
-			body = body_state:peek(), original = target.original_body or "",
-		})
+		buffer(target, "keep", body_state:peek())
 	end
 end
 
@@ -188,9 +186,7 @@ local function take_body(target: any): string
 	if type(target) ~= "table" then
 		return ""
 	end
-	local text = ui.call_sync("draft.buffer", {
-		op = "take", workspace = target.workspace_key, place = draft_place(target),
-	})
+	local text = buffer(target, "take", nil)
 	return if type(text) == "string" then text else target.original_body or ""
 end
 
@@ -1965,7 +1961,8 @@ function M.compose_file(snapshot: any, path: string)
 		head = snapshot.head,
 		path = path,
 	}
-	if not current then
+	if not current or current.path ~= path or buffer(next_target, "read", nil) ~= nil then
+		keep_body(current)
 		body_state:set(take_body(next_target))
 	end
 	target_state:set(next_target)
@@ -1995,10 +1992,6 @@ local function compose(target: Target, first: Target?)
 		selected.start = math.min(first.line, target.line)
 		selected["end"] = math.max(first.line, target.line)
 	end
-	anchor:set(first or target)
-	selection:set(selected)
-	pending_state:set(nil)
-	local previous_key = if type(current) == "table" then composer_target_key(current) else ""
 	local next_target = {
 		mode = "create",
 		workspace_key = target.workspace_key,
@@ -2010,13 +2003,23 @@ local function compose(target: Target, first: Target?)
 		start = selected.start,
 		["end"] = selected["end"],
 	}
-	if type(current) ~= "table" then
+	if same_target(current, next_target) and current.start == next_target.start and current["end"] == next_target["end"] then
+		return
+	end
+	local previous_anchor = anchor:peek()
+	if first and same_target(current, next_target) and same_target(previous_anchor, first) and previous_anchor.line == first.line then
+		if buffer(next_target, "read", nil) ~= nil then
+			return
+		end
+	else
+		keep_body(current)
 		body_state:set(take_body(next_target))
 	end
+	anchor:set(first or target)
+	selection:set(selected)
+	pending_state:set(nil)
 	target_state:set(next_target)
-	if previous_key ~= composer_target_key(next_target) then
-		new_composer_session()
-	end
+	new_composer_session()
 	remember_composer_focus()
 end
 
@@ -2051,6 +2054,9 @@ function M.resize_range(grow: boolean)
 	if type(finish) == "number" then
 		local next_target = table.clone(current)
 		next_target["end"] = finish
+		if buffer(next_target, "read", nil) ~= nil then
+			return
+		end
 		selection:set(next_target)
 		target_state:set(next_target)
 	end

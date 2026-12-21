@@ -1,5 +1,6 @@
 mod checkout;
 mod comment_editors;
+pub use comment_editors::{DiffBufferPlace, park_diff_buffer, workspace_identity};
 pub mod feedback;
 pub mod files;
 pub mod guide;
@@ -3617,6 +3618,11 @@ fn stats_loaded(
                 return Vec::new();
             }
             let key = state.cache_key(&workspace);
+            state.comment_buffers.refresh_diff(
+                &workspace_identity(&key.0, &workspace),
+                &Comparison::Task,
+                &diff,
+            );
             if let Some(cached) = state
                 .ready_cache
                 .iter_mut()
@@ -4176,9 +4182,17 @@ fn install_open_diff(
     diff: Diff,
     palette_selection: Option<PaletteSelection>,
 ) {
-    let Some(name) = state.open.as_ref().map(|open| open.name.clone()) else {
+    let Some(open) = state.open.as_ref() else {
         return;
     };
+    let name = open.name.clone();
+    if let Some(repo) = state.repo.ready() {
+        state.comment_buffers.refresh_diff(
+            &workspace_identity(&repo.root, &name),
+            &open.comparison,
+            &diff,
+        );
+    }
     let prepared = crate::app::palette::prepare_files(&diff);
     if let Some(open) = state.open.as_mut() {
         open.palette_files = prepared;
@@ -5187,6 +5201,30 @@ fn reject_add_draft(state: &mut AppState, text: &str) -> Vec<Effect> {
     Vec::new()
 }
 
+fn make_line_anchor(
+    file: &FileDiff,
+    path: RepoPath,
+    side: Side,
+    start: u32,
+    end: u32,
+) -> Option<Anchor> {
+    let mut text = anchor_text(file, side, start, end)?.into_iter();
+    Some(Anchor {
+        path,
+        side,
+        start,
+        end,
+        excerpt: text.next().expect("nonempty anchor"),
+        following_lines: text.collect(),
+        context_base: None,
+        old_path: if side == Side::Old && file.status == FileStatus::Renamed {
+            file.old_path.clone()
+        } else {
+            None
+        },
+    })
+}
+
 fn side_number(line: &Line, side: Side) -> Option<u32> {
     match (side, line.kind) {
         (Side::Old, LineKind::Added) | (Side::New, LineKind::Removed) => None,
@@ -5340,23 +5378,8 @@ fn add_draft(state: &mut AppState, draft: DraftInput) -> Vec<Effect> {
         match target {
             DraftTargetInput::File => Ok((Target::File(path), head)),
             DraftTargetInput::Lines { side, start, end } => {
-                let Some(text) = anchor_text(file, side, start, end) else {
+                let Some(mut anchor) = make_line_anchor(file, path, side, start, end) else {
                     return Err(stale_target);
-                };
-                let mut text = text.into_iter();
-                let mut anchor = Anchor {
-                    path,
-                    side,
-                    start,
-                    end,
-                    excerpt: text.next().expect("nonempty anchor"),
-                    following_lines: text.collect(),
-                    context_base: None,
-                    old_path: if side == Side::Old && file.status == FileStatus::Renamed {
-                        file.old_path.clone()
-                    } else {
-                        None
-                    },
                 };
                 let patch = &diff.files[index];
                 if !std::ptr::eq(patch, file) && file_lines(Some(patch)).state(&anchor).is_none() {

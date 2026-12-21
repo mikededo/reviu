@@ -375,10 +375,7 @@ fn palette_group_name(group: PaletteGroup) -> &'static str {
     }
 }
 
-pub(crate) fn workspace_identity(root: &Path, workspace: &str) -> String {
-    let root = root.to_string_lossy();
-    format!("{}:{}:{}:{}", root.len(), root, workspace.len(), workspace)
-}
+pub(crate) use reviu_core::app::state::workspace_identity;
 
 pub(crate) fn workspace_key(state: &AppState) -> String {
     let Route::Workspace { name, .. } = &state.route else {

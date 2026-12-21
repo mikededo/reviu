@@ -766,7 +766,7 @@ fn comment(app: &mut TestApp, desktop: &Rc<Desktop>, line: &str, text: &str, cou
 }
 
 #[test]
-fn an_indented_line_takes_comments_and_an_unfinished_edit_is_not_replaced() {
+fn edit_opens_the_requested_draft_and_parks_other_sessions_at_the_same_slot() {
     let mut harness = harness(Some(sample_guide()));
     Arc::get_mut(&mut harness.vcs).expect("unique vcs").diff = Box::new(|_, _| {
         let patch = "\
@@ -804,7 +804,31 @@ diff --git a/src/a.rs b/src/a.rs
     edit(&mut app, &ids[1]);
     assert_eq!(
         text_value(&mut app, "guide-comment-input").as_deref(),
+        Some("Segundo")
+    );
+    app.fill("guide-comment-input", "Segundo, a medias");
+    edit(&mut app, &ids[0]);
+    assert_eq!(
+        text_value(&mut app, "guide-comment-input").as_deref(),
         Some("Primero, a medias")
+    );
+    bring_into_view(&mut app, line);
+    app.click(line);
+    assert_eq!(
+        text_value(&mut app, "guide-comment-input").as_deref(),
+        Some("")
+    );
+    app.fill("guide-comment-input", "Nuevo, a medias");
+    edit(&mut app, &ids[1]);
+    assert_eq!(
+        text_value(&mut app, "guide-comment-input").as_deref(),
+        Some("Segundo, a medias")
+    );
+    bring_into_view(&mut app, line);
+    app.click(line);
+    assert_eq!(
+        text_value(&mut app, "guide-comment-input").as_deref(),
+        Some("Nuevo, a medias")
     );
     assert_eq!(app.error(), None);
 }

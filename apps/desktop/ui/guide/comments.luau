@@ -161,13 +161,15 @@ function M.line_drafts(read: () -> any, reference: any): { any }
 	return out
 end
 
+local function active_at(ws_key: string, slot: string): string?
+	local gkey = active:get()[ws_key]
+	local session = if gkey then sessions:get()[gkey] else nil
+	return if session and session.slot == slot then gkey else nil
+end
+
 function M.is_active(read: () -> any, slot: string): boolean
 	local _, ws_key = workspace(read)
-	if ws_key == "" then
-		return false
-	end
-	local gkey = global_key(ws_key, slot)
-	return active:get()[ws_key] == gkey
+	return active_at(ws_key, slot) ~= nil
 end
 
 local function buffer_place(session: any): string
@@ -187,7 +189,8 @@ function M.body(read: () -> any, slot: string): string
 	if ws_key == "" then
 		return ""
 	end
-	local session = sessions:get()[global_key(ws_key, slot)]
+	local gkey = active_at(ws_key, slot)
+	local session = if gkey then sessions:get()[gkey] else nil
 	if type(session) == "table" then
 		return buffer_text(session) or session.saved or ""
 	end
@@ -196,11 +199,8 @@ end
 
 function M.set_body(read: () -> any, slot: string, text: string)
 	local _, ws_key = workspace(read)
-	if ws_key == "" then
-		return
-	end
-	local gkey = global_key(ws_key, slot)
-	local session = sessions:peek()[gkey]
+	local gkey = active_at(ws_key, slot)
+	local session = if gkey then sessions:peek()[gkey] else nil
 	if type(session) ~= "table" then
 		return
 	end
@@ -211,8 +211,6 @@ function M.set_body(read: () -> any, slot: string, text: string)
 	buffer_version:set(buffer_version:peek() + 1)
 end
 
--- A text block or a line has one composer: what the reader is writing in it wins over
--- opening another comment there.
 local function unfinished(session: any): boolean
 	return type(session) == "table" and buffer_text(session) ~= nil
 end
@@ -308,7 +306,7 @@ function M.open_edit(read: () -> any, slot: string, draft: any)
 	if ws_key == "" or type(draft) ~= "table" or type(draft.id) ~= "string" then
 		return
 	end
-	local gkey = global_key(ws_key, slot)
+	local gkey = global_key(ws_key, `edit:{draft.id}`)
 	if not unfinished(sessions:peek()[gkey]) then
 		local body = if type(draft.body) == "string" then draft.body else ""
 		write_session(gkey, {
@@ -327,10 +325,10 @@ end
 
 function M.cancel(read: () -> any, slot: string)
 	local _, ws_key = workspace(read)
-	if ws_key == "" then
+	local gkey = active_at(ws_key, slot)
+	if not gkey then
 		return
 	end
-	local gkey = global_key(ws_key, slot)
 	if unfinished(sessions:peek()[gkey]) then
 		local next_active = copy_table(active:peek())
 		next_active[ws_key] = nil
@@ -347,10 +345,10 @@ end
 
 function M.save(read: () -> any, dispatch: Dispatch, slot: string)
 	local _, ws_key = workspace(read)
-	if ws_key == "" then
+	local gkey = active_at(ws_key, slot)
+	if not gkey then
 		return
 	end
-	local gkey = global_key(ws_key, slot)
 	local session = sessions:peek()[gkey]
 	if type(session) ~= "table" then
 		return

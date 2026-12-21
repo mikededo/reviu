@@ -3854,6 +3854,144 @@ fn closing_a_diff_composer_keeps_only_unsubmitted_text_at_its_place() {
 }
 
 #[test]
+fn switching_resizing_and_closing_a_diff_comment_keeps_text_at_its_place() {
+    let mut failures = Vec::new();
+    for (action, origin, destination) in [
+        ("open", "", ""),
+        ("open", "Borrador de origen", ""),
+        ("open", "", "Borrador de destino"),
+        ("open", "Borrador de origen", "Borrador de destino"),
+        ("resize", "", ""),
+        ("resize", "Borrador de origen", ""),
+        ("resize", "", "Borrador de destino"),
+        ("resize", "Borrador de origen", "Borrador de destino"),
+    ] {
+        let (_, mut app) = open_shell(&code_harness(Settings::default()));
+        let first = "line-gutter-new-5";
+        let second = "line-gutter-new-6";
+        let show_destination = |app: &mut TestApp| {
+            if action == "resize" {
+                app.drag(first, second);
+            } else {
+                app.click(second);
+            }
+        };
+        let destination_label = if action == "resize" { "L2–L3" } else { "L3" };
+        let show = |app: &mut TestApp, line: &str| {
+            wait_composer(app, &format!("Nuevo comentario · src/a.rs · {line}"));
+        };
+        if !destination.is_empty() {
+            show_destination(&mut app);
+            show(&mut app, destination_label);
+            app.fill("comment-composer-input", destination);
+            app.keys("Escape");
+            wait_composer_closed(&mut app);
+        }
+        app.click(first);
+        show(&mut app, "L2");
+        if !origin.is_empty() {
+            app.fill("comment-composer-input", origin);
+        }
+        let resized = action == "resize" && destination.is_empty();
+        let expected_target = if action == "open" || resized {
+            destination_label
+        } else {
+            "L2"
+        };
+        let expected_body = if action == "open" {
+            destination
+        } else {
+            origin
+        };
+        if action == "open" {
+            app.click(second);
+        } else {
+            app.ui.input.focus(&app.ui.scene, None);
+            app.keys("shift+j");
+        }
+        app.frames(3);
+        let expected = format!("Nuevo comentario · src/a.rs · {expected_target}");
+        let actual = (
+            composer_target(&mut app),
+            composer_value(&mut app).unwrap_or_default(),
+        );
+        if actual != (expected.clone(), expected_body.to_owned()) {
+            failures.push(format!("{action} ({origin:?}, {destination:?}): {actual:?}, expected ({expected:?}, {expected_body:?})"));
+        }
+        app.click("comment-composer-cancel");
+        wait_composer_closed(&mut app);
+        app.click(first);
+        show(&mut app, "L2");
+        let expected_origin = if resized { "" } else { origin };
+        if composer_value(&mut app).as_deref() != Some(expected_origin) {
+            failures.push(format!(
+                "{action} ({origin:?}, {destination:?}): origin was not preserved"
+            ));
+        }
+        app.keys("Escape");
+        wait_composer_closed(&mut app);
+        show_destination(&mut app);
+        show(&mut app, destination_label);
+        let expected_destination = if resized { origin } else { destination };
+        if composer_value(&mut app).as_deref() != Some(expected_destination) {
+            failures.push(format!(
+                "{action} ({origin:?}, {destination:?}): destination was not preserved"
+            ));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
+fn a_refresh_keeps_parked_text_only_where_the_anchor_still_matches() {
+    for (change, expected) in [("unchanged", "Pendiente"), ("changed", "")] {
+        let calls = Arc::new(AtomicUsize::new(0));
+        let harness = base_harness(Settings::default(), move |_, snapshot| {
+            let mut diff = super::code_diff();
+            if snapshot == Snapshot::Refresh && calls.fetch_add(1, Ordering::SeqCst) > 0 {
+                diff.range.head = CommitId::new("cccccccccccc3333");
+                if change == "changed" {
+                    let line = diff
+                        .files
+                        .iter_mut()
+                        .find(|f| f.path.as_str() == "src/a.rs")
+                        .unwrap()
+                        .hunks
+                        .iter_mut()
+                        .flat_map(|h| &mut h.lines)
+                        .find(|l| l.new_no == Some(2))
+                        .unwrap();
+                    line.text = "different".into();
+                }
+            }
+            Ok(diff)
+        });
+        let (desktop, mut app) = open_shell(&harness);
+        let gutter = "line-gutter-new-5";
+        let label = "Nuevo comentario · src/a.rs · L2";
+        app.click(gutter);
+        wait_composer(&mut app, label);
+        app.fill("comment-composer-input", "Pendiente");
+        app.keys("Escape");
+        wait_composer_closed(&mut app);
+        refresh_tick(&desktop, &mut app);
+        assert!(app.wait_until(|app| app.text("workspace-range") == "aaaaaaaaaaaa → cccccccccccc"));
+        assert_eq!(
+            desktop.state.borrow().comment_buffers.has_diff_buffers(),
+            !expected.is_empty(),
+            "{change}"
+        );
+        app.click(gutter);
+        wait_composer(&mut app, label);
+        assert_eq!(
+            composer_value(&mut app).as_deref(),
+            Some(expected),
+            "{change}"
+        );
+    }
+}
+
+#[test]
 fn composer_exit_animation_keeps_exactly_one_copy() {
     let harness = harness_with_draft();
     let (_desktop, mut app) = open_shell(&harness);

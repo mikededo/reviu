@@ -2,7 +2,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use reviu_core::app::diff_rows::ComposerLines;
-use reviu_core::app::state::{AppState, CodeKey, Msg, Route};
+use reviu_core::app::state::{AppState, CodeKey, DiffBufferPlace, Msg, Route, park_diff_buffer};
 use reviu_core::app::view::{self, DiffTarget};
 use reviu_core::domain::review::Side;
 use reviu_core::domain::workspace::{CommitId, DiffRange, RepoPath};
@@ -370,17 +370,57 @@ pub(super) fn parse_scroll_to_composer(state: &AppState, value: &Value) -> Optio
     })
 }
 
+fn diff_buffer_place(value: &Value) -> Option<DiffBufferPlace> {
+    let lines = if let Some(side) = field_text(value, "side") {
+        Some((
+            parse_side(side)?,
+            as_u32(value.field("start")?)?,
+            as_u32(value.field("end")?)?,
+        ))
+    } else {
+        None
+    };
+    Some(DiffBufferPlace {
+        range: DiffRange {
+            base: CommitId::new(field_text(value, "base")?),
+            head: CommitId::new(field_text(value, "head")?),
+        },
+        path: RepoPath::new(field_text(value, "path")?),
+        lines,
+    })
+}
+
 pub(super) fn buffer(desktop: &Desktop, value: Value) -> Value {
-    let Some((workspace, place)) = value
-        .field("workspace")
-        .and_then(as_text)
-        .zip(value.field("place").and_then(as_text))
-    else {
+    let Some(workspace) = field_text(&value, "workspace") else {
         return Value::Nil;
     };
     let mut state = desktop.state.borrow_mut();
+    let op = field_text(&value, "op");
+    if let Some(place) = value.field("diff").and_then(diff_buffer_place) {
+        return match op {
+            Some("keep") => {
+                if let Some(body) = field_text(&value, "body") {
+                    park_diff_buffer(&mut state, workspace, place, body);
+                }
+                Value::Nil
+            }
+            Some("take") => state
+                .comment_buffers
+                .take_diff(workspace, &place)
+                .as_deref()
+                .map_or(Value::Nil, Value::from),
+            Some("read") => state
+                .comment_buffers
+                .read_diff(workspace, &place)
+                .map_or(Value::Nil, Value::from),
+            _ => Value::Nil,
+        };
+    }
+    let Some(place) = field_text(&value, "place") else {
+        return Value::Nil;
+    };
     let buffers = &mut state.comment_buffers;
-    let text = match value.field("op").and_then(as_text) {
+    let text = match op {
         Some("keep") => {
             if let Some((body, original)) = value
                 .field("body")
