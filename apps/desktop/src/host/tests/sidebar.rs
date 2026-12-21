@@ -219,21 +219,28 @@ return ui.overlay {
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
 #[test]
-fn home_count_is_blank_until_home_is_settled() {
+fn inicio_keeps_its_space_when_core_publishes_no_count() {
     let mut pending = mount(
         "{ sidebar = {}, home = { settled = false, reviewed = 0, total = 0 } }",
         "dark",
         false,
     );
+    let mut failed = mount(
+        "{ sidebar = {}, home = { settled = true, reviewed = 0, total = 0 } }",
+        "dark",
+        false,
+    );
     let mut ready = mount(
-        "{ sidebar = {}, home = { settled = true, reviewed = 1, total = 2 } }",
+        r#"{ sidebar = {}, home = { inicio_count = "1/2" } }"#,
         "dark",
         false,
     );
     assert!(pending.shown("inicio"));
     assert_eq!(pending.text("inicio-count"), "");
+    assert_eq!(failed.text("inicio-count"), "");
     assert_eq!(ready.text("inicio-count"), "1/2");
     assert_eq!(pending.bounds("inicio"), ready.bounds("inicio"));
+    assert_eq!(failed.bounds("inicio"), ready.bounds("inicio"));
 }
 
 fn mount(snapshot: &str, mode: &str, desktop: bool) -> TestApp {
@@ -636,6 +643,7 @@ fn bookmarks_render_after_the_empty_group_without_checkout_actions() {
                     working = false,
                     active = false,
                     hidden = false,
+                    visibility_label = "Ocultar",
                 },
             },"#,
         );
@@ -647,7 +655,7 @@ fn bookmarks_render_after_the_empty_group_without_checkout_actions() {
     for label in [
         "Abrir revisión",
         "Copiar nombre",
-        "Marcar como revisado",
+        "Marcar como revisada",
         "Ocultar",
     ] {
         assert!(app.find(&format!(r#"role:menuitem "{label}""#)).is_some());
@@ -688,6 +696,7 @@ fn menu_snapshot(editor: bool, terminal: bool) -> String {
 					working = false,
 					active = false,
 					hidden = false,
+					visibility_label = "Ocultar",
 					stats = {{ files = 2, additions = 3, deletions = 1, additions_text = "3", deletions_text = "1" }},
 					stacked = false,
 					more = 0,
@@ -700,6 +709,27 @@ fn menu_snapshot(editor: bool, terminal: bool) -> String {
 	}},
 }}"#
     )
+}
+
+#[test]
+fn a_hidden_recent_workspace_offers_to_show_it() {
+    use reviu_core::app::state::Msg;
+
+    let (desktop, mut app) = super::mount_real_shell_with_desktop(&super::harness());
+    let recent = "home-workspace-/repo/a";
+    assert!(app.wait_until(|app| app.shown(recent)));
+    desktop.apply(Msg::SetHidden {
+        workspace: "a".into(),
+        hidden: true,
+    });
+    assert!(app.wait_until(|app| !app.shown(recent)));
+    desktop.apply(Msg::ShowHidden(true));
+    assert!(app.wait_until(|app| app.shown(recent)));
+    right_click(&mut app, recent);
+    app.click(r#"role:menuitem "Mostrar""#);
+    app.settle();
+    right_click(&mut app, recent);
+    assert!(app.shown(r#"role:menuitem "Ocultar""#));
 }
 
 #[test]

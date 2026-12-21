@@ -212,6 +212,7 @@ mod tests {
             working: false,
             active: false,
             hidden: false,
+            visibility_label: super::super::visibility_label(false),
             stats: None,
             stacked: parent.is_some(),
             parent: parent.map(str::to_owned),

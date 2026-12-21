@@ -37,6 +37,7 @@ export type Item = {
 	working: boolean,
 	active: boolean,
 	hidden: boolean,
+	visibility_label: string,
 	stats: Stats?,
 	stacked: boolean,
 	more: number,
@@ -92,7 +93,7 @@ type Snapshot = {
 	route: string,
 	sidebar: { SidebarProject }?,
 	launch: { editor: boolean?, terminal: boolean? }?,
-	home: { reviewed: number, total: number, settled: boolean }?,
+	home: { inicio_count: string? }?,
 	palette: any?,
 	update: UpdateDetails.Details?,
 }
@@ -140,7 +141,7 @@ local function context_items(
 	name: string,
 	status: string,
 	working: boolean,
-	hidden: boolean,
+	visibility_label: string,
 	dispatch: (kind: string, value: any?) -> (),
 	project: string
 ): { Node }
@@ -155,7 +156,7 @@ local function context_items(
 			end,
 		},
 		Menu.item {
-			label = if hidden then "Mostrar" else "Ocultar",
+			label = visibility_label,
 			on_click = function()
 				dispatch("toggle_project_hidden", { project = project, workspace = name })
 			end,
@@ -215,7 +216,7 @@ local function workspace_context_items(
 			end,
 		},
 		Menu.item {
-			label = if item.hidden then "Mostrar" else "Ocultar",
+			label = item.visibility_label,
 			on_click = function()
 				dispatch("toggle_project_hidden", { project = project, workspace = item.name })
 			end,
@@ -1085,6 +1086,7 @@ local function copy_item(item: Item, live: boolean): WorkspaceItem
 		working = item.working,
 		active = item.active,
 		hidden = item.hidden,
+		visibility_label = item.visibility_label,
 		stats = item.stats,
 		stacked = item.stacked == true,
 		more = item.more or 0,
@@ -1412,7 +1414,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 			id = "inicio-count",
 			function(): string
 				local home = read().home
-				return if home and home.settled then `{home.reviewed}/{home.total}` else ""
+				return if home then home.inicio_count or "" else ""
 			end,
 			min_w = "$space.5",
 			font = "$font.mono",

@@ -81,6 +81,7 @@ pub struct SidebarItem {
     pub working: bool,
     pub active: bool,
     pub hidden: bool,
+    pub visibility_label: &'static str,
     pub stats: Option<DiffStats>,
     pub stacked: bool,
     pub parent: Option<String>,
@@ -214,6 +215,7 @@ fn sidebar_rows(
             working: working(entry),
             active,
             hidden,
+            visibility_label: visibility_label(hidden),
             stats,
             stacked: false,
             parent: None,
@@ -400,6 +402,7 @@ fn level_rows(
                 working: false,
                 active,
                 hidden: row.hidden,
+                visibility_label: row.visibility_label,
                 stats: state.level_stats(root, base, commit),
                 stacked: true,
                 parent: Some(row.name.clone()),
@@ -563,6 +566,7 @@ pub struct HomeModel {
     pub next: Option<String>,
     pub cards: Vec<HomeCard>,
     pub settled: bool,
+    pub inicio_count: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -576,6 +580,7 @@ pub struct HomeCard {
     pub drafts: u32,
     pub stats: Load<DiffStats>,
     pub active_at: Option<i64>,
+    pub visibility_label: &'static str,
 }
 
 pub fn needs_project(state: &AppState) -> bool {
@@ -631,7 +636,9 @@ pub fn home(state: &AppState) -> HomeModel {
     let mut drafts = 0;
     let mut next = None;
     let mut cards = Vec::new();
+    let mut reviews_read = true;
     for entry in visible(state) {
+        reviews_read &= entry.review_error.is_none();
         let status = status_of(entry);
         let entry_drafts = drafts_of(entry);
         total += 1;
@@ -662,12 +669,16 @@ pub fn home(state: &AppState) -> HomeModel {
                 drafts: drafts_of(entry),
                 stats: entry.stats.clone(),
                 active_at: entry.workspace.active_at,
+                visibility_label: visibility_label(entry.review.hidden),
             });
         }
     }
     // Latest activity first; workspaces without a known time keep the sidebar's order after them.
     cards.sort_by_key(|card| std::cmp::Reverse(card.active_at));
     cards.truncate(HOME_RECENT);
+    let settled = home_settled(state);
+    let inicio_count = (settled && reviews_read && home_reads_succeeded(state))
+        .then(|| format!("{reviewed}/{total}"));
     HomeModel {
         reviewed,
         total,
@@ -677,8 +688,25 @@ pub fn home(state: &AppState) -> HomeModel {
         has_hidden: state.workspaces.iter().any(|entry| entry.review.hidden),
         next,
         cards,
-        settled: home_settled(state),
+        settled,
+        inicio_count,
     }
+}
+
+fn visibility_label(hidden: bool) -> &'static str {
+    if hidden { "Mostrar" } else { "Ocultar" }
+}
+
+fn home_reads_succeeded(state: &AppState) -> bool {
+    let Some(repo) = state.repo.ready() else {
+        return false;
+    };
+    state.settings_load.ready().is_some()
+        && state.config.ready().is_some()
+        && state
+            .projects
+            .iter()
+            .all(|slot| state.project_key(slot) == repo.root || slot.overview.ready().is_some())
 }
 
 /// Every list Home draws from has been read and every workspace in it has

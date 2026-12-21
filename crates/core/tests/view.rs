@@ -454,6 +454,22 @@ fn home_aggregates_visible_workspaces_and_cards() {
     assert_eq!(showing_model.deletions, 107);
     assert_eq!(showing_model.cards.len(), 4);
     assert_eq!(showing_model.next, Some("a".to_string()));
+    let home_label = |name: &str| {
+        showing_model
+            .cards
+            .iter()
+            .find(|card| card.name == name)
+            .unwrap()
+            .visibility_label
+    };
+    assert_eq!(home_label("h"), "Mostrar");
+    assert_eq!(home_label("a"), "Ocultar");
+    for item in sidebar_items(&showing)
+        .into_iter()
+        .filter(|item| matches!(item.name.as_str(), "a" | "h"))
+    {
+        assert_eq!(item.visibility_label, home_label(item.name.as_str()));
+    }
 
     let all_reviewed = state_with_entries(vec![WorkspaceEntry {
         workspace: ws("b", "b-head"),
@@ -463,6 +479,76 @@ fn home_aggregates_visible_workspaces_and_cards() {
         stats: Load::Idle,
     }]);
     assert_eq!(home(&all_reviewed).next, None);
+}
+
+#[test]
+fn inicio_count_waits_for_success_instead_of_treating_failed_reads_as_empty() {
+    let make_state = || {
+        let mut state = AppState::new();
+        update(&mut state, Msg::SettingsLoaded(Ok(Settings::default())));
+        update(
+            &mut state,
+            Msg::ConfigLoaded(Ok((
+                Config {
+                    projects: vec![PathBuf::from("/other")],
+                    has_projects_key: true,
+                    ..Config::default()
+                },
+                Vec::new(),
+            ))),
+        );
+        state
+    };
+    let mut repo_failed = make_state();
+    update(
+        &mut repo_failed,
+        Msg::RepoLoaded(Err("cannot read repository".into())),
+    );
+    update(
+        &mut repo_failed,
+        Msg::OverviewLoaded {
+            path: PathBuf::from("/other"),
+            result: Ok((
+                Repo {
+                    root: PathBuf::from("/other"),
+                    name: "other".into(),
+                },
+                Vec::new(),
+            )),
+        },
+    );
+    assert!(home(&repo_failed).settled);
+    assert_eq!(home(&repo_failed).inicio_count, None);
+
+    let mut state = make_state();
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), Vec::new()))));
+    assert_eq!(home(&state).inicio_count, None);
+    update(
+        &mut state,
+        Msg::OverviewLoaded {
+            path: PathBuf::from("/other"),
+            result: Err("cannot read overview".into()),
+        },
+    );
+    assert!(home(&state).settled);
+    assert_eq!(home(&state).inicio_count, None);
+
+    let mut state = make_state();
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), Vec::new()))));
+    update(
+        &mut state,
+        Msg::OverviewLoaded {
+            path: PathBuf::from("/other"),
+            result: Ok((
+                Repo {
+                    root: PathBuf::from("/other"),
+                    name: "other".into(),
+                },
+                Vec::new(),
+            )),
+        },
+    );
+    assert_eq!(home(&state).inicio_count.as_deref(), Some("0/0"));
 }
 
 #[test]
@@ -1500,7 +1586,7 @@ fn line_row_and_sidebar_item_json_pin_the_ui_field_names() {
     let sidebar_json = serde_json::to_string(&sidebar_items(&state)[0]).expect("sidebar json");
     assert_eq!(
         sidebar_json,
-        r#"{"name":"a","path":"/repo/a","status":"unreviewed","working":false,"active":false,"hidden":false,"stats":null,"stacked":false,"parent":null,"more":0,"open":false,"levels":0,"levels_open":false,"level":null}"#
+        r#"{"name":"a","path":"/repo/a","status":"unreviewed","working":false,"active":false,"hidden":false,"visibility_label":"Ocultar","stats":null,"stacked":false,"parent":null,"more":0,"open":false,"levels":0,"levels_open":false,"level":null}"#
     );
 
     open_diff(&mut state, "a", rich_diff());

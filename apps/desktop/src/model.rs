@@ -992,6 +992,7 @@ fn sidebar_value(item: &SidebarItem) -> Value {
         ("working", Value::Bool(item.working)),
         ("active", Value::Bool(item.active)),
         ("hidden", Value::Bool(item.hidden)),
+        ("visibility_label", Value::from(item.visibility_label)),
         (
             "stats",
             item.stats.map_or(Value::Nil, |stats| {
@@ -1074,6 +1075,7 @@ fn home_value(state: &AppState) -> Value {
         ),
         ("cards", Value::List(cards.into())),
         ("settled", Value::Bool(model.settled)),
+        ("inicio_count", optional_text(model.inicio_count.as_deref())),
         ("recent_limit", count(view::HOME_RECENT)),
     ])
 }
@@ -1091,6 +1093,7 @@ fn card_value(card: &HomeCard) -> Value {
         ("working", Value::Bool(card.working)),
         ("drafts", number(card.drafts)),
         ("stats", stats_value(&card.stats)),
+        ("visibility_label", Value::from(card.visibility_label)),
     ])
 }
 

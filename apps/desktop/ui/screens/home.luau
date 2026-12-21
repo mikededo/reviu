@@ -22,6 +22,7 @@ export type Card = {
 	working: boolean,
 	drafts: number,
 	stats: Stats?,
+	visibility_label: string,
 }
 
 export type HomeModel = {
@@ -442,7 +443,7 @@ local function card_row(card: Card, dispatch: (kind: string, value: any?) -> ())
 			end
 		end,
 		context_menu = function()
-			return Sidebar.context_items(card.name, card.status, card.working, false, dispatch, card.project)
+			return Sidebar.context_items(card.name, card.status, card.working, card.visibility_label, dispatch, card.project)
 		end,
 	}
 end
