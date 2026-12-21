@@ -41,6 +41,10 @@ replace() (
 )
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+REVIU_MAIN_COMMIT=$(git merge-base HEAD refs/remotes/origin/main 2>/dev/null || :)
+REVIU_INSTALLED_COMMIT=$(git rev-parse --verify HEAD 2>/dev/null || :)
+REVIU_UPDATE_ORIGIN=$(git remote get-url origin 2>/dev/null || :)
+export REVIU_MAIN_COMMIT REVIU_INSTALLED_COMMIT REVIU_UPDATE_ORIGIN
 cargo build --release --locked -p reviu-desktop
 target_dir=$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
 

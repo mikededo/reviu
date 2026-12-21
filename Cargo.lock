@@ -5504,12 +5504,14 @@ dependencies = [
 name = "reviu-desktop"
 version = "0.1.0"
 dependencies = [
+ "nix 0.31.4",
  "notify",
  "reviu-core",
  "reviu-git",
  "reviu-jj",
  "reviu-store",
  "reviu-t3",
+ "tempfile",
  "zeron-syntax",
  "zgx",
  "zgx-desktop",

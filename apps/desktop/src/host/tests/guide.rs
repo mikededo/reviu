@@ -934,9 +934,12 @@ fn assert_removed_guide_comment_unblocks_restart(removed: RemovedGuideAnchor) {
     desktop.apply(Msg::BuildInstalled {
         build: "build-one".into(),
         bundle: "/Applications/Reviu.app".into(),
+        commit: None,
     });
-    assert!(app.wait_until(|app| app.shown("update-restart")));
-    app.click("update-restart");
+    assert!(app.wait_until(|app| app.shown("update-button")));
+    app.click("update-button");
+    assert!(app.wait_until(|app| app.shown("update-action")));
+    app.click("update-action");
     assert!(!desktop.restarting());
 
     guide.source.generated_at = "2026-01-01T00:00:00.001Z".into();
@@ -955,7 +958,7 @@ fn assert_removed_guide_comment_unblocks_restart(removed: RemovedGuideAnchor) {
             && app.find(block).is_some() == matches!(removed, RemovedGuideAnchor::Line)
             && app.find(anchor).is_none()
     }));
-    app.click("update-restart");
+    app.click("update-action");
     assert!(desktop.restarting());
 }
 

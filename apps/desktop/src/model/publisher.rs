@@ -83,6 +83,7 @@ struct CachedModel {
     scalars: ScalarInput,
     #[cfg(test)]
     scalar_builds: u64,
+    update: Cached<Option<UpdateDetails>>,
     sidebar: Cached<SidebarInput>,
     sidebar_connectors: SidebarConnectors,
     projects: Cached<Vec<ProjectItem>>,
@@ -291,6 +292,11 @@ impl Publisher {
                 scalars: ScalarInput::capture(state, system_dark),
                 #[cfg(test)]
                 scalar_builds: 1,
+                update: {
+                    let details = updates::details(state);
+                    let value = update_details_value(details.as_ref());
+                    Cached::new(details, value)
+                },
                 sidebar: Cached::new(
                     SidebarInput::capture(state),
                     sidebar_projection(state, &mut sidebar_connectors),
@@ -332,6 +338,12 @@ impl Publisher {
             {
                 model.scalar_builds += 1;
             }
+            changed = true;
+        }
+        let details = updates::details(state);
+        if model.update.input != details {
+            let value = update_details_value(details.as_ref());
+            model.update.replace(details, value);
             changed = true;
         }
         if !model.sidebar.input.matches(state) {
@@ -412,6 +424,7 @@ impl Publisher {
             return;
         };
         for (key, slot) in [
+            ("update", &mut model.update.value),
             ("sidebar", &mut model.sidebar.value),
             ("projects", &mut model.projects.value),
             ("home", &mut model.home.value),
@@ -479,7 +492,7 @@ impl CachedModel {
             ("needs_project", Value::Bool(input.needs_project)),
             ("error", optional_text(input.error.as_deref())),
             ("notice", optional_text(input.notice.as_deref())),
-            ("update", update_value(input.update.as_ref())),
+            ("update", self.update.value.clone()),
             ("show_hidden", Value::Bool(input.show_hidden)),
             ("set_apart", Value::Bool(input.set_apart)),
             ("simplified_tests", Value::Bool(input.simplified_tests)),
@@ -521,7 +534,6 @@ struct ScalarInput {
     needs_project: bool,
     error: Option<String>,
     notice: Option<String>,
-    update: Option<UpdateNotice>,
     show_hidden: bool,
     set_apart: bool,
     simplified_tests: bool,
@@ -548,7 +560,6 @@ impl ScalarInput {
             needs_project,
             error: error.map(str::to_string),
             notice: state.notice.as_ref().map(|notice| notice.text.clone()),
-            update: view::update_notice(state).cloned(),
             show_hidden: state.show_hidden,
             set_apart: state.settings.set_apart,
             simplified_tests: state.settings.simplified_tests,
@@ -574,7 +585,6 @@ impl ScalarInput {
             && self.needs_project == needs_project
             && self.error.as_deref() == error
             && self.notice.as_deref() == state.notice.as_ref().map(|notice| notice.text.as_str())
-            && self.update.as_ref() == view::update_notice(state)
             && self.show_hidden == state.show_hidden
             && self.set_apart == state.settings.set_apart
             && self.simplified_tests == state.settings.simplified_tests

@@ -140,6 +140,7 @@ pub(crate) fn install(
         close_refused: Cell::new(false),
         unsaved_editors: host.shared("app.update.unsaved", Value::Bool(false)),
         request_close: RefCell::new(None),
+        update_checks: Default::default(),
         feedback_seq: Arc::new(AtomicU64::new(0)),
         shutting_down: Cell::new(false),
         touched: Arc::new(AtomicBool::new(false)),
@@ -245,6 +246,7 @@ pub(crate) struct Desktop {
     close_refused: Cell<bool>,
     unsaved_editors: Shared,
     request_close: RefCell<Option<Box<dyn Fn()>>>,
+    update_checks: crate::update::CheckSchedule,
     feedback_seq: Arc<AtomicU64>,
     shutting_down: Cell<bool>,
     touched: Arc<AtomicBool>,
@@ -678,6 +680,7 @@ impl Desktop {
     fn apply_reply(&self, reply: Reply) {
         match reply {
             Reply::Msg(msg) => self.apply(msg),
+            Reply::UpdateBuildFinished(succeeded) => self.finish_update_build(succeeded),
             Reply::GuideImages => self.guide_images.borrow_mut().queue_ready(),
             Reply::Stats { owner, msg } => {
                 self.stats_fanout.borrow_mut().active -= 1;
@@ -879,6 +882,14 @@ impl Desktop {
     fn dispatch(&self, arg: Value) {
         match arg.field("kind").and_then(as_text) {
             Some("palette_click") => return self.click_palette_item(&arg),
+            Some("install_update") => return self.apply(Msg::UpdateRequested),
+            Some("update_details") => {
+                let now = std::time::UNIX_EPOCH
+                    .elapsed()
+                    .map_or(0, |time| time.as_secs() as i64);
+                return self.apply(Msg::UpdateDetailsRequested(now));
+            }
+            Some("open_update_log") => return self.open_update_log(),
             Some("restart_for_update") => {
                 let discard = matches!(arg.field("value"), Some(Value::Bool(true)));
                 return self.request_update_restart(discard);
@@ -1828,6 +1839,14 @@ impl Desktop {
     fn spawn_effects(&self, effects: Vec<Effect>, feedback_edit: bool) {
         let mut stats_tickets = HashMap::new();
         for effect in effects {
+            if let Effect::LoadUpdateDetails(target) = effect {
+                self.load_update_details(target);
+                continue;
+            }
+            if let Effect::InstallUpdate = effect {
+                self.start_update_build();
+                continue;
+            }
             if let Effect::Feedback(FeedbackEffect::Send { request, .. }) = &effect {
                 self.deliver_feedback(*request, effect);
                 continue;
@@ -2456,6 +2475,7 @@ struct FileSyntaxCompletion {
 
 enum Reply {
     Msg(Msg),
+    UpdateBuildFinished(bool),
     GuideImages,
     Stats {
         owner: StatsOwner,

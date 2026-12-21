@@ -194,6 +194,48 @@ fn refresh_once(desktop: &Rc<Desktop>, app: &mut TestApp) {
 }
 
 #[test]
+fn publisher_reuses_loaded_update_details_on_unrelated_changes() {
+    use reviu_core::app::state::{AppState, update};
+    use reviu_core::app::updates::UpdateCommits;
+    use reviu_core::domain::workspace::CommitId;
+    use zgx_script::{Map, Value};
+
+    let mut publisher = crate::model::Publisher::default();
+    let mut state = AppState::new();
+    let target = CommitId::new("abcd123456789");
+    update(
+        &mut state,
+        Msg::UpdateChecked {
+            current: CommitId::new("old"),
+            remote: target.clone(),
+        },
+    );
+    update(&mut state, Msg::UpdateDetailsRequested(3600));
+    publisher.publish(&state, true, 0, 0, None).unwrap();
+
+    update(
+        &mut state,
+        Msg::UpdateDetailsLoaded {
+            target,
+            commits: Some(UpdateCommits {
+                target_time: 0,
+                subjects: vec!["fix: keep drafts".into()],
+            }),
+        },
+    );
+    let before = publisher.publish(&state, true, 0, 0, None).unwrap();
+    update(&mut state, Msg::ShowHidden(true));
+    let after = publisher.publish(&state, true, 0, 0, None).unwrap();
+    assert!(
+        matches!(
+            (before.field("update"), after.field("update")),
+            (Some(Value::Map(old)), Some(Value::Map(new))) if Map::ptr_eq(old, new)
+        ),
+        "an unrelated publication must reuse the serialized update section"
+    );
+}
+
+#[test]
 fn publisher_matches_full_projection_through_actions() {
     let harness = code_diff_harness();
     let (desktop, mut app) = mount(&harness);

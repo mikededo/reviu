@@ -11,6 +11,7 @@ export type Props = {
 	id: string?,
 	text: string | (() -> string),
 	tone: Tone?,
+	rounded: string?,
 	label: string?,
 	color: string?,
 	disabled: (() -> boolean)?,
@@ -48,6 +49,7 @@ return function(props: Props): Node
 	local control: ContainerProps = {
 		id = props.id,
 		label = props.label,
+		rounded = props.rounded,
 		h = "$control.height",
 		px = "$reviu.space.compact",
 		py = 0,

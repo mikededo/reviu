@@ -48,31 +48,13 @@ ui.effect(function()
 	end
 end)
 local settings_open = ui.state("settings.open", false)
-local last_update = ui.state("update.notified", nil :: string?)
 local unsaved = ui.shared("app.update.unsaved", false)
-local update = ui.computed(function(): any
+ui.effect(function()
 	local snapshot = model:get()
-	return if snapshot then snapshot.update else nil
-end)
-
-ui.effect(function()
-	local notice = update:get()
-	if notice ~= nil and notice.build ~= last_update:peek() then
-		last_update:set(notice.build)
-		ui.notify({
-			title = "Hay una versión nueva de Reviu",
-			body = "Reinicia para usarla.",
-			tag = "reviu-update",
-			on_click = function()
-				host_dispatch("restart_for_update")
-			end,
-		}):after(nil, function() end)
-	end
-end)
-
-ui.effect(function()
+	local notice = if snapshot then snapshot.update else nil
 	local guide_dirty = GuideComments.has_unsaved_text(function() return model:get() end)
-	unsaved:set(update:get() ~= nil and (settings_open:get() or Comments.has_unsaved_text() or guide_dirty))
+	unsaved:set(notice ~= nil and notice.stage == "ready"
+		and (settings_open:get() or Comments.has_unsaved_text() or guide_dirty))
 end)
 
 local project_error = ui.state("project.error", "")

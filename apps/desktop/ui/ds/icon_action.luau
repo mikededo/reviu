@@ -6,7 +6,8 @@ local Button = require("./button")
 
 export type Props = {
 	id: string?,
-	label: string,
+	label: string | (() -> string),
+	expanded: State<boolean>?,
 	icon: Node,
 	on_click: (() -> ())?,
 	size: number | string?,
@@ -32,6 +33,7 @@ local FOCUS: Styles = {
 
 return function(props: Props): Node
 	local size = props.size or 24
+	local expanded = props.expanded
 	return Button {
 		id = props.id,
 		label = props.label,
@@ -42,7 +44,10 @@ return function(props: Props): Node
 		shrink = 0,
 		items = "center",
 		justify = "center",
-		bg = "transparent",
+		expanded = expanded,
+		bg = if expanded then function(): string
+			return if expanded:get() then "$hover" else "transparent"
+		end else "transparent",
 		color = "$text.tertiary",
 		cursor = if props.inert then "default" else "pointer",
 		disabled = props.disabled,

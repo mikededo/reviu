@@ -8,9 +8,9 @@ pub(crate) use publisher::Section;
 use reviu_core::app::diff_rows::FileNote;
 use reviu_core::app::palette::{Command, PaletteGroup, PaletteItem};
 use reviu_core::app::state::{
-    AppState, DiffLayout, DiffStats, Load, RepoGuideRulesView, RestartState, Route, ScrollAlign,
-    Tab, ThemeChoice, UpdateNotice,
+    AppState, DiffLayout, DiffStats, Load, RepoGuideRulesView, Route, ScrollAlign, Tab, ThemeChoice,
 };
+use reviu_core::app::updates::{self, UpdateDetails, UpdateIntent, UpdateStage};
 use reviu_core::app::view::{
     self, HomeCard, ProjectItem, ProjectState, RowView, SideLine, SidebarConnector,
     SidebarConnectorStart, SidebarConnectors, SidebarItem, SidebarLevel, SidebarProject,
@@ -28,20 +28,69 @@ use zgx_script::Value;
 
 pub(crate) const MODEL_KEY: &str = "app.model";
 
-fn update_value(update: Option<&UpdateNotice>) -> Value {
-    update.map_or(Value::Nil, |notice| {
-        Value::record([
-            ("build", Value::from(notice.build.as_str())),
-            (
-                "blocked",
-                match notice.restart {
-                    RestartState::UnsavedWork => Value::from("editor"),
-                    RestartState::SettingsNotSaved => Value::from("settings"),
-                    _ => Value::Nil,
-                },
+fn update_details_value(details: Option<&UpdateDetails>) -> Value {
+    let Some(details) = details else {
+        return Value::Nil;
+    };
+    let notes = details.notes.as_deref();
+    let stage = match details.stage {
+        UpdateStage::Available => "available",
+        UpdateStage::Updating => "updating",
+        UpdateStage::Ready => "ready",
+        UpdateStage::Failed => "failed",
+    };
+    Value::record([
+        ("stage", Value::from(stage)),
+        ("label", Value::from(details.label)),
+        (
+            "action",
+            optional_text(details.action.map(|(label, _)| label)),
+        ),
+        (
+            "action_intent",
+            optional_text(details.action.map(|(_, intent)| match intent {
+                UpdateIntent::Install => "install_update",
+                UpdateIntent::Restart => "restart_for_update",
+            })),
+        ),
+        ("refusal", optional_text(details.refusal)),
+        (
+            "target",
+            optional_text(details.target.as_ref().map(|id| id.as_str())),
+        ),
+        ("title", Value::from(details.title)),
+        ("subtitle", optional_text(details.subtitle.as_deref())),
+        ("message", optional_text(details.message.as_deref())),
+        (
+            "sections",
+            Value::List(
+                notes
+                    .into_iter()
+                    .flat_map(|notes| &notes.sections)
+                    .map(|section| {
+                        Value::record([
+                            ("heading", Value::from(section.heading)),
+                            ("more", optional_text(section.more.as_deref())),
+                            (
+                                "items",
+                                Value::List(
+                                    section
+                                        .items
+                                        .iter()
+                                        .map(|item| Value::from(item.as_str()))
+                                        .collect(),
+                                ),
+                            ),
+                        ])
+                    })
+                    .collect(),
             ),
-        ])
-    })
+        ),
+        (
+            "internal",
+            optional_text(notes.and_then(|notes| notes.internal.as_deref())),
+        ),
+    ])
 }
 
 #[cfg(test)]
@@ -81,7 +130,10 @@ pub(crate) fn full_value_with_images(
         ("needs_project", Value::Bool(needs_project)),
         ("error", optional_text(error)),
         ("notice", optional_text(notice)),
-        ("update", update_value(view::update_notice(state))),
+        (
+            "update",
+            update_details_value(updates::details(state).as_ref()),
+        ),
         ("show_hidden", Value::Bool(state.show_hidden)),
         ("set_apart", Value::Bool(state.settings.set_apart)),
         (

@@ -6,6 +6,114 @@ use zgx::scene::{Color, NodeKind, Rect};
 use zgx_script::ScriptHost;
 use zgx_script::testing::TestApp;
 
+#[test]
+fn update_details_stay_anchored_and_keep_restart_clickable() {
+    use super::{harness, mount_shell_at, quad_style};
+    use reviu_core::app::{
+        state::{self, Effect, Msg},
+        updates::UpdateCommits,
+    };
+    use reviu_core::domain::workspace::CommitId;
+
+    let (desktop, mut app) = mount_shell_at(&harness(), Some((760., 500.)));
+    app.ui.scene.borrow_mut().resize(760., 500.);
+    let target = CommitId::new("abcd123456789");
+    desktop.apply(Msg::BuildInstalled {
+        build: "update".into(),
+        bundle: "/Applications/Reviu.app".into(),
+        commit: Some(target.clone()),
+    });
+    let effects = state::update(
+        &mut desktop.state.borrow_mut(),
+        Msg::UpdateDetailsRequested(3600),
+    );
+    assert_eq!(effects, [Effect::LoadUpdateDetails(target.clone())]);
+    assert!(app.wait_until(|app| app.shown("update-button")));
+    app.click("update-button");
+    assert!(app.wait_until(|app| app.texts().iter().any(|text| text == "Cargando cambios…")));
+    desktop.apply(Msg::UpdateDetailsLoaded {
+        target,
+        commits: Some(UpdateCommits {
+            target_time: 0,
+            subjects: [
+                "feat: read release notes",
+                "fix: keep drafts",
+                "docs: explain",
+            ]
+            .into_iter()
+            .map(str::to_owned)
+            .chain((0..4).map(|i| format!("feat: show detail {i}")))
+            .chain((0..5).map(|i| format!("fix: correct detail {i}")))
+            .chain((0..40).map(|i| format!("perf: speed up step {i}")))
+            .collect(),
+        }),
+    });
+    assert!(app.wait_until(|app| {
+        let texts = app.texts();
+        [
+            "Novedades",
+            "Read release notes",
+            "y 1 más…",
+            "Correcciones",
+            "Keep drafts",
+            "y 2 más…",
+            "Rendimiento",
+            "Speed up step 3",
+            "y 36 más…",
+        ]
+        .iter()
+        .all(|text| texts.iter().any(|shown| shown == text))
+            && !texts.iter().any(|text| text == "Speed up step 4")
+    }));
+
+    for trigger in ["update-button", "rail-update-button"] {
+        let rail = trigger == "rail-update-button";
+        if rail {
+            desktop.apply(Msg::UpdateRestartCancelled);
+            app.click("sidebar-collapse");
+            assert!(app.wait_until(|app| app.shown(trigger) && !app.shown("update-button")));
+            app.frames(16);
+            app.click(trigger);
+        }
+        assert!(app.wait_until(|app| app.shown("update-action")));
+        app.frames(16);
+        let panel = app.bounds("update-details-panel");
+        let anchor = app.bounds(trigger);
+        assert!(panel.y >= 0. && panel.y + panel.height <= 500. && panel.x + panel.width <= 760.);
+        assert!(
+            if rail {
+                panel.x >= anchor.x + anchor.width
+            } else {
+                panel.y + panel.height <= anchor.y
+            },
+            "{trigger}: panel {panel:?}, anchor {anchor:?}"
+        );
+        assert!(app.bounds("update-details-list").height <= 272.);
+        if !rail {
+            let item = r#"#update-details-list >> "Keep drafts""#;
+            let position = app.bounds(item).y;
+            let restart = app.bounds("update-action");
+            app.scroll("update-details-list", 140.);
+            assert!(app.wait_until(|app| app.bounds(item).y < position));
+            assert_eq!(app.bounds("update-action"), restart);
+        }
+        app.hover("update-details-title");
+        let fill = |app: &mut TestApp| quad_style(app, trigger).map_or(0, |quad| quad.fill.3);
+        assert!(fill(&mut app) > 0);
+        app.keys("Escape");
+        assert!(app.wait_until(|app| !app.shown("update-details-title")));
+        app.frames(30);
+        assert_eq!(fill(&mut app), 0);
+        app.click(trigger);
+        assert!(app.wait_until(|app| app.shown("update-action")));
+        app.click("update-action");
+        assert!(
+            desktop.restarting(),
+            "the click in {trigger} must reach restart"
+        );
+    }
+}
+
 const FIXTURE: &str = r#"
 local Theme = require("@ui/ds/theme")
 ui.theme.set(Theme.for_mode("{mode}"))
@@ -143,6 +251,93 @@ fn mount_with(snapshot: &str, mode: &str, desktop: bool, collapse: u8) -> TestAp
     app.frames(2);
     assert_eq!(app.error(), None, "fixture failed to render");
     app
+}
+
+#[test]
+fn update_actions_and_status_work_in_the_sidebar_and_rail() {
+    for folded in [0, 1] {
+        let mount_stage = |stage: &str, title: &str, label: &str, action: &str, intent: &str| {
+            mount_with(
+                &format!(
+                    r#"{{ route = "home", sidebar = {{}}, update = {{
+                        stage = "{stage}", title = "{title}", label = "{label}", action = "{action}",
+                        action_intent = "{intent}",
+                        message = "No se pudo cargar la lista de cambios", sections = {{}},
+                    }} }}"#
+                ),
+                "dark",
+                false,
+                folded,
+            )
+        };
+        let trigger = if folded == 0 {
+            "update-button"
+        } else {
+            "rail-update-button"
+        };
+        let mut available = mount_stage(
+            "available",
+            "Nueva versión disponible",
+            "Nueva versión disponible",
+            "Actualizar",
+            "install_update",
+        );
+        if folded == 0 {
+            let mut idle = mount_with(r#"{ route = "home", sidebar = {} }"#, "dark", false, folded);
+            assert!(!idle.shown(trigger));
+            assert_eq!(
+                available.bounds("sidebar-footer"),
+                idle.bounds("sidebar-footer")
+            );
+            let button = available.bounds(trigger);
+            let gear = available.bounds("settings-btn");
+            assert_eq!(
+                (button.y, button.width, button.height),
+                (gear.y, gear.width, gear.height)
+            );
+            assert!(button.x + button.width <= gear.x);
+        }
+        available.click(trigger);
+        assert!(available.wait_until(|app| app.shown("update-action")));
+        assert_eq!(available.text("update-action"), "Actualizar");
+        assert!(
+            available
+                .texts()
+                .iter()
+                .any(|text| text == "No se pudo cargar la lista de cambios")
+        );
+        available.click("update-action");
+        assert_eq!(available.text("calls"), "install_update");
+
+        let mut updating = mount_stage("updating", "Actualizando…", "Actualizando Reviu", "", "");
+        updating.click(trigger);
+        assert!(updating.wait_until(|app| app.shown("update-details-title")));
+        assert_eq!(updating.text("update-details-title"), "Actualizando…");
+        assert!(!updating.shown("update-action"));
+        assert_eq!(updating.text("calls"), "");
+
+        let failure = "No se pudo actualizar";
+        let mut failed = mount_stage("failed", failure, failure, "Reintentar", "install_update");
+        failed.click(trigger);
+        assert!(failed.wait_until(|app| app.shown("update-action")));
+        assert_eq!(failed.text("update-details-title"), failure);
+        failed.click("update-action");
+        failed.click("update-log");
+        assert_eq!(failed.text("calls"), "install_update;open_update_log");
+
+        // Stage is visual; the dispatcher follows the model's explicit intent.
+        let mut override_intent = mount_stage(
+            "available",
+            "Lista para instalar",
+            "Reviu actualizado",
+            "Reiniciar",
+            "restart_for_update",
+        );
+        override_intent.click(trigger);
+        assert!(override_intent.wait_until(|app| app.shown("update-action")));
+        override_intent.click("update-action");
+        assert_eq!(override_intent.text("calls"), "restart_for_update");
+    }
 }
 
 fn right_click(app: &mut TestApp, id: &str) {

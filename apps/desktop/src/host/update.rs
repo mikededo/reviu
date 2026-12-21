@@ -3,16 +3,88 @@ use std::{
     sync::{Arc, Mutex},
 };
 
-use reviu_core::app::state::RestartState;
+use reviu_core::app::state::{RestartState, UpdateNotice};
+use reviu_core::domain::workspace::CommitId;
 
-use super::{Desktop, Effect, LatestReceiver, Msg, Value, WriteStatus, lock, view};
+use super::{Desktop, Effect, LatestReceiver, Msg, Reply, Value, WriteStatus, lock, view};
 use crate::instance::{Incoming, Installed};
+use crate::update::{self, Stamp};
 
 impl Desktop {
+    pub(crate) fn check_for_updates(&self, stamp: Stamp<'static>) {
+        if view::update_notice(&self.state.borrow()) == Some(UpdateNotice::Updating) {
+            return;
+        }
+        let Some(check) = self.update_checks.start(std::time::Instant::now()) else {
+            return;
+        };
+        let results = self.results.clone();
+        std::thread::spawn(move || {
+            let _check = check;
+            if let Some(remote) = update::check_remote(stamp.origin, |cmd| {
+                update::check_output(cmd, update::CHECK_TIMEOUT)
+            }) {
+                results.push(Reply::Msg(Msg::UpdateChecked {
+                    current: CommitId::new(stamp.baseline),
+                    remote,
+                }));
+            }
+        });
+    }
+
+    pub(super) fn load_update_details(&self, target: CommitId) {
+        let results = self.results.clone();
+        std::thread::spawn(move || {
+            let commits =
+                Stamp::embedded().and_then(|stamp| update::read_changelog(stamp, &target).ok());
+            results.push(Reply::Msg(Msg::UpdateDetailsLoaded { target, commits }));
+        });
+    }
+
+    pub(crate) fn resume_update_build(&self) {
+        if let Ok(Some(lock)) = update::BuildLock::running() {
+            self.apply(Msg::UpdateBuildResumed);
+            self.watch_update_build(move || lock.wait_for_build().is_ok());
+        }
+    }
+
+    pub(super) fn start_update_build(&self) {
+        self.watch_update_build(|| update::launch_build().unwrap_or(false));
+    }
+
+    fn watch_update_build(&self, wait: impl FnOnce() -> bool + Send + 'static) {
+        let results = self.results.clone();
+        std::thread::spawn(move || results.push(Reply::UpdateBuildFinished(wait())));
+    }
+
+    pub(super) fn finish_update_build(&self, succeeded: bool) {
+        self.apply(Msg::UpdateBuildFinished { succeeded });
+        if succeeded
+            && view::installed_update(&self.state.borrow()).is_none()
+            && let Some(stamp) = Stamp::embedded()
+        {
+            self.check_for_updates(stamp);
+        }
+    }
+
+    pub(super) fn open_update_log(&self) {
+        std::thread::spawn(|| {
+            let _ = update::open_log();
+        });
+    }
+
     pub(crate) async fn receive_installs(&self, mut receiver: LatestReceiver<Incoming<Installed>>) {
         while let Some(incoming) = receiver.recv().await {
-            let Installed { build, bundle } = incoming.request;
-            self.apply(Msg::BuildInstalled { build, bundle });
+            let Installed {
+                build,
+                bundle,
+                commit,
+            } = incoming.request;
+            self.apply(Msg::BuildInstalled {
+                build,
+                bundle,
+                commit,
+            });
             let _ = incoming.reply.send(Ok(String::new()));
         }
     }
@@ -59,7 +131,7 @@ impl Desktop {
     }
 
     pub(super) fn request_update_restart(&self, discard_unsaved: bool) {
-        if !self.restarting() && view::update_notice(&self.state.borrow()).is_some() {
+        if !self.restarting() && view::installed_update(&self.state.borrow()).is_some() {
             self.retry_failed_settings();
             self.check_update_restart(discard_unsaved);
             if self.restarting()
@@ -75,7 +147,7 @@ impl Desktop {
     }
 
     pub(crate) fn restart_bundle(&self) -> Option<PathBuf> {
-        view::update_notice(&self.state.borrow())
+        view::installed_update(&self.state.borrow())
             .filter(|notice| notice.restart == RestartState::Requested)
             .map(|notice| notice.bundle.clone())
     }

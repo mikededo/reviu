@@ -15,8 +15,8 @@ use crate::app::file_tree::{TreeKind, TreeRow};
 pub use crate::app::guide_view::*;
 use crate::app::state::guide::{GuideLoad, ResolvedGuide, stop_for_point};
 use crate::app::state::{
-    AppState, Comparison, DiffStats, Load, Route, ThemeDraft, UpdateNotice, WorkspaceEntry,
-    sidebar_pending, workspace_active, workspace_pending, workspace_visible,
+    AppState, Comparison, DiffStats, InstalledUpdate, Load, Route, ThemeDraft, UpdateNotice,
+    WorkspaceEntry, sidebar_pending, workspace_active, workspace_pending, workspace_visible,
 };
 use crate::domain::config::LaunchApp;
 use crate::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
@@ -27,7 +27,11 @@ use crate::domain::theme::{
 };
 use crate::domain::workspace::{CommitId, Repo, WorkspaceBookmarks, WorkspaceParent};
 
-pub fn update_notice(state: &AppState) -> Option<&UpdateNotice> {
+pub fn update_notice(state: &AppState) -> Option<UpdateNotice> {
+    state.update_notice
+}
+
+pub fn installed_update(state: &AppState) -> Option<&InstalledUpdate> {
     state.installed_update.as_ref()
 }
 

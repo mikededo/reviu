@@ -33,6 +33,7 @@ use crate::app::palette::{self, Command, PaletteMsg, PaletteState};
 use crate::app::projects::ProjectSlot;
 use crate::app::stack::Stack;
 use crate::app::test_outline::{Outline, Outlines, RevealedTestGaps, Session, TestSort};
+use crate::app::updates::{self, Changelog, UpdateCommits};
 use crate::domain::config::{Config, LaunchApp};
 use crate::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
 use crate::domain::review::{
@@ -651,10 +652,18 @@ pub enum RestartState {
     Requested,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum UpdateNotice {
+    Available,
+    Updating,
+    Failed,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct UpdateNotice {
+pub struct InstalledUpdate {
     pub build: String,
     pub bundle: PathBuf,
+    pub commit: Option<CommitId>,
     pub restart: RestartState,
     /// The reader chose to restart even though unsaved text or settings are
     /// lost: what can no longer be saved must not keep the update out.
@@ -663,7 +672,9 @@ pub struct UpdateNotice {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppState {
-    pub(super) installed_update: Option<UpdateNotice>,
+    pub(super) update_notice: Option<UpdateNotice>,
+    pub(super) installed_update: Option<InstalledUpdate>,
+    pub(super) changelog: Changelog,
     pub repo: Load<Repo>,
     pub workspaces: Vec<WorkspaceEntry>,
     pub show_hidden: bool,
@@ -735,7 +746,9 @@ pub struct AppState {
 impl AppState {
     pub fn new() -> Self {
         Self {
+            update_notice: None,
             installed_update: None,
+            changelog: Changelog::default(),
             repo: Load::Idle,
             workspaces: Vec::new(),
             show_hidden: false,
@@ -985,9 +998,24 @@ impl Default for AppState {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Msg {
+    UpdateChecked {
+        current: CommitId,
+        remote: CommitId,
+    },
+    UpdateRequested,
+    UpdateBuildResumed,
+    UpdateBuildFinished {
+        succeeded: bool,
+    },
     BuildInstalled {
         build: String,
         bundle: PathBuf,
+        commit: Option<CommitId>,
+    },
+    UpdateDetailsRequested(i64),
+    UpdateDetailsLoaded {
+        target: CommitId,
+        commits: Option<UpdateCommits>,
     },
     RestartForUpdate {
         unsaved_editor: bool,
@@ -1341,6 +1369,8 @@ impl Msg {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
+    InstallUpdate,
+    LoadUpdateDetails(CommitId),
     Feedback(FeedbackEffect),
     LoadSettings,
     LoadConfig,
@@ -1519,6 +1549,11 @@ pub fn run_effect_with_preview(
     preview: Option<&mut dyn FnMut(Msg)>,
 ) -> Msg {
     match effect {
+        Effect::InstallUpdate => Msg::UpdateBuildFinished { succeeded: false },
+        Effect::LoadUpdateDetails(target) => Msg::UpdateDetailsLoaded {
+            target,
+            commits: None,
+        },
         Effect::Feedback(effect) => feedback::run(ports, effect),
         Effect::LoadSettings => {
             Msg::SettingsLoaded(ports.settings.load().map_err(|error| error.to_string()))
@@ -1791,23 +1826,67 @@ fn list_repo(ports: &Ports, cwd: &Path) -> Result<(Repo, Vec<WorkspaceEntry>), S
 
 fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     match msg {
-        Msg::BuildInstalled { build, bundle } => {
-            if state
-                .installed_update
-                .as_ref()
-                .is_none_or(|notice| notice.build != build || notice.bundle != bundle)
-            {
-                let restart = state
-                    .installed_update
-                    .as_ref()
-                    .map_or(RestartState::Available, |notice| notice.restart);
-                state.installed_update = Some(UpdateNotice {
-                    build,
-                    bundle,
-                    restart,
-                    discard_unsaved: false,
-                });
+        Msg::UpdateChecked { current, remote } => {
+            if state.installed_update.is_none() {
+                state.update_notice = match state.update_notice {
+                    notice @ Some(UpdateNotice::Updating) => notice,
+                    _ if current == remote => None,
+                    notice @ Some(UpdateNotice::Failed) => notice,
+                    _ => Some(UpdateNotice::Available),
+                };
+                state.changelog.head = Some(remote);
             }
+            Vec::new()
+        }
+        Msg::UpdateRequested => {
+            if matches!(
+                state.update_notice,
+                Some(UpdateNotice::Available | UpdateNotice::Failed)
+            ) {
+                state.update_notice = Some(UpdateNotice::Updating);
+                return vec![Effect::InstallUpdate];
+            }
+            Vec::new()
+        }
+        Msg::UpdateBuildResumed => {
+            state.update_notice = Some(UpdateNotice::Updating);
+            Vec::new()
+        }
+        Msg::UpdateBuildFinished { succeeded } => {
+            if state.update_notice == Some(UpdateNotice::Updating) {
+                state.update_notice = (!succeeded).then_some(UpdateNotice::Failed);
+            }
+            Vec::new()
+        }
+        Msg::UpdateDetailsRequested(now) => updates::request(state, now),
+        Msg::UpdateDetailsLoaded { target, commits } => {
+            state.changelog.loaded(target, commits);
+            Vec::new()
+        }
+        Msg::BuildInstalled {
+            build,
+            bundle,
+            commit,
+        } => {
+            let restart = match &state.installed_update {
+                Some(notice) => {
+                    if notice.build == build && notice.bundle == bundle {
+                        return Vec::new();
+                    }
+                    notice.restart
+                }
+                None => RestartState::Available,
+            };
+            if state.update_notice == Some(UpdateNotice::Available) {
+                state.update_notice = None;
+            }
+            state.installed_update = Some(InstalledUpdate {
+                build,
+                bundle,
+                commit,
+                restart,
+                discard_unsaved: false,
+            });
             Vec::new()
         }
         Msg::RestartForUpdate {

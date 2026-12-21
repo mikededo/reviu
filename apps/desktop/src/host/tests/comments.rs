@@ -184,40 +184,60 @@ fn an_added_file_drops_the_empty_old_number_column_in_unified() {
 }
 
 #[test]
-fn a_notification_cannot_restart_over_unsaved_comment_text_and_close_flushes_the_saved_draft() {
+fn an_update_cannot_restart_over_unsaved_comment_text_and_close_flushes_the_saved_draft() {
     let harness = code_harness(Settings::default());
     let (desktop, mut app) = open_shell(&harness);
     assert!(app.wait_until(|app| app.shown("line-gutter-new-5")));
     app.click("line-gutter-new-5");
     wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2");
     app.fill("comment-composer-input", "Conservar este comentario");
+    desktop.apply(Msg::UpdateBuildResumed);
     desktop.apply(Msg::BuildInstalled {
         build: "build-one".into(),
         bundle: "/Applications/Reviu.app".into(),
+        commit: None,
     });
-    let system = app.desktop.clone().expect("desktop notifications");
-    assert!(app.wait_until(|_| system.notifications().len() == 1));
-    assert!(app.wait_until(|app| app.shown("update-restart")));
-    let restart = app.bounds("update-restart");
+    assert!(app.wait_until(|app| app.shown("update-button")));
+    assert_eq!(
+        reviu_core::app::view::update_notice(&desktop.state.borrow()),
+        Some(reviu_core::app::state::UpdateNotice::Updating)
+    );
+    app.click("update-button");
+    assert!(app.wait_until(|app| app.shown("update-action")));
+    let restart = app.bounds("update-action");
     app.click("sidebar-collapse");
-    assert!(app.wait_until(|app| app.shown("rail-update-restart") && !app.shown("update-restart")));
-    system.click_notification("reviu-update");
-    assert!(app.wait_until(|app| {
-        let rail = app.find("rail-update-restart").unwrap();
-        app.ui
-            .semantics
-            .borrow()
-            .get(rail)
-            .and_then(|node| node.description.as_deref())
-            == Some("Hay texto sin guardar. Guárdalo o reinicia igualmente y se perderá.")
-    }));
+    assert!(app.wait_until(|app| app.shown("rail-update-button") && !app.shown("update-button")));
+    app.frames(16);
+    app.click("rail-update-button");
+    assert!(app.wait_until(|app| app.shown("update-action")));
+    app.frames(16);
+    let rail_restart = app.bounds("update-action");
+    app.click("update-action");
+    let refusal = r#"#update-status >> "Hay texto sin guardar. Guárdalo o reinicia igualmente y se perderá.""#;
+    assert!(
+        app.wait_until(|app| app.shown("update-restart-anyway")),
+        "state: {:?}, status: {:?}, error: {:?}",
+        reviu_core::app::view::installed_update(&desktop.state.borrow()),
+        app.find("update-status"),
+        app.error(),
+    );
+    assert!(app.shown(refusal));
+    assert_eq!(app.bounds("update-action"), rail_restart);
+    let override_button = app.bounds("update-restart-anyway");
+    assert!(override_button.y + override_button.height <= rail_restart.y);
+    desktop.apply(Msg::UpdateBuildFinished { succeeded: false });
+    assert_eq!(
+        reviu_core::app::view::update_notice(&desktop.state.borrow()),
+        Some(reviu_core::app::state::UpdateNotice::Failed)
+    );
+    app.frames(2);
+    assert_eq!(app.bounds("update-action"), rail_restart);
     app.click("sidebar-reopen");
-    assert!(app.wait_until(|app| app.shown("update-restart") && !app.shown("rail-update-restart")));
-    assert!(app.wait_until(|app| {
-        app.texts()
-            .iter()
-            .any(|text| text.starts_with("Hay texto sin guardar"))
-    }));
+    assert!(app.wait_until(|app| app.shown("update-button") && !app.shown("rail-update-button")));
+    desktop.apply(Msg::UpdateRestartCancelled);
+    app.frames(16);
+    app.click("update-button");
+    assert!(app.wait_until(|app| app.shown("update-action")));
     assert!(!desktop.restarting());
     let input = app.find("comment-composer-input").unwrap();
     assert_eq!(
@@ -225,9 +245,11 @@ fn a_notification_cannot_restart_over_unsaved_comment_text_and_close_flushes_the
         Some("Conservar este comentario")
     );
     // Refused, the reason grows the notice upwards: «Reiniciar» stays put.
-    app.click("update-restart");
-    app.frames(2);
-    assert_eq!(app.bounds("update-restart"), restart);
+    app.click("update-action");
+    assert!(app.wait_until(|app| app.shown(refusal)));
+    assert_eq!(app.bounds("update-action"), restart);
+    let override_button = app.bounds("update-restart-anyway");
+    assert!(override_button.y + override_button.height <= restart.y);
     // The reason is announced from the status before the button.
     let status = app.find("update-status").unwrap();
     assert!(
@@ -237,17 +259,16 @@ fn a_notification_cannot_restart_over_unsaved_comment_text_and_close_flushes_the
             .get(status)
             .is_some_and(|node| node.live.is_some())
     );
-    assert!(
-        app.find(r#"#update-status >> "Hay texto sin guardar. Guárdalo o reinicia igualmente y se perderá.""#)
-            .is_some()
-    );
+
     app.click("update-restart-anyway");
     assert!(desktop.restarting());
     desktop.apply(Msg::UpdateRestartCancelled);
 
     app.click("comment-composer-save");
     wait_draft_count(&desktop, &mut app, 1);
-    app.click("update-restart");
+    app.click("update-button");
+    assert!(app.wait_until(|app| app.shown("update-action")));
+    app.click("update-action");
     assert!(desktop.restarting());
     assert!(desktop.close_requested());
     desktop.shutdown();

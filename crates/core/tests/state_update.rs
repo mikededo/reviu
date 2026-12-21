@@ -23,8 +23,117 @@ use reviu_core::domain::workspace::{
 use reviu_core::ports::{Snapshot, ThreadInfo};
 
 #[test]
+fn only_a_new_remote_commit_can_build_and_only_an_install_can_restart() {
+    use reviu_core::app::{
+        state::UpdateNotice,
+        view::{installed_update, update_notice},
+    };
+
+    let mut state = AppState::new();
+    let current = CommitId::new("running");
+    let remote = CommitId::new("remote");
+    let checked = |remote| Msg::UpdateChecked {
+        current: current.clone(),
+        remote,
+    };
+    update(&mut state, checked(current.clone()));
+    assert_eq!(update_notice(&state), None);
+    assert!(update(&mut state, Msg::UpdateRequested).is_empty());
+
+    update(&mut state, checked(remote.clone()));
+    assert_eq!(update_notice(&state), Some(UpdateNotice::Available));
+    let build = vec![Effect::InstallUpdate];
+    assert_eq!(update(&mut state, Msg::UpdateRequested), build);
+    update(&mut state, checked(current.clone()));
+    assert_eq!(update_notice(&state), Some(UpdateNotice::Updating));
+    assert!(update(&mut state, Msg::UpdateRequested).is_empty());
+
+    update(&mut state, Msg::UpdateBuildFinished { succeeded: false });
+    update(&mut state, checked(remote));
+    assert_eq!(update_notice(&state), Some(UpdateNotice::Failed));
+    assert_eq!(update(&mut state, Msg::UpdateRequested), build);
+
+    update(
+        &mut state,
+        Msg::BuildInstalled {
+            build: "build-one".into(),
+            bundle: "/Applications/Reviu.app".into(),
+            commit: None,
+        },
+    );
+    update(&mut state, Msg::UpdateBuildFinished { succeeded: true });
+    update(&mut state, checked(current.clone()));
+    assert_eq!(update_notice(&state), None);
+    assert!(installed_update(&state).is_some());
+}
+
+#[test]
+fn a_manual_install_preserves_the_running_update_and_its_later_failure() {
+    use reviu_core::app::{
+        state::{RestartState, UpdateNotice},
+        view::{installed_update, update_notice},
+    };
+
+    let mut state = AppState::new();
+    update(
+        &mut state,
+        Msg::UpdateChecked {
+            current: CommitId::new("running"),
+            remote: CommitId::new("new"),
+        },
+    );
+    assert_eq!(
+        update(&mut state, Msg::UpdateRequested),
+        vec![Effect::InstallUpdate]
+    );
+    update(
+        &mut state,
+        Msg::BuildInstalled {
+            build: "manual-install".into(),
+            bundle: "/test-apps/Reviu.app".into(),
+            commit: None,
+        },
+    );
+    assert_eq!(update_notice(&state), Some(UpdateNotice::Updating));
+    update(
+        &mut state,
+        Msg::RestartForUpdate {
+            unsaved_editor: true,
+            unsaved_settings: false,
+            discard_unsaved: false,
+        },
+    );
+    update(&mut state, Msg::UpdateBuildFinished { succeeded: false });
+    assert_eq!(update_notice(&state), Some(UpdateNotice::Failed));
+    assert_eq!(
+        installed_update(&state).unwrap().restart,
+        RestartState::UnsavedWork
+    );
+    assert_eq!(
+        update(&mut state, Msg::UpdateRequested),
+        vec![Effect::InstallUpdate]
+    );
+}
+
+#[test]
+fn a_resumed_build_blocks_a_second_update_and_can_fail_without_an_install() {
+    use reviu_core::app::{
+        state::UpdateNotice,
+        view::{installed_update, update_notice},
+    };
+
+    let mut state = AppState::new();
+    update(&mut state, Msg::UpdateBuildResumed);
+    assert_eq!(update_notice(&state), Some(UpdateNotice::Updating));
+    assert!(update(&mut state, Msg::UpdateRequested).is_empty());
+    update(&mut state, Msg::UpdateBuildFinished { succeeded: false });
+    assert_eq!(update_notice(&state), Some(UpdateNotice::Failed));
+    assert!(installed_update(&state).is_none());
+}
+
+#[test]
 fn a_build_stays_available_until_the_reader_can_restart() {
-    use reviu_core::app::{state::RestartState, view::update_notice};
+    use reviu_core::app::{state::RestartState, view::installed_update};
 
     let mut state = AppState::new();
     let restart = Msg::RestartForUpdate {
@@ -33,19 +142,20 @@ fn a_build_stays_available_until_the_reader_can_restart() {
         discard_unsaved: false,
     };
     update(&mut state, restart.clone());
-    assert!(update_notice(&state).is_none());
+    assert!(installed_update(&state).is_none());
 
     update(
         &mut state,
         Msg::BuildInstalled {
             build: "build-one".into(),
             bundle: "/Applications/Reviu.app".into(),
+            commit: None,
         },
     );
     update(&mut state, Msg::SetGuideRules("unsaved rules".into()));
     update(&mut state, restart.clone());
     update(&mut state, Msg::GoHome);
-    let notice = update_notice(&state).unwrap();
+    let notice = installed_update(&state).unwrap();
     assert_eq!(notice.build, "build-one");
     assert_eq!(notice.restart, RestartState::UnsavedWork);
 
@@ -61,25 +171,25 @@ fn a_build_stays_available_until_the_reader_can_restart() {
     );
     update(&mut state, restart.clone());
     assert_eq!(
-        update_notice(&state).unwrap().restart,
+        installed_update(&state).unwrap().restart,
         RestartState::Requested
     );
     update(&mut state, Msg::UpdateRestartCancelled);
     update(&mut state, restart.clone());
     assert_eq!(
-        update_notice(&state).unwrap().restart,
+        installed_update(&state).unwrap().restart,
         RestartState::UnsavedWork
     );
 
     update(&mut state, Msg::SetGuideRules(String::new()));
     update(&mut state, restart);
     assert_eq!(
-        update_notice(&state).unwrap().restart,
+        installed_update(&state).unwrap().restart,
         RestartState::Requested
     );
     update(&mut state, Msg::UpdateRestartCancelled);
     assert_eq!(
-        update_notice(&state).unwrap().restart,
+        installed_update(&state).unwrap().restart,
         RestartState::Available
     );
 }

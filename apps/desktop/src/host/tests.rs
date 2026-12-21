@@ -1550,6 +1550,7 @@ fn an_update_cannot_restart_after_a_guide_rules_write_fails() {
     desktop.apply(Msg::BuildInstalled {
         build: "build-one".into(),
         bundle: "/Applications/Reviu.app".into(),
+        commit: None,
     });
     desktop.request_update_restart(false);
     assert!(!desktop.restarting());
@@ -1584,7 +1585,7 @@ fn install_frames_show_an_update_without_using_the_open_or_focus_path() {
     assert!(focus.is_some());
     let panel = app.bounds("main-panel");
     let route = desktop.state.borrow().route.clone();
-    assert!(!app.shown("update-restart"));
+    assert!(!app.shown("update-button"));
 
     use std::os::unix::fs::PermissionsExt;
 
@@ -1610,24 +1611,30 @@ fn install_frames_show_an_update_without_using_the_open_or_focus_path() {
     app.executor
         .borrow_mut()
         .spawn(async move { updates.receive_installs(installed).await });
-    let system = app.desktop.clone().expect("desktop notifications");
-    for (build, notifications) in [("one", 1), ("one", 1), ("two", 2)] {
+    let commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    for build in ["one", "one", "two"] {
         let dir = dir.clone();
         let executable = executable.clone();
-        let side = thread::spawn(move || instance::notify_installed(&dir, build, &executable));
+        let side = thread::spawn(move || {
+            instance::notify_installed(&dir, build, &executable, Some(commit))
+        });
         assert!(app.wait_until(|_| side.is_finished()));
         assert_eq!(side.join().unwrap(), Ok(String::new()));
-        assert!(app.wait_until(
-            |app| app.shown("update-restart") && system.notifications().len() == notifications
-        ));
+        assert!(app.wait_until(|app| app.shown("update-button")));
+        assert!(!app.shown("update-action"));
         assert_eq!(app.ui.input.focused(), focus);
         assert_eq!(desktop.state.borrow().route, route);
         assert_eq!(app.bounds("main-panel"), panel);
+        assert_eq!(
+            reviu_core::app::view::installed_update(&desktop.state.borrow())
+                .unwrap()
+                .commit,
+            Some(CommitId::new(commit))
+        );
     }
-    let notice = &system.notifications()[1];
-    assert_eq!(notice.title, "Hay una versión nueva de Reviu");
-    assert_eq!(notice.tag.as_deref(), Some("reviu-update"));
-    app.click("update-restart");
+    app.click("update-button");
+    assert!(app.wait_until(|app| app.shown("update-action")));
+    app.click("update-action");
     assert_eq!(
         desktop.restart_bundle(),
         Some(bundle.canonicalize().unwrap())

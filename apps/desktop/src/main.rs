@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::rc::Rc;
 use std::sync::Arc;
 #[cfg(debug_assertions)]
 use std::time::Duration;
@@ -40,12 +41,19 @@ fn entry() -> std::path::PathBuf {
 
 fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let args: Vec<OsString> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|arg| arg == "__build-update") {
+        update::build_update()?;
+        return Ok(ExitCode::SUCCESS);
+    }
     if args.get(1).is_some_and(|arg| arg == "installed") {
         let store = FsStore::default_location()?;
         let outcome = match args.get(2).and_then(|build| build.to_str()) {
-            Some(build) if args.len() == 3 => {
-                instance::notify_installed(store.base(), build, &std::env::current_exe()?)
-            }
+            Some(build) if args.len() == 3 => instance::notify_installed(
+                store.base(),
+                build,
+                &std::env::current_exe()?,
+                update::installed_revision(),
+            ),
             _ => Err("usage: reviu installed BUILD_ID".into()),
         };
         return Ok(report(outcome));
@@ -133,8 +141,22 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
             desktop.on_update_restart(move || window.request_close());
             let closing = desktop.clone();
             cx.on_close_requested(move || closing.close_requested());
+            let activation = update::Stamp::embedded().map(|stamp| {
+                desktop.resume_update_build();
+                desktop.check_for_updates(stamp);
+                let active = cx.ui.observe_window_active();
+                let desktop = Rc::downgrade(&desktop);
+                cx.ui.runtime.effect(move || {
+                    if active.get()
+                        && let Some(desktop) = desktop.upgrade()
+                    {
+                        desktop.check_for_updates(stamp);
+                    }
+                })
+            });
             let shutdown = desktop.clone();
             cx.on_closed(move || {
+                drop(activation);
                 shutdown.shutdown();
                 if let Some(bundle) = shutdown.restart_bundle()
                     && let Err(error) = update::relaunch_after_exit(&bundle)

@@ -10,13 +10,14 @@ use std::sync::{Arc, Mutex, mpsc};
 use std::time::{Duration, Instant};
 
 use reviu_core::app::state::Tab;
-use reviu_core::domain::fnv1a_64;
+use reviu_core::domain::{fnv1a_64, workspace::CommitId};
 use zgx::task::LatestSender;
 
 const LOCK: &str = "instance.lock";
 const SOCKET: &str = "instance.sock";
 const HANDOFF_FRAME: &str = "handoff\t";
 const INSTALLED_FRAME: &str = "installed\t";
+const INSTALLED_COMMIT_FRAME: &str = "installed-commit\t";
 const UNREADABLE_REQUEST: &str = "unreadable request";
 // A project switch first waits for pending review writes, and those can wait
 // for a T3 delivery to time out.
@@ -50,6 +51,7 @@ pub struct Request {
 pub struct Installed {
     pub build: String,
     pub bundle: PathBuf,
+    pub commit: Option<CommitId>,
 }
 
 pub struct Incoming<T = Request> {
@@ -128,10 +130,7 @@ fn answer(
     if BufReader::new(stream).read_line(&mut line).is_err() {
         return;
     }
-    if let Some(frame) = line
-        .strip_prefix(INSTALLED_FRAME)
-        .and_then(|line| line.strip_suffix('\n'))
-    {
+    if let Some((commit, frame)) = installed_frame(&line) {
         let reply = match frame.split_once('\t') {
             Some((build, path)) if valid_build(build) => {
                 crate::update::installed_bundle(Path::new(path))
@@ -141,6 +140,7 @@ fn answer(
                             Installed {
                                 build: build.to_owned(),
                                 bundle,
+                                commit,
                             },
                             installed,
                         )
@@ -204,6 +204,17 @@ pub fn forward(dir: &Path, request: &Request, started: bool) -> Result<String, S
     decode_reply(reply.strip_prefix(HANDOFF_FRAME).unwrap_or(&reply))
 }
 
+fn installed_frame(line: &str) -> Option<(Option<CommitId>, &str)> {
+    let line = line.strip_suffix('\n')?;
+    if let Some(frame) = line.strip_prefix(INSTALLED_FRAME) {
+        return Some((None, frame));
+    }
+    let (commit, frame) = line
+        .strip_prefix(INSTALLED_COMMIT_FRAME)?
+        .split_once('\t')?;
+    crate::update::is_commit(commit).then(|| (Some(CommitId::new(commit)), frame))
+}
+
 fn valid_build(build: &str) -> bool {
     !build.is_empty()
         && build.len() <= 64
@@ -212,7 +223,12 @@ fn valid_build(build: &str) -> bool {
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
 }
 
-pub fn notify_installed(dir: &Path, build: &str, executable: &Path) -> Result<String, String> {
+pub fn notify_installed(
+    dir: &Path,
+    build: &str,
+    executable: &Path,
+    commit: Option<&str>,
+) -> Result<String, String> {
     if !running(dir) {
         return Ok(String::new());
     }
@@ -221,8 +237,23 @@ pub fn notify_installed(dir: &Path, build: &str, executable: &Path) -> Result<St
     }
     let path =
         wire_path(executable).ok_or_else(|| "unsupported installed bundle path".to_string())?;
+    let socket = socket_path(dir);
+    if let Some(commit) = commit {
+        let reply = exchange(
+            &socket,
+            &format!("{INSTALLED_COMMIT_FRAME}{commit}\t{build}\t{path}\n"),
+            false,
+        )?;
+        if reply
+            .strip_prefix("error\t")
+            .and_then(|line| line.strip_suffix('\n'))
+            != Some(UNREADABLE_REQUEST)
+        {
+            return decode_reply(&reply);
+        }
+    }
     decode_reply(&exchange(
-        &socket_path(dir),
+        &socket,
         &format!("{INSTALLED_FRAME}{build}\t{path}\n"),
         false,
     )?)
@@ -466,7 +497,7 @@ mod tests {
         let _ = fs::remove_dir_all(&dir);
         let executable = Path::new("/tmp/Reviu.app/Contents/MacOS/reviu");
         assert_eq!(
-            notify_installed(&dir, "new-build", executable),
+            notify_installed(&dir, "new-build", executable, None),
             Ok(String::new())
         );
         assert!(!dir.exists());
@@ -478,20 +509,25 @@ mod tests {
         else {
             panic!("the old window listens");
         };
+        let commit = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
         let old_window = std::thread::spawn(move || {
-            let (mut stream, _) = listener.accept().unwrap();
-            drop(listener);
-            let mut line = String::new();
-            BufReader::new(&stream).read_line(&mut line).unwrap();
-            assert_eq!(
-                line,
-                "installed\tnew-build\t/tmp/Reviu.app/Contents/MacOS/reviu\n"
-            );
-            assert!(decode_request(&line).is_none());
-            stream.write_all(b"error\tunreadable request\n").unwrap();
+            for frame in [
+                format!("installed-commit\t{commit}\t"),
+                "installed\t".into(),
+            ] {
+                let (mut stream, _) = listener.accept().unwrap();
+                let mut line = String::new();
+                BufReader::new(&stream).read_line(&mut line).unwrap();
+                assert_eq!(
+                    line,
+                    format!("{frame}new-build\t/tmp/Reviu.app/Contents/MacOS/reviu\n")
+                );
+                assert!(decode_request(&line).is_none());
+                stream.write_all(b"error\tunreadable request\n").unwrap();
+            }
         });
         assert_eq!(
-            notify_installed(&dir, "new-build", executable),
+            notify_installed(&dir, "new-build", executable, Some(commit)),
             Err(UNREADABLE_REQUEST.into())
         );
         old_window.join().unwrap();
