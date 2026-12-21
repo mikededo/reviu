@@ -2272,6 +2272,12 @@ fn workspace_levels_name_the_branches_between_each_workspace_and_its_parent() {
             }],
         }
     );
+
+    run_git(&root, &["switch", "a"]);
+    let on_main_checkout = cli.workspace_layout(&repo).unwrap();
+    assert_eq!(on_main_checkout.parents, layout.parents);
+    assert_eq!(on_main_checkout.bookmarks["b"], layout.bookmarks["b"]);
+    assert_eq!(on_main_checkout.bookmarks["default"].tip, CommitId::new(&a));
 }
 
 #[test]

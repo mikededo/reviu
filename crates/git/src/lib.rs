@@ -1305,9 +1305,14 @@ impl Vcs for GitCli {
             &input,
         )?;
         let nodes = parse_workspace_nodes(&output, &parse_local_branches(&refs)?)?;
+        let stacking: Vec<_> = workspaces
+            .iter()
+            .filter(|workspace| !workspace.is_default)
+            .cloned()
+            .collect();
         Ok(WorkspaceLayout {
             refs: empty.refs,
-            ..workspace_layout(&CommitId::new(trunk), &workspaces, &workspaces, &nodes)
+            ..workspace_layout(&CommitId::new(trunk), &stacking, &workspaces, &nodes)
         })
     }
 
