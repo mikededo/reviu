@@ -165,7 +165,6 @@ type TabProps = {
 	value: "code" | "guide" | "files",
 	active: () -> boolean,
 	dispatch: (kind: string, value: any?) -> (),
-	empty_dot: boolean,
 }
 
 local TabButton = ui.component(function(props: TabProps): Node
@@ -200,7 +199,6 @@ local TabButton = ui.component(function(props: TabProps): Node
 		role = "tab",
 		selected = active,
 		label = props.label,
-		description = if props.empty_dot then "Sin guía" else nil,
 		on_hover = function(inside: boolean)
 			hovered:set(inside)
 		end,
@@ -222,17 +220,6 @@ local TabButton = ui.component(function(props: TabProps): Node
 			weight = "$font.weight.regular",
 			color = ink,
 		},
-		ui.show(props.empty_dot, ui.div {
-			id = "tab-guide-dot",
-			w = 6,
-			h = 6,
-			shrink = 0,
-			rounded = "$radius.full",
-			border = 1.5,
-			border_color = ink,
-			bg = TRANSPARENT,
-			aria_hidden = true,
-		}),
 	}
 end)
 
@@ -241,8 +228,7 @@ local function tab_button(
 	label: string,
 	value: "code" | "guide" | "files",
 	active: () -> boolean,
-	dispatch: (kind: string, value: any?) -> (),
-	empty_dot: boolean
+	dispatch: (kind: string, value: any?) -> ()
 ): Node
 	return TabButton {
 		id = id,
@@ -250,7 +236,6 @@ local function tab_button(
 		value = value,
 		active = active,
 		dispatch = dispatch,
-		empty_dot = empty_dot,
 	}
 end
 
@@ -278,13 +263,13 @@ local function workspace_tabs(
 			gap = "$space.1",
 			tab_button("tab-code", "Cambios", "code", function(): boolean
 				return current_tab(read) == "code"
-			end, dispatch, false),
+			end, dispatch),
 			tab_button("tab-guide", "Guía", "guide", function(): boolean
 				return current_tab(read) == "guide"
-			end, dispatch, true),
+			end, dispatch),
 			tab_button("tab-files", "Código", "files", function(): boolean
 				return current_tab(read) == "files"
-			end, dispatch, false),
+			end, dispatch),
 		},
 		trailing,
 	}

@@ -1242,7 +1242,6 @@ struct HeaderBoxes {
     tabs: Rect,
     tab_code: Rect,
     tab_guide: Rect,
-    tab_dot: Rect,
 }
 
 fn header_boxes(app: &mut TestApp) -> HeaderBoxes {
@@ -1257,7 +1256,6 @@ fn header_boxes(app: &mut TestApp) -> HeaderBoxes {
         tabs: app.bounds("workspace-tabs"),
         tab_code: app.bounds("tab-code"),
         tab_guide: app.bounds("tab-guide"),
-        tab_dot: app.bounds("tab-guide-dot"),
     }
 }
 
@@ -1414,10 +1412,6 @@ fn assert_header_layout(app: &mut TestApp, boxes: HeaderBoxes) {
     );
     assert!(near(boxes.tab_guide.height, 26.));
     assert!(near(boxes.tab_guide.x, right_edge(boxes.tab_code) + 2.));
-    assert!(near(boxes.tab_dot.width, 6.));
-    assert!(near(boxes.tab_dot.height, 6.));
-    assert!(near(center_y(boxes.tab_dot), center_y(boxes.tab_guide)));
-    assert!(boxes.tab_dot.x > boxes.tab_guide.x);
 }
 
 fn quad_style(app: &mut TestApp, id: &str) -> Option<zgx::scene::QuadStyle> {
