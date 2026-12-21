@@ -37,6 +37,9 @@ local LIGHT_TOKENS: { [string]: any } = {
 	["reviu.primary.hover"] = "#1a1e22",
 	["reviu.primary.text"] = "#ffffff",
 	["reviu.selection"] = "#0969da3d",
+	-- The window in the background: the same selection, quieter. Unset, macOS
+	-- would paint its own near-opaque grey over the code.
+	["reviu.selection.inactive"] = "#0969da1f",
 	["reviu.ring"] = "#0969da99",
 	["reviu.match"] = "#0969da33",
 	["reviu.add"] = "#1a7f37",
@@ -108,6 +111,7 @@ local function theme_tokens(overrides: { [string]: any }?): { [string]: any }
 		["success"] = "{reviu.add}",
 		["info"] = "{reviu.mine}",
 		["selection"] = "{reviu.selection}",
+		["selection.inactive"] = "{reviu.selection.inactive}",
 		["selection.item"] = "{reviu.selected}",
 		["focus.ring"] = "{reviu.ring}",
 		["hover"] = "{reviu.hover}",
@@ -201,6 +205,7 @@ local DARK_REVIU: { [string]: any } = {
 	["primary.hover"] = "#ffffff",
 	["primary.text"] = "#0b0b0c",
 	["selection"] = "#9277b059",
+	["selection.inactive"] = "#9277b02e",
 	["ring"] = "#9277b099",
 	["match"] = "#9277b057",
 	["add"] = "#5dc496",

@@ -209,7 +209,7 @@ const fn choice() -> TokenKind {
     TokenKind::Choice(EASINGS)
 }
 
-static CATALOG: [TokenSpec; 131] = [
+static CATALOG: [TokenSpec; 132] = [
     TokenSpec {
         name: "reviu.window",
         label: "Fondo de ventana",
@@ -387,6 +387,12 @@ static CATALOG: [TokenSpec; 131] = [
     TokenSpec {
         name: "reviu.selection",
         label: "Fondo de selección",
+        group: TokenGroup::Accent,
+        kind: color(),
+    },
+    TokenSpec {
+        name: "reviu.selection.inactive",
+        label: "Fondo de selección en segundo plano",
         group: TokenGroup::Accent,
         kind: color(),
     },

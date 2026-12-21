@@ -3533,6 +3533,31 @@ fn the_copy_of_a_header_that_slides_down_shows_it_as_it_last_drew() {
 }
 
 #[test]
+fn a_selection_in_a_background_window_keeps_the_app_colour_over_the_system_one() {
+    use zgx::theme::tok;
+    let harness = harness();
+    let (_desktop, app) = mount_shell_at(&harness, None);
+    let themes = app.ui.theme();
+    // What macOS gives the inactive selection: a near-opaque grey that would
+    // wash out the code under it.
+    let system = zgx::scene::Color(200, 200, 200, 230);
+    themes.set_system_tokens([(tok::SELECTION_INACTIVE.0, system.into())]);
+    for name in ["reviu-dark", "reviu-light"] {
+        themes.set(name).expect("reviu theme");
+        let active = themes.root().color(tok::SELECTION);
+        let inactive = themes.root().color(tok::SELECTION_INACTIVE);
+        assert_ne!(inactive, system, "{name}");
+        // The same hue, quieter than the focused selection.
+        assert_eq!(
+            (inactive.0, inactive.1, inactive.2),
+            (active.0, active.1, active.2),
+            "{name}"
+        );
+        assert!(inactive.3 < active.3, "{name}: {inactive:?} {active:?}");
+    }
+}
+
+#[test]
 fn an_opening_file_pushes_the_files_below_down_as_it_shows() {
     for (case, lines) in [("short", [3; 12]), ("taller than the window", [40; 12])] {
         let (_fixture, desktop, mut app) = reading_files(&lines, 5, 0.);
