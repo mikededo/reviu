@@ -6,7 +6,7 @@ The agent hands a draft to `reviu guide save` instead of writing into Reviu's di
 
 A guide explains the change Reviu opens the workspace on: from the trunk, or from the tip of the workspace it is stacked on. A thread that worked on several levels of a stack would otherwise explain the level below again, and the guide would never match the diff next to it.
 
-## Considered Options
+## Considered options
 
 - **A decision log the agent keeps while working, required in `AGENTS.md`.** Kept as a light, optional habit: it improves the guide, it is not a condition for one.
 - **Markdown with conventions.** Readable without Reviu, but anchors and ids break silently.

@@ -1,12 +1,12 @@
-# 0009. One Reviu per user, reached through a local socket
+# One Reviu per user, reached through a local socket
 
 Reviu already switches projects in the same window so that two writers never share a review or the settings. Two processes would break that rule, and an agent that finishes a task needs a way to show its workspace without starting a second window. So the first Reviu takes an advisory lock, `instance.lock`, in the data directory and listens on `instance.sock` next to it, or on a socket in `$TMPDIR` named after the data directory when that path is too long for a Unix socket. Later launches forward requests to the running window rather than opening another.
 
 An open behaves like the reader choosing that project with `⌘O` and then the workspace: it waits for pending review writes, and is refused while feedback could not be saved. It never discards a draft. The new project becomes live and the previous one becomes an overview ([ADR 0008](0008-one-live-project-the-rest-as-overviews.md)).
 
-## Considered Options
+## Considered options
 
-- **A `reviu://` URL scheme.** macOS delivers the URL to the running app, but only for a packaged `.app` with the scheme registered, and Reviu installs as a bare executable. T3 Code also refuses to open custom schemes from a thread: it opens only `http(s)` and editor links. A scheme can still be added later on top of the same request.
+- **A `reviu://` URL scheme.** macOS delivers the URL to the running app, but only for a packaged `.app` with the scheme registered. Reviu installed as a bare executable when this was decided; it now installs `Reviu.app`, so that obstacle is gone. The other one stands: T3 Code refuses to open custom schemes from a thread and opens only `http(s)` and editor links. A scheme can still be added later on top of the same request.
 - **Several windows.** Each would need to coordinate writes to the same review files.
 - **A lock without a socket.** It prevents a second window but cannot hand it the request.
 

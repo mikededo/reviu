@@ -1,4 +1,4 @@
-# 0008. One live project, the others as overviews
+# One live project, the others as overviews
 
 Supersedes part of [ADR 0007](0007-known-projects-switch-in-place.md). Reviu still loads one project at a time, but the sidebar now shows the workspaces of every known project, not only the open one. The reader wants to open Reviu and see everything waiting for review, across repositories.
 
@@ -9,7 +9,7 @@ Only one project is live: the one whose workspace is open, or the one Reviu was 
 - Marking reviewed and hiding work on overview rows. They are single review writes through `ReviewStore`, and the switch already waits for them before it reads that project.
 - The list of projects moves from `settings.json` to `~/.reviu/config.toml`, which the reader edits by hand: `projects` lists repositories and `roots` lists folders whose repositories are projects too. Reviu also appends to it when it opens a new project, so it is TOML written with `toml_edit`, which keeps the reader's comments and order. The old `settings.projects` is copied into the config once, when the config has no `projects` key. Review state and guides stay in the data directory; they are not configuration.
 
-## Considered Options
+## Considered options
 
 - **Load every project live.** Rejected again for the reasons in ADR 0007: discovery, refresh and save barriers per project, and a new way to identify the active workspace.
 - **YAML or JSON config.** YAML writers lose comments and `serde_yaml` is no longer maintained. JSON needs no new dependency, but has no comments and every write rewrites the file.

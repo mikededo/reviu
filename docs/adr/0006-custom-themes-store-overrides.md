@@ -1,4 +1,4 @@
-# 0006. Custom themes store overrides on an included theme
+# Custom themes store overrides on an included theme
 
 A custom theme names an included theme as its base (Zeron Dark or GitHub Light) and stores only the tokens the reader changed. It lives in `settings.json` with the assignments that use it.
 

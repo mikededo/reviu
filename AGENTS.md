@@ -8,5 +8,8 @@ Consult only what the change touches:
 - State ownership, effects or persistence: [Architecture](docs/ARCHITECTURE.md).
 - Layout, copy or interaction: [Design](docs/DESIGN.md).
 - zgx rendering or input bugs: [Known traps](docs/ZGX-PATTERNS.md).
+- Why a hard-to-reverse choice was made, before changing it: [ADRs](docs/adr/).
+- Known limits and behaviour nobody has checked by hand: [Status](docs/STATUS.md).
+- Home's backdrop and what it costs in memory: [Home memory](docs/HOME-MEMORY.md).
 
 Run `./check.sh` before handing over.

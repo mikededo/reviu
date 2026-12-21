@@ -6,7 +6,7 @@ Reviu remembers the repositories it opened and lists them in the sidebar, but ke
 
 The list lives in the global settings as `projects: Vec<Repo>`, ordered by first use so the rows never move under the pointer. Review state was already stored per repository, so remembering a project needs no migration.
 
-## Considered Options
+## Considered options
 
 - **Load every known project.** Matches the mockup and a cross-project Home, but multiplies discovery, refresh and save barriers, and changes how the active workspace is identified.
 - **Order by last use.** Puts the recent project first, but reorders the sidebar on every switch.
