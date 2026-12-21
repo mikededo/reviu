@@ -140,6 +140,7 @@ fn review_round_trip_and_default() {
                 excerpt: "let x = 1;".to_string(),
                 following_lines: vec!["let y = 2;".into()],
                 context_base: Some(head("base")),
+                old_path: None,
             }),
             body: "Consider this.".to_string(),
             made_at: head("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
@@ -405,6 +406,7 @@ fn old_review_keeps_its_line_draft_note_and_sent_revision() {
             excerpt: "let x = 1;".into(),
             following_lines: Vec::new(),
             context_base: None,
+            old_path: None,
         })
     );
 }

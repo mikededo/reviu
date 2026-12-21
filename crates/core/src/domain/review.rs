@@ -27,6 +27,8 @@ pub struct Anchor {
     pub following_lines: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub context_base: Option<CommitId>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_path: Option<RepoPath>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

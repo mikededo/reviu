@@ -689,7 +689,7 @@ fn delivery_failures_preserve_the_snapshot_and_explain_the_next_action() {
             PortError::ThreadDeliveryUnknown,
             "No sabemos",
             true,
-            "Enviar",
+            "Reenviar",
         ),
         (port_err("offline".into()), "offline", false, "Reintentar"),
     ] {
@@ -704,10 +704,87 @@ fn delivery_failures_preserve_the_snapshot_and_explain_the_next_action() {
         assert!(notice.text.starts_with(warning));
         assert_eq!(notice.url.is_some(), link);
         assert_eq!(failed.send_label, label);
-        assert!(failed.can_send);
+        assert_eq!(failed.can_send, warning != "No sabemos");
+        if warning == "No sabemos" {
+            assert!(send(&mut state).is_empty());
+            let url = notice.url.unwrap();
+            let reopened = open(&mut state, &ports);
+            for (ticket, url) in [
+                (failed.ticket, url.clone()),
+                (reopened.ticket, "https://example.test/other".into()),
+            ] {
+                assert!(
+                    update(
+                        &mut state,
+                        Msg::Feedback(FeedbackMsg::ThreadOpened { ticket, url })
+                    )
+                    .is_empty()
+                );
+                assert!(send(&mut state).is_empty());
+            }
+            assert!(
+                update(
+                    &mut state,
+                    Msg::Feedback(FeedbackMsg::ThreadOpened {
+                        ticket: reopened.ticket,
+                        url
+                    })
+                )
+                .is_empty()
+            );
+            assert!(panel(&state).unwrap().can_send);
+            assert_eq!(
+                threads
+                    .calls
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .filter(|call| matches!(call, Call::Send(..)))
+                    .count(),
+                1
+            );
+        }
         if warning == "El hilo espera" {
             assert!(failed.target.waiting);
         }
+        let retry = only(send(&mut state));
+        assert!(matches!(
+            only(update(&mut state, run_effect(&ports, retry))),
+            Effect::SaveReview { .. }
+        ));
+    }
+}
+
+#[test]
+fn uncertain_delivery_without_a_usable_link_allows_explicit_resend_immediately() {
+    let candidate = ThreadInfo {
+        url: "file:///private/thread".into(),
+        ..here("own")
+    };
+    for (candidates, choice) in [
+        (vec![candidate], Choice::Existing("own".into())),
+        (vec![], Choice::New),
+    ] {
+        let initial = WorkspaceReview {
+            drafts: vec![draft("keep", "local")],
+            ..WorkspaceReview::default()
+        };
+        let (mut state, ports, threads) = fixture(candidates, initial.clone());
+        open(&mut state, &ports);
+        choose(&mut state, choice);
+        threads
+            .results
+            .lock()
+            .unwrap()
+            .push_back(Err(PortError::ThreadDeliveryUnknown));
+        let first = only(send(&mut state));
+        assert!(update(&mut state, run_effect(&ports, first)).is_empty());
+        assert_eq!(state.workspaces[0].review, initial);
+
+        let failed = panel(&state).unwrap();
+        assert_eq!(failed.notice.unwrap().url, None);
+        assert_eq!(failed.send_label, "Reenviar");
+        assert!(failed.can_send);
         let retry = only(send(&mut state));
         assert!(matches!(
             only(update(&mut state, run_effect(&ports, retry))),

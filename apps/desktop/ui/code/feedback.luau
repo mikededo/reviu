@@ -57,16 +57,17 @@ local function choice_text(read: () -> Choice): Node
 	}
 end
 
-local function open_link(url: string): Node
+local function open_link(url: string, on_open: ((string) -> boolean)?): Node
 	return ui.rich {
 		id = "feedback-open-thread",
+		on_link_open = on_open,
 		text_size = "$reviu.font.size.12",
 		color = "$reviu.mine.text",
 		ui.span { "Abrir hilo", href = url },
 	}
 end
 
-local function notice_row(value: Notice): Node
+local function notice_row(value: Notice, read: () -> Panel?, dispatch: Dispatch): Node
 	return ui.row {
 		id = "feedback-notice",
 		w_full = true,
@@ -91,7 +92,13 @@ local function notice_row(value: Notice): Node
 				text_size = "$reviu.font.size.12",
 				color = "$text.secondary",
 			},
-			if value.url then open_link(value.url) else nil,
+			if value.url then open_link(value.url, function(url: string): boolean
+				local panel = read()
+				if panel then
+					dispatch("feedback_thread_opened", { ticket = panel.ticket, url = url })
+				end
+				return true
+			end) else nil,
 		},
 	}
 end
@@ -227,7 +234,7 @@ function Feedback.sent(read: () -> Panel?): Node
 				text_size = "$font.size.md",
 				color = "$text.primary",
 			},
-			if sent.url then open_link(sent.url) else nil,
+			if sent.url then open_link(sent.url, nil) else nil,
 		}
 	end)
 end
@@ -301,7 +308,7 @@ local function notices(read: () -> Panel?, dispatch: Dispatch): Node
 				end, function(): Node
 					local panel = read()
 					local notice = if panel then panel.notice else nil
-					return if notice then notice_row(notice) else ui.div {}
+					return if notice then notice_row(notice, read, dispatch) else ui.div {}
 				end),
 			},
 		}
@@ -432,7 +439,7 @@ function Feedback.footer(read: () -> Panel?, message: () -> string, dispatch: Di
 					id = "feedback-send-label",
 					function(): string
 						local panel = read()
-						return if panel then panel.send_label else "Enviar"
+						return if panel then panel.send_label else ""
 					end,
 					text_size = "$font.size.md",
 					weight = "$font.weight.medium",

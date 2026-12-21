@@ -929,11 +929,34 @@ pub fn review_preview(state: &AppState) -> ReviewPreview {
             _ => None,
         });
     let guide = guide_items(&drafts, resolved);
-    let revision = state
+    let diff = state
         .open
         .as_ref()
         .filter(|open| open.name == *name)
-        .and_then(|open| open.diff.ready())
+        .and_then(|open| open.diff.ready());
+    let old_paths: BTreeMap<_, _> = entry
+        .review
+        .drafts
+        .iter()
+        .filter_map(|draft| {
+            let Target::Lines(anchor) = &draft.target else {
+                return None;
+            };
+            if anchor.side != Side::Old {
+                return None;
+            }
+            let old_path = anchor.old_path.as_ref().or_else(|| {
+                diff?
+                    .files
+                    .iter()
+                    .find(|file| file.path == anchor.path && file.status == FileStatus::Renamed)?
+                    .old_path
+                    .as_ref()
+            })?;
+            Some((draft.id.as_str(), old_path.as_str()))
+        })
+        .collect();
+    let revision = diff
         .map(|diff| diff.range.head.short())
         .unwrap_or_else(|| entry.workspace.head.commit.short());
     let location = if entry.workspace.checkout_path().is_none() {
@@ -951,6 +974,7 @@ pub fn review_preview(state: &AppState) -> ReviewPreview {
             &revision,
             location,
             &files,
+            &old_paths,
             &guide,
             &entry.review.note,
         ),
@@ -1061,6 +1085,7 @@ fn review_message(
     revision: &str,
     location: Option<String>,
     files: &[ReviewFileGroup],
+    old_paths: &BTreeMap<&str, &str>,
     guide: &[ReviewGuideItemView],
     note: &str,
 ) -> String {
@@ -1069,15 +1094,18 @@ fn review_message(
         for item in &group.items {
             let mut location = format!(
                 "{}:{}",
-                group.path,
+                old_paths
+                    .get(item.id.as_str())
+                    .copied()
+                    .unwrap_or(&group.path),
                 item.range.as_deref().unwrap_or("Archivo")
             );
             if item.outdated {
                 location.push_str(" · desactualizado");
             }
             body.push(location);
-            if let Some(excerpt) = trimmed(&item.excerpt) {
-                body.push(format!("> {excerpt}"));
+            if !item.excerpt.trim().is_empty() {
+                body.extend(item.excerpt.lines().map(|line| format!("> {line}")));
             }
             body.push(item.body.clone());
             body.push(String::new());
@@ -1091,9 +1119,10 @@ fn review_message(
             body.push(String::new());
         }
     }
-    if let Some(note) = trimmed(note) {
+    let note = note.trim();
+    if !note.is_empty() {
         body.push("Nota general".to_string());
-        body.push(note);
+        body.push(note.to_string());
     }
     while body.last().is_some_and(String::is_empty) {
         body.pop();
@@ -1106,15 +1135,6 @@ fn review_message(
     lines.push(String::new());
     lines.extend(body);
     lines.join("\n")
-}
-
-fn trimmed(text: &str) -> Option<String> {
-    let trimmed = text.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_string())
-    }
 }
 
 fn draft_view_without_diff(draft: &Comment) -> DraftView {

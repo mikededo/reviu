@@ -11,6 +11,13 @@ pub(super) fn parse(kind: &str, value: Option<&Value>) -> Option<Msg> {
         "feedback_close" => FeedbackMsg::Close,
         "feedback_retry_candidates" => FeedbackMsg::RetryCandidates(as_u64(value?)?),
         "feedback_send" => FeedbackMsg::Send(as_u64(value?)?),
+        "feedback_thread_opened" => {
+            let value = value?;
+            FeedbackMsg::ThreadOpened {
+                ticket: as_u64(value.field("ticket")?)?,
+                url: as_text(value.field("url")?)?.into(),
+            }
+        }
         "feedback_choose" => {
             let value = value?;
             let choice = match value.field("id") {

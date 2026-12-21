@@ -168,6 +168,7 @@ fn add_draft_anchors_range_captures_excerpt_and_saves_review() {
             excerpt: "removed".to_string(),
             following_lines: Vec::new(),
             context_base: None,
+            old_path: None,
         })
     );
     assert_eq!(review.reviewed_at, Some(CommitId::new("a-head")));
@@ -240,6 +241,7 @@ fn add_draft_accepts_contiguous_ranges_on_both_sides() {
                 excerpt: excerpt.to_string(),
                 following_lines: vec![following.into()],
                 context_base: None,
+                old_path: None,
             })
         );
     }
@@ -777,6 +779,7 @@ fn reload_reconciles_draft_journal_and_rejects_duplicate_ids() {
             excerpt: "ten".to_string(),
             following_lines: Vec::new(),
             context_base: None,
+            old_path: None,
         }),
         body: "keep".to_string(),
         made_at: CommitId::new("a-head"),
@@ -2877,6 +2880,7 @@ fn reveal_draft_uses_the_header_for_whole_files_and_stale_lines_and_ignores_miss
                 excerpt: "previous excerpt".into(),
                 following_lines: Vec::new(),
                 context_base: None,
+                old_path: None,
             }),
         ),
         ("gone", Target::File(RepoPath::new("gone.rs"))),
@@ -2925,6 +2929,79 @@ fn reveal_draft_uses_the_header_for_whole_files_and_stale_lines_and_ignores_miss
         },
     );
     assert_eq!(open(&state).scroll_to, previous);
+}
+
+#[test]
+fn a_quoted_line_keeps_its_indentation_in_the_review_message() {
+    let mut state = state_with_workspaces(&["a"]);
+    let mut diff = rich_diff("a-head");
+    diff.files[0].hunks[0].lines[2].text = "\t    call();".into();
+    open_diff(&mut state, "a", diff);
+    update(
+        &mut state,
+        Msg::AddDraft {
+            id: "indent".into(),
+            workspace: "a".into(),
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("src/a.rs"),
+            side: Side::New,
+            start: 2,
+            end: 2,
+            body: "Check the call".into(),
+        },
+    );
+    assert!(
+        view::review_preview(&state)
+            .message
+            .contains("\n> \t    call();\nCheck the call")
+    );
+}
+
+#[test]
+fn renamed_file_line_comments_cite_the_path_for_the_commented_side() {
+    let mut state = state_with_workspaces(&["a"]);
+    let mut diff = rich_diff("a-head");
+    diff.files[0].status = reviu_core::domain::diff::FileStatus::Renamed;
+    diff.files[0].old_path = Some(RepoPath::new("src/old.rs"));
+    open_diff(&mut state, "a", diff.clone());
+    for (id, side) in [("old", Side::Old), ("new", Side::New)] {
+        update(
+            &mut state,
+            Msg::AddDraft {
+                id: id.into(),
+                workspace: "a".into(),
+                base: diff.range.base.clone(),
+                head: diff.range.head.clone(),
+                path: diff.files[0].path.clone(),
+                side,
+                start: 2,
+                end: 2,
+                body: id.into(),
+            },
+        );
+    }
+    let preview = view::review_preview(&state);
+    assert_eq!(preview.files[0].path, "src/a.rs");
+    assert!(
+        preview
+            .message
+            .contains("\nsrc/old.rs:L2 (anterior)\n> removed\nold")
+    );
+    assert!(preview.message.contains("\nsrc/a.rs:L2\n> added\nnew"));
+
+    let mut restarted = entry("a");
+    restarted.review =
+        serde_json::from_slice(&serde_json::to_vec(&state.workspaces[0].review).unwrap()).unwrap();
+    let mut state = state_with_entries(vec![restarted]);
+    diff.files[0].old_path = None;
+    diff.files[0].status = reviu_core::domain::diff::FileStatus::Modified;
+    open_diff(&mut state, "a", diff);
+    assert!(
+        view::review_preview(&state)
+            .message
+            .contains("\nsrc/old.rs:L2 (anterior)\n")
+    );
 }
 
 #[test]

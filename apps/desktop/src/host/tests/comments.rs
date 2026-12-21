@@ -477,6 +477,7 @@ fn gutter_clicks_save_single_and_range_drafts_across_unified_and_split() {
             excerpt: "new".to_string(),
             following_lines: Vec::new(),
             context_base: None,
+            old_path: None,
         })
     );
     wait_saved(&harness, &mut app, |review| {
@@ -533,6 +534,7 @@ fn gutter_clicks_save_single_and_range_drafts_across_unified_and_split() {
             excerpt: "new".to_string(),
             following_lines: vec!["added".into()],
             context_base: None,
+            old_path: None,
         })
     );
     wait_saved(&harness, &mut app, |review| {
@@ -548,6 +550,7 @@ fn gutter_clicks_save_single_and_range_drafts_across_unified_and_split() {
                             excerpt: "new".to_string(),
                             following_lines: vec!["added".into()],
                             context_base: None,
+                            old_path: None,
                         })
             })
     });
@@ -607,6 +610,7 @@ fn persisted_draft_edits_and_deletes_via_comments_list_in_split_and_unified() {
         excerpt: "new".to_string(),
         following_lines: Vec::new(),
         context_base: None,
+        old_path: None,
     });
     let initial = Comment {
         id: "draft-loaded".to_string(),
@@ -1271,6 +1275,7 @@ fn harness_with_draft() -> super::Harness {
             excerpt: "new".to_string(),
             following_lines: Vec::new(),
             context_base: None,
+            old_path: None,
         }),
         body: "Borrador inicial".to_string(),
         made_at: CommitId::new("bbbbbbbbbbbb2222"),
@@ -1295,6 +1300,7 @@ fn line_draft(id: &str, start: u32, end: u32, excerpt: &str, body: &str) -> Comm
             excerpt: excerpt.to_string(),
             following_lines: Vec::new(),
             context_base: None,
+            old_path: None,
         }),
         body: body.to_string(),
         made_at: CommitId::new("bbbbbbbbbbbb2222"),
@@ -2233,6 +2239,7 @@ fn editing_a_distant_draft_in_guide_does_not_queue_a_code_scroll() {
             excerpt: "a90".to_string(),
             following_lines: Vec::new(),
             context_base: None,
+            old_path: None,
         }),
         body: "Lejano".to_string(),
         made_at: CommitId::new("bbbbbbbbbbbb2222"),
@@ -2294,6 +2301,7 @@ fn editing_a_distant_draft_in_guide_stays_docked_after_switching_to_code_without
             excerpt: "a90".to_string(),
             following_lines: Vec::new(),
             context_base: None,
+            old_path: None,
         }),
         body: "Lejano".to_string(),
         made_at: CommitId::new("bbbbbbbbbbbb2222"),
@@ -2599,6 +2607,7 @@ fn editing_a_draft_scrolls_its_anchor_row_into_view_before_opening_inline() {
             excerpt: "a90".to_string(),
             following_lines: Vec::new(),
             context_base: None,
+            old_path: None,
         }),
         body: "Lejano".to_string(),
         made_at: CommitId::new("bbbbbbbbbbbb2222"),
@@ -3354,6 +3363,7 @@ fn a_fold_keeps_inline_draft_paint_but_not_its_actions() {
                 excerpt: "new".to_string(),
                 following_lines: Vec::new(),
                 context_base: None,
+                old_path: None,
             }),
             body: "Borrador en el diff".to_string(),
             made_at: CommitId::new("bbbbbbbbbbbb2222"),
@@ -3512,6 +3522,7 @@ fn comments_panel_keeps_the_note_in_the_header_and_withdraws_a_guide_draft() {
             excerpt: "new".to_string(),
             following_lines: Vec::new(),
             context_base: None,
+            old_path: None,
         }),
         body: "Borrador inicial".to_string(),
         made_at: CommitId::new("bbbbbbbbbbbb2222"),
@@ -3890,6 +3901,7 @@ fn marking_an_earlier_file_seen_does_not_re_reveal_an_open_composer() {
             excerpt: "a90".to_string(),
             following_lines: Vec::new(),
             context_base: None,
+            old_path: None,
         }),
         body: "Lejano".to_string(),
         made_at: CommitId::new("bbbbbbbbbbbb2222"),
@@ -3966,6 +3978,7 @@ fn cancelling_edit_before_the_distant_draft_jump_applies_does_not_scroll() {
             excerpt: "a90".to_string(),
             following_lines: Vec::new(),
             context_base: None,
+            old_path: None,
         }),
         body: "Lejano".to_string(),
         made_at: CommitId::new("bbbbbbbbbbbb2222"),
@@ -4084,6 +4097,7 @@ fn closing_panel_with_a_scrolled_away_docked_anchor_keeps_the_docked_editor_visi
             excerpt: "a90".to_string(),
             following_lines: Vec::new(),
             context_base: None,
+            old_path: None,
         }),
         body: "Lejano".to_string(),
         made_at: CommitId::new("bbbbbbbbbbbb2222"),
@@ -4177,6 +4191,7 @@ fn inline_edit_near_the_viewport_bottom_scrolls_with_the_editor_instead_of_jumpi
                 excerpt: "a9".to_string(),
                 following_lines: Vec::new(),
                 context_base: None,
+                old_path: None,
             }),
             body: "Borrador inicial".to_string(),
             made_at: CommitId::new("bbbbbbbbbbbb2222"),

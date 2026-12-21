@@ -1925,7 +1925,7 @@ fn add_guide_line_draft(
             file.path == reference_path || file.old_path.as_ref() == Some(&reference_path)
         });
         let displayed = file_index.and_then(|index| open.anchor_file(index));
-        let line_matches = displayed.is_some_and(|file| {
+        if let Some(file) = displayed.filter(|file| {
             file.hunks.iter().flat_map(|hunk| &hunk.lines).any(|line| {
                 let number_match = match side {
                     Side::Old => line.old_no == Some(number),
@@ -1933,19 +1933,22 @@ fn add_guide_line_draft(
                 };
                 number_match && line.text.as_str() == text
             })
-        });
-        if line_matches {
-            let anchor_path = displayed
-                .map(|file| file.path.clone())
-                .unwrap_or_else(|| reference_path.clone());
+        }) {
             Target::Lines(super::Anchor {
-                path: anchor_path,
+                path: file.path.clone(),
                 side,
                 start: number,
                 end: number,
                 excerpt: text.clone(),
                 following_lines: Vec::new(),
                 context_base: None,
+                old_path: if side == Side::Old
+                    && file.status == crate::domain::diff::FileStatus::Renamed
+                {
+                    file.old_path.clone()
+                } else {
+                    None
+                },
             })
         } else {
             Target::Guide {

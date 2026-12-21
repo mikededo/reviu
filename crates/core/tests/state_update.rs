@@ -6566,6 +6566,7 @@ fn unchanged_sibling_draft_is_valid_and_reveal_reopens_its_test() {
             excerpt: "it('a', fn)".into(),
             following_lines: Vec::new(),
             context_base: None,
+            old_path: None,
         }),
     });
     load_modified_test(
@@ -6585,6 +6586,7 @@ fn unchanged_sibling_draft_is_valid_and_reveal_reopens_its_test() {
             excerpt: "// header".into(),
             following_lines: Vec::new(),
             context_base: None,
+            old_path: None,
         }),
     });
     assert!(drafts(&state).iter().all(|draft| !draft.outdated));
@@ -6713,6 +6715,7 @@ fn pending_outline_reveal_yields_to_newer_navigation() {
                     excerpt: "x".into(),
                     following_lines: Vec::new(),
                     context_base: None,
+                    old_path: None,
                 }),
             ),
             (
@@ -6884,6 +6887,7 @@ fn stale_outside_draft_does_not_expose_context_or_open_unrelated_changes() {
             excerpt: "previous header".into(),
             following_lines: Vec::new(),
             context_base: None,
+            old_path: None,
         }),
     });
     load_modified_test(&mut state, "@@ -2 +2 @@\n-old\n+new\n", "header\nold\n");
@@ -7053,6 +7057,7 @@ fn test_rows_keep_draft_targets_open_and_user_choices_across_refreshes() {
             excerpt: "it('z', fn)".into(),
             following_lines: Vec::new(),
             context_base: None,
+            old_path: None,
         }),
     });
     let mut diff = diff_of(&[path], "a-head");

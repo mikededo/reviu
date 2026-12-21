@@ -104,6 +104,7 @@ fn anchor(path: &str, side: Side, start: u32, end: u32, excerpt: &str) -> Anchor
         excerpt: excerpt.to_string(),
         following_lines: Vec::new(),
         context_base: None,
+        old_path: None,
     }
 }
 

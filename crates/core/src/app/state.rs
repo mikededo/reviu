@@ -5301,6 +5301,11 @@ fn add_draft(state: &mut AppState, draft: DraftInput) -> Vec<Effect> {
                     excerpt: text.next().expect("nonempty anchor"),
                     following_lines: text.collect(),
                     context_base: None,
+                    old_path: if side == Side::Old && file.status == FileStatus::Renamed {
+                        file.old_path.clone()
+                    } else {
+                        None
+                    },
                 };
                 let patch = &diff.files[index];
                 if !std::ptr::eq(patch, file) && file_lines(Some(patch)).state(&anchor).is_none() {

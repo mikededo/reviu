@@ -904,6 +904,7 @@ fn comments_on_guide_code_choose_line_or_guide_target_by_displayed_diff() {
             excerpt: "new".into(),
             following_lines: Vec::new(),
             context_base: None,
+            old_path: None,
         })
     );
     // The replaced line, on the other side of the same reference.

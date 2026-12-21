@@ -240,6 +240,36 @@ fn waiting_and_failed_sends_keep_the_draft_visible_and_the_controls_reachable() 
     );
 }
 
+#[test]
+fn opening_the_notice_link_unlocks_an_explicit_resend() {
+    let harness = fixture();
+    let target = candidate("own", true, false);
+    let threads = Arc::new(ThreadsFake {
+        listed: vec![target.clone()],
+        results: Mutex::new(VecDeque::from([Err(PortError::ThreadDeliveryUnknown)])),
+        ..ThreadsFake::default()
+    });
+    let (desktop, mut app) = open(&harness, threads.clone(), (860., 550.));
+    app.click("feedback-send");
+    assert!(
+        app.wait_until(|app| app.text("feedback-send-label") == "Reenviar"
+            && app.shown("feedback-open-thread"))
+    );
+    app.click("feedback-send");
+    assert_eq!(threads.messages.lock().unwrap().len(), 1);
+    app.click(r#"role:link "Abrir hilo""#);
+    assert_eq!(app.desktop.as_ref().unwrap().opened(), [target.url]);
+    assert!(
+        reviu_core::app::state::feedback::panel(&desktop.state.borrow())
+            .unwrap()
+            .can_send
+    );
+    assert_eq!(threads.messages.lock().unwrap().len(), 1);
+    app.click("feedback-send");
+    assert!(app.wait_until(|app| app.shown("feedback-sent")));
+    assert_eq!(threads.messages.lock().unwrap().len(), 2);
+}
+
 fn gated() -> (Arc<ThreadsFake>, mpsc::Receiver<()>, mpsc::Sender<()>) {
     let (started, received) = mpsc::channel();
     let (unblock, release) = mpsc::channel();

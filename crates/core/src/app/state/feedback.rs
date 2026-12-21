@@ -11,6 +11,8 @@ use super::{AppState, Effect, Msg, Ports, ReviewEdit, Route, WorkspaceEntry, rec
 const WAITING: &str = "El hilo espera una respuesta tuya. Contéstale antes de enviar: tu mensaje contaría como la respuesta.";
 const ANSWERED: &str = "Tu mensaje ha llegado como respuesta a una pregunta del hilo. Míralo antes de volver a enviarlo.";
 const UNKNOWN: &str = "No sabemos si ha llegado. Míralo en el hilo antes de volver a enviarlo.";
+const UNKNOWN_WITHOUT_LINK: &str =
+    "No sabemos si ha llegado. Si lo reenvías, el mensaje podría llegar dos veces.";
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Choice {
@@ -61,6 +63,10 @@ pub enum FeedbackMsg {
         choice: Choice,
     },
     Send(u64),
+    ThreadOpened {
+        ticket: u64,
+        url: String,
+    },
     CandidatesLoaded {
         request: u64,
         handoff: Option<String>,
@@ -202,6 +208,16 @@ struct Session {
 struct Failure {
     reason: DeliveryFailure,
     target: DeliveryTarget,
+    thread_opened: bool,
+}
+
+impl Failure {
+    fn thread_url(&self) -> Option<&str> {
+        match &self.target {
+            DeliveryTarget::Existing(thread) => web_link(&thread.url),
+            DeliveryTarget::New(_) => None,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -537,6 +553,10 @@ pub(super) fn update(state: &mut AppState, msg: FeedbackMsg) -> Vec<Effect> {
             Vec::new()
         }
         FeedbackMsg::Send(ticket) => send(state, ticket),
+        FeedbackMsg::ThreadOpened { ticket, url } => {
+            thread_opened(state, ticket, &url);
+            Vec::new()
+        }
         FeedbackMsg::CandidatesLoaded {
             request,
             handoff,
@@ -597,18 +617,52 @@ fn displayed_head(state: &AppState, checkout: &Checkout) -> Option<CommitId> {
     Some(open.diff.ready()?.range.head.clone())
 }
 
-fn can_send(state: &AppState, entry: &WorkspaceEntry, checkout: &Checkout) -> bool {
+fn thread_opened(state: &mut AppState, ticket: u64, url: &str) {
+    let Some((session, _, checkout)) = open_session(state) else {
+        return;
+    };
+    if ticket != session.ticket {
+        return;
+    }
+    let Some(failure) = state
+        .feedback
+        .sessions
+        .get_mut(&checkout.clone())
+        .and_then(|session| session.failure.as_mut())
+    else {
+        return;
+    };
+    if failure.reason == DeliveryFailure::Unknown
+        && !failure.thread_opened
+        && failure.thread_url() == Some(url)
+    {
+        failure.thread_opened = true;
+        state.feedback.changed();
+    }
+}
+
+fn can_send(
+    state: &AppState,
+    session: &Session,
+    entry: &WorkspaceEntry,
+    checkout: &Checkout,
+) -> bool {
     entry.review_error.is_none()
         && !state.feedback.sending(checkout)
         && !state.feedback.close_after_delivery
         && displayed_head(state, checkout).is_some()
+        && !session.failure.as_ref().is_some_and(|failure| {
+            failure.reason == DeliveryFailure::Unknown
+                && !failure.thread_opened
+                && failure.thread_url().is_some()
+        })
 }
 
 fn send(state: &mut AppState, ticket: u64) -> Vec<Effect> {
     let Some((session, entry, checkout)) = open_session(state) else {
         return Vec::new();
     };
-    if ticket != session.ticket || !can_send(state, entry, checkout) {
+    if ticket != session.ticket || !can_send(state, session, entry, checkout) {
         return Vec::new();
     }
     let Some(head) = displayed_head(state, checkout) else {
@@ -689,7 +743,11 @@ fn delivered(
                     listed.awaiting_user = true;
                 }
             }
-            session.failure = Some(Failure { reason, target });
+            session.failure = Some(Failure {
+                reason,
+                target,
+                thread_opened: false,
+            });
             return None;
         }
     };
@@ -829,18 +887,14 @@ pub struct FeedbackPanel {
     pub sending: bool,
 }
 
-fn web_link(url: &str) -> Option<String> {
+fn web_link(url: &str) -> Option<&str> {
     (url.starts_with("https://") || url.starts_with("http://"))
         .then_some(url)
         .filter(|url| !url.chars().any(|c| c.is_control() || c.is_whitespace()))
-        .map(str::to_owned)
 }
 
 fn failure_notice(failure: &Failure, selected: Option<&ThreadInfo>) -> Option<FeedbackNotice> {
-    let url = match &failure.target {
-        DeliveryTarget::Existing(thread) => web_link(&thread.url),
-        DeliveryTarget::New(_) => None,
-    };
+    let url = failure.thread_url().map(str::to_owned);
     match &failure.reason {
         DeliveryFailure::AwaitingUser => {
             let selected = selected?;
@@ -859,7 +913,11 @@ fn failure_notice(failure: &Failure, selected: Option<&ThreadInfo>) -> Option<Fe
             warning: true,
         }),
         DeliveryFailure::Unknown => Some(FeedbackNotice {
-            text: UNKNOWN.into(),
+            text: if url.is_some() {
+                UNKNOWN.into()
+            } else {
+                UNKNOWN_WITHOUT_LINK.into()
+            },
             url,
             warning: true,
         }),
@@ -925,7 +983,7 @@ pub fn panel(state: &AppState) -> Option<FeedbackPanel> {
         .filter(|_| !can_copy)
         .map(|thread| FeedbackNotice {
             text: format!("Enviado a «{}»", thread.title),
-            url: web_link(&thread.url),
+            url: web_link(&thread.url).map(str::to_owned),
             warning: false,
         });
     let notice = session
@@ -936,12 +994,18 @@ pub fn panel(state: &AppState) -> Option<FeedbackPanel> {
             let thread = selected.filter(|thread| thread.awaiting_user)?;
             Some(FeedbackNotice {
                 text: WAITING.into(),
-                url: web_link(&thread.url),
+                url: web_link(&thread.url).map(str::to_owned),
                 warning: true,
             })
         });
     let send_label = if sending {
         "Enviando…"
+    } else if session
+        .failure
+        .as_ref()
+        .is_some_and(|failure| failure.reason == DeliveryFailure::Unknown)
+    {
+        "Reenviar"
     } else if !target.selected {
         "Elige un hilo"
     } else if session
@@ -969,6 +1033,6 @@ pub fn panel(state: &AppState) -> Option<FeedbackPanel> {
         can_send: open
             && can_copy
             && (new || selected.is_some())
-            && can_send(state, entry, &checkout),
+            && can_send(state, session, entry, &checkout),
     })
 }
