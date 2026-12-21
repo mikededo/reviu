@@ -453,6 +453,7 @@ fn undo_only_restores_a_draft_still_eligible_in_its_original_checkout() {
         ("checkout replaced during reload", false, &[][..]),
         ("replacement after undo before replay", true, &[][..]),
         ("delivered", false, &[][..]),
+        ("edited then delivered", true, &["one"][..]),
         ("failed", true, &["one", "two"][..]),
         ("unknown", true, &["one", "two"][..]),
         ("notice", true, &["one", "two"][..]),
@@ -466,7 +467,10 @@ fn undo_only_restores_a_draft_still_eligible_in_its_original_checkout() {
             ..Default::default()
         };
         let (mut state, ports, threads) = fixture(vec![here("own")], initial);
-        let delivery = if matches!(event, "delivered" | "failed" | "unknown") {
+        let delivery = if matches!(
+            event,
+            "delivered" | "edited then delivered" | "failed" | "unknown"
+        ) {
             open(&mut state, &ports);
             let effect = only(send(&mut state));
             match event {
@@ -506,6 +510,16 @@ fn undo_only_restores_a_draft_still_eligible_in_its_original_checkout() {
             );
             state.draft_undo_token().unwrap()
         };
+        if event == "edited then delivered" {
+            update(
+                &mut state,
+                Msg::EditDraft {
+                    workspace: "a".into(),
+                    id: "one".into(),
+                    body: "Edited during delivery".into(),
+                },
+            );
+        }
         let token = delete(&mut state, "one");
         let mut current = token;
         let mut replacement = entry("a", WorkspaceReview::default());
@@ -520,7 +534,7 @@ fn undo_only_restores_a_draft_still_eligible_in_its_original_checkout() {
                     Msg::RepoLoaded(Ok((repo(), vec![replacement.clone()]))),
                 );
             }
-            "delivered" | "failed" | "unknown" => {
+            "delivered" | "edited then delivered" | "failed" | "unknown" => {
                 update(&mut state, delivery.unwrap());
             }
             "notice" | "dismiss ordinary notice" => {
@@ -567,6 +581,16 @@ fn undo_only_restores_a_draft_still_eligible_in_its_original_checkout() {
             .collect();
         if ids != expected {
             failures.push(format!("{event}: restored {ids:?}, expected {expected:?}"));
+        }
+        if event == "edited then delivered"
+            && state.workspaces[0]
+                .review
+                .drafts
+                .first()
+                .map(|d| d.body.as_str())
+                != Some("Edited during delivery")
+        {
+            failures.push(format!("{event}: undo did not restore the edited text"));
         }
         if event == "notice" && notice_text(&state) != Some("No se pudo guardar") {
             failures.push(format!(

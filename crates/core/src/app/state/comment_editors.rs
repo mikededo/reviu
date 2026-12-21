@@ -208,18 +208,18 @@ pub(super) fn retain_checkout(state: &mut AppState, root: &Path, workspaces: &[W
     }
 }
 
-pub(super) fn discard_delivered<'a>(
+pub(super) fn discard_delivered(
     state: &mut AppState,
     root: &Path,
     name: &str,
     path: &Path,
-    mut ids: impl Iterator<Item = &'a String>,
+    was_delivered: impl FnOnce(&Comment) -> bool,
 ) {
     if state.deleted_draft.as_ref().is_some_and(|deleted| {
         deleted.root == root
             && deleted.workspace == name
             && deleted.path == path
-            && ids.any(|id| id == &deleted.comment.id)
+            && was_delivered(&deleted.comment)
     }) {
         state.deleted_draft = None;
     }

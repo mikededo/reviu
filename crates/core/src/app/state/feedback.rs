@@ -246,10 +246,12 @@ impl SubmittedReview {
         }
     }
 
+    fn contains_draft(&self, draft: &Comment) -> bool {
+        self.drafts.get(&draft.id) == Some(draft)
+    }
+
     fn clear_delivered(&self, review: &mut WorkspaceReview) {
-        review
-            .drafts
-            .retain(|draft| self.drafts.get(&draft.id) != Some(draft));
+        review.drafts.retain(|draft| !self.contains_draft(draft));
         if self.note.as_ref() == Some(&review.note) {
             review.note.clear();
         }
@@ -732,7 +734,7 @@ fn delivered(
             &checkout.root,
             &checkout.name,
             &checkout.path,
-            review.drafts.keys(),
+            |draft| review.contains_draft(draft),
         );
     }
     state.feedback.changed();
