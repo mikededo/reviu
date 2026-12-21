@@ -314,6 +314,32 @@ fn open_modified_test(settings: Settings) -> (super::Harness, TestApp) {
 }
 
 #[test]
+fn test_sort_headers_brighten_without_painting_a_hover_or_press_fill() {
+    let (_, mut app) = open_modified_test(Settings::default());
+    for target in [
+        r#"role:button "Ordenar por estado""#,
+        r#"role:button "Ordenar por título""#,
+    ] {
+        app.hover("settings-btn");
+        let fill = |app: &mut TestApp| super::quad_style(app, target).map_or(0, |quad| quad.fill.3);
+        let rest = first_text_color(&mut app, target);
+        assert_eq!(fill(&mut app), 0);
+        app.hover(target);
+        let hovered = first_text_color(&mut app, target);
+        assert_ne!(hovered, rest);
+        assert_eq!(fill(&mut app), 0);
+        let (x, y) = button_center(&mut app, target);
+        let button = PointerButton::Primary;
+        app.ui.dispatch(InputEvent::PointerDown { x, y, button });
+        app.settle();
+        assert_eq!(fill(&mut app), 0);
+        app.ui.dispatch(InputEvent::PointerUp { x, y, button });
+        app.hover("settings-btn");
+        assert_eq!(first_text_color(&mut app, target), rest);
+    }
+}
+
+#[test]
 fn an_open_test_shows_changes_saves_on_the_right_line_and_can_show_its_full_body() {
     let (harness, mut app) = open_modified_test(Settings::default());
     assert!(

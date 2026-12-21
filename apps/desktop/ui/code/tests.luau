@@ -11,13 +11,11 @@ local Metrics = require("../ds/metrics")
 local SQUARE = Metrics.status()
 local STROKE = Metrics.hairline()
 local ICON = Metrics.body()
--- The header's fills reach one icon gap past the labels they hold, so the labels
--- stay on the test rows' columns.
 local BLEED = Metrics.icon_gap()
 local FOCUS = { outline = RING, outline_offset = ui.raw(-2, "keep the focus ring inside the row"), outline_color = "$focus.ring" }
 
-local function sign(status: string): Node
-	local color = if status == "added" then "$reviu.add" elseif status == "removed" then "$reviu.del" else "$text.secondary"
+local function sign(status: string, tone: (() -> string)?): Node
+	local color = tone or (if status == "added" then "$reviu.add" elseif status == "removed" then "$reviu.del" else "$text.secondary")
 	return ui.div {
 		w = SQUARE, h = SQUARE, shrink = 0,
 		items = "center", justify = "center",
@@ -30,10 +28,12 @@ local function sign(status: string): Node
 end
 
 local function header(live: () -> rv.TestHeader, dispatch: Dispatch?): Node
-	-- The cells tile the row as a test row's columns do: the status cell is the
-	-- gutter, moved back by its bleed, and the title cell starts where titles start.
-	local function column(key: string, label: string, content: Node): Node
+	local function column(key: string, label: string): Node
 		local status = key == "status"
+		local hovered = ui.use_state(false)
+		local function tone(): string
+			return if hovered:get() then "$text.primary" else "$text.secondary"
+		end
 		return Button {
 			row = true,
 			label = label,
@@ -42,21 +42,29 @@ local function header(live: () -> rv.TestHeader, dispatch: Dispatch?): Node
 			ml = if status then -BLEED else nil,
 			pl = BLEED, pr = if status then 0 else BLEED,
 			items = "center", justify = "start", gap = "$space.2",
-			rounded = 0, bg = "transparent", color = "$text.secondary",
-			hover = { bg = "$hover" }, active = { bg = "$pressed" },
+			rounded = 0, bg = "transparent",
+			hover = { bg = "transparent" }, active = { bg = "transparent" },
 			focus = FOCUS, cursor = "pointer",
+			on_hover = function(inside: boolean) hovered:set(inside) end,
 			on_click = function()
 				if dispatch then dispatch("sort_tests", key) end
 			end,
-			content,
-			ui.show(function(): boolean return live().sort == key end, Icon.view("down", ICON)),
+			if status then sign("modified", tone) else ui.text { "Test", text_size = "$font.size.sm", color = tone },
+			ui.div {
+				w = ICON, h = ICON, shrink = 0,
+				color = function(): string
+					return if live().sort == key then tone() else "$text.tertiary"
+				end,
+				opacity = function(): number return if live().sort == key or hovered:get() then 1 else 0 end,
+				Icon.view("down", ICON),
+			},
 		}
 	end
 	return ui.row {
 		w_full = true, h = "$control.height", items = "center",
 		px = "$reviu.size.contentInset", bg = "$reviu.hunk",
-		column("status", "Ordenar por estado", sign("modified")),
-		column("title", "Ordenar por título", ui.text { "Test", text_size = "$font.size.sm" }),
+		column("status", "Ordenar por estado"),
+		column("title", "Ordenar por título"),
 	}
 end
 
