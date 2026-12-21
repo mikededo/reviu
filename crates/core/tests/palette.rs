@@ -408,9 +408,49 @@ fn stats_arrival_refreshes_an_open_palette_for_hide_empty() {
 }
 
 #[test]
+fn palette_exposes_the_active_tab_shortcuts_with_their_keys() {
+    use reviu_core::app::shortcuts::bindings;
+
+    let mut state = workspace_state();
+    for tab in [Tab::Code, Tab::Guide, Tab::Files] {
+        update(&mut state, Msg::SetTab(tab));
+        let list = items(&state, ">");
+        for binding in bindings(tab).filter(|binding| !binding.action.starts_with("tab_")) {
+            let item = list
+                .iter()
+                .find(|item| match &item.command {
+                    Command::SetLayout(_) => binding.action == "toggle_layout",
+                    Command::Shortcut { surface, action } => {
+                        *surface == binding.surface && *action == binding.action
+                    }
+                    _ => false,
+                })
+                .expect(binding.action);
+            assert_eq!(item.key, Some(binding.hint));
+        }
+        for (target, key) in [(Tab::Code, "1"), (Tab::Guide, "2"), (Tab::Files, "3")] {
+            assert_eq!(
+                list.iter()
+                    .find(|item| item.command == Command::SetTab(target))
+                    .and_then(|item| item.key),
+                (target != tab).then_some(key)
+            );
+        }
+        assert!(list.iter().all(|item| !matches!(item.command, Command::Shortcut { surface, .. } if !surface.applies(tab))));
+        assert!(
+            list.iter()
+                .any(|item| item.command == Command::SendFeedback && item.key == Some("⌘↵"))
+        );
+    }
+}
+
+#[test]
 fn workspace_context_adds_files_and_only_currently_meaningful_actions() {
     let mut state = workspace_state();
-    let list = items(&state, "");
+    let list: Vec<_> = items(&state, "")
+        .into_iter()
+        .filter(|item| !matches!(item.command, Command::Shortcut { .. }))
+        .collect();
     assert_eq!(
         list.iter()
             .map(|item| item.command.clone())
@@ -569,8 +609,11 @@ fn matching_orders_by_span_then_start_then_group_and_candidate_order() {
 
     let mut ties = state_with_workspaces(&["a0", "a1"]);
     open_diff(&mut ties, "a0", diff_of(&["a.rs", "a2.rs"], "a0-head"));
-    let list = items(&ties, "a");
-    assert_eq!(&titles(&list)[..4], ["a0", "a1", "a.rs", "a2.rs"]);
+    let list: Vec<_> = items(&ties, "a")
+        .into_iter()
+        .filter(|item| item.group != PaletteGroup::Actions)
+        .collect();
+    assert_eq!(titles(&list), ["a0", "a1", "a.rs", "a2.rs"]);
 
     assert!(items(&state, "zzzz").is_empty());
 }

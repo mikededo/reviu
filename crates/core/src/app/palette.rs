@@ -2,6 +2,7 @@ use std::path::PathBuf;
 
 use serde::Serialize;
 
+use crate::app::shortcuts::{self, Surface};
 use crate::app::state::{
     AppState, DiffLayout, GuideLoad, Route, Tab, ThemeChoice, workspace_visible,
 };
@@ -56,7 +57,10 @@ pub enum PaletteGroup {
 #[serde(rename_all = "snake_case")]
 pub enum Command {
     OpenWorkspace(String),
-    OpenProjectWorkspace { project: PathBuf, workspace: String },
+    OpenProjectWorkspace {
+        project: PathBuf,
+        workspace: String,
+    },
     JumpToFile(usize),
     GoHome,
     Reload,
@@ -69,7 +73,14 @@ pub enum Command {
     SendFeedback,
     MarkSelectedSeen,
     ShowHidden(bool),
-    OpenGuideStop { workspace: String, stop: String },
+    OpenGuideStop {
+        workspace: String,
+        stop: String,
+    },
+    Shortcut {
+        surface: Surface,
+        action: &'static str,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -77,6 +88,7 @@ pub struct PaletteItem {
     pub group: PaletteGroup,
     pub title: String,
     pub detail: String,
+    pub key: Option<&'static str>,
     pub command: Command,
 }
 
@@ -214,6 +226,7 @@ fn file_items(state: &AppState) -> Vec<(String, PaletteItem)> {
                     group: PaletteGroup::Files,
                     title: file.title.clone(),
                     detail: file.detail.clone(),
+                    key: None,
                     command: Command::JumpToFile(file.index),
                 },
             )
@@ -261,6 +274,7 @@ fn candidates(state: &AppState) -> Vec<PaletteItem> {
                 group: PaletteGroup::Workspaces,
                 title: name,
                 detail,
+                key: None,
                 command,
             });
         }
@@ -273,6 +287,7 @@ fn candidates(state: &AppState) -> Vec<PaletteItem> {
                 group: PaletteGroup::Guide,
                 title: stop.title.clone(),
                 detail: stop.area.clone(),
+                key: None,
                 command: Command::OpenGuideStop {
                     workspace: open.name.clone(),
                     stop: stop.id.clone(),
@@ -292,9 +307,17 @@ fn candidates(state: &AppState) -> Vec<PaletteItem> {
                 Tab::Guide => "Ir a Guía",
                 Tab::Files => "Ir a Código",
             };
-            items.push(action(Command::SetTab(other), title));
+            let name = match other {
+                Tab::Code => "tab_code",
+                Tab::Guide => "tab_guide",
+                Tab::Files => "tab_files",
+            };
+            items.push(
+                action(Command::SetTab(other), title)
+                    .with_key(shortcuts::hint(Surface::Workspace, name)),
+            );
         }
-        items.push(action(Command::SendFeedback, "Enviar feedback"));
+        items.push(action(Command::SendFeedback, "Enviar feedback").with_key(Some("⌘↵")));
         if let Some(open) = &state.open
             && super::state::guide::stale_guide(open).is_some()
             && super::state::guide_view_request(state, &open.name).is_none()
@@ -306,7 +329,10 @@ fn candidates(state: &AppState) -> Vec<PaletteItem> {
         DiffLayout::Unified => (DiffLayout::Split, "Vista: Dividido"),
         DiffLayout::Split => (DiffLayout::Unified, "Vista: Unificado"),
     };
-    items.push(action(Command::SetLayout(other_layout), layout_title));
+    let layout_key = matches!(state.route, Route::Workspace { tab: Tab::Code, .. })
+        .then(|| shortcuts::hint(Surface::Code, "toggle_layout"))
+        .flatten();
+    items.push(action(Command::SetLayout(other_layout), layout_title).with_key(layout_key));
     let wrap = state.settings.wrap_code;
     let wrap_title = if wrap {
         "No ajustar las líneas largas"
@@ -349,6 +375,22 @@ fn candidates(state: &AppState) -> Vec<PaletteItem> {
         };
         items.push(action(Command::ShowHidden(!state.show_hidden), title));
     }
+    if let Route::Workspace { tab, .. } = &state.route {
+        for binding in shortcuts::bindings(*tab) {
+            if !binding.action.starts_with("tab_") && binding.action != "toggle_layout" {
+                items.push(
+                    action(
+                        Command::Shortcut {
+                            surface: binding.surface,
+                            action: binding.action,
+                        },
+                        binding.title,
+                    )
+                    .with_key(Some(binding.hint)),
+                );
+            }
+        }
+    }
     items
 }
 
@@ -357,7 +399,15 @@ fn action(command: Command, title: impl Into<String>) -> PaletteItem {
         group: PaletteGroup::Actions,
         title: title.into(),
         detail: String::new(),
+        key: None,
         command,
+    }
+}
+
+impl PaletteItem {
+    fn with_key(mut self, key: Option<&'static str>) -> Self {
+        self.key = key;
+        self
     }
 }
 

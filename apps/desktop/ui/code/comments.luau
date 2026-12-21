@@ -10,7 +10,7 @@ local Empty = require("../ds/empty")
 local Button = require("../ds/button")
 local Tooltip = require("../ds/tooltip")
 local Feedback = require("./feedback")
-local GuideKeys = require("../guide/keys")
+local Shortcuts = require("../shortcuts")
 
 type Dispatch = (string, any?) -> ()
 type ComposerReveal = "pending" | "revealed" | "cancelled"
@@ -348,12 +348,12 @@ local function target_label(target: any): string
 	return range
 end
 
-local function target_at(row: any, side: string, origin: number?): Target?
-	if type(row) ~= "number" or (side ~= "old" and side ~= "new") then
+local function target_at(row: any, side: string?, origin: number?): Target?
+	if type(row) ~= "number" then
 		return nil
 	end
 	local ok, value = pcall(function()
-		return ui.call_sync("diff.target", { row = row, side = side, origin = origin })
+		return ui.call_sync("diff.target", if side then { row = row, side = side, origin = origin } else { cursor = row })
 	end)
 	if not ok or type(value) ~= "table" then
 		return nil
@@ -1346,7 +1346,7 @@ function M.panel(read: () -> any, dispatch: Dispatch): Node
 		-- would act on the guide behind it from the app's root. With nothing
 		-- focused (a press on its blank space) they are the app's, as 1-3 are.
 		on_key = function(e: KeyEvent): boolean
-			return GuideKeys.action(e) ~= nil
+			return Shortcuts.resolve("guide", e) ~= nil
 		end,
 		x = function(): number
 			return (1 - panel_progress:get()) * panel_width(read())
@@ -2021,6 +2021,34 @@ function M.gutter_click(row: number, side: string, shift: boolean)
 	if target then
 		local first = anchor:peek()
 		compose(target, if shift and same_target(first, target) then first else nil)
+	end
+end
+
+function M.compose_at_cursor(snapshot: any, row: number?)
+	if not review_editable(snapshot) or target_state:peek() ~= nil then
+		return
+	end
+	local target = target_at(row, nil)
+	if target then
+		compose(target, nil)
+	end
+end
+
+function M.resize_range(grow: boolean)
+	local current = target_state:peek()
+	if not current or current.mode ~= "create" or current.side == nil then
+		return
+	end
+	local finish = ui.call_sync("diff.comment_end", {
+		workspace = current.workspace, base = current.base, head = current.head,
+		path = current.path, side = current.side, line = current.start,
+		["end"] = current["end"], grow = grow,
+	})
+	if type(finish) == "number" then
+		local next_target = table.clone(current)
+		next_target["end"] = finish
+		selection:set(next_target)
+		target_state:set(next_target)
 	end
 end
 

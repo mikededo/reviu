@@ -179,6 +179,10 @@ pub(crate) fn full_value_with_images(
         ("files", files::section(state)),
         ("guide", guide::guide_section(state, images_dir)),
         ("palette", palette_value(state)),
+        (
+            "palette_shortcut",
+            palette_shortcut_value(state.palette_shortcut.as_ref()),
+        ),
         ("themes", themes_value(state)),
     ])
 }
@@ -342,11 +346,22 @@ fn palette_value(state: &AppState) -> Value {
     ])
 }
 
+fn palette_shortcut_value(request: Option<&reviu_core::app::shortcuts::Request>) -> Value {
+    request.map_or(Value::Nil, |request| {
+        Value::record([
+            ("id", Value::Num(request.id as f64)),
+            ("surface", Value::from(request.surface.name())),
+            ("action", Value::from(request.action)),
+        ])
+    })
+}
+
 fn palette_item_value(item: &PaletteItem) -> Value {
     Value::record([
         ("group", Value::from(palette_group_name(item.group))),
         ("title", Value::from(item.title.as_str())),
         ("detail", Value::from(item.detail.as_str())),
+        ("key", optional_text(item.key)),
         ("command", Value::from(command_name(&item.command))),
     ])
 }
@@ -370,6 +385,7 @@ fn command_name(command: &Command) -> &'static str {
         Command::SetTab(_) => "set_tab",
         Command::SetLayout(_) => "set_layout",
         Command::SetWrapCode(_) => "set_wrap_code",
+        Command::Shortcut { .. } => "shortcut",
         Command::UpdateGuide => "update_guide",
         Command::SetTheme(_) => "set_theme",
         Command::ToggleReviewed => "toggle_reviewed",

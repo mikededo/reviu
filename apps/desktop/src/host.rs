@@ -207,7 +207,11 @@ pub(crate) fn install(
         "draft.has_diff_buffers",
         call(|desktop, _| Value::Bool(desktop.state.borrow().comment_buffers.has_diff_buffers())),
     );
+    host.function("shortcut.resolve", |value| {
+        shortcut_action(&value).map_or(Value::Nil, Value::from)
+    });
     host.function("diff.target", call(drafts::target));
+    host.function("diff.comment_end", call(drafts::comment_end));
     host.function("diff.composer_row", call(drafts::composer_row));
     host.function("diff.composer_layout", drafts::composer_layout);
     host.function("diff.composer_reveal_delta", drafts::composer_reveal_delta);
@@ -2740,6 +2744,8 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "show_hidden" => Some(Msg::ShowHidden(as_bool(value?)?)),
         "dismiss_notice" => Some(Msg::DismissNotice),
         "undo_draft_delete" => Some(Msg::UndoDraftDelete(as_u64(value?)?)),
+        "toggle_layout" => Some(Msg::ToggleLayout),
+        "palette_shortcut_handled" => Some(Msg::PaletteShortcutHandled(as_u64(value?)?)),
         "palette_open" => Some(Msg::Palette(PaletteMsg::Open)),
         "palette_close" => Some(Msg::Palette(PaletteMsg::Close)),
         "palette_query" => Some(Msg::Palette(PaletteMsg::Query(
@@ -3003,6 +3009,30 @@ fn parse_theme(value: &str) -> Option<ThemeChoice> {
         "system" => Some(ThemeChoice::System),
         _ => None,
     }
+}
+
+fn shortcut_action(value: &Value) -> Option<&'static str> {
+    use reviu_core::app::shortcuts::{Key, Surface, resolve};
+
+    let surface = match as_text(value.field("surface")?)? {
+        "workspace" => Surface::Workspace,
+        "code" => Surface::Code,
+        "guide" => Surface::Guide,
+        "file_tree" => Surface::FileTree,
+        "file_viewer" => Surface::FileViewer,
+        _ => return None,
+    };
+    let flag = |name| value.field(name).and_then(as_bool).unwrap_or_default();
+    resolve(
+        surface,
+        Key {
+            key: as_text(value.field("key")?)?,
+            shift: flag("shift"),
+            repeat: flag("repeat"),
+            editing: flag("editing"),
+            modified: flag("modified"),
+        },
+    )
 }
 
 fn as_text(value: &Value) -> Option<&str> {

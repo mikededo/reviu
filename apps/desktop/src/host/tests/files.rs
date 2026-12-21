@@ -1526,6 +1526,34 @@ fn the_workspace_header_stays_in_the_title_bar_and_a_collapsed_sidebar_keeps_a_r
 }
 
 #[test]
+fn a_keyboard_reader_can_show_blame_on_the_visible_line_without_hover() {
+    let mut fixture = harness();
+    set_files(&mut fixture, &[("a.rs", "one\ntwo\n")]);
+    set_blame(
+        &fixture,
+        "a.rs",
+        FileBlame::new(
+            vec![0, 1],
+            vec![
+                committed_blame_line("Ana", 5 * 60, "first change"),
+                uncommitted_blame_line(),
+            ],
+        ),
+    );
+    let (_desktop, mut app) = open_viewer_file(&fixture, "a.rs");
+    let viewer = app.find("files-lines").expect("file text pane");
+    app.ui.input.focus(&app.ui.scene, Some(viewer));
+    assert_eq!(fixture.log.count("files.blame"), 0);
+    app.keys("b");
+    assert!(
+        app.wait_until(|app| app.shown("files-blame-1")),
+        "{}",
+        app.tree()
+    );
+    assert!(!app.shown("files-blame-2"));
+}
+
+#[test]
 fn blame_note_appears_after_the_hover_delay_once_blame_is_ready_and_leaves_on_exit() {
     let mut fixture = harness();
     set_files(&mut fixture, &[("a.rs", "one\ntwo\n")]);

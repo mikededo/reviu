@@ -8,6 +8,7 @@ local rows = require("./rows")
 local Tests = require("./tests")
 local rv = require("./row_view")
 local Comments = require("./comments")
+local Shortcuts = require("../shortcuts")
 local CollapseMotion = require("./collapse_motion")
 
 type Layout = "split" | "unified"
@@ -370,6 +371,24 @@ local function view(
 
 	local anchor: string? = nil
 	local focus: string? = nil
+	local function perform(action: string): boolean
+		if action == "comment_line" then
+			Comments.compose_at_cursor(read(), current_row())
+		elseif action == "grow_comment" or action == "shrink_comment" then
+			Comments.resize_range(action == "grow_comment")
+		elseif action == "toggle_layout" then
+			dispatch(action)
+		else
+			local at = if action == "toggle_seen" then current_file() else current_row()
+			if at then
+				dispatch(action, at)
+			end
+		end
+		return true
+	end
+
+	Shortcuts.listen("code", perform)
+
 	local function on_key(e: KeyEvent): boolean
 		if e.editing then
 			return false
@@ -379,45 +398,8 @@ local function view(
 		if e.shift and (string.sub(e.key, 1, 5) == "Arrow" or e.key == "Home" or e.key == "End") then
 			focus = nil
 		end
-		if e.cmd or e.ctrl or e.meta or e.alt or e.shift then
-			return false
-		end
-		local key = string.lower(e.key)
-		if key == "j" then
-			local row = current_row()
-			if row then
-				dispatch("next_file", row)
-			end
-			return true
-		elseif key == "k" then
-			local row = current_row()
-			if row then
-				dispatch("prev_file", row)
-			end
-			return true
-		elseif key == "n" then
-			local row = current_row()
-			if row then
-				dispatch("next_change", row)
-			end
-			return true
-		elseif key == "p" then
-			local row = current_row()
-			if row then
-				dispatch("prev_change", row)
-			end
-			return true
-		elseif key == "v" then
-			local file = current_file()
-			if file then
-				dispatch("toggle_seen", file)
-			end
-			return true
-		elseif key == "d" then
-			dispatch("set_layout", if current_layout() == "split" then "unified" else "split")
-			return true
-		end
-		return false
+		local action = Shortcuts.resolve("code", e)
+		return action ~= nil and perform(action)
 	end
 
 	local function comment_disabled(): boolean

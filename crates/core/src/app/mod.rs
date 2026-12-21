@@ -6,6 +6,7 @@ pub mod guide_view;
 pub mod palette;
 pub mod projects;
 pub mod repo_tree;
+pub mod shortcuts;
 pub mod stack;
 pub mod state;
 pub mod test_outline;

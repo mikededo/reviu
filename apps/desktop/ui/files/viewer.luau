@@ -6,6 +6,7 @@ local Empty = require("../ds/empty")
 local Rows = require("../code/rows")
 local RowView = require("../code/row_view")
 local CodePane = require("../code/pane")
+local Shortcuts = require("../shortcuts")
 
 export type Dispatch = (kind: string, value: unknown) -> ()
 
@@ -105,6 +106,8 @@ local FileText = ui.component(function(props: {
 	local row_notes: { [number]: State<any> } = {}
 	local hovered: number? = nil
 	local armed: number? = nil
+	local keyboard_line: number? = nil
+	local pressed_line: number? = nil
 	local hover_timer: (() -> ())? = nil
 
 	local function clear_hover()
@@ -147,10 +150,20 @@ local FileText = ui.component(function(props: {
 		return text ~= nil
 	end
 
+	local function clear_keyboard_note()
+		local index = keyboard_line
+		keyboard_line = nil
+		local state = if index then row_notes[index] else nil
+		if state then
+			state:set(nil)
+		end
+	end
+
 	local function arm(index: number)
 		if hovered ~= index then
 			return
 		end
+		clear_keyboard_note()
 		armed = index
 		if not show_note(index) then
 			dispatch("files_blame", path)
@@ -175,16 +188,21 @@ local FileText = ui.component(function(props: {
 		end
 	end
 
-	local function record_top()
-		if restoring or tearing_down then
-			return
-		end
+	local function top_line(): number?
 		local top: number? = nil
 		for line, on in visible do
 			if on and (top == nil or line < top) then
 				top = line
 			end
 		end
+		return top
+	end
+
+	local function record_top()
+		if restoring or tearing_down then
+			return
+		end
+		local top = top_line()
 		if top then
 			POSITIONS[position_key] = top
 		end
@@ -193,12 +211,7 @@ local FileText = ui.component(function(props: {
 	ui.effect(function()
 		ui.on_cleanup(function()
 			if not restoring then
-				local top: number? = nil
-				for line, on in visible do
-					if on and (top == nil or line < top) then
-						top = line
-					end
-				end
+				local top = top_line()
 				if top then
 					POSITIONS[position_key] = top
 				end
@@ -233,11 +246,14 @@ local FileText = ui.component(function(props: {
 			local _ = across_offset:get()
 		end
 		clear_hover()
+		clear_keyboard_note()
 	end)
 
 	ui.effect(function()
 		local _ = blame_version:get()
-		if armed ~= nil and hovered == armed then
+		if keyboard_line ~= nil then
+			show_note(keyboard_line)
+		elseif armed ~= nil and hovered == armed then
 			show_note(armed)
 		end
 	end)
@@ -253,35 +269,58 @@ local FileText = ui.component(function(props: {
 		row_notes = {}
 	end)
 
-	local function on_scroll_key(e: any): boolean
-		if e.editing or e.cmd or e.ctrl or e.meta or e.alt then
-			return false
+	local function perform(action: string): boolean
+		if action == "blame_line" then
+			local index = if pressed_line and visible[pressed_line] then pressed_line else top_line()
+			if index then
+				clear_hover()
+				clear_keyboard_note()
+				keyboard_line = index
+				if not show_note(index) then
+					dispatch("files_blame", path)
+				end
+			end
+			return true
 		end
-		local key = e.key
 		local list = list_ref:peek()
 		local viewport = if list and list.height and list.height > 0 then list.height else 360
 		local page = math.max(line_height(), viewport * 0.875)
-		local delta: number? = nil
-		if key == "ArrowDown" or key == "j" then
-			delta = line_height()
-		elseif key == "ArrowUp" or key == "k" then
-			delta = -line_height()
-		elseif key == "PageDown" or (key == " " and not e.shift) then
-			delta = page
-		elseif key == "PageUp" or (key == " " and e.shift) then
-			delta = -page
-		elseif key == "Home" then
+		local delta = if action == "next_line" then line_height()
+			elseif action == "prev_line" then -line_height()
+			elseif action == "page_down" then page
+			else -page
+		pressed_line = nil
+		offset:set(math.max(0, offset:peek() + delta))
+		return true
+	end
+
+	Shortcuts.listen("file_viewer", perform)
+
+	local function on_scroll_key(e: KeyEvent): boolean
+		if e.editing or e.cmd or e.ctrl or e.meta or e.alt then
+			return false
+		end
+		local action = Shortcuts.resolve("file_viewer", e)
+		if action then
+			return perform(action)
+		elseif e.key == "ArrowDown" then
+			return perform("next_line")
+		elseif e.key == "ArrowUp" then
+			return perform("prev_line")
+		elseif e.key == "PageDown" then
+			return perform("page_down")
+		elseif e.key == "PageUp" then
+			return perform("page_up")
+		elseif e.key == "Home" then
+			pressed_line = nil
 			offset:set(0)
 			return true
-		elseif key == "End" then
+		elseif e.key == "End" then
+			pressed_line = nil
 			offset:set(1e12)
 			return true
 		end
-		if delta == nil then
-			return false
-		end
-		offset:set(math.max(0, offset:peek() + delta))
-		return true
+		return false
 	end
 
 	local function build_line(index: number): Node
@@ -329,6 +368,9 @@ local FileText = ui.component(function(props: {
 			relative = true,
 			w_full = true,
 			on_visible = on_visible,
+			on_press = function()
+				pressed_line = index
+			end,
 			on_hover = function(inside: boolean)
 				if inside then
 					enter_row(index)

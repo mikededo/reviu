@@ -713,6 +713,7 @@ pub struct AppState {
     deferred_project_adds: Vec<PathBuf>,
     pub theme_draft: Option<ThemeDraft>,
     pub palette: Option<PaletteState>,
+    pub palette_shortcut: Option<super::shortcuts::Request>,
     pub notice: Option<Notice>,
     notice_parts: Vec<NoticePart>,
     deleted_draft: Option<comment_editors::DeletedDraft>,
@@ -787,6 +788,7 @@ impl AppState {
             deferred_project_adds: Vec::new(),
             theme_draft: None,
             palette: None,
+            palette_shortcut: None,
             notice: None,
             notice_parts: Vec::new(),
             deleted_draft: None,
@@ -1398,6 +1400,8 @@ pub enum Msg {
     DismissNotice,
     UndoDraftDelete(u64),
     DraftUndoExpired(u64),
+    PaletteShortcutHandled(u64),
+    ToggleLayout,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -2197,6 +2201,13 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 Tab::Code => Vec::new(),
             }
         }
+        Msg::ToggleLayout => {
+            let layout = match state.settings.layout {
+                DiffLayout::Unified => DiffLayout::Split,
+                DiffLayout::Split => DiffLayout::Unified,
+            };
+            update(state, Msg::SetLayout(layout))
+        }
         Msg::SetLayout(layout) => {
             if state.settings.layout != layout {
                 state.settings.layout = layout;
@@ -2568,6 +2579,16 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         | Msg::CheckGuideExpiry { .. }
         | Msg::SetGuideCommand(_)) => guide::handle(state, msg),
         Msg::Palette(msg) => palette_update(state, msg),
+        Msg::PaletteShortcutHandled(id) => {
+            if state
+                .palette_shortcut
+                .as_ref()
+                .is_some_and(|request| request.id == id)
+            {
+                state.palette_shortcut = None;
+            }
+            Vec::new()
+        }
         Msg::Theme(msg) => theme::theme_update(state, msg),
         Msg::Saved(Ok(())) => Vec::new(),
         Msg::Saved(Err(_)) => {
@@ -5559,6 +5580,15 @@ fn palette_update(state: &mut AppState, msg: PaletteMsg) -> Vec<Effect> {
                 Command::Reload => update(state, Msg::Reload),
                 Command::SetTab(tab) => update(state, Msg::SetTab(tab)),
                 Command::SetLayout(layout) => update(state, Msg::SetLayout(layout)),
+                Command::Shortcut { surface, action } => {
+                    state.next_request += 1;
+                    state.palette_shortcut = Some(super::shortcuts::Request {
+                        id: state.next_request,
+                        surface,
+                        action,
+                    });
+                    Vec::new()
+                }
                 Command::SetWrapCode(wrap) => update(state, Msg::SetWrapCode(wrap)),
                 Command::UpdateGuide => update(state, Msg::RequestGuide),
                 Command::SetTheme(theme) => update(state, Msg::SetTheme(theme)),

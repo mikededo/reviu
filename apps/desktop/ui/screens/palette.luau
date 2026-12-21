@@ -6,6 +6,7 @@ require("../ds/theme")
 local Dialog = require("../ds/dialog")
 local Hover = require("../ds/hover")
 local Empty = require("../ds/empty")
+local kbd = require("../ds/kbd")
 
 local Icon = require("../ds/icon")
 local FileIcon = require("../code/file_icon")
@@ -17,6 +18,7 @@ export type Item = {
 	title: string,
 	detail: string,
 	command: string?,
+	key: string?,
 }
 
 export type PaletteState = {
@@ -458,6 +460,7 @@ local Body = ui.component(function(props: BodyProps): Node
 				end,
 				icon_slot,
 				ui.row(text_props),
+				if item.key then kbd(item.key, `palette-key-{index}`) else nil,
 			},
 		}
 	end

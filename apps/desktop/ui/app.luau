@@ -9,6 +9,7 @@ local Feedback = require("./code/feedback")
 local Guide = require("./screens/guide")
 local Comments = require("./code/comments")
 local GuideComments = require("./guide/comments")
+local Shortcuts = require("./shortcuts")
 
 local shared = ui.shared("app.model", nil :: any)
 local model = ui.computed(function(): any
@@ -153,6 +154,15 @@ local function dialog_open(): boolean
 	return snapshot ~= nil and snapshot.palette ~= nil
 end
 
+Shortcuts.listen("workspace", function(action: string): boolean
+	if action == "toggle_comments" then
+		Comments.toggle_list(dispatch)
+	else
+		dispatch("set_tab", string.sub(action, 5))
+	end
+	return true
+end)
+
 local function on_key(e: KeyEvent): boolean
 	-- A text field answers ⌘↵ itself (composers save, the note sends); one that
 	-- lets it through, such as the file filter, must not send the review.
@@ -223,35 +233,50 @@ local function on_key(e: KeyEvent): boolean
 	if e.key == "Escape" and settings_open:peek() then
 		return true
 	end
-	if
-		settings_open:peek()
-		or e.editing
-		or e["repeat"]
-		or e.cmd
-		or e.ctrl
-		or e.meta
-		or e.alt
-		or e.shift
-	then
+	if dialog_open() then
 		return false
 	end
-	if not dialog_open() and Guide.on_key(function(): any
-		return model:peek()
-	end, dispatch, e) then
+	local snapshot = model:peek()
+	if snapshot == nil or snapshot.route ~= "workspace" then
+		return false
+	end
+	local workspace_action = Shortcuts.resolve("workspace", e)
+	if workspace_action ~= nil then
+		if workspace_action == "toggle_comments" or snapshot.tab ~= string.sub(workspace_action, 5) then
+			Shortcuts.perform("workspace", workspace_action)
+		end
 		return true
 	end
-	if e.key == "1" or e.key == "2" or e.key == "3" then
-		local snapshot = model:peek()
-		if snapshot ~= nil and snapshot.route == "workspace" and snapshot.palette == nil then
-			local tab = if e.key == "1" then "code" elseif e.key == "2" then "guide" else "files"
-			if snapshot.tab ~= tab then
-				dispatch("set_tab", tab)
-			end
-			return true
+	if snapshot.tab == "guide" then
+		return Guide.on_key(function() return snapshot end, dispatch, e)
+	elseif snapshot.tab == "code" then
+		local action = Shortcuts.resolve("code", e)
+		if action == "comment_line" or action == "grow_comment" or action == "shrink_comment" then
+			return Shortcuts.perform("code", action)
 		end
 	end
 	return false
 end
+
+ui.effect(function()
+	local snapshot = model:get()
+	local request = if snapshot ~= nil then snapshot.palette_shortcut else nil
+	if request == nil then
+		return
+	end
+	ui.after(0, function()
+		local current = model:peek()
+		if current == nil or current.palette_shortcut == nil or current.palette_shortcut.id ~= request.id then
+			return
+		end
+		dispatch("palette_shortcut_handled", request.id)
+		if request.surface == "guide" then
+			Guide.shortcut(function() return model:peek() end, dispatch, request.action)
+		else
+			Shortcuts.perform(request.surface, request.action)
+		end
+	end)
+end)
 
 ui.command {
 	id = "settings.open",

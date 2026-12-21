@@ -8,6 +8,7 @@ local Action = require("../ds/action")
 local Empty = require("../ds/empty")
 local CodeTree = require("../code/tree")
 local CodePane = require("../code/pane")
+local Shortcuts = require("../shortcuts")
 
 export type Dispatch = (kind: string, value: unknown) -> ()
 
@@ -458,35 +459,44 @@ local Tree = ui.component(function(props: { read: () -> any, dispatch: Dispatch,
 		return false
 	end
 
-	local function on_tree_key(e: any): boolean?
+	local function perform(action: string): boolean
+		if action == "focus_file_search" then
+			local field = filter_ref:peek()
+			if not field then
+				return false
+			end
+			field:focus()
+		else
+			local delta = if action == "next_tree_item" then 1 else -1
+			if flat:peek() then
+				move_highlight(delta)
+			else
+				move_tree(delta)
+			end
+		end
+		return true
+	end
+
+	Shortcuts.listen("file_tree", perform)
+
+	local function on_tree_key(e: KeyEvent): boolean?
 		if e.editing then
 			return nil
 		end
 		local key = e.key
-		if key == "/" or (e.cmd and not e.shift and not e.alt and key == "f") then
-			local field = filter_ref:peek()
-			if field then
-				field:focus()
-				return true
-			end
+		local action = Shortcuts.resolve("file_tree", e)
+		if action then
+			return perform(action)
+		elseif e.cmd and not e.shift and not e.alt and key == "f" then
+			return perform("focus_file_search")
 		end
 		if e.cmd or e.ctrl or e.meta or e.alt or e.shift then
 			return nil
 		end
-		if key == "ArrowDown" or key == "j" then
-			if flat:peek() then
-				move_highlight(1)
-			else
-				move_tree(1)
-			end
-			return true
-		elseif key == "ArrowUp" or key == "k" then
-			if flat:peek() then
-				move_highlight(-1)
-			else
-				move_tree(-1)
-			end
-			return true
+		if key == "ArrowDown" then
+			return perform("next_tree_item")
+		elseif key == "ArrowUp" then
+			return perform("prev_tree_item")
 		elseif key == "Home" then
 			if flat:peek() then
 				move_highlight(-999999)

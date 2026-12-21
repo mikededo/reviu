@@ -3783,6 +3783,44 @@ fn guide_round_trip_does_not_restart_a_composer_reveal_cancelled_by_wheel() {
 }
 
 #[test]
+fn diff_shortcuts_open_and_resize_a_comment_and_toggle_its_panel() {
+    let harness = code_harness(Settings::default());
+    let (_desktop, mut app) = open_shell(&harness);
+    app.ui.input.focus(&app.ui.scene, None);
+    app.keys("c");
+    wait_composer(&mut app, "Nuevo comentario · src/a.rs · L1");
+    app.fill("comment-composer-input", "Texto");
+    app.keys("shift+j");
+    assert_eq!(
+        composer_target(&mut app),
+        "Nuevo comentario · src/a.rs · L1"
+    );
+
+    app.ui.input.focus(&app.ui.scene, None);
+    app.keys("shift+j");
+    wait_composer(&mut app, "Nuevo comentario · src/a.rs · L1–L2");
+    assert_eq!(composer_value(&mut app).as_deref(), Some("Texto"));
+    app.ui.input.focus(&app.ui.scene, None);
+    app.keys("shift+k");
+    wait_composer(&mut app, "Nuevo comentario · src/a.rs · L1");
+    app.ui.input.focus(&app.ui.scene, None);
+    app.keys("shift+c");
+    assert!(app.wait_until(|app| app.shown("comments-list")));
+    app.keys("shift+c");
+    assert!(app.wait_until(|app| !app.shown("comments-list")));
+
+    app.ui.input.focus(&app.ui.scene, None);
+    app.keys("3");
+    assert!(
+        app.wait_until(|app| !app.shown("code-ready")),
+        "{}",
+        app.tree()
+    );
+    app.keys("shift+c");
+    assert!(app.wait_until(|app| app.shown("comments-list")));
+}
+
+#[test]
 fn closing_a_diff_composer_keeps_only_unsubmitted_text_at_its_place() {
     let harness = harness_with_draft();
     let (_desktop, mut app) = open_shell(&harness);

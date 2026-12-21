@@ -1206,6 +1206,45 @@ pub fn range_target(state: &AppState, start: usize, end: usize, side: Side) -> O
     diff_target(state, end, side)
 }
 
+pub fn comment_target_at_cursor(state: &AppState, cursor: usize) -> Option<DiffTarget> {
+    let rows = &state.open.as_ref()?.rows.rows;
+    for (row, entry) in rows.iter().enumerate().skip(cursor) {
+        if row != cursor && matches!(entry, Row::FileHeader { .. }) {
+            break;
+        }
+        if let Some(target) =
+            diff_target(state, row, Side::New).or_else(|| diff_target(state, row, Side::Old))
+        {
+            return Some(target);
+        }
+    }
+    None
+}
+
+pub fn resize_comment_range(
+    state: &AppState,
+    start: ComposerAnchor<'_>,
+    end: u32,
+    grow: bool,
+) -> Option<u32> {
+    let next = if grow {
+        end.checked_add(1)?
+    } else {
+        end.checked_sub(1)?
+    };
+    if next < start.line {
+        return None;
+    }
+    let side = start.side;
+    let end_anchor = ComposerAnchor {
+        line: next,
+        ..start
+    };
+    let first = composer_row(state, start)?;
+    let last = composer_row(state, end_anchor)?;
+    range_target(state, first, last, side).map(|target| target.line)
+}
+
 pub fn diff_target(state: &AppState, row: usize, side: Side) -> Option<DiffTarget> {
     let Route::Workspace { name, .. } = &state.route else {
         return None;

@@ -1,6 +1,7 @@
 --!strict
 local Metrics = require("../ds/metrics")
 local Button = require("../ds/button")
+local kbd = require("../ds/kbd")
 local Menu = require("../ds/menu")
 local Icon = require("../ds/icon")
 local Sidebar = require("./sidebar")
@@ -371,29 +372,6 @@ local function draw_diff(c: Canvas, w: number, h: number)
 	for _, bar in ADD_BARS do
 		rect(bar[1], bar[2], bar[3], 4, add_bar, 2)
 	end
-end
-
--- A key hint as the palette and the menus draw it.
-local function kbd(text: string): Node
-	return ui.row {
-		items = "center",
-		justify = "center",
-		h = 18,
-		min_w = 18,
-		px = "$space.2",
-		shrink = 0,
-		border = 1,
-		border_color = "$border.strong",
-		rounded = "$radius.sm",
-		aria_hidden = true,
-		ui.text {
-			text,
-			font = "$font.mono",
-			weight = "$font.weight.light",
-			text_size = "$font.size.xs",
-			color = "$text.tertiary",
-		},
-	}
 end
 
 -- A quiet list row: the name, and its project or path in mono at the right.

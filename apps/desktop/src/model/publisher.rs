@@ -526,6 +526,10 @@ impl CachedModel {
             ("files", self.files.value.clone()),
             ("guide", self.guide.value.clone()),
             ("palette", self.palette.value.clone()),
+            (
+                "palette_shortcut",
+                super::palette_shortcut_value(input.palette_shortcut.as_ref()),
+            ),
             ("themes", self.themes.value.clone()),
         ])
     }
@@ -541,6 +545,7 @@ struct ScalarInput {
     error: Option<String>,
     notice: Option<String>,
     draft_undo: Option<u64>,
+    palette_shortcut: Option<reviu_core::app::shortcuts::Request>,
     show_hidden: bool,
     set_apart: bool,
     simplified_tests: bool,
@@ -568,6 +573,7 @@ impl ScalarInput {
             error: error.map(str::to_string),
             notice: view::notice_text(state).map(str::to_owned),
             draft_undo: state.draft_undo_token(),
+            palette_shortcut: state.palette_shortcut.clone(),
             show_hidden: state.show_hidden,
             set_apart: state.settings.set_apart,
             simplified_tests: state.settings.simplified_tests,
@@ -594,6 +600,7 @@ impl ScalarInput {
             && self.error.as_deref() == error
             && self.notice.as_deref() == view::notice_text(state)
             && self.draft_undo == state.draft_undo_token()
+            && self.palette_shortcut == state.palette_shortcut
             && self.show_hidden == state.show_hidden
             && self.set_apart == state.settings.set_apart
             && self.simplified_tests == state.settings.simplified_tests

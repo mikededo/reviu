@@ -34,6 +34,25 @@ fn wait_palette_open(app: &mut TestApp) {
     assert!(opened, "palette did not open focused: {}", app.tree());
 }
 
+#[test]
+fn palette_renders_a_bare_key_and_executes_its_command() {
+    let harness = harness();
+    let mut app = ready_shell(&harness);
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.shown("code-ready")));
+    app.keys("cmd+k");
+    wait_palette_open(&mut app);
+    app.fill("palette-input", ">Comentar la línea actual");
+    assert!(app.wait_until(|app| app.shown("palette-key-0")));
+    assert_eq!(app.text("palette-key-0"), "c");
+    app.keys("Enter");
+    assert!(
+        app.wait_until(|app| app.shown("comment-composer-input")),
+        "{}",
+        app.tree()
+    );
+}
+
 fn wait_palette_closed(app: &mut TestApp) {
     let closed = app.wait_until(|app| !app.shown("command-palette"));
     assert!(closed, "palette stayed open: {}", app.tree());

@@ -16,7 +16,7 @@ local RequestStatus = require("../guide/request_status")
 local InlineAction = require("../guide/inline_action")
 local ImageOverlay = require("../guide/image_overlay")
 local CodeComments = require("../code/comments")
-local Keys = require("../guide/keys")
+local Shortcuts = require("../shortcuts")
 local Comments = require("../guide/comments")
 
 type Dispatch = (string, any?) -> ()
@@ -386,26 +386,26 @@ end
 -- The guide's keys, heard at the app's root: with nothing focused keys go
 -- there, so they answer from the moment the tab shows, as the bar advertises.
 -- The comments drawer keeps them from reaching it.
-local function on_key(read: () -> any, dispatch: Dispatch, e: KeyEvent): boolean
-	local action = Keys.action(e)
+local function shortcut(read: () -> any, dispatch: Dispatch, action: string): boolean
 	local snapshot = read()
+	if type(snapshot) ~= "table" or snapshot.route ~= "workspace" or snapshot.tab ~= "guide" or snapshot.palette ~= nil then
+		return false
+	end
 	local guide = guide_of(read)
-	if
-		action == nil
-		or type(snapshot) ~= "table"
-		or snapshot.route ~= "workspace"
-		or snapshot.tab ~= "guide"
-		or snapshot.palette ~= nil
-		or type(guide) ~= "table"
-		or guide.state ~= "ready"
-	then
+	if type(guide) ~= "table" or guide.state ~= "ready" then
 		return false
 	end
 	dispatch(action)
 	return true
 end
 
+local function on_key(read: () -> any, dispatch: Dispatch, e: KeyEvent): boolean
+	local action = Shortcuts.resolve("guide", e)
+	return action ~= nil and shortcut(read, dispatch, action)
+end
+
 return {
 	view = view,
 	on_key = on_key,
+	shortcut = shortcut,
 }

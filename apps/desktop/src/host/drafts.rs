@@ -30,35 +30,35 @@ pub(super) fn new_id() -> String {
     format!("draft-{:016x}", reviu_core::domain::diff::fnv1a_64(&bytes))
 }
 
+fn composer_anchor(arg: &Value) -> Option<view::ComposerAnchor<'_>> {
+    Some(view::ComposerAnchor {
+        workspace: field_text(arg, "workspace")?,
+        base: field_text(arg, "base"),
+        head: field_text(arg, "head"),
+        path: field_text(arg, "path")?,
+        side: field_text(arg, "side").and_then(parse_side)?,
+        line: arg.field("line").and_then(as_u32)?,
+        outdated: matches!(arg.field("outdated"), Some(Value::Bool(true))),
+        draft_id: field_text(arg, "draft_id"),
+    })
+}
+
 pub(super) fn composer_row(desktop: &Desktop, arg: Value) -> Value {
-    let Some(workspace) = field_text(&arg, "workspace") else {
+    composer_anchor(&arg)
+        .and_then(|anchor| view::composer_row(&desktop.state.borrow(), anchor))
+        .map_or(Value::Nil, |row| Value::Num((row + 1) as f64))
+}
+
+pub(super) fn comment_end(desktop: &Desktop, arg: Value) -> Value {
+    let Some(anchor) = composer_anchor(&arg) else {
         return Value::Nil;
     };
-    let Some(path) = field_text(&arg, "path") else {
+    let Some(end) = arg.field("end").and_then(as_u32) else {
         return Value::Nil;
     };
-    let Some(side) = field_text(&arg, "side").and_then(parse_side) else {
-        return Value::Nil;
-    };
-    let Some(line) = arg.field("line").and_then(as_u32) else {
-        return Value::Nil;
-    };
-    let outdated = matches!(arg.field("outdated"), Some(Value::Bool(true)));
-    let base = field_text(&arg, "base");
-    let head = field_text(&arg, "head");
-    let draft_id = field_text(&arg, "draft_id");
-    let state = desktop.state.borrow();
-    let anchor = view::ComposerAnchor {
-        workspace,
-        base,
-        head,
-        path,
-        side,
-        line,
-        outdated,
-        draft_id,
-    };
-    view::composer_row(&state, anchor).map_or(Value::Nil, |row| Value::Num((row + 1) as f64))
+    let grow = matches!(arg.field("grow"), Some(Value::Bool(true)));
+    view::resize_comment_range(&desktop.state.borrow(), anchor, end, grow)
+        .map_or(Value::Nil, |line| Value::Num(f64::from(line)))
 }
 
 pub(super) fn composer_reveal_delta(arg: Value) -> Value {
@@ -129,19 +129,25 @@ fn number_field(value: &Value, key: &str) -> Option<f64> {
 }
 
 pub(super) fn target(desktop: &Desktop, arg: Value) -> Value {
-    let Some((row, side)) = parse_target_arg(&arg) else {
-        return Value::Nil;
-    };
     let state = desktop.state.borrow();
     let workspace_key = model::workspace_key(&state);
     if workspace_key.is_empty() {
         return Value::Nil;
     }
-    let target = match arg.field("origin") {
-        Some(origin) => as_index(origin)
-            .and_then(|index| index.checked_sub(1))
-            .and_then(|index| view::range_target(&state, index, row, side)),
-        None => view::diff_target(&state, row, side),
+    let target = if let Some(cursor) = arg.field("cursor") {
+        as_index(cursor)
+            .and_then(|row| row.checked_sub(1))
+            .and_then(|row| view::comment_target_at_cursor(&state, row))
+    } else {
+        let Some((row, side)) = parse_target_arg(&arg) else {
+            return Value::Nil;
+        };
+        match arg.field("origin") {
+            Some(origin) => as_index(origin)
+                .and_then(|index| index.checked_sub(1))
+                .and_then(|index| view::range_target(&state, index, row, side)),
+            None => view::diff_target(&state, row, side),
+        }
     };
     target.map_or(Value::Nil, |target| target_value(target, &workspace_key))
 }
