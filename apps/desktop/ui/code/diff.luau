@@ -1522,6 +1522,10 @@ local function view(
 		bg = "$reviu.surface",
 		relative = true,
 		selectable = true,
+		-- zgx joins a selection's lines into one rounded shape only inside one
+		-- text node, and each code line is its own: rounded, every line would
+		-- notch where it meets the next. Square, they read as one block.
+		selection_radius = 0,
 		on_press = function(e: PointerEvent)
 			if current_layout() ~= "split" then
 				return

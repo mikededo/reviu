@@ -455,6 +455,8 @@ local FileText = ui.component(function(props: {
 		min_h = 0,
 		bg = "$reviu.surface",
 		selectable = true,
+		-- Square, as the diff's: each line is its own text node (code/diff.luau).
+		selection_radius = 0,
 		focusable = true,
 		focus = { outline = 0 },
 		on_key = on_scroll_key,
