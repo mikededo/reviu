@@ -6389,6 +6389,101 @@ fn an_open_test_can_show_just_its_changes_and_keep_draft_lines_visible() {
 }
 
 #[test]
+fn blank_lines_belong_to_adjacent_tests_without_changing_their_anchors() {
+    use reviu_core::app::state::TestBody;
+    use reviu_core::app::view::{RowView, diff_target, row_view};
+    use reviu_core::domain::diff::LineKind;
+
+    let source = "// header\n\n \t\nit('a', () => {\n  old();\n})\n   \n\nit('b', oldFn)\n";
+    let body = " \n- \t\n+  \n it('a', () => {\n-  old();\n+  new();\n })\n-   \n+    \n \n-it('b', oldFn)\n+it('b', newFn)\n";
+    for (outside_patch, outside_source) in
+        [("", ""), ("-let x = 1;\n+let x = 2;\n", "let x = 1;\n")]
+    {
+        let len = 8 + u32::from(!outside_patch.is_empty());
+        let mut state = state_with_workspaces(&["a"]);
+        load_modified_test(
+            &mut state,
+            &format!("@@ -2,{len} +2,{len} @@\n{body}{outside_patch}"),
+            &format!("{source}{outside_source}"),
+        );
+        let tests = (2..open(&state).rows.rows.len())
+            .filter_map(|row| match row_view(&state, row)? {
+                RowView::Test { title, .. } => Some(title),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        if outside_patch.is_empty() {
+            assert_eq!(tests, ["a", "b"]);
+        } else {
+            assert_eq!(tests, ["a", "b", "Fuera de los tests"]);
+        }
+        let outline = open(&state)
+            .rows
+            .file(open(&state).diff.ready().unwrap(), 0)
+            .unwrap();
+        let a = &outline.hunks[0].lines;
+        assert_eq!(a.iter().filter(|l| l.kind == LineKind::Added).count(), 3);
+        assert_eq!(a.iter().filter(|l| l.kind == LineKind::Removed).count(), 3);
+
+        update(&mut state, Msg::ToggleTest(2));
+        for mode in [TestBody::Changes, TestBody::Full] {
+            update(&mut state, Msg::SetTestBody(mode));
+            for side in [Side::Old, Side::New] {
+                let lines = (3..open(&state).rows.rows.len())
+                    .filter_map(|row| diff_target(&state, row, side).map(|target| target.line))
+                    .collect::<Vec<_>>();
+                assert_eq!(lines, (2..=8).collect::<Vec<_>>(), "{mode:?} {side:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_shared_blank_uses_the_new_test_owner_for_drafts_on_either_side() {
+    use reviu_core::app::view::{RowView, diff_target, row_view};
+
+    for (side, number) in [(Side::Old, 3), (Side::New, 4)] {
+        let mut state = state_with_workspaces(&["a"]);
+        load_modified_test(
+            &mut state,
+            "@@ -2,3 +2,4 @@\n-it('a', oldFn)\n+it('a', newFn)\n+it('x', fn)\n  \n it('b', fn)\n",
+            "// header\nit('a', oldFn)\n \nit('b', fn)\n",
+        );
+        update(
+            &mut state,
+            Msg::AddDraft {
+                workspace: "a".into(),
+                id: "blank".into(),
+                base: CommitId::new("base"),
+                head: CommitId::new("a-head"),
+                path: RepoPath::new("a.test.ts"),
+                side,
+                start: number,
+                end: number,
+                body: "Check the separator".into(),
+            },
+        );
+        let tests = (2..open(&state).rows.rows.len())
+            .filter_map(|row| match row_view(&state, row)? {
+                RowView::Test { title, open, .. } => Some((title, open)),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(tests, [("a".into(), false), ("x".into(), true)]);
+
+        update(&mut state, Msg::ToggleTest(2));
+        for (side, number) in [(Side::Old, 3), (Side::New, 4)] {
+            let matching_rows = (3..open(&state).rows.rows.len())
+                .filter(|&row| {
+                    diff_target(&state, row, side).is_some_and(|target| target.line == number)
+                })
+                .count();
+            assert_eq!(matching_rows, 1);
+        }
+    }
+}
+
+#[test]
 fn unchanged_sibling_draft_is_valid_and_reveal_reopens_its_test() {
     use reviu_core::app::view::{diff_target, drafts};
     use reviu_core::domain::review::Anchor;

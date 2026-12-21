@@ -478,6 +478,7 @@ fn declarations(lines: &[&str]) -> BTreeMap<Key, Span> {
     let mut occurrences = std::collections::HashMap::new();
     let mut suites = Vec::<(usize, String)>::new();
     let mut previous = 0;
+    let mut owned_until = 0;
     let mut iter = headers.into_iter().peekable();
     while let Some((start, decl)) = iter.next() {
         for line in &lines[previous..=start] {
@@ -527,9 +528,14 @@ fn declarations(lines: &[&str]) -> BTreeMap<Key, Span> {
             }
             break;
         }
-        while end > previous && lines[end - 1].trim().is_empty() {
-            end -= 1;
+        while end < limit && lines[end].trim().is_empty() {
+            end += 1;
         }
+        let mut first = start;
+        while first > owned_until && lines[first - 1].trim().is_empty() {
+            first -= 1;
+        }
+        owned_until = end;
         let path: Vec<_> = suites.iter().map(|(_, name)| name.clone()).collect();
         let occurrence = occurrences
             .entry((path.clone(), decl.template.clone()))
@@ -545,7 +551,7 @@ fn declarations(lines: &[&str]) -> BTreeMap<Key, Span> {
             Span {
                 title: decl.title,
                 extra: decl.extra,
-                range: start..end,
+                range: first..end,
             },
         );
     }
@@ -629,6 +635,14 @@ impl Outline {
                 return None;
             }
         }
+        let mut new_owned_blanks = vec![false; lines.len()];
+        for span in added.values() {
+            for &i in &new[span.range.clone()] {
+                let line = &lines[i];
+                new_owned_blanks[i] =
+                    line.kind == LineKind::Context && line.text.as_str().trim().is_empty();
+            }
+        }
         let mut tests = vec![];
         let mut hunks = vec![];
         let mut owned = vec![false; lines.len()];
@@ -651,7 +665,12 @@ impl Outline {
             let span = after.as_ref().or(before.as_ref())?;
             let mut indices = vec![];
             if let Some(s) = before.as_ref() {
-                indices.extend_from_slice(&old[s.range.clone()]);
+                indices.extend(
+                    old[s.range.clone()]
+                        .iter()
+                        .copied()
+                        .filter(|&i| !new_owned_blanks[i]),
+                );
             }
             if let Some(s) = after.as_ref() {
                 indices.extend_from_slice(&new[s.range.clone()]);
