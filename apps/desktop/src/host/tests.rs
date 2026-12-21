@@ -5384,6 +5384,7 @@ mod syntax;
 mod theme_tokens;
 #[path = "tests/themes.rs"]
 mod themes;
+mod ui_checks;
 #[path = "tests/visuals.rs"]
 mod visuals;
 

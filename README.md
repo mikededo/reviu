@@ -24,6 +24,8 @@ To comment, click a line number or drag within the same diff hunk and side. On a
 
 Use `cargo run -p reviu-desktop` for live UI reloads. Release builds embed the matching UI. After changing Rust or Luau, rebuild and reinstall before testing the installed command.
 
+Run `./check.sh` to verify changes. The test suite lints and type checks the desktop Luau views, so put `luau-lsp` on your `PATH` (verified with [version 1.70.1](https://github.com/JohnnyMorganz/luau-lsp/releases)).
+
 Install with `./scripts/install-app.sh`. It builds the release, installs `Reviu.app` with its icon in `/Applications`, and replaces `~/.cargo/bin/reviu` with a small launcher that runs the app's binary from the current directory. The Dock shows the icon only for an app bundle, so `cargo install` no longer gives the full install. Opened from Spotlight or the Dock, Reviu starts on Home with the project picker. If Reviu is already running, it offers to restart without interrupting the review.
 
 An installed build checks the source repository's `main` on launch and when the window becomes active, at most once every ten minutes. Choose **Actualizar** in the sidebar to build and install from a dedicated clone in Reviu's cache, not a working copy. The build finishes even if you quit Reviu. If it fails, choose **Reintentar** or **Ver registro**. A completed install offers **Reiniciar** if Reviu is still open. Builds without a recorded `origin/main` ancestor, including ordinary `cargo run` builds, do not check for updates.
