@@ -126,8 +126,11 @@ local Sheet = ui.component(function(props: { sections: { Section }, read: () -> 
 	local lit = ui.use_state(if #sections < LIT then 1 else LIT)
 	local step = 1
 
+	local stepping = ui.computed(function(): boolean
+		return waiting(read) and not ui.prefers.reduced_motion:get() and #sections > 1
+	end)
 	ui.effect(function()
-		if not waiting(read) or ui.prefers.reduced_motion:get() or #sections < 2 then
+		if not stepping:get() then
 			return
 		end
 		local stop = ui.every(STEP_MS, function()
@@ -207,7 +210,6 @@ local function art(read: () -> any): Node
 			w = SHEET_W,
 			h = LIT_Y * 2,
 			origin = { LIT_X, 0.5 },
-			perspective = 1100,
 			rotate = -30,
 			rotate_x = 48,
 			rotate_y = 22,
