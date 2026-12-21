@@ -91,7 +91,7 @@ impl AppState {
 
     /// Probe the open working copy and at most one other task per pass.
     /// A fixed comparison still has a live task in the sidebar.
-    pub fn background_reads(&self, turn: usize) -> Vec<Effect> {
+    pub fn background_reads(&mut self, turn: usize) -> Vec<Effect> {
         let Some(repo) = self.repo.ready() else {
             return Vec::new();
         };

@@ -1349,6 +1349,55 @@ fn an_awaited_guide_shows_only_what_the_thread_says_about_it() {
 }
 
 #[test]
+fn a_late_guide_progress_reply_cannot_answer_a_newer_project_with_the_same_workspace_name() {
+    let mut harness = Harness::new();
+    let mut state = harness.state();
+    let loaded = harness.open_guide(&mut state);
+    update(&mut state, loaded);
+    let request = GuideRequest {
+        thread_id: "old".into(),
+        thread_title: "Old".into(),
+        thread_url: String::new(),
+        previous: None,
+    };
+    state.workspaces[0].review.guide_request = Some(request.clone());
+    let workspace = &state.workspaces[0].workspace;
+    Arc::get_mut(&mut harness.threads).unwrap().messages = vec![
+        ThreadMessage {
+            from_user: true,
+            text: guide_request_message(&workspace.path, "reviu guide", false),
+            turn: Some("request".into()),
+        },
+        ThreadMessage {
+            from_user: false,
+            text: "Progress from the first project".into(),
+            turn: Some("request".into()),
+        },
+    ];
+    let old = state.background_guide_reads(1).remove(0);
+    let old = reviu_core::app::state::run_effect(&harness.ports(), old);
+    let mut other = state.workspaces.to_vec();
+    other[0].workspace.path = "/another/a".into();
+    other[0].review.guide_request = Some(GuideRequest {
+        thread_id: "new".into(),
+        ..request
+    });
+    let repo = Repo {
+        name: "other".into(),
+        root: "/another".into(),
+    };
+    update(&mut state, Msg::RepoLoaded(Ok((repo, other))));
+    update(&mut state, Msg::OpenWorkspace("a".into()));
+    let new = state.background_guide_reads(1).remove(0);
+    assert!(matches!(new, Effect::LoadGuideProgress { .. }));
+    assert!(state.accept_background(old).is_none());
+    assert!(matches!(
+        guide_view_request(&state, "a"),
+        Some(view::RequestView::Pending { said: None, .. })
+    ));
+}
+
+#[test]
 fn a_late_read_undoes_neither_a_newer_guide_nor_a_newer_request() {
     let mut harness = Harness::new();
     let mut state = harness.state();
@@ -1396,7 +1445,7 @@ fn a_late_read_undoes_neither_a_newer_guide_nor_a_newer_request() {
         state.background_guide_reads(1).remove(0),
     );
     Arc::get_mut(&mut harness.threads).unwrap().candidates = Ok(vec![thread("t3", false, true)]);
-    let list = |state: &AppState| {
+    let list = |state: &mut AppState| {
         let read = state
             .background_guide_reads(0)
             .into_iter()
@@ -1405,7 +1454,7 @@ fn a_late_read_undoes_neither_a_newer_guide_nor_a_newer_request() {
         reviu_core::app::state::run_effect(&harness.ports(), read)
     };
     for _ in 0..2 {
-        let idle_thread = list(&state);
+        let idle_thread = list(&mut state);
         state.accept_background(idle_thread);
     }
     let unchanged = |state: &AppState| Msg::GuideLoaded {
@@ -1416,7 +1465,7 @@ fn a_late_read_undoes_neither_a_newer_guide_nor_a_newer_request() {
     };
     let idle = unchanged(&state);
     state.accept_background(idle);
-    let late_list = list(&state);
+    let late_list = list(&mut state);
     assert!(
         !state.awaits_guide(),
         "a stopped thread is followed by the slower project pass"

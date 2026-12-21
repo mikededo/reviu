@@ -260,6 +260,7 @@ pub(super) fn run_effect(ports: &Ports, effect: Effect) -> Msg {
         },
         Effect::LoadOverviewStats {
             path,
+            request,
             repo,
             workspace,
         } => {
@@ -269,6 +270,7 @@ pub(super) fn run_effect(ports: &Ports, effect: Effect) -> Msg {
                 .map_err(|error| error.to_string());
             Msg::OverviewStatsLoaded {
                 path,
+                request,
                 workspace: workspace.name,
                 result,
             }
@@ -308,11 +310,12 @@ pub(super) fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         Msg::OverviewLoaded { path, result } => overview_loaded(state, path, result),
         Msg::OverviewStatsLoaded {
             path,
+            request,
             workspace,
             result,
         } => {
             let selection = super::selected_palette(state);
-            if overview_stats_loaded(state, &path, &workspace, result) {
+            if overview_stats_loaded(state, &path, &workspace, request, result) {
                 super::refresh_palette_preserving(state, selection);
             }
             Vec::new()
@@ -717,8 +720,10 @@ pub(super) fn retain_live(state: &mut AppState, next_root: Option<&Path>) -> Vec
         state.parent_reads.levels.forget(&root);
         return Vec::new();
     }
+    state.next_stats += 1;
     let mut overview = ProjectOverview {
         repo,
+        stats_request: state.next_stats,
         workspaces: state.workspaces.clone(),
         parents: state.parents.clone(),
         bookmarks: state.bookmarks.clone(),
@@ -888,8 +893,10 @@ fn overview_loaded(
         .previous
         .remove(&root)
         .unwrap_or_default();
+    state.next_stats += 1;
     let mut overview = ProjectOverview {
         repo,
+        stats_request: state.next_stats,
         workspaces,
         parents: layout.parents,
         bookmarks: layout.bookmarks,
@@ -954,6 +961,7 @@ fn request_overview_stats(overview: &mut ProjectOverview) -> Vec<Effect> {
             entry.stats = Load::Loading;
             Some(Effect::LoadOverviewStats {
                 path: overview.repo.root.clone(),
+                request: overview.stats_request,
                 repo: overview.repo.clone(),
                 workspace: entry.workspace.clone(),
             })
@@ -1706,6 +1714,7 @@ fn overview_stats_loaded(
     state: &mut AppState,
     path: &Path,
     workspace: &str,
+    request: u64,
     result: Result<Diff, String>,
 ) -> bool {
     if is_live(state, path) {
@@ -1717,7 +1726,7 @@ fn overview_stats_loaded(
     let Load::Ready(overview) = &mut state.projects[index].overview else {
         return false;
     };
-    if overview.repo.root != path {
+    if overview.repo.root != path || overview.stats_request != request {
         return false;
     }
     let Some(entry) = overview

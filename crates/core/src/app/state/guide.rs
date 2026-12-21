@@ -181,6 +181,7 @@ pub(crate) struct GuideRequestWatch {
     pub runs: u32,
     pub stopped: bool,
     pub progress: GuideProgress,
+    progress_request: Option<u64>,
 }
 
 /// What can be told about a guide while its thread writes it.
@@ -964,7 +965,7 @@ pub(super) fn run_effect(ports: &Ports, effect: Effect) -> Msg {
             repo,
             workspace,
             thread_id,
-            attempt,
+            request,
         } => {
             // Both only make the wait clearer: without them the request goes on the same.
             let stops = ports
@@ -978,7 +979,7 @@ pub(super) fn run_effect(ports: &Ports, effect: Effect) -> Msg {
                 .and_then(|messages| said_since_request(&messages, &workspace.path));
             Msg::GuideProgressLoaded {
                 workspace: workspace.name,
-                attempt,
+                request,
                 progress: GuideProgress { stops, said },
             }
         }
@@ -2116,10 +2117,10 @@ pub(super) fn handle(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         } => guide_candidates(state, &workspace, attempt, result).unwrap_or_default(),
         Msg::GuideProgressLoaded {
             workspace,
-            attempt,
+            request,
             progress,
         } => {
-            guide_progress(state, &workspace, attempt, progress);
+            guide_progress(state, &workspace, request, progress);
             Vec::new()
         }
         Msg::GuideSettled {
@@ -2262,7 +2263,7 @@ fn check_expiry(state: &mut AppState, hourly: bool) -> Vec<Effect> {
 fn guide_progress(
     state: &mut AppState,
     workspace: &str,
-    attempt: u64,
+    request: u64,
     mut progress: GuideProgress,
 ) -> bool {
     let requested = state
@@ -2272,13 +2273,13 @@ fn guide_progress(
     if !requested {
         return false;
     }
-    let watch = state
-        .guide_watches
-        .entry(workspace.to_string())
-        .or_default();
-    if watch.attempt != attempt {
+    let Some(watch) = state.guide_watches.get_mut(workspace) else {
+        return false;
+    };
+    if watch.progress_request != Some(request) {
         return false;
     }
+    watch.progress_request = None;
     // One failed read must not blank what is on screen.
     if progress.said.is_none() {
         progress.said = watch.progress.said.clone();
@@ -2324,7 +2325,7 @@ impl AppState {
 
     /// While a guide is awaited only its own watch runs these, so that a guide read
     /// always follows the thread listing of its turn.
-    pub fn background_guide_reads(&self, turn: usize) -> Vec<Effect> {
+    pub fn background_guide_reads(&mut self, turn: usize) -> Vec<Effect> {
         let Some(repo) = self.repo.ready().cloned() else {
             return Vec::new();
         };
@@ -2362,11 +2363,17 @@ impl AppState {
         if let Some(request) = pending
             && !watch.is_some_and(|watch| watch.stopped)
         {
+            self.next_guide_request += 1;
+            let progress_request = self.next_guide_request;
+            self.guide_watches
+                .entry(name.clone())
+                .or_default()
+                .progress_request = Some(progress_request);
             effects.push(Effect::LoadGuideProgress {
                 repo: repo.clone(),
                 workspace: entry.workspace.clone(),
                 thread_id: request.thread_id.clone(),
-                attempt,
+                request: progress_request,
             });
         }
         if pending.is_some() && turn.is_multiple_of(4) {
@@ -2458,9 +2465,9 @@ impl AppState {
             }
             Msg::GuideProgressLoaded {
                 workspace,
-                attempt,
+                request,
                 progress,
-            } => guide_progress(self, &workspace, attempt, progress).then(Vec::new),
+            } => guide_progress(self, &workspace, request, progress).then(Vec::new),
             Msg::GuideCandidatesLoaded {
                 workspace,
                 attempt,

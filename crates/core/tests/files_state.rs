@@ -830,7 +830,7 @@ fn background_pass_lists_with_skip_and_reads_active_file_with_zero_requests() {
         list_effect(&effects).expect("list").0,
         &["a.rs"],
     );
-    let idle = background_files(&state);
+    let idle = background_files(&mut state);
     assert_eq!(idle.len(), 1);
     assert!(matches!(idle[0], Effect::ListFiles { request: 0, .. }));
     update(
@@ -856,7 +856,7 @@ fn background_pass_lists_with_skip_and_reads_active_file_with_zero_requests() {
     )));
 
     update(&mut state, Msg::SetTab(Tab::Code));
-    assert!(background_files(&state).is_empty());
+    assert!(background_files(&mut state).is_empty());
 }
 
 #[test]
@@ -876,7 +876,7 @@ fn background_skips_the_file_list_when_the_head_is_unchanged_and_nothing_snapsho
     };
 
     assert!(
-        background_files(&state)
+        background_files(&mut state)
             .iter()
             .all(|effect| !matches!(effect, Effect::ListFiles { .. }))
     );
@@ -888,12 +888,12 @@ fn background_skips_the_file_list_when_the_head_is_unchanged_and_nothing_snapsho
         .expect("workspace a");
     workspace.workspace.head.commit = CommitId::new("a-next");
     assert_eq!(
-        list_effect(&background_files(&state)),
+        list_effect(&background_files(&mut state)),
         Some((0, Snapshot::Refresh))
     );
 }
 
-fn background_files(state: &AppState) -> Vec<Effect> {
+fn background_files(state: &mut AppState) -> Vec<Effect> {
     state
         .background_reads(0)
         .into_iter()

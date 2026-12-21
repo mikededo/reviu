@@ -15,6 +15,7 @@ pub struct ProjectSlot {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ProjectOverview {
     pub repo: Repo,
+    pub stats_request: u64,
     pub workspaces: Vec<WorkspaceEntry>,
     pub parents: BTreeMap<String, WorkspaceParent>,
     pub bookmarks: BTreeMap<String, WorkspaceBookmarks>,

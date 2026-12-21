@@ -850,11 +850,21 @@ fn home_publishes_an_overview_card_whose_stats_arrive() {
     });
     assert_matches_full(&desktop, true);
 
+    let request = desktop
+        .state
+        .borrow()
+        .projects
+        .iter()
+        .filter_map(|slot| slot.overview.ready())
+        .find(|overview| overview.repo.root == repo.root)
+        .unwrap()
+        .stats_request;
     for entry in &listing {
         let mut diff = super::code_diff();
         diff.range.head = entry.workspace.head.commit.clone();
         desktop.apply(Msg::OverviewStatsLoaded {
             path: repo.root.clone(),
+            request,
             workspace: entry.workspace.name.clone(),
             result: Ok(diff),
         });

@@ -1139,6 +1139,7 @@ fn aliases_collapse_into_the_first_slot_without_overwriting_its_review() {
             &mut state,
             Msg::OverviewStatsLoaded {
                 path: path(alias),
+                request: overview_stats_request(&effects, "task"),
                 workspace: "task".into(),
                 result: Err("stale".into()),
             },
@@ -1310,6 +1311,7 @@ fn demotion_finishes_pending_stats_as_an_overview_without_working_flags() {
                 path: key,
                 repo,
                 workspace,
+                ..
             } if key == &path("a") && repo.root == path("a") => Some(workspace.name.as_str()),
             _ => None,
         })
@@ -1665,6 +1667,7 @@ fn overviews_get_stats_and_only_manual_reload_reissues_their_listing() {
         vec![
             Effect::LoadOverviewStats {
                 path: path("other"),
+                request: overview_stats_request(&effects, "task"),
                 repo: repo("other"),
                 workspace: entry("other", "task").workspace
             },
@@ -1688,6 +1691,7 @@ fn overviews_get_stats_and_only_manual_reload_reissues_their_listing() {
         &mut state,
         Msg::OverviewStatsLoaded {
             path: path("other"),
+            request: overview_stats_request(&effects, "task"),
             workspace: "task".into(),
             result: Ok(diff),
         },
@@ -2151,7 +2155,10 @@ fn answer_stats(state: &mut AppState, effects: &[Effect], files: &[(&str, u32)])
 fn answer_overview_stats(state: &mut AppState, effects: &[Effect], files: &[(&str, u32)]) {
     for effect in effects {
         let Effect::LoadOverviewStats {
-            path, workspace, ..
+            path,
+            workspace,
+            request,
+            ..
         } = effect
         else {
             continue;
@@ -2163,11 +2170,43 @@ fn answer_overview_stats(state: &mut AppState, effects: &[Effect], files: &[(&st
             state,
             Msg::OverviewStatsLoaded {
                 path: path.clone(),
+                request: *request,
                 workspace: workspace.name.clone(),
                 result: Ok(stats_diff(&workspace.head.commit, *count)),
             },
         );
     }
+}
+
+#[test]
+fn a_late_overview_stats_reply_cannot_replace_the_newer_listing_head() {
+    let mut state = AppState::new();
+    update(&mut state, loaded_projects(&["live", "other"], &[]));
+    live(&mut state, "live", vec![entry("live", "task")]);
+    let first = entry("other", "task");
+    let old = overview(&mut state, "other", vec![first.clone()]);
+    update(&mut state, Msg::Reload);
+    let mut newer = first;
+    newer.workspace.head.commit = CommitId::new("newer-head");
+    let new = overview(&mut state, "other", vec![newer]);
+    answer_overview_stats(&mut state, &old, &[("task", 3)]);
+    let task = |state: &AppState| {
+        state
+            .projects
+            .iter()
+            .find_map(|slot| {
+                let overview = slot.overview.ready()?;
+                (overview.repo.root == path("other")).then(|| overview.workspaces[0].clone())
+            })
+            .unwrap()
+    };
+    assert!(task(&state).stats.is_loading());
+    assert_eq!(
+        task(&state).workspace.head.commit,
+        CommitId::new("newer-head")
+    );
+    answer_overview_stats(&mut state, &new, &[("task", 1)]);
+    assert_eq!(task(&state).stats.ready().unwrap().files, 1);
 }
 
 fn overview_with_stats(state: &mut AppState, project: &str, files: &[(&str, u32)]) {
@@ -2300,12 +2339,16 @@ fn a_discarded_alias_listing_keeps_the_live_fallback() {
     );
 }
 
-fn overview_stats(project: &str, workspace: &str, count: u32) -> Msg {
-    Msg::OverviewStatsLoaded {
-        path: path(project),
-        workspace: workspace.into(),
-        result: Ok(stats_diff(&CommitId::new(format!("{project}-head")), count)),
-    }
+fn overview_stats_request(effects: &[Effect], name: &str) -> u64 {
+    effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::LoadOverviewStats {
+                workspace, request, ..
+            } if workspace.name == name => Some(*request),
+            _ => None,
+        })
+        .expect("overview stats request")
 }
 
 fn hiding_empty() -> Msg {
@@ -2327,7 +2370,7 @@ fn a_project_with_nothing_to_list_is_inert_and_sorts_after_projects_with_rows() 
     task.stats = Load::Ready(files(1));
     live(&mut state, "live", vec![task]);
     overview(&mut state, "quiet", Vec::new());
-    overview(&mut state, "cleaned", vec![entry("cleaned", "done")]);
+    let reads = overview(&mut state, "cleaned", vec![entry("cleaned", "done")]);
     update(
         &mut state,
         Msg::OverviewLoaded {
@@ -2358,7 +2401,7 @@ fn a_project_with_nothing_to_list_is_inert_and_sorts_after_projects_with_rows() 
         "a project whose only workspace is unread keeps its place"
     );
 
-    update(&mut state, overview_stats("cleaned", "done", 0));
+    answer_overview_stats(&mut state, &reads, &[("done", 0)]);
     assert_eq!(
         order(&state),
         named(&[
@@ -2391,13 +2434,13 @@ fn home_settles_once_every_listing_and_every_first_read_has_answered() {
     live(&mut state, "live", Vec::new());
     assert!(!settled(&state), "another project's overview is still due");
 
-    overview(&mut state, "other", vec![entry("other", "task")]);
+    let reads = overview(&mut state, "other", vec![entry("other", "task")]);
     assert!(
         !settled(&state),
         "a workspace still waits for its first read"
     );
 
-    update(&mut state, overview_stats("other", "task", 0));
+    answer_overview_stats(&mut state, &reads, &[("task", 0)]);
     assert!(settled(&state));
     assert!(reviu_core::app::view::home(&state).cards.is_empty());
 }

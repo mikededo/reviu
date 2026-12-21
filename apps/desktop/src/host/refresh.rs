@@ -145,7 +145,7 @@ impl Desktop {
         if self.diff_started.get().is_some() {
             return;
         }
-        let reads = self.state.borrow().background_guide_reads(turn);
+        let reads = self.state.borrow_mut().background_guide_reads(turn);
         for effect in reads {
             if !self.refresh_read(effect).await {
                 return;
@@ -158,7 +158,7 @@ impl Desktop {
             return;
         }
         // The open diff is what the reader is waiting on. The listing can follow it.
-        let reads = self.state.borrow().background_reads(turn);
+        let reads = self.state.borrow_mut().background_reads(turn);
         let (open_diff, reads) = split_open_diff(reads);
         if let Some(effect) = open_diff
             && !self.refresh_read(effect).await

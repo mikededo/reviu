@@ -1089,6 +1089,7 @@ pub enum Msg {
     },
     OverviewStatsLoaded {
         path: PathBuf,
+        request: u64,
         workspace: String,
         result: Result<Diff, String>,
     },
@@ -1357,7 +1358,7 @@ pub enum Msg {
     },
     GuideProgressLoaded {
         workspace: String,
-        attempt: u64,
+        request: u64,
         progress: guide::GuideProgress,
     },
     GuideSettled {
@@ -1412,6 +1413,7 @@ pub enum Effect {
     },
     LoadOverviewStats {
         path: PathBuf,
+        request: u64,
         repo: Repo,
         workspace: Workspace,
     },
@@ -1520,7 +1522,7 @@ pub enum Effect {
         repo: Repo,
         workspace: Workspace,
         thread_id: String,
-        attempt: u64,
+        request: u64,
     },
     RequestGuide {
         request: u64,
