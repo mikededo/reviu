@@ -294,6 +294,25 @@ fn blame_reports_committed_authors_dates_uncommitted_lines_and_leaves_the_repo_a
 }
 
 #[test]
+fn listing_files_reopens_a_repository_recreated_at_the_same_path() {
+    if !jj_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().unwrap();
+    let root = setup(&temp);
+    let cli = JjCli::new();
+    assert_eq!(string_paths(&cli, &root, Snapshot::Skip), ["base.txt"]);
+
+    fs::remove_dir_all(&root).unwrap();
+    run_jj(temp.path(), &["git", "init", "repo"]);
+    run_jj(&root, &["workspace", "rename", "replacement"]);
+    write_file(&root, "new.txt", b"new\n");
+    run_jj(&root, &["status"]);
+
+    assert_eq!(string_paths(&cli, &root, Snapshot::Skip), ["new.txt"]);
+}
+
+#[test]
 fn blame_marks_every_line_uncommitted_in_a_repository_without_commits() {
     if !jj_available() {
         return;

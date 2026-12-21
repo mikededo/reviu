@@ -35,6 +35,7 @@ use jj_lib::copies::CopyRecords;
 use jj_lib::default_backend_factories::default_backend_factories;
 use jj_lib::default_backend_factories::default_working_copy_factories;
 use jj_lib::default_backend_factories::default_workspace_loader_factory;
+use jj_lib::file_util::FileIdentity;
 use jj_lib::fileset::FilesetDiagnostics;
 use jj_lib::fileset::FilesetParseContext;
 use jj_lib::git::get_git_backend;
@@ -72,6 +73,7 @@ use jj_lib::working_copy::SnapshotOptions;
 use jj_lib::working_copy::WorkingCopyFreshness;
 use jj_lib::workspace::Workspace;
 use jj_lib::workspace::WorkspaceLoadError;
+use jj_lib::workspace::WorkspaceLoader;
 use pollster::FutureExt as _;
 use reviu_core::domain::diff::Diff as ReviewDiff;
 use reviu_core::domain::diff::{fnv1a_64, parse_git_patch_with_fingerprints};
@@ -188,8 +190,14 @@ impl PreparedDiff {
 }
 
 pub(super) struct Library {
-    sessions: Mutex<HashMap<PathBuf, Arc<Mutex<Session>>>>,
+    sessions: Mutex<HashMap<PathBuf, CachedSession>>,
     patches: Option<Arc<PatchCache>>,
+}
+
+struct CachedSession {
+    repo: FileIdentity,
+    working_copy: FileIdentity,
+    session: Arc<Mutex<Session>>,
 }
 
 struct Session {
@@ -419,15 +427,30 @@ impl Library {
     }
 
     fn session(&self, root: &Path) -> Result<Arc<Mutex<Session>>, PortError> {
+        let loader = default_workspace_loader_factory()
+            .create(root)
+            .map_err(load_error)?;
+        let repo = FileIdentity::from_symlink_path(loader.repo_path())?;
+        let working_copy = FileIdentity::from_symlink_path(root.join(".jj/working_copy"))?;
         let mut sessions = self
             .sessions
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        if let Some(session) = sessions.get(root) {
-            return Ok(Arc::clone(session));
+        if let Some(cached) = sessions.get(root)
+            && cached.repo == repo
+            && cached.working_copy == working_copy
+        {
+            return Ok(Arc::clone(&cached.session));
         }
-        let session = Arc::new(Mutex::new(Session::open(root)?));
-        sessions.insert(root.to_path_buf(), Arc::clone(&session));
+        let session = Arc::new(Mutex::new(Session::open(loader.as_ref())?));
+        sessions.insert(
+            root.to_path_buf(),
+            CachedSession {
+                repo,
+                working_copy,
+                session: Arc::clone(&session),
+            },
+        );
         Ok(session)
     }
 }
@@ -451,13 +474,10 @@ fn load_head(loader: &RepoLoader, head: &OperationId) -> Result<Arc<ReadonlyRepo
 }
 
 impl Session {
-    fn open(root: &Path) -> Result<Self, PortError> {
-        let settings = settings_for(root)?;
+    fn open(loader: &dyn WorkspaceLoader) -> Result<Self, PortError> {
+        let settings = settings_for(loader.workspace_root())?;
         let store_factories = default_backend_factories();
         let working_copy_factories = default_working_copy_factories();
-        let loader = default_workspace_loader_factory()
-            .create(root)
-            .map_err(load_error)?;
         let workspace = loader
             .load(settings.as_ref(), &store_factories, &working_copy_factories)
             .map_err(load_error)?;
@@ -1640,7 +1660,10 @@ pub(super) fn commit_pair(
     base: &CommitId,
     head: &CommitId,
 ) -> Result<(Arc<ReadonlyRepo>, Commit, Commit), PortError> {
-    let session = Session::open(root)?;
+    let loader = default_workspace_loader_factory()
+        .create(root)
+        .map_err(load_error)?;
+    let session = Session::open(loader.as_ref())?;
     Ok((
         Arc::clone(&session.repo),
         session.commit_hex(base)?,
