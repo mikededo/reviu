@@ -172,6 +172,7 @@ pub struct CodeRefView {
     pub side: Side,
     pub start: u32,
     pub end: u32,
+    pub digits: u32,
     pub code: ResolvedCode,
     pub drafts: Vec<DraftView>,
 }
@@ -291,6 +292,15 @@ fn code_ref_view(
     });
     let path = reference.path.as_str().to_string();
     let drafts = line_drafts_for(line_drafts, &path, &code);
+    let last = code
+        .rows
+        .iter()
+        .filter_map(|row| match row {
+            CodeRow::Line { left, right } => left.iter().chain(right).map(|cell| cell.number).max(),
+            CodeRow::Gap => None,
+        })
+        .max()
+        .unwrap_or(reference.end);
     CodeRefView {
         key,
         label: reference.label.clone(),
@@ -298,6 +308,7 @@ fn code_ref_view(
         side: reference.side,
         start: reference.start,
         end: reference.end,
+        digits: crate::app::view::line_digits(last),
         code,
         drafts,
     }

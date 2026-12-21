@@ -770,6 +770,8 @@ pub(crate) fn row_view_value(
             text,
             display_offset,
             one_sided,
+            digits,
+            no_newline,
         } => Value::record([
             ("type", Value::from("line")),
             row_field,
@@ -779,6 +781,8 @@ pub(crate) fn row_view_value(
             ("new_no", new_no.map_or(Value::Nil, number)),
             ("text", Value::from(text.as_str())),
             ("one_sided", Value::Bool(*one_sided)),
+            ("digits", number(*digits)),
+            ("no_newline", Value::Bool(*no_newline)),
             (
                 "spans",
                 display_spans(syntax.map(|s| s.line.as_slice()), *display_offset),
@@ -788,11 +792,13 @@ pub(crate) fn row_view_value(
             left,
             right,
             one_sided,
+            digits,
         } => Value::record([
             ("type", Value::from("split_line")),
             row_field,
             across,
             ("one_sided", Value::Bool(*one_sided)),
+            ("digits", number(*digits)),
             (
                 "left",
                 left.as_ref().map_or(Value::Nil, |line| {
@@ -827,6 +833,7 @@ fn side_line_value(line: &SideLine, spans: Option<&[crate::syntax::SyntaxSpan]>)
         ("kind", Value::from(line_kind_name(line.kind))),
         ("no", number(line.no)),
         ("text", Value::from(line.text.as_str())),
+        ("no_newline", Value::Bool(line.no_newline)),
         ("spans", display_spans(spans, line.display_offset)),
     ])
 }

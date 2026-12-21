@@ -7,7 +7,27 @@ local function measure(name: string): number
 	return ui.theme.get(name) :: number
 end
 
+local code_char = ui.computed(function(): number
+	local sample = string.rep("0", 100)
+	return ui.measure_text(sample, {
+		size = measure("reviu.font.size.12"),
+		font = ui.theme.get("font.mono"),
+		weight = measure("font.weight.light"),
+	}).w / #sample
+end)
+
+local function number_width(minimum: number, digits: number, pad: number): number
+	return if digits > 5 then math.max(minimum, math.ceil(digits * code_char:get()) + pad) else minimum
+end
+
+local function gutter(digits: number?): number
+	return number_width(measure("reviu.size.gutter"), digits or 1, measure("space.1"))
+end
+
 return {
+	code_char = code_char,
+	number_width = number_width,
+	gutter = gutter,
 	body = function(): number
 		return measure("reviu.font.size.12")
 	end,
@@ -48,14 +68,12 @@ return {
 		return measure("reviu.size.unifiedGutter") + measure("reviu.space.3")
 	end,
 	-- Where a diff line's code starts. A file on one side only has one number column.
-	code_start = function(layout: string, one_sided: boolean): number
+	code_start = function(layout: string, one_sided: boolean, digits: number?): number
+		local width = gutter(digits)
 		if layout == "split" then
-			return measure("reviu.size.gutter") + measure("reviu.space.compact")
+			return width + measure("reviu.space.compact")
 		end
-		if one_sided then
-			return measure("reviu.size.gutter") + measure("reviu.size.sign") + measure("reviu.space.3")
-		end
-		return measure("reviu.size.unifiedGutter") + measure("reviu.space.3")
+		return width * (if one_sided then 1 else 2) + measure("reviu.size.sign") + measure("reviu.space.3")
 	end,
 	split_start = function(): number
 		return measure("reviu.size.gutter") + measure("reviu.space.compact")

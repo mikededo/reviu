@@ -22,6 +22,7 @@ export type SideLine = {
 	kind: LineKind,
 	no: number,
 	text: string,
+	no_newline: boolean,
 	spans: { SyntaxSpan }?,
 }
 
@@ -61,6 +62,8 @@ export type Line = {
 	new_no: number?,
 	text: string,
 	one_sided: boolean,
+	digits: number,
+	no_newline: boolean,
 	spans: { SyntaxSpan }?,
 	across: Across?,
 }
@@ -72,6 +75,7 @@ export type SplitLine = {
 	left: SideLine?,
 	right: SideLine?,
 	one_sided: boolean,
+	digits: number,
 }
 
 export type Note = {

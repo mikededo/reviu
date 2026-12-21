@@ -93,18 +93,7 @@ export type Across = { offset: State<number>, columns: number }
 -- Past the insets of the code on both sides.
 local ACROSS_SLACK = 32
 
-local char_w = ui.computed(function(): number
-	local function token(name: string, fallback: any): any
-		local value = ui.theme.get(name)
-		return if value == nil then fallback else value
-	end
-	local sample = string.rep("0", 100)
-	return ui.measure_text(sample, {
-		size = token("reviu.font.size.12", 12),
-		font = token("font.mono", nil),
-		weight = token("font.weight.light", 300),
-	}).w / #sample
-end)
+local char_w = Metrics.code_char
 
 -- Every line gets the same width, or the short ones would hold back the long ones.
 local function scrolled(code: Node, across: Across): Node
@@ -427,14 +416,14 @@ local function selection_overlay(id: string, selected: () -> boolean): Node
 	}
 end
 
-local function number_cell(no: number?): Node
+local function number_cell(no: number?, digits: number): Node
 	return ui.text {
 		if no then tostring(no) else "",
-		w = GUTTER_W,
+		w = function(): number return Metrics.gutter(digits) end,
 		shrink = 0,
 		align = "right",
 		y = INK_Y,
-		pr = if no and no >= 10000 then "$space.1" else "$space.3",
+		pr = if digits >= 5 then "$space.1" else "$space.3",
 		font = "$font.mono",
 		weight = "$font.weight.light",
 		text_size = "$font.size.sm",
@@ -456,7 +445,6 @@ local function gutter(
 	local selected = if side == "old" then env.old_selected else env.new_selected
 	local divider = env.layout == "split" and side == "new"
 	local props: { [any]: any } = {
-		w = if env.layout == "split" then GUTTER_W else nil,
 		min_h = LINE_H,
 		shrink = 0,
 		p = 0,
@@ -493,6 +481,22 @@ local function gutter(
 	return ui.button(props)
 end
 
+local function newline_marker(indent: () -> number): Node
+	return ui.text {
+		"Sin salto de línea al final",
+		pl = indent,
+		pr = CODE_PAD_R,
+		h = LINE_H,
+		line_height = LINE_H,
+		shrink = 0,
+		min_w = 0,
+		truncate = true,
+		text_size = "$font.size.sm",
+		color = "$text.tertiary",
+		selectable = false,
+	}
+end
+
 local function line(row: Line, env: Env): Node
 	local bg = kind_colors(row.kind)
 	local sign = ui.text {
@@ -512,17 +516,17 @@ local function line(row: Line, env: Env): Node
 	local no = row.old_no or row.new_no
 	if row.one_sided and no then
 		local side = if row.old_no then "old" else "new"
-		table.insert(margin, gutter(row.row, side, no, row.kind, env, { number_cell(no), sign }))
+		table.insert(margin, gutter(row.row, side, no, row.kind, env, { number_cell(no, row.digits), sign }))
 	elseif row.old_no and row.new_no then
-		table.insert(margin, gutter(row.row, "old", row.old_no, row.kind, env, { number_cell(row.old_no) }))
-		table.insert(margin, gutter(row.row, "new", row.new_no, row.kind, env, { number_cell(row.new_no), sign }))
+		table.insert(margin, gutter(row.row, "old", row.old_no, row.kind, env, { number_cell(row.old_no, row.digits) }))
+		table.insert(margin, gutter(row.row, "new", row.new_no, row.kind, env, { number_cell(row.new_no, row.digits), sign }))
 	elseif no then
 		local side = if row.old_no then "old" else "new"
 		table.insert(margin, gutter(row.row, side, no, row.kind, env, {
-			number_cell(row.old_no), number_cell(row.new_no), sign,
+			number_cell(row.old_no, row.digits), number_cell(row.new_no, row.digits), sign,
 		}))
 	end
-	return ui.row {
+	local content = ui.row {
 		relative = true,
 		w_full = true,
 		min_h = LINE_H,
@@ -538,14 +542,25 @@ local function line(row: Line, env: Env): Node
 			return (old ~= nil and old()) or (new ~= nil and new())
 		end),
 	}
+	if not row.no_newline then
+		return content
+	end
+	return ui.column {
+		w_full = true,
+		gap = 0,
+		content,
+		newline_marker(function(): number
+			return Metrics.code_start(env.layout, row.one_sided, row.digits)
+		end),
+	}
 end
 
-local function side_gutter(side: SideLine?, row: number?, name: string, env: Env): Node
+local function side_gutter(side: SideLine?, row: SplitLine, name: string, env: Env): Node
 	if side then
-		return gutter(row, name, side.no, side.kind, env, { number_cell(side.no) })
+		return gutter(row.row, name, side.no, side.kind, env, { number_cell(side.no, row.digits) })
 	end
 	return ui.div(Hatch.fill {
-		w = GUTTER_W,
+		w = function(): number return Metrics.gutter(row.digits) end,
 		shrink = 0,
 		border_sides = if name == "new" then { 0, 0, 0, 1 } else { 0, 0, 0, 0 },
 		border_color = "$reviu.line",
@@ -559,7 +574,7 @@ local function side_code(side: SideLine?, row: SplitLine, side_name: string, env
 			shrink = 1,
 			basis = 0,
 			min_w = 0,
-		}, (ui.theme.get("reviu.size.gutter") :: number?) or 0))
+		}, Metrics.gutter(row.digits)))
 	end
 	local bg = kind_colors(side.kind)
 	local code = row_code(side.text, side.spans, "$reviu.space.compact", row, side_name, env)
@@ -579,7 +594,7 @@ local function side_code(side: SideLine?, row: SplitLine, side_name: string, env
 end
 
 local function split(row: SplitLine, env: Env): Node
-	return ui.row {
+	local content = ui.row {
 		w_full = true,
 		min_h = LINE_H,
 		items = "stretch",
@@ -587,10 +602,29 @@ local function split(row: SplitLine, env: Env): Node
 		on_drag_leave = if env.preview then nil else function() Comments.leave_row(env.row_index(), env.generation()) end,
 		on_drop = if env.preview then nil else function(payload) Comments.range_end(payload, env.row_index(), env.generation(), true) end,
 		on_visible = env.on_visible,
-		side_gutter(row.left, row.row, "old", env),
+		side_gutter(row.left, row, "old", env),
 		side_code(row.left, row, "left", env),
-		side_gutter(row.right, row.row, "new", env),
+		side_gutter(row.right, row, "new", env),
 		side_code(row.right, row, "right", env),
+	}
+	local left = row.left and row.left.no_newline
+	local right = row.right and row.right.no_newline
+	if not left and not right then
+		return content
+	end
+	local function indent(): number
+		return Metrics.code_start("split", row.one_sided, row.digits)
+	end
+	return ui.column {
+		w_full = true,
+		gap = 0,
+		content,
+		ui.row {
+			w_full = true,
+			gap = 0,
+			ui.column { w = "50%", min_w = 0, if left then newline_marker(indent) else nil },
+			ui.column { w = "50%", min_w = 0, if right then newline_marker(indent) else nil },
+		},
 	}
 end
 
@@ -634,9 +668,11 @@ local function note(row: Note, env: Env): Node
 end
 
 local function code_start(row: rv.RowView, layout: Layout): () -> number
-	local one_sided = (row.type == "line" or row.type == "split_line") and row.one_sided
+	local line_row = row.type == "line" or row.type == "split_line"
+	local one_sided = line_row and row.one_sided
+	local digits = if line_row then row.digits else nil
 	return function(): number
-		return Metrics.code_start(layout, one_sided)
+		return Metrics.code_start(layout, one_sided, digits)
 	end
 end
 

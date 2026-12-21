@@ -5,6 +5,7 @@
 local Button = require("../ds/button")
 local FileIcon = require("../code/file_icon")
 local Hatch = require("../ds/hatch")
+local Metrics = require("../ds/metrics")
 local Rows = require("../code/rows")
 require("../ds/theme")
 local Comments = require("./comments")
@@ -223,11 +224,15 @@ local function header(props: Props, reference: any, file_index: number?): Node
 	}
 end
 
+local function number_width(reference: any): number
+	return Metrics.number_width(NUMBER_W, reference.digits or 1, NUMBER_PAD)
+end
+
 local function number_button(props: Props, reference: any, side: string, cell: any): Node
 	local _, gutter, ink = kind_paint(tostring(cell.kind or "context"))
 	return Button {
 		id = `guide-{Comments.line_slot(reference.key, side, cell.number)}`,
-		w = NUMBER_W,
+		w = function(): number return number_width(reference) end,
 		h = LINE_H,
 		shrink = 0,
 		p = 0,
@@ -449,7 +454,7 @@ local Block = ui.component(function(props: Props): Node
 				grow = 1,
 				basis = 0,
 				min_w = 0,
-				pl = NUMBER_W + NUMBER_GAP,
+				pl = function(): number return number_width(reference) + NUMBER_GAP end,
 				pb = "$space.3",
 				ui.text { "Antes", text_size = "$font.size.sm", weight = "$font.weight.semibold", color = "$text.secondary" },
 			},
@@ -457,7 +462,7 @@ local Block = ui.component(function(props: Props): Node
 				grow = 1,
 				basis = 0,
 				min_w = 0,
-				pl = NUMBER_W + NUMBER_GAP,
+				pl = function(): number return number_width(reference) + NUMBER_GAP end,
 				pb = "$space.3",
 				ui.text { "Ahora", text_size = "$font.size.sm", weight = "$font.weight.semibold", color = "$text.secondary" },
 			},

@@ -69,7 +69,7 @@ local composer_session = ui.state("comments.composer_session", 0)
 local inline_mounted = ui.state("comments.inline_mounted", 0)
 -- Whether the row a composer opened under has one number column. It outlives the row, which a
 -- scroll can recycle while the composer stays open.
-local anchor_one_sided = ui.state("comments.anchor_one_sided", { session = 0, one_sided = false })
+local anchor_geometry = ui.state("comments.anchor_geometry", { session = 0, one_sided = false, digits = 1 })
 local inline_shown = ui.state("comments.inline_shown", 0)
 local closing_mode = ui.state("comments.closing_mode", "")
 local closing_placement = ui.state("comments.closing_placement", nil :: any)
@@ -526,11 +526,9 @@ end
 local function composer_placement(read: () -> any, has_anchor: boolean): any
 	local snapshot = read()
 	local layout = if type(snapshot) == "table" and snapshot.layout == "split" then "split" else "unified"
-	local anchored = anchor_one_sided:get()
-	local indent = Metrics.code_start(
-		layout,
-		has_anchor and anchored.session == composer_session:get() and anchored.one_sided
-	)
+	local anchored = anchor_geometry:get()
+	local current = has_anchor and anchored.session == composer_session:get()
+	local indent = Metrics.code_start(layout, current and anchored.one_sided, if current then anchored.digits else nil)
 	local panel_open = list_open:get() or panel_progress:get() > 0
 	local width = list_width:get()
 	local body = body_width_state:get()
@@ -1706,6 +1704,7 @@ function M.composer_slot(
 	old: number?,
 	new: number?,
 	one_sided: boolean,
+	digits: number,
 	list_ref: Ref
 ): Node
 	local function row_now(): number
@@ -1757,9 +1756,9 @@ function M.composer_slot(
 		if inline_anchor_row(target, read()) ~= row_now() then
 			return
 		end
-		local anchored = anchor_one_sided:peek()
-		if anchored.session ~= session or anchored.one_sided ~= one_sided then
-			anchor_one_sided:set({ session = session, one_sided = one_sided })
+		local anchored = anchor_geometry:peek()
+		if anchored.session ~= session or anchored.one_sided ~= one_sided or anchored.digits ~= digits then
+			anchor_geometry:set({ session = session, one_sided = one_sided, digits = digits })
 		end
 		if inline_mounted:peek() ~= session then
 			inline_mounted:set(session)
@@ -1773,7 +1772,7 @@ function M.composer_slot(
 	local function indent(): number
 		local snapshot = read()
 		local layout = if type(snapshot) == "table" and snapshot.layout == "split" then "split" else "unified"
-		return Metrics.code_start(layout, one_sided)
+		return Metrics.code_start(layout, one_sided, digits)
 	end
 	local function max_width(): number
 		if target_state:get() == nil and type(closing_target:get()) == "table" then

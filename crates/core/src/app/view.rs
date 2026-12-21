@@ -1331,11 +1331,14 @@ pub enum RowView {
         #[serde(skip)]
         display_offset: DisplayOffset,
         one_sided: bool,
+        digits: u32,
+        no_newline: bool,
     },
     SplitLine {
         left: Option<SideLine>,
         right: Option<SideLine>,
         one_sided: bool,
+        digits: u32,
     },
     Note {
         file: usize,
@@ -1350,6 +1353,7 @@ pub struct SideLine {
     pub text: String,
     #[serde(skip)]
     pub display_offset: DisplayOffset,
+    pub no_newline: bool,
 }
 
 pub fn row_count(state: &AppState) -> usize {
@@ -1784,14 +1788,8 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
             })
         }
         Row::Line { file, hunk, line } => {
-            let one_sided = one_sided(diff.files.get(file)?);
-            let line = open
-                .rows
-                .file(diff, file)?
-                .hunks
-                .get(hunk)?
-                .lines
-                .get(line)?;
+            let file_rows = open.rows.file(diff, file)?;
+            let line = file_rows.hunks.get(hunk)?.lines.get(line)?;
             let side = if line.kind == LineKind::Removed {
                 Side::Old
             } else {
@@ -1804,7 +1802,9 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
                 new_no: line.new_no,
                 text,
                 display_offset,
-                one_sided,
+                one_sided: one_sided(file_rows),
+                digits: gutter_digits(file_rows),
+                no_newline: line.no_newline,
             })
         }
         Row::SplitLine {
@@ -1813,7 +1813,8 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
             left,
             right,
         } => {
-            let lines = &open.rows.file(diff, file)?.hunks.get(hunk)?.lines;
+            let file_rows = open.rows.file(diff, file)?;
+            let lines = &file_rows.hunks.get(hunk)?.lines;
             let side = |index: Option<usize>, side| {
                 let line = lines.get(index?)?;
                 Some(side_line(line, side, test_indent(state, file, hunk, side)))
@@ -1823,7 +1824,8 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
             Some(RowView::SplitLine {
                 left,
                 right,
-                one_sided: one_sided(diff.files.get(file)?),
+                one_sided: one_sided(file_rows),
+                digits: gutter_digits(file_rows),
             })
         }
         Row::Note { file, note } => {
@@ -2041,6 +2043,23 @@ fn display_line(line: &Line, indent: &str) -> (String, DisplayOffset) {
     (display, DisplayOffset(shown))
 }
 
+pub(crate) fn line_digits(number: u32) -> u32 {
+    number.max(1).ilog10() + 1
+}
+
+fn gutter_digits(file: &FileDiff) -> u32 {
+    let last = file.hunks.last().map_or(0, |hunk| {
+        let old_end = hunk
+            .old_start
+            .saturating_add(hunk.old_len.saturating_sub(1));
+        let new_end = hunk
+            .new_start
+            .saturating_add(hunk.new_len.saturating_sub(1));
+        old_end.max(new_end)
+    });
+    line_digits(last)
+}
+
 fn side_line(line: &Line, side: Side, indent: &str) -> SideLine {
     let no = if side == Side::Old {
         line.old_no.or(line.new_no)
@@ -2054,6 +2073,7 @@ fn side_line(line: &Line, side: Side, indent: &str) -> SideLine {
         no,
         text,
         display_offset,
+        no_newline: line.no_newline,
     }
 }
 

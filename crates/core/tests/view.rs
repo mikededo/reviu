@@ -713,6 +713,8 @@ fn row_view_maps_every_unified_variant_and_handles_missing_states() {
             text: "ctx".to_string(),
             display_offset: Default::default(),
             one_sided: false,
+            digits: 2,
+            no_newline: false,
         })
     );
     assert_eq!(
@@ -724,6 +726,8 @@ fn row_view_maps_every_unified_variant_and_handles_missing_states() {
             text: "old".to_string(),
             display_offset: Default::default(),
             one_sided: false,
+            digits: 2,
+            no_newline: false,
         })
     );
     assert_eq!(
@@ -735,6 +739,8 @@ fn row_view_maps_every_unified_variant_and_handles_missing_states() {
             text: "new".to_string(),
             display_offset: Default::default(),
             one_sided: false,
+            digits: 2,
+            no_newline: false,
         })
     );
     assert_eq!(
@@ -746,6 +752,8 @@ fn row_view_maps_every_unified_variant_and_handles_missing_states() {
             text: "added".to_string(),
             display_offset: Default::default(),
             one_sided: false,
+            digits: 2,
+            no_newline: false,
         })
     );
     assert_eq!(
@@ -884,14 +892,17 @@ fn row_view_maps_split_lines_with_old_and_new_numbers() {
                 no: 10,
                 text: "ctx".to_string(),
                 display_offset: Default::default(),
+                no_newline: false,
             }),
             right: Some(SideLine {
                 kind: LineKind::Context,
                 no: 10,
                 text: "ctx".to_string(),
                 display_offset: Default::default(),
+                no_newline: false,
             }),
             one_sided: false,
+            digits: 2,
         })
     );
     assert_eq!(
@@ -902,14 +913,17 @@ fn row_view_maps_split_lines_with_old_and_new_numbers() {
                 no: 11,
                 text: "old".to_string(),
                 display_offset: Default::default(),
+                no_newline: false,
             }),
             right: Some(SideLine {
                 kind: LineKind::Added,
                 no: 11,
                 text: "new".to_string(),
                 display_offset: Default::default(),
+                no_newline: false,
             }),
             one_sided: false,
+            digits: 2,
         })
     );
     assert_eq!(
@@ -921,12 +935,75 @@ fn row_view_maps_split_lines_with_old_and_new_numbers() {
                 no: 12,
                 text: "added".to_string(),
                 display_offset: Default::default(),
+                no_newline: false,
             }),
             one_sided: false,
+            digits: 2,
         })
     );
     assert_eq!(row_count(&state), 9);
     assert_eq!(row_view(&state, 9), None);
+}
+
+#[test]
+fn diff_rows_keep_the_file_gutter_width_and_mark_only_the_side_missing_a_newline() {
+    let patch = "\
+diff --git a/long.txt b/long.txt
+--- a/long.txt
++++ b/long.txt
+@@ -99998,3 +99998,3 @@
+ context
+ same
+-old
+\\ No newline at end of file
++new
+";
+    let mut diff = diff_of(&[], "a-head");
+    diff.files = parse_git_patch(patch).expect("fixture patch parses");
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", diff);
+
+    assert!(matches!(
+        row_view(&state, 2),
+        Some(RowView::Line {
+            digits: 6,
+            no_newline: false,
+            ..
+        })
+    ));
+    assert!(matches!(
+        row_view(&state, 4),
+        Some(RowView::Line {
+            digits: 6,
+            no_newline: true,
+            ..
+        })
+    ));
+    assert!(matches!(
+        row_view(&state, 5),
+        Some(RowView::Line {
+            digits: 6,
+            no_newline: false,
+            ..
+        })
+    ));
+
+    update(&mut state, Msg::SetLayout(DiffLayout::Split));
+    assert!(matches!(
+        row_view(&state, 4),
+        Some(RowView::SplitLine {
+            digits: 6,
+            left: Some(SideLine {
+                no_newline: true,
+                ..
+            }),
+            right: Some(SideLine {
+                no_newline: false,
+                ..
+            }),
+            ..
+        })
+    ));
 }
 
 #[test]
@@ -1431,7 +1508,7 @@ fn line_row_and_sidebar_item_json_pin_the_ui_field_names() {
         serde_json::to_string(&row_view(&state, 4).expect("line row")).expect("line json");
     assert_eq!(
         line_json,
-        r#"{"type":"line","kind":"added","old_no":null,"new_no":11,"text":"new","one_sided":false}"#
+        r#"{"type":"line","kind":"added","old_no":null,"new_no":11,"text":"new","one_sided":false,"digits":2,"no_newline":false}"#
     );
     assert_eq!(
         state.route,

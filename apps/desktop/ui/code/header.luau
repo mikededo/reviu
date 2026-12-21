@@ -41,9 +41,9 @@ local function path_nodes(payload: FileHeader): { Node }
 	local slash = string.find(path, "/[^/]*$")
 	local dir = if slash then string.sub(path, 1, slash) else ""
 	local name = if slash then string.sub(path, slash + 1) else path
-	local nodes: { Node } = {}
+	local prefix: { Node } = {}
 	if payload.old_path and payload.old_path ~= path then
-		table.insert(nodes, ui.text {
+		table.insert(prefix, ui.text {
 			payload.old_path,
 			literal = true,
 			shrink = 1,
@@ -54,9 +54,11 @@ local function path_nodes(payload: FileHeader): { Node }
 			text_size = "$reviu.font.size.12",
 			color = "$text.tertiary",
 		})
-		table.insert(nodes, ui.text {
+		table.insert(prefix, ui.text {
 			"→",
-			shrink = 0,
+			shrink = 1,
+			min_w = 0,
+			truncate = true,
 			font = "$font.mono",
 			weight = "$font.weight.light",
 			text_size = "$reviu.font.size.12",
@@ -64,7 +66,7 @@ local function path_nodes(payload: FileHeader): { Node }
 		})
 	end
 	if dir ~= "" then
-		table.insert(nodes, ui.text {
+		table.insert(prefix, ui.text {
 			dir,
 			literal = true,
 			shrink = 1,
@@ -76,18 +78,18 @@ local function path_nodes(payload: FileHeader): { Node }
 			color = "$text.tertiary",
 		})
 	end
-	table.insert(nodes, ui.text {
+	table.insert(prefix, ui.text {
 		name,
 		literal = true,
-		shrink = 1,
-		min_w = 0,
+		shrink = 0,
+		max_w = "100%",
 		truncate = true,
 		font = "$font.mono",
 		weight = "$font.weight.light",
 		text_size = "$reviu.font.size.12",
 		color = "$text.primary",
 	})
-	return nodes
+	return prefix
 end
 
 local function counts(payload: FileHeader): Node
@@ -98,9 +100,7 @@ local function counts(payload: FileHeader): Node
 		text_size = "$font.size.sm",
 		tabular = true,
 		color = "$text.tertiary",
-		truncate = true,
-		min_w = 0,
-		shrink = 1,
+		shrink = 0,
 	}
 	if additions > 0 then
 		table.insert(props, ui.span { `+{payload.additions_text}`, literal = true, color = "$reviu.add" })

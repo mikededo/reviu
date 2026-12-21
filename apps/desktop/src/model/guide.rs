@@ -344,6 +344,7 @@ fn code_ref_value(reference: &view::CodeRefView) -> Value {
         ("side", Value::from(side_name(reference.side))),
         ("start", number(reference.start)),
         ("end", number(reference.end)),
+        ("digits", number(reference.digits)),
         ("saved", Value::Bool(reference.code.saved)),
         ("rows", Value::List(rows.into())),
         ("drafts", drafts_value(&reference.drafts)),
