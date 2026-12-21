@@ -401,7 +401,7 @@ fn reused_workspace_name_recovers_the_review_but_reads_the_new_checkout() {
     assert_eq!(recovered.review.drafts[0].body, "keep me");
     let reads = update(&mut state, Msg::OpenWorkspace("a".into()));
     assert!(
-        matches!(reads.as_slice(), [Effect::LoadDiff { workspace, .. }] if workspace.path == replacement.workspace.path)
+        matches!(reads.as_slice(), [Effect::LoadDiff { workspace, .. }, Effect::Feedback(_)] if workspace.path == replacement.workspace.path)
     );
     assert!(open(&state).diff.is_loading());
 }
@@ -537,10 +537,13 @@ fn switching_large_tasks_keeps_the_destination_ready_before_trimming() {
     assert!(open(&state).diff.ready().is_some());
     assert!(matches!(
         effects.as_slice(),
-        [Effect::LoadDiff {
-            snapshot: Snapshot::Refresh,
-            ..
-        }]
+        [
+            Effect::LoadDiff {
+                snapshot: Snapshot::Refresh,
+                ..
+            },
+            Effect::Feedback(_)
+        ]
     ));
     update(&mut state, Msg::OpenWorkspace("a".into()));
     assert!(open(&state).diff.ready().is_some());

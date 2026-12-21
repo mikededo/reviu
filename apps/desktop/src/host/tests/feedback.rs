@@ -22,6 +22,7 @@ struct ThreadsFake {
     messages: Mutex<Vec<(String, String)>>,
     results: Mutex<VecDeque<Result<(), PortError>>>,
     gate: Mutex<Option<Gate>>,
+    candidates_gate: Mutex<Option<Gate>>,
 }
 
 impl Threads for ThreadsFake {
@@ -30,6 +31,10 @@ impl Threads for ThreadsFake {
     }
 
     fn candidates(&self, _: &Repo, _: &std::path::Path) -> Result<Vec<ThreadInfo>, PortError> {
+        if let Some(gate) = self.candidates_gate.lock().unwrap().take() {
+            gate.started.send(()).unwrap();
+            gate.release.recv().unwrap();
+        }
         Ok(self.listed.clone())
     }
 
@@ -91,6 +96,36 @@ fn open(
     app.frames(20);
     assert!(app.error().is_none(), "{:?}", app.error());
     (desktop, app)
+}
+
+#[test]
+fn opening_a_workspace_publishes_feedback_loading_before_candidates_reply() {
+    use zgx_script::Value;
+
+    let harness = fixture();
+    let (started, waiting) = mpsc::channel();
+    let (unblock, release) = mpsc::channel();
+    let mut ports = harness.ports();
+    ports.threads = Arc::new(ThreadsFake {
+        listed: vec![candidate("own", true, false)],
+        candidates_gate: Mutex::new(Some(Gate { started, release })),
+        ..ThreadsFake::default()
+    });
+    let (desktop, mut app) = mount_shell_with_ports(ports, None);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+
+    desktop.apply(Msg::OpenWorkspace("a".into()));
+    waiting.recv().unwrap();
+    let label = desktop.model.with_untracked(|model| {
+        model
+            .field("code")?
+            .field("feedback")?
+            .field("target")?
+            .field("label")
+            .cloned()
+    });
+    unblock.send(()).unwrap();
+    assert_eq!(label, Some(Value::from("Buscando hilos…")));
 }
 
 #[test]

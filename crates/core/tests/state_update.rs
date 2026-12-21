@@ -569,14 +569,20 @@ fn open_workspace_creates_loading_state_and_requests_refresh() {
     assert_eq!(workspace.select_anchor, None);
     assert_eq!(workspace.scroll_to, None);
     assert_eq!(
-        effects,
-        vec![Effect::LoadDiff {
+        effects.first(),
+        Some(&Effect::LoadDiff {
             request: 1,
             repo: repo(),
             workspace: ws("a", "a-head"),
             snapshot: Snapshot::Refresh,
-        }]
+        })
     );
+    assert!(matches!(
+        effects.as_slice(),
+        [Effect::LoadDiff { .. }, Effect::Feedback(
+            reviu_core::app::state::feedback::FeedbackEffect::Candidates { workspace_path, .. }
+        )] if workspace_path == Path::new("/repo/a")
+    ));
 }
 
 #[test]
@@ -680,13 +686,13 @@ fn opening_another_workspace_replaces_open() {
     assert!(workspace.tree.is_empty());
     assert!(workspace.filter.is_empty());
     assert_eq!(
-        effects,
-        vec![Effect::LoadDiff {
+        effects.first(),
+        Some(&Effect::LoadDiff {
             request: old_request + 1,
             repo: repo(),
             workspace: ws("b", "b-head"),
             snapshot: Snapshot::Refresh,
-        }]
+        })
     );
 }
 
@@ -2943,10 +2949,13 @@ fn full_flow_leaves_no_loading_after_results_arrive() {
     assert!(!open(&state).diff.is_loading());
     assert!(matches!(
         effects.as_slice(),
-        [Effect::LoadDiff {
-            snapshot: Snapshot::Refresh,
-            ..
-        }]
+        [
+            Effect::LoadDiff {
+                snapshot: Snapshot::Refresh,
+                ..
+            },
+            Effect::Feedback(_)
+        ]
     ));
     let request = open(&state).request;
     update(
@@ -3026,13 +3035,13 @@ fn home_stats_diff_is_reused_for_ready_open_and_background_refresh() {
     assert!(!workspace.rows.rows.is_empty());
     assert!(!workspace.tree.is_empty());
     assert_eq!(
-        effects,
-        vec![Effect::LoadDiff {
+        effects.first(),
+        Some(&Effect::LoadDiff {
             request: workspace.request,
             repo: repo(),
             workspace: workspace_entry,
             snapshot: Snapshot::Refresh,
-        }]
+        })
     );
     let diff_arc = workspace.diff.ready().expect("ready diff").clone();
 
@@ -3097,13 +3106,13 @@ fn home_stats_empty_diff_restores_ready_open() {
     assert!(workspace.rows.file_starts.is_empty());
     assert!(workspace.tree.is_empty());
     assert_eq!(
-        effects,
-        vec![Effect::LoadDiff {
+        effects.first(),
+        Some(&Effect::LoadDiff {
             request: workspace.request,
             repo: repo(),
             workspace: state.workspaces[0].workspace.clone(),
             snapshot: Snapshot::Refresh,
-        }]
+        })
     );
 }
 
@@ -3144,13 +3153,13 @@ fn switching_workspaces_restores_view_state_and_discards_pending_scroll() {
     assert_eq!(opened_b.name, "b");
     assert!(opened_b.diff.is_loading());
     assert_eq!(
-        effects,
-        vec![Effect::LoadDiff {
+        effects.first(),
+        Some(&Effect::LoadDiff {
             request: opened_b.request,
             repo: repo(),
             workspace: ws("b", "b-head"),
             snapshot: Snapshot::Refresh,
-        }]
+        })
     );
 
     let effects = update(&mut state, Msg::OpenWorkspace("a".to_string()));
@@ -4799,7 +4808,7 @@ fn recovery_keeps_a_cached_diff_only_when_the_checkout_path_matches() {
     assert!(
         matches!(
             reopen.as_slice(),
-            [Effect::LoadDiff { workspace, .. }]
+            [Effect::LoadDiff { workspace, .. }, Effect::Feedback(_)]
                 if workspace.path == Path::new("/repo/replacement")
         ),
         "replacement checkout did not trigger a read: {reopen:?}"

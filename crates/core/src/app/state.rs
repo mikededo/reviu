@@ -1977,7 +1977,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     {
         refresh_palette(state);
     }
-    feedback::route_changed(state, &mut effects);
+    feedback::sync_checkout(state, &mut effects);
     request_outlines(state, &mut effects);
     effects
 }
@@ -4139,10 +4139,6 @@ pub fn arm_open_stack(state: &mut AppState, request: u64) {
     if open.request == request {
         open.stack_request = Some(request);
     }
-}
-
-pub fn prefetch_feedback(state: &mut AppState) -> Option<Effect> {
-    feedback::prefetch(state)
 }
 
 fn diff_loaded(state: &mut AppState, request: u64, result: Result<Diff, String>) -> Vec<Effect> {

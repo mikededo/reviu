@@ -210,9 +210,13 @@ fn a_replacement_inherits_the_disk_review_but_not_its_feedback_destination() {
             }],
         ))),
     );
-    update(&mut state, Msg::OpenWorkspace("ws".into()));
-    let effects = update(&mut state, Msg::Feedback(FeedbackMsg::Open));
-    let [Effect::Feedback(FeedbackEffect::Candidates { request, .. })] = effects.as_slice() else {
+    let effects = update(&mut state, Msg::OpenWorkspace("ws".into()));
+    assert!(update(&mut state, Msg::Feedback(FeedbackMsg::Open)).is_empty());
+    let [
+        Effect::LoadDiff { .. },
+        Effect::Feedback(FeedbackEffect::Candidates { request, .. }),
+    ] = effects.as_slice()
+    else {
         panic!("expected candidates load")
     };
     update(

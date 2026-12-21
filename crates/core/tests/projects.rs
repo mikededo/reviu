@@ -819,7 +819,10 @@ fn opening_on_a_parent_never_reuses_a_full_task_as_the_range() {
         head: None,
     };
     let opened = update(&mut state, open("live", "child"));
-    assert!(matches!(opened.as_slice(), [Effect::LoadDiff { .. }]));
+    assert!(matches!(
+        opened.as_slice(),
+        [Effect::LoadDiff { .. }, Effect::Feedback(_)]
+    ));
     let task_request = state.open.as_ref().unwrap().request;
     update(
         &mut state,

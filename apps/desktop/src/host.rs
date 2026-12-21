@@ -2123,16 +2123,6 @@ impl Desktop {
                     let msg = run_effect(&stack_ports, stack_effect);
                     stack_results.push(Reply::Msg(msg));
                 });
-                if let Some(prefetch_threads) =
-                    reviu_core::app::state::prefetch_feedback(&mut self.state.borrow_mut())
-                {
-                    let thread_ports = Arc::clone(&ports);
-                    let thread_results = Arc::clone(&results);
-                    std::thread::spawn(move || {
-                        let msg = run_effect(&thread_ports, prefetch_threads);
-                        thread_results.push(Reply::Msg(msg));
-                    });
-                }
             }
             let preview = match &effect {
                 Effect::LoadDiff { request, .. } | Effect::LoadComparison { request, .. } => {

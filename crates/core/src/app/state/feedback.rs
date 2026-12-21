@@ -4,7 +4,7 @@ use std::path::{Path, PathBuf};
 use crate::app::view::review_preview;
 use crate::domain::review::{Comment, FeedbackThread, WorkspaceReview};
 use crate::domain::workspace::{CommitId, Repo, Workspace, WorkspaceKind};
-use crate::ports::{PortError, ThreadCandidates, ThreadInfo};
+use crate::ports::{PortError, Snapshot, ThreadCandidates, ThreadInfo};
 
 use super::{AppState, Effect, Msg, Ports, ReviewEdit, Route, WorkspaceEntry, record_review_edit};
 
@@ -300,7 +300,9 @@ impl Feedback {
         if draft.body == body {
             return None;
         }
-        session.sent_drafts.remove(id)
+        let draft = session.sent_drafts.remove(id);
+        self.changed();
+        draft
     }
 
     fn sending(&self, checkout: &Checkout) -> bool {
@@ -369,11 +371,22 @@ fn active_checkout(state: &AppState) -> Option<Checkout> {
     Some(Checkout::new(repo, &entry.workspace))
 }
 
-pub(super) fn route_changed(state: &mut AppState, effects: &mut Vec<Effect>) {
+pub(super) fn sync_checkout(state: &mut AppState, effects: &mut Vec<Effect>) {
     if let Some(open) = &state.feedback.open
         && active_checkout(state).as_ref() != Some(open)
     {
         effects.extend(open_panel(state));
+    }
+    if effects.iter().any(|effect| {
+        matches!(
+            effect,
+            Effect::LoadDiff {
+                snapshot: Snapshot::Refresh,
+                ..
+            }
+        )
+    }) {
+        effects.extend(prefetch(state));
     }
 }
 
@@ -425,7 +438,7 @@ fn open_panel(state: &mut AppState) -> Vec<Effect> {
     })]
 }
 
-pub(super) fn prefetch(state: &mut AppState) -> Option<Effect> {
+fn prefetch(state: &mut AppState) -> Option<Effect> {
     let (repo, workspace) = {
         let (repo, entry) = active(state)?;
         (repo.clone(), entry.workspace.clone())
@@ -446,6 +459,7 @@ pub(super) fn prefetch(state: &mut AppState) -> Option<Effect> {
     session.ticket = request;
     session.pending = true;
     session.loading = true;
+    state.feedback.changed();
     Some(Effect::Feedback(FeedbackEffect::Candidates {
         request,
         repo,

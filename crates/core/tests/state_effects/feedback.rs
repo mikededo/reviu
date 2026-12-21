@@ -75,8 +75,9 @@ fn fixture(
             vec![entry("a", review), entry("b", WorkspaceReview::default())],
         ))),
     );
-    let load = only(update(&mut state, Msg::OpenWorkspace("a".into())));
-    update(&mut state, run_effect(&ports, load));
+    for effect in update(&mut state, Msg::OpenWorkspace("a".into())) {
+        update(&mut state, run_effect(&ports, effect));
+    }
     (state, ports, threads)
 }
 
@@ -285,10 +286,14 @@ fn a_handoff_follows_the_path_when_the_workspace_name_is_reused() {
         &mut state,
         Msg::RepoLoaded(Ok((repo(), vec![renamed, replacement]))),
     );
-    update(&mut state, Msg::OpenWorkspace("a".into()));
+    for effect in update(&mut state, Msg::OpenWorkspace("a".into())) {
+        update(&mut state, run_effect(&ports, effect));
+    }
     assert_eq!(open(&mut state, &ports).target.id, None);
-    update(&mut state, Msg::OpenWorkspace("renamed".into()));
-    assert_eq!(open(&mut state, &ports).target.id.as_deref(), Some("agent"));
+    for effect in update(&mut state, Msg::OpenWorkspace("renamed".into())) {
+        update(&mut state, run_effect(&ports, effect));
+    }
+    assert_eq!(panel(&state).unwrap().target.id.as_deref(), Some("agent"));
 }
 
 #[test]
@@ -1015,16 +1020,20 @@ fn pending_send_holds_a_closed_and_hidden_checkout_until_the_original_can_be_sav
     let mut listed = vec![replacement];
     state.retain_compositions(&mut listed, |_| false);
     state.accept_background(Msg::RepoLoaded(Ok((repo(), listed))));
-    update(&mut state, Msg::OpenWorkspace("a".into()));
+    let effects = update(&mut state, Msg::OpenWorkspace("a".into()));
+    assert!(update(&mut state, Msg::Feedback(FeedbackMsg::Open)).is_empty());
     // The old candidate is still in the project, but no longer belongs to this checkout.
-    let snapshot = only(update(&mut state, Msg::Feedback(FeedbackMsg::Open)));
-    let Effect::Feedback(FeedbackEffect::Candidates { request, .. }) = snapshot else {
+    let [
+        Effect::LoadDiff { .. },
+        Effect::Feedback(FeedbackEffect::Candidates { request, .. }),
+    ] = effects.as_slice()
+    else {
         panic!("expected candidates load")
     };
     update(
         &mut state,
         Msg::Feedback(FeedbackMsg::CandidatesLoaded {
-            request,
+            request: *request,
             handoff: None,
             result: Ok(ThreadCandidates {
                 available: vec![thread("own")],
@@ -1059,8 +1068,9 @@ fn a_renamed_workspace_cannot_send_again_until_its_checkout_finishes_sending() {
     let mut listed = vec![renamed];
     state.retain_compositions(&mut listed, |_| false);
     state.accept_background(Msg::RepoLoaded(Ok((repo(), listed))));
-    let load = only(update(&mut state, Msg::OpenWorkspace("renamed".into())));
-    update(&mut state, run_effect(&ports, load));
+    for effect in update(&mut state, Msg::OpenWorkspace("renamed".into())) {
+        update(&mut state, run_effect(&ports, effect));
+    }
 
     let pending = open(&mut state, &ports);
     assert_eq!(pending.send_label, "Enviando…");

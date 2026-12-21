@@ -253,7 +253,7 @@ impl AppState {
             }
             Msg::RepoLoaded(Ok((repo, entries))) => {
                 let mut effects = refresh_workspaces(self, &repo, entries)?;
-                super::feedback::route_changed(self, &mut effects);
+                super::feedback::sync_checkout(self, &mut effects);
                 // A new checkout may extend the stack even if this patch is unchanged.
                 self.stack_refresh = self
                     .open
