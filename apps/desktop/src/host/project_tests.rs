@@ -799,13 +799,18 @@ fn a_sidebar_switch_reads_the_clicked_task_with_the_target_vcs_before_the_listin
         .insert(b.clone(), b_vcs.clone());
     desktop.apply(Msg::Reload);
     assert!(app.wait_until(|_| {
-        desktop.state.borrow().projects.iter().any(|slot| {
-            slot.path == b
-                && slot
-                    .overview
-                    .ready()
-                    .is_some_and(|overview| overview.repo.root == b)
-        })
+        let state = desktop.state.borrow();
+        let fanout = desktop.stats_fanout.borrow();
+        !state.repo_reload_pending()
+            && fanout.active == 0
+            && fanout.pending.is_empty()
+            && state.projects.iter().any(|slot| {
+                slot.path == b
+                    && slot
+                        .overview
+                        .ready()
+                        .is_some_and(|overview| overview.repo.root == b)
+            })
     }));
     let (listing_started, listing_rx) = mpsc::channel();
     let (release_listing, release_rx) = mpsc::channel();
@@ -824,14 +829,13 @@ fn a_sidebar_switch_reads_the_clicked_task_with_the_target_vcs_before_the_listin
             .iter()
             .any(|event| event == "b:diff:task:Refresh")
     }));
-    assert!(
-        !events
-            .lock()
-            .unwrap()
-            .iter()
-            .any(|event| event.starts_with("a:diff")),
-        "the live project's VCS read another project's checkout"
-    );
+    {
+        let recorded = events.lock().unwrap();
+        assert!(
+            !recorded.iter().any(|event| event.starts_with("a:diff")),
+            "the live project's VCS read another project's checkout: {recorded:?}"
+        );
+    }
     release_listing.send(()).unwrap();
 
     assert!(app.wait_until(|_| {
