@@ -32,7 +32,7 @@ export type Level = {
 
 export type Item = {
 	name: string,
-	path: string,
+	path: string?,
 	status: string,
 	working: boolean,
 	active: boolean,
@@ -78,6 +78,8 @@ type SidebarProject = {
 	rail: { number }?,
 	empty: { Item },
 	empty_open: boolean,
+	bookmark_rows: { Item }?,
+	bookmark_connectors: { Connector }?,
 }
 
 export type Options = {
@@ -224,8 +226,8 @@ local function workspace_context_items(
 			end,
 		},
 	}
-	local editor = launch ~= nil and launch.editor == true
-	local terminal = launch ~= nil and launch.terminal == true
+	local editor = item.path ~= nil and launch ~= nil and launch.editor == true
+	local terminal = item.path ~= nil and launch ~= nil and launch.terminal == true
 	if editor or terminal then
 		table.insert(items, Menu.separator())
 		if editor then
@@ -252,12 +254,15 @@ local function workspace_context_items(
 			ui.clipboard.write(item.name)
 		end,
 	})
-	table.insert(items, Menu.item {
-		label = "Copiar ruta del workspace",
-		on_click = function()
-			ui.clipboard.write(tostring(item.path or ""))
-		end,
-	})
+	local path = item.path
+	if path ~= nil then
+		table.insert(items, Menu.item {
+			label = "Copiar ruta del workspace",
+			on_click = function()
+				ui.clipboard.write(path)
+			end,
+		})
+	end
 	return items
 end
 
@@ -555,6 +560,7 @@ local function level_row(project: string, row: State<WorkspaceItem>, dispatch: (
 					return (row:get().level :: Level).label
 				end,
 				literal = true,
+				font = if row:peek().path == nil then "$font.mono" else nil,
 				grow = 1,
 				min_w = 0,
 				text_size = "$reviu.font.size.12",
@@ -638,6 +644,7 @@ local function workspace_row(
 				return row:get().name
 			end,
 			literal = true,
+			font = if first.path == nil then "$font.mono" else nil,
 			grow = 1,
 			min_w = 0,
 			text_size = "$reviu.font.size.12",
@@ -988,8 +995,13 @@ end
 
 local function rail_button(project: SidebarProject, item: Item, launch: () -> Launch?, dispatch: (kind: string, value: any?) -> ()): Node
 	local key = status_key(item.status, item.working)
+	local level = if item.path == nil then item.level else nil
 	local click: (() -> ())? = nil
-	if not item.working then
+	if level ~= nil then
+		click = function()
+			dispatch("open_level", { project = project.path, workspace = level.workspace, commit = level.commit })
+		end
+	elseif not item.working then
 		click = function()
 			dispatch("open_project_workspace", { project = project.path, workspace = item.name })
 		end
@@ -1011,11 +1023,11 @@ local function rail_button(project: SidebarProject, item: Item, launch: () -> La
 		hover = if item.working then nil else HOVER_STYLE,
 		active = if item.working then nil else PRESSED_STYLE,
 		focus = RING,
-		label = item.name,
-		tooltip = item.name,
+		label = if level ~= nil then level.label else item.name,
+		tooltip = if level ~= nil then level.name else item.name,
 		description = STATUS_LABEL[key],
 		on_click = click,
-		context_menu = function()
+		context_menu = if level ~= nil then nil else function()
 			return workspace_context_items(item, project.path, launch(), dispatch)
 		end,
 		context_menu_style = Menu.STYLE,
@@ -1047,6 +1059,9 @@ local function rail_project(project: SidebarProject, launch: () -> Launch?, disp
 		return ui.column(column)
 	end
 	for _, item in project.rows do
+		table.insert(column, rail_button(project, item, launch, dispatch))
+	end
+	for _, item in project.bookmark_rows or {} do
 		table.insert(column, rail_button(project, item, launch, dispatch))
 	end
 	return ui.column(column)
@@ -1120,6 +1135,60 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 			end
 			return visible
 		end)
+		local bookmark_items = ui.computed(function(): { WorkspaceItem }
+			local data = current:get()
+			local visible: { WorkspaceItem } = {}
+			for _, item in data.bookmark_rows or {} do
+				table.insert(visible, copy_item(item, data.live))
+			end
+			return visible
+		end)
+		local bookmark_connectors = ui.computed(function(): { Connector }
+			return current:get().bookmark_connectors or {}
+		end)
+		local function connectors_layer(edges: State<{ Connector }>): Node
+			return ui.div {
+				absolute = true,
+				left = 0,
+				top = 0,
+				right = 0,
+				bottom = 0,
+				-- A hovered or selected row's translucent fill must not tint the connector.
+				z = 1,
+				pointer_events = "none",
+				aria_hidden = true,
+				ui.each(edges, function(edge: Connector, _index: number, row: State<Connector>): Node
+					local suffix = if current:peek().live then edge.name else `{project.path}/{edge.name}`
+					return connector_row(suffix, row)
+				end, {
+					key = function(edge: Connector): string
+						return edge.name
+					end,
+					direction = "column",
+					w_full = true,
+					gap = 0,
+				}),
+			}
+		end
+		local function listed_rows(rows: State<{ WorkspaceItem }>): Node
+			return ui.each(rows, function(
+				_item: WorkspaceItem,
+				_index: number,
+				row: State<WorkspaceItem>
+			): Node
+				if row:peek().level ~= nil then
+					return level_row(project.path, row, dispatch)
+				end
+				return workspace_row(project.path, row, launch, dispatch)
+			end, {
+				key = function(item: WorkspaceItem): string
+					return item.name
+				end,
+				direction = "column",
+				w_full = true,
+				gap = 0,
+			})
+		end
 		return ui.column {
 			w_full = true,
 			gap = 0,
@@ -1136,46 +1205,8 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 					gap = 0,
 					items = "stretch",
 					project_tree(project, current),
-					ui.div {
-						absolute = true,
-						left = 0,
-						top = 0,
-						right = 0,
-						bottom = 0,
-						-- Over the rows, so a hovered or selected row's translucent
-						-- fill never tints the opaque connector.
-						z = 1,
-						pointer_events = "none",
-						aria_hidden = true,
-						ui.each(connectors, function(edge: Connector, _index: number, row: State<Connector>): Node
-							local suffix = if current:peek().live then edge.name else `{project.path}/{edge.name}`
-							return connector_row(suffix, row)
-						end, {
-							key = function(edge: Connector): string
-								return edge.name
-							end,
-							direction = "column",
-							w_full = true,
-							gap = 0,
-						}),
-					},
-					ui.each(items, function(
-						_item: WorkspaceItem,
-						_index: number,
-						row: State<WorkspaceItem>
-					): Node
-						if row:peek().level ~= nil then
-							return level_row(project.path, row, dispatch)
-						end
-						return workspace_row(project.path, row, launch, dispatch)
-					end, {
-						key = function(item: WorkspaceItem): string
-							return item.name
-						end,
-						direction = "column",
-						w_full = true,
-						gap = 0,
-					}),
+					connectors_layer(connectors),
+					listed_rows(items),
 					ui.show(function(): boolean
 						return #current:get().empty > 0
 					end, function(): Node
@@ -1202,6 +1233,33 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 									gap = 0,
 								})
 							end),
+						}
+					end),
+					ui.show(function(): boolean
+						return #bookmark_items:get() > 0
+					end, function(): Node
+						return ui.column {
+							w_full = true,
+							gap = 0,
+							items = "stretch",
+							ui.text {
+								"Bookmarks",
+								id = `bookmark-section-{project.path}`,
+								heading = 3,
+								pl = stack_indent(),
+								pt = "$space.3",
+								pb = "$space.1",
+								text_size = "$font.size.sm",
+								color = "$text.tertiary",
+							},
+							ui.div {
+								w_full = true,
+								relative = true,
+								gap = 0,
+								items = "stretch",
+								connectors_layer(bookmark_connectors),
+								listed_rows(bookmark_items),
+							},
 						}
 					end),
 				},

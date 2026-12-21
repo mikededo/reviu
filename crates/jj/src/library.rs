@@ -1,12 +1,14 @@
 //! In-process jj. One loaded workspace is reused for later reads of the same
 //! checkout; a new operation reloads the view without starting a process.
 
-use std::collections::HashMap;
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use futures::StreamExt as _;
 use futures::TryStreamExt as _;
+use futures::io::AsyncReadExt as _;
 use jj_cli::config::ConfigEnv;
 use jj_cli::config::config_from_environment;
 use jj_cli::config::default_config_layers;
@@ -21,6 +23,7 @@ use jj_cli::revset_util::default_symbol_resolver;
 use jj_cli::ui::Ui;
 use jj_lib::annotate::FileAnnotator;
 use jj_lib::backend::CommitId as JjCommitId;
+use jj_lib::backend::FileId;
 use jj_lib::backend::MergedTreeValueExt as _;
 use jj_lib::backend::TreeValue;
 use jj_lib::commit::Commit;
@@ -69,7 +72,7 @@ use pollster::FutureExt as _;
 use reviu_core::domain::diff::Diff as ReviewDiff;
 use reviu_core::domain::diff::{fnv1a_64, parse_git_patch_with_fingerprints};
 use reviu_core::domain::files::BlameLine;
-use reviu_core::domain::files::FileBlame;
+use reviu_core::domain::files::{FileBlame, FileContent, MAX_FILE_BYTES};
 use reviu_core::domain::workspace::ChangeId;
 use reviu_core::domain::workspace::CommitId;
 use reviu_core::domain::workspace::DiffRange;
@@ -80,7 +83,7 @@ use reviu_core::domain::workspace::StackGraph;
 use reviu_core::domain::workspace::StackNode;
 use reviu_core::domain::workspace::Workspace as ReviewWorkspace;
 use reviu_core::domain::workspace::workspace_layout;
-use reviu_core::domain::workspace::{RefsVersion, WorkspaceLayout};
+use reviu_core::domain::workspace::{RefsVersion, WorkspaceKind, WorkspaceLayout};
 use reviu_core::ports::DiffTarget;
 use reviu_core::ports::PortError;
 use reviu_core::ports::Snapshot;
@@ -192,6 +195,38 @@ struct Session {
     extensions: Arc<RevsetExtensions>,
     id_prefix: IdPrefixContext,
     shared: SharedDiffs,
+    loose: Option<(OperationId, Vec<ReviewWorkspace>)>,
+}
+
+#[derive(Clone, Copy)]
+enum Head<'a> {
+    WorkingCopy,
+    Commit(&'a CommitId),
+}
+
+impl<'a> From<&'a ReviewWorkspace> for Head<'a> {
+    fn from(workspace: &'a ReviewWorkspace) -> Self {
+        match workspace.kind {
+            WorkspaceKind::Checkout => Self::WorkingCopy,
+            WorkspaceKind::Bookmark => Self::Commit(&workspace.head.commit),
+        }
+    }
+}
+
+impl Head<'_> {
+    fn expression(self) -> Cow<'static, str> {
+        match self {
+            Self::WorkingCopy => Cow::Borrowed("@"),
+            Self::Commit(id) => Cow::Owned(exact_commit_text(id.as_str())),
+        }
+    }
+
+    fn snapshot(self, requested: Snapshot) -> Snapshot {
+        match self {
+            Self::WorkingCopy => requested,
+            Self::Commit(_) => Snapshot::Skip,
+        }
+    }
 }
 
 impl Library {
@@ -224,7 +259,7 @@ impl Library {
 
     pub(super) fn prepare(
         &self,
-        path: &Path,
+        workspace: &ReviewWorkspace,
         target: DiffTarget<'_>,
         snapshot: Snapshot,
     ) -> Result<PreparedDiff, PortError> {
@@ -240,44 +275,49 @@ impl Library {
                 }
             }
         };
-        self.with_repo(path, snapshot, |session| {
-            let (base, head) = match target {
-                DiffTarget::Task => (
-                    session.single("fork_point(trunk() | @)")?,
-                    session.single("@")?,
-                ),
-                DiffTarget::Compare { base, head } => (
-                    session.commit_hex(base)?,
-                    match head {
-                        Some(head) => session.commit_hex(head)?,
-                        None => session.single("@")?,
+        let workspace_head = Head::from(workspace);
+        self.with_repo(
+            &workspace.path,
+            workspace_head.snapshot(snapshot),
+            |session| {
+                let (base, head) = match target {
+                    DiffTarget::Task => (
+                        session.task_base(workspace_head)?,
+                        session.single(&workspace_head.expression())?,
+                    ),
+                    DiffTarget::Compare { base, head } => (
+                        session.commit_hex(base)?,
+                        match head {
+                            Some(head) => session.commit_hex(head)?,
+                            None => session.single(&workspace_head.expression())?,
+                        },
+                    ),
+                };
+                let range = match target {
+                    DiffTarget::Task => DiffRange {
+                        base: our_commit(base.id()),
+                        head: our_commit(head.id()),
                     },
-                ),
-            };
-            let range = match target {
-                DiffTarget::Task => DiffRange {
-                    base: our_commit(base.id()),
-                    head: our_commit(head.id()),
-                },
-                DiffTarget::Compare {
+                    DiffTarget::Compare {
+                        base,
+                        head: requested,
+                    } => DiffRange {
+                        base: base.clone(),
+                        head: requested.cloned().unwrap_or_else(|| our_commit(head.id())),
+                    },
+                };
+                let read = session.shared.join((base.id().clone(), head.id().clone()));
+                Ok(PreparedDiff {
+                    repo: Arc::clone(&session.repo),
+                    store_path: session.workspace.repo_path().join("store"),
+                    patches: self.patches.clone(),
                     base,
-                    head: requested,
-                } => DiffRange {
-                    base: base.clone(),
-                    head: requested.cloned().unwrap_or_else(|| our_commit(head.id())),
-                },
-            };
-            let read = session.shared.join((base.id().clone(), head.id().clone()));
-            Ok(PreparedDiff {
-                repo: Arc::clone(&session.repo),
-                store_path: session.workspace.repo_path().join("store"),
-                patches: self.patches.clone(),
-                base,
-                head,
-                range,
-                read,
-            })
-        })
+                    head,
+                    range,
+                    read,
+                })
+            },
+        )
     }
 
     pub(super) fn file_at(
@@ -291,16 +331,34 @@ impl Library {
         })
     }
 
-    pub(super) fn list_files(
+    pub(super) fn read_committed_file(
         &self,
-        path: &Path,
-        snapshot: Snapshot,
-    ) -> Result<Vec<ReviewPath>, PortError> {
-        self.with_repo(path, snapshot, |session| session.list_files())
+        workspace: &ReviewWorkspace,
+        file: &ReviewPath,
+    ) -> Result<FileContent, PortError> {
+        self.with_repo(&workspace.path, Snapshot::Skip, |session| {
+            session.read_committed_file(&workspace.head.commit, file)
+        })
     }
 
-    pub(super) fn revisions(&self, path: &Path) -> Result<Vec<Revision>, PortError> {
-        self.with_repo(path, Snapshot::Skip, |session| session.revisions())
+    pub(super) fn list_files(
+        &self,
+        workspace: &ReviewWorkspace,
+        snapshot: Snapshot,
+    ) -> Result<Vec<ReviewPath>, PortError> {
+        let head = Head::from(workspace);
+        self.with_repo(&workspace.path, head.snapshot(snapshot), |session| {
+            session.list_files(head)
+        })
+    }
+
+    pub(super) fn revisions(
+        &self,
+        workspace: &ReviewWorkspace,
+    ) -> Result<Vec<Revision>, PortError> {
+        self.with_repo(&workspace.path, Snapshot::Skip, |session| {
+            session.revisions(Head::from(workspace))
+        })
     }
 
     pub(super) fn layout(&self, path: &Path) -> Result<WorkspaceLayout, PortError> {
@@ -320,19 +378,23 @@ impl Library {
 
     pub(super) fn stack(
         &self,
-        path: &Path,
+        workspace: &ReviewWorkspace,
         known: &[ReviewWorkspace],
     ) -> Result<Option<StackGraph>, PortError> {
-        self.with_repo(path, Snapshot::Skip, |session| session.stack(known))
+        self.with_repo(&workspace.path, Snapshot::Skip, |session| {
+            session.stack(Head::from(workspace), known)
+        })
     }
 
     pub(super) fn blame(
         &self,
-        path: &Path,
+        workspace: &ReviewWorkspace,
         file: &ReviewPath,
         text: &str,
     ) -> Result<FileBlame, PortError> {
-        self.with_repo(path, Snapshot::Skip, |session| session.blame(file, text))
+        self.with_repo(&workspace.path, Snapshot::Skip, |session| {
+            session.blame(Head::from(workspace), file, text)
+        })
     }
 
     fn with_repo<T>(
@@ -389,6 +451,7 @@ impl Session {
             extensions,
             id_prefix,
             shared: SharedDiffs::default(),
+            loose: None,
         })
     }
 
@@ -507,7 +570,13 @@ impl Session {
         Ok(())
     }
 
-    fn workspaces(&self) -> Result<Vec<ReviewWorkspace>, PortError> {
+    fn workspaces(&mut self) -> Result<Vec<ReviewWorkspace>, PortError> {
+        let mut checkouts = self.checkouts()?;
+        checkouts.extend_from_slice(self.loose_bookmarks()?);
+        Ok(checkouts)
+    }
+
+    fn checkouts(&self) -> Result<Vec<ReviewWorkspace>, PortError> {
         let mut listed = Vec::new();
         for (name, commit_id) in self.repo.view().wc_commit_ids() {
             let commit = self.commit(commit_id)?;
@@ -518,21 +587,102 @@ impl Session {
                 .get_workspace_path(name)
                 .map_err(|error| invalid(error.to_string()))?
                 .unwrap_or_else(|| self.workspace.workspace_root().to_path_buf());
-            listed.push(review_workspace(name, path, &commit)?);
+            listed.push(review_workspace(
+                name.as_str(),
+                path,
+                &commit,
+                WorkspaceKind::Checkout,
+            ));
         }
         listed.sort_by(|left, right| left.name.cmp(&right.name));
         Ok(listed)
     }
 
-    fn file_at(&self, revision: &CommitId, file: &ReviewPath) -> Result<String, PortError> {
-        let commit = self.commit_hex(revision)?;
-        let tree = commit.tree();
-        let repo_path = repo_path(file)?;
-        let value = tree
-            .path_value(repo_path.as_ref())
+    fn loose_bookmarks(&mut self) -> Result<&[ReviewWorkspace], PortError> {
+        if self
+            .loose
+            .as_ref()
+            .is_none_or(|(operation, _)| operation != self.repo.op_id())
+        {
+            self.loose = Some((self.repo.op_id().clone(), self.list_loose_bookmarks()?));
+        }
+        Ok(self
+            .loose
+            .as_ref()
+            .expect("loaded loose bookmarks")
+            .1
+            .as_slice())
+    }
+
+    fn list_loose_bookmarks(&self) -> Result<Vec<ReviewWorkspace>, PortError> {
+        let view = self.repo.view();
+        let mut names = BTreeMap::new();
+        for (name, target) in view.local_bookmarks() {
+            if let Some(Some(commit)) = target.as_resolved() {
+                let first = names.entry(commit.clone()).or_insert(None);
+                if !view
+                    .wc_commit_ids()
+                    .keys()
+                    .any(|workspace| workspace.as_str() == name.as_str())
+                    && first.is_none_or(|current| name.as_str() < current)
+                {
+                    *first = Some(name.as_str());
+                }
+            }
+        }
+        if names.is_empty() {
+            return Ok(Vec::new());
+        }
+        let roots = self.parsed("::(trunk() | working_copies())")?;
+        let expression = UserRevsetExpression::commits(names.keys().cloned().collect())
+            .minus(&roots)
+            .heads();
+        let mut rows = Vec::new();
+        let mut heads = self
+            .evaluate(expression)
+            .evaluate_to_commit_ids()
+            .map_err(|error| invalid(error.to_string()))?;
+        while let Some(id) = heads.next().block_on() {
+            let id = id.map_err(|error| invalid(error.to_string()))?;
+            if let Some(name) = names[&id] {
+                rows.push(review_workspace(
+                    name,
+                    self.workspace.workspace_root().to_path_buf(),
+                    &self.commit(&id)?,
+                    WorkspaceKind::Bookmark,
+                ));
+            }
+        }
+        rows.sort_by(|left, right| left.name.cmp(&right.name));
+        Ok(rows)
+    }
+
+    fn task_base(&self, head: Head<'_>) -> Result<Commit, PortError> {
+        self.single(&format!("fork_point(trunk() | {})", head.expression()))
+    }
+
+    fn file_value(
+        &self,
+        revision: &CommitId,
+        path: &RepoPath,
+    ) -> Result<Merge<Option<TreeValue>>, PortError> {
+        self.commit_hex(revision)?
+            .tree()
+            .path_value(path)
             .block_on()
-            .map_err(repo_error)?;
-        let bytes = file_bytes(self.repo.store(), &repo_path, value)?;
+            .map_err(repo_error)
+    }
+
+    fn file_at(&self, revision: &CommitId, file: &ReviewPath) -> Result<String, PortError> {
+        let path = repo_path(file)?;
+        let value = self.file_value(revision, &path)?;
+        let Some(at_path) = value.as_resolved() else {
+            return Err(invalid(format!("`{file}` is conflicted")));
+        };
+        let Some(TreeValue::File { id, .. }) = at_path else {
+            return Err(invalid(format!("`{file}` is not a file")));
+        };
+        let bytes = self.read_blob(&path, id, u64::MAX)?;
         String::from_utf8(bytes).map_err(|error| {
             invalid(format!(
                 "invalid UTF-8 in `{file}` at {}: {error}",
@@ -541,8 +691,50 @@ impl Session {
         })
     }
 
-    fn list_files(&self) -> Result<Vec<ReviewPath>, PortError> {
-        let commit = self.single("@")?;
+    fn read_committed_file(
+        &self,
+        revision: &CommitId,
+        file: &ReviewPath,
+    ) -> Result<FileContent, PortError> {
+        let path = repo_path(file)?;
+        let value = self.file_value(revision, &path)?;
+        let store = self.repo.store();
+        match value.as_resolved() {
+            Some(None) => Ok(FileContent::Missing),
+            Some(Some(TreeValue::File { id, .. })) => Ok(FileContent::from_bytes(self.read_blob(
+                &path,
+                id,
+                MAX_FILE_BYTES + 1,
+            )?)),
+            Some(Some(TreeValue::Symlink(id))) => {
+                let target = store
+                    .read_symlink(&path, id)
+                    .block_on()
+                    .map_err(repo_error)?;
+                Ok(FileContent::from_bytes(target.into_bytes()))
+            }
+            _ => Err(invalid(format!(
+                "`{file}` is not a regular file or symlink"
+            ))),
+        }
+    }
+
+    fn read_blob(&self, path: &RepoPath, id: &FileId, limit: u64) -> Result<Vec<u8>, PortError> {
+        let mut bytes = Vec::new();
+        self.repo
+            .store()
+            .read_file(path, id)
+            .block_on()
+            .map_err(repo_error)?
+            .take(limit)
+            .read_to_end(&mut bytes)
+            .block_on()
+            .map_err(repo_error)?;
+        Ok(bytes)
+    }
+
+    fn list_files(&self, head: Head<'_>) -> Result<Vec<ReviewPath>, PortError> {
+        let commit = self.single(&head.expression())?;
         let tree = commit.tree();
         let mut paths = Vec::new();
         let mut entries = tree.entries();
@@ -561,8 +753,8 @@ impl Session {
         Ok(paths)
     }
 
-    fn revisions(&self) -> Result<Vec<Revision>, PortError> {
-        let expression = format!("ancestors(@, {REVISION_LIMIT})");
+    fn revisions(&self, head: Head<'_>) -> Result<Vec<Revision>, PortError> {
+        let expression = format!("ancestors({}, {REVISION_LIMIT})", head.expression());
         let commits = self.commits(&expression)?;
         commits
             .into_iter()
@@ -571,21 +763,41 @@ impl Session {
             .collect()
     }
 
-    fn layout(&self) -> Result<WorkspaceLayout, PortError> {
+    fn layout(&mut self) -> Result<WorkspaceLayout, PortError> {
         let trunk = self.single("trunk()")?;
-        let workspaces = self.workspaces()?;
-        let stacking: Vec<_> = workspaces
+        let checkouts = self.checkouts()?;
+        let stacking: Vec<_> = checkouts
             .iter()
             .filter(|workspace| !workspace.is_default)
             .cloned()
             .collect();
+        let trunk_id = our_commit(trunk.id());
         let expression = format!("::working_copies() ~ ::{}", exact_commit(trunk.id()));
-        let nodes = self.stack_nodes(&expression, &workspaces)?;
+        let nodes = self.stack_nodes(self.parsed(&expression)?, &checkouts)?;
+        let mut layout = workspace_layout(&trunk_id, &stacking, &checkouts, &nodes);
         // A truncated read can end a chain early, which looks like a fork point.
-        let truncated = nodes.len() > STACK_LIMIT;
-        let mut layout = workspace_layout(&our_commit(trunk.id()), &stacking, &workspaces, &nodes);
-        if truncated {
+        if nodes.len() > STACK_LIMIT {
             layout.bookmarks.clear();
+        }
+
+        let loose = self.loose_bookmarks()?.to_vec();
+        if !loose.is_empty() {
+            let heads = loose
+                .iter()
+                .map(|workspace| {
+                    JjCommitId::try_from_hex(workspace.head.commit.as_str())
+                        .expect("listed jj commit id")
+                })
+                .collect();
+            let expression = UserRevsetExpression::commits(heads)
+                .ancestors()
+                .minus(&UserRevsetExpression::commits(vec![trunk.id().clone()]).ancestors());
+            let nodes = self.stack_nodes(expression, &[])?;
+            if nodes.len() <= STACK_LIMIT {
+                layout
+                    .bookmarks
+                    .extend(workspace_layout(&trunk_id, &[], &loose, &nodes).bookmarks);
+            }
         }
         layout.refs = Some(self.refs_version());
         Ok(layout)
@@ -597,9 +809,13 @@ impl Session {
         RefsVersion::new(self.repo.op_id().hex())
     }
 
-    fn stack(&self, known: &[ReviewWorkspace]) -> Result<Option<StackGraph>, PortError> {
-        let head = self.single("@")?;
-        let base = self.single("fork_point(trunk() | @)")?;
+    fn stack(
+        &self,
+        head: Head<'_>,
+        known: &[ReviewWorkspace],
+    ) -> Result<Option<StackGraph>, PortError> {
+        let base = self.task_base(head)?;
+        let head = self.single(&head.expression())?;
         let trunk = self.single("trunk()")?;
         let head_id = our_commit(head.id());
         let base_id = our_commit(base.id());
@@ -607,16 +823,20 @@ impl Session {
             return Ok(None);
         }
         let workspaces = if known.is_empty() {
-            self.workspaces()?
+            self.checkouts()?
         } else {
-            known.to_vec()
+            known
+                .iter()
+                .filter(|workspace| workspace.kind == WorkspaceKind::Checkout)
+                .cloned()
+                .collect()
         };
         let expression = format!(
             "({base}..{head}) | (({base}..{head}):: & ::(bookmarks() | working_copies()))",
             base = exact_commit(base.id()),
             head = exact_commit(head.id()),
         );
-        let nodes = self.stack_nodes(&expression, &workspaces)?;
+        let nodes = self.stack_nodes(self.parsed(&expression)?, &workspaces)?;
         if nodes.len() > STACK_LIMIT {
             return Ok(None);
         }
@@ -628,12 +848,17 @@ impl Session {
         }))
     }
 
-    fn blame(&self, file: &ReviewPath, text: &str) -> Result<FileBlame, PortError> {
+    fn blame(&self, head: Head<'_>, file: &ReviewPath, text: &str) -> Result<FileBlame, PortError> {
+        let working_copy = matches!(head, Head::WorkingCopy);
         if text.is_empty() {
-            return Ok(FileBlame::uncommitted(text));
+            return Ok(if working_copy {
+                FileBlame::uncommitted(text)
+            } else {
+                FileBlame::new(Vec::new(), Vec::new())
+            });
         }
         let repo_path = repo_path(file)?;
-        let commit = self.single("@")?;
+        let commit = self.single(&head.expression())?;
         let present = commit
             .tree()
             .path_value(repo_path.as_ref())
@@ -641,12 +866,16 @@ impl Session {
             .map_err(repo_error)?
             .is_present();
         if !present {
-            return Ok(FileBlame::uncommitted(text));
+            return if working_copy {
+                Ok(FileBlame::uncommitted(text))
+            } else {
+                Err(invalid(format!("`{file}` is not present at the bookmark")))
+            };
         }
         let mut annotator = FileAnnotator::from_commit(&commit, repo_path.as_ref())
             .block_on()
             .map_err(repo_error)?;
-        let expression = self.parsed("::@")?;
+        let expression = self.parsed(&format!("::{}", head.expression()))?;
         let domain = expression
             .resolve_user_expression(
                 self.repo.as_ref(),
@@ -679,7 +908,8 @@ impl Session {
             }
             let commit = origin
                 .map_err(|stopped| invalid(format!("blame stopped at {}", stopped.id().hex())))?;
-            let uncommitted = commit.id() == wc && commit.description().trim().is_empty();
+            let uncommitted =
+                working_copy && commit.id() == wc && commit.description().trim().is_empty();
             let key = if uncommitted {
                 None
             } else {
@@ -726,12 +956,17 @@ impl Session {
 
     fn stack_nodes(
         &self,
-        expression: &str,
+        expression: Arc<UserRevsetExpression>,
         workspaces: &[ReviewWorkspace],
     ) -> Result<Vec<StackNode>, PortError> {
-        let commits = self.commits(expression)?;
+        let mut commits = self
+            .evaluate(expression)
+            .evaluate_to_commits()
+            .map_err(|error| invalid(error.to_string()))?
+            .take(STACK_LIMIT + 1);
         let mut nodes = Vec::new();
-        for commit in commits.into_iter().take(STACK_LIMIT + 1) {
+        while let Some(commit) = commits.next().block_on() {
+            let commit = commit.map_err(|error| invalid(error.to_string()))?;
             let id = our_commit(commit.id());
             let refs = local_bookmarks(&self.repo, commit.id())?;
             let node_workspaces = workspaces
@@ -760,7 +995,7 @@ impl Session {
     }
 
     fn commits(&self, expression: &str) -> Result<Vec<Commit>, PortError> {
-        let evaluator = self.evaluator(expression)?;
+        let evaluator = self.evaluate(self.parsed(expression)?);
         evaluator
             .evaluate_to_commits()
             .map_err(|error| invalid(error.to_string()))?
@@ -788,14 +1023,13 @@ impl Session {
         self.repo.store().get_commit(id).map_err(repo_error)
     }
 
-    fn evaluator(&self, expression: &str) -> Result<RevsetExpressionEvaluator<'_>, PortError> {
-        let parsed = self.parsed(expression)?;
-        Ok(RevsetExpressionEvaluator::new(
+    fn evaluate(&self, expression: Arc<UserRevsetExpression>) -> RevsetExpressionEvaluator<'_> {
+        RevsetExpressionEvaluator::new(
             self.repo.as_ref(),
             Arc::clone(&self.extensions),
             &self.id_prefix,
-            parsed,
-        ))
+            expression,
+        )
     }
 
     fn parsed(&self, expression: &str) -> Result<Arc<UserRevsetExpression>, PortError> {
@@ -1120,17 +1354,19 @@ fn git_diff(
 }
 
 fn review_workspace(
-    name: &WorkspaceName,
+    name: &str,
     path: PathBuf,
     commit: &Commit,
-) -> Result<ReviewWorkspace, PortError> {
-    Ok(ReviewWorkspace {
-        name: name.as_str().to_string(),
+    kind: WorkspaceKind,
+) -> ReviewWorkspace {
+    ReviewWorkspace {
+        name: name.to_string(),
         path,
         head: revision_of(commit),
-        is_default: name.as_str() == WorkspaceName::DEFAULT.as_str(),
+        is_default: kind == WorkspaceKind::Checkout && name == WorkspaceName::DEFAULT.as_str(),
+        kind,
         active_at: Some(commit.committer().timestamp.timestamp.0 / 1000),
-    })
+    }
 }
 
 fn revision_of(commit: &Commit) -> Revision {
@@ -1189,31 +1425,6 @@ fn local_bookmarks(repo: &ReadonlyRepo, id: &JjCommitId) -> Result<Vec<String>, 
 
 fn repo_path(path: &ReviewPath) -> Result<RepoPathBuf, PortError> {
     RepoPathBuf::from_internal_string(path.as_str()).map_err(|error| invalid(error.to_string()))
-}
-
-fn file_bytes(
-    store: &jj_lib::store::Store,
-    path: &RepoPath,
-    value: Merge<Option<TreeValue>>,
-) -> Result<Vec<u8>, PortError> {
-    let Some(file) = value.as_resolved() else {
-        return Err(invalid(format!(
-            "`{}` is conflicted",
-            path.as_internal_file_string()
-        )));
-    };
-    let Some(TreeValue::File { id, .. }) = file else {
-        return Err(invalid(format!(
-            "`{}` is not a file",
-            path.as_internal_file_string()
-        )));
-    };
-    let mut bytes = Vec::new();
-    let mut reader = store.read_file(path, id).block_on().map_err(repo_error)?;
-    futures::io::AsyncReadExt::read_to_end(&mut reader, &mut bytes)
-        .block_on()
-        .map_err(repo_error)?;
-    Ok(bytes)
 }
 
 fn auto_track_matcher(settings: &UserSettings, root: &Path) -> Result<Box<dyn Matcher>, PortError> {

@@ -33,7 +33,7 @@ impl AppState {
                     .as_deref()
                     .is_some_and(|root| self.protects_feedback(root, name));
             if let Some(current) = listed.iter_mut().find(|e| e.workspace.name == *name) {
-                if current.workspace.path == entry.workspace.path {
+                if super::same_checkout(&current.workspace, &entry.workspace) {
                     continue;
                 }
                 if !protected {
@@ -50,9 +50,11 @@ impl AppState {
             }
             let keep_saved = !entry.review.drafts.is_empty()
                 && (self.recovery.contains(name)
-                    || listed
-                        .iter()
-                        .any(|e| e.workspace.path == entry.workspace.path));
+                    || entry.workspace.checkout_path().is_some_and(|path| {
+                        listed
+                            .iter()
+                            .any(|e| e.workspace.checkout_path() == Some(path))
+                    }));
             if !keep_saved && !protected {
                 continue;
             }
@@ -199,7 +201,7 @@ impl AppState {
                     .workspaces
                     .iter()
                     .find(|entry| entry.workspace.name == *name)?;
-                if entry.workspace.path != workspace.path {
+                if !super::same_checkout(&entry.workspace, workspace) {
                     return None;
                 }
                 let cached = self.cached(name)?;

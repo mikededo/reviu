@@ -4,7 +4,7 @@ use reviu_core::app::state::feedback::{Choice, FeedbackEffect, FeedbackMsg, Feed
 use reviu_core::app::state::{AppState, Route, update};
 use reviu_core::app::view::review_preview;
 use reviu_core::domain::review::{Comment, FeedbackThread, Target};
-use reviu_core::domain::workspace::RepoPath;
+use reviu_core::domain::workspace::{RepoPath, WorkspaceKind};
 use reviu_core::ports::ThreadCandidates;
 
 use super::*;
@@ -144,6 +144,59 @@ fn receipt(id: &str, path: &str) -> FeedbackThread {
         url: info.url,
         workspace_path: path.into(),
     }
+}
+
+#[test]
+fn bookmark_feedback_does_not_inherit_the_checkout_handoff_or_block_behind_its_send() {
+    let (mut state, mut ports, _) = fixture(
+        vec![here("handoff")],
+        WorkspaceReview {
+            note: "Checkout feedback".into(),
+            ..WorkspaceReview::default()
+        },
+    );
+    let mut bookmark = entry(
+        "branch",
+        WorkspaceReview {
+            note: "Bookmark feedback".into(),
+            ..WorkspaceReview::default()
+        },
+    );
+    bookmark.workspace.kind = WorkspaceKind::Bookmark;
+    bookmark.workspace.path = "/repo".into();
+    state.workspaces[0].workspace.path = "/repo".into();
+    state.workspaces.push(bookmark);
+    with_handoff(&mut ports, "/repo", "handoff");
+    assert_eq!(
+        open(&mut state, &ports).target.id.as_deref(),
+        Some("handoff")
+    );
+    let _pending_checkout_send = only(send(&mut state));
+
+    let effects = update(&mut state, Msg::OpenWorkspace("branch".into()));
+    for effect in effects {
+        if matches!(
+            effect,
+            Effect::LoadDiff { .. } | Effect::Feedback(FeedbackEffect::Candidates { .. })
+        ) {
+            update(&mut state, run_effect(&ports, effect));
+        }
+    }
+    let bookmark_panel = panel(&state).unwrap();
+    assert!(bookmark_panel.target.id.is_none());
+    assert!(
+        bookmark_panel
+            .choices
+            .iter()
+            .any(|choice| choice.id.as_deref() == Some("handoff"))
+    );
+    choose(&mut state, Choice::New);
+    let effect = only(send(&mut state));
+    assert!(
+        matches!(effect, Effect::Feedback(FeedbackEffect::Send { message, .. })
+        if message.contains("\nBookmark: branch (sin workspace propio; repo: /repo)\n\n")
+        && !message.contains("Ruta del workspace:"))
+    );
 }
 
 #[test]

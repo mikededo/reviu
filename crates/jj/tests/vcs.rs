@@ -3,7 +3,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use reviu_core::domain::diff::{Diff, FileStatus, LineKind, fnv1a_64};
-use reviu_core::domain::workspace::{BookmarkLevel, CommitId, Workspace, WorkspaceBookmarks};
+use reviu_core::domain::files::FileContent;
+use reviu_core::domain::workspace::{
+    BookmarkLevel, CommitId, RepoPath, Workspace, WorkspaceBookmarks, WorkspaceKind,
+};
 use reviu_core::ports::{DiffTarget, PortError, Snapshot, Vcs};
 use reviu_jj::JjCli;
 use tempfile::TempDir;
@@ -228,6 +231,151 @@ fn workspaces_lists_both_with_paths_and_heads_without_snapshotting() {
     let after = cli.workspaces(&repo).expect("workspaces again");
     let default_after = find_workspace(&after, "default");
     assert_eq!(default_after.head.commit, before);
+}
+
+#[test]
+fn loose_bookmark_listing_selects_local_heads_outside_trunk_and_checkout_history() {
+    if !jj_available() {
+        return;
+    }
+    let fixture = setup();
+    let root = &fixture.root;
+    run_jj(
+        &fixture.second,
+        &["bookmark", "create", "in-checkout", "-r", "@"],
+    );
+    run_jj(&fixture.second, &["new"]);
+    run_jj(root, &["bookmark", "create", "in-trunk", "-r", "main"]);
+    run_jj(root, &["new", "main"]);
+    fs::write(root.join("trunk.txt"), "trunk advanced\n").unwrap();
+    run_jj(root, &["commit", "-m", "advance trunk"]);
+    run_jj(root, &["bookmark", "set", "main", "-r", "@-"]);
+    run_jj(root, &["git", "push", "--bookmark", "main"]);
+    run_jj(root, &["new", "main"]);
+    commit_with_file(root, "first.txt", "first\n", "first level");
+    run_jj(root, &["bookmark", "create", "first"]);
+    run_jj(root, &["new"]);
+    let head = commit_with_file(root, "next.txt", "next\n", "next level");
+    run_jj(root, &["bookmark", "create", "team/head", "z-alias"]);
+    run_jj(root, &["new", "main"]);
+    commit_with_file(root, "collision.txt", "collision\n", "colliding name");
+    run_jj(root, &["bookmark", "create", "second"]);
+    run_jj(root, &["new", "main"]);
+    commit_with_file(root, "sibling.txt", "sibling\n", "sibling");
+    run_jj(root, &["bookmark", "create", "sibling"]);
+    run_jj(root, &["new", "main"]);
+
+    let cli = JjCli::new();
+    let repo = cli.repo(root).expect("repo");
+    let listed = cli.workspaces(&repo).expect("list");
+    let loose: Vec<_> = listed
+        .iter()
+        .filter(|ws| ws.kind == WorkspaceKind::Bookmark)
+        .collect();
+    assert_eq!(
+        loose.iter().map(|ws| ws.name.as_str()).collect::<Vec<_>>(),
+        ["sibling", "team/head"]
+    );
+    let chain = loose[1];
+    assert_eq!(chain.head.commit.as_str(), head);
+    assert_eq!(chain.path, repo.root);
+    assert!(!chain.is_default);
+    assert!(chain.active_at.is_some());
+    assert_eq!(
+        find_workspace(&listed, "second").kind,
+        WorkspaceKind::Checkout
+    );
+
+    let layout = cli.workspace_layout(&repo).expect("layout");
+    assert!(layout.parents.is_empty());
+    assert_eq!(
+        layout.bookmarks["team/head"]
+            .levels
+            .iter()
+            .map(|level| level.refs.as_slice())
+            .collect::<Vec<_>>(),
+        [
+            vec!["first".to_string()],
+            vec!["team/head".to_string(), "z-alias".to_string()]
+        ],
+    );
+    let stack = cli
+        .stack_with_known(chain, &listed)
+        .expect("stack")
+        .expect("chain");
+    assert_eq!(stack.head, chain.head.commit);
+    assert!(stack.nodes.iter().all(|node| node.workspaces.is_empty()));
+}
+
+#[test]
+fn bookmark_reads_keep_the_commit_range_and_tree_when_the_checkout_changes() {
+    if !jj_available() {
+        return;
+    }
+    let fixture = setup();
+    let root = &fixture.root;
+    run_jj(root, &["new", "main"]);
+    let head = commit_with_file(root, "review.txt", "bookmark content\n", "");
+    run_jj(root, &["bookmark", "create", "loose"]);
+    run_jj(root, &["new", "main"]);
+
+    let cli = JjCli::new();
+    let repo = cli.repo(root).expect("repo");
+    let listed = cli.workspaces(&repo).expect("list");
+    let bookmark = find_workspace(&listed, "loose");
+    let checkout = find_workspace(&listed, "default");
+    let initial = cli
+        .diff(&repo, bookmark, Snapshot::Skip)
+        .expect("task diff");
+    assert_eq!(initial.range.base.as_str(), fixture.main_commit);
+    assert_eq!(initial.range.head.as_str(), head);
+    assert_eq!(paths(&initial), ["review.txt"]);
+
+    fs::write(root.join("review.txt"), "checkout content\n").expect("edit checkout");
+    fs::write(root.join("checkout-only.txt"), "checkout only\n").expect("edit checkout");
+    assert_eq!(
+        cli.diff(&repo, bookmark, Snapshot::Refresh).unwrap(),
+        initial
+    );
+    assert_eq!(
+        cli.compare(
+            &repo,
+            bookmark,
+            &initial.range.base,
+            None,
+            Snapshot::Refresh
+        )
+        .unwrap(),
+        initial,
+    );
+    let tree = cli.list_files(bookmark, Snapshot::Refresh).unwrap();
+    assert_eq!(
+        tree,
+        [RepoPath::new("base.txt"), RepoPath::new("review.txt")]
+    );
+    let path = RepoPath::new("review.txt");
+    let FileContent::Text(text) = cli.read_file(bookmark, &path).unwrap() else {
+        panic!("text file")
+    };
+    assert_eq!(text.as_str(), "bookmark content\n");
+    let blame = cli.blame(bookmark, &path, text.as_str()).unwrap();
+    assert_eq!(
+        blame.line(0).unwrap().commit.as_ref(),
+        Some(&initial.range.head)
+    );
+    assert_eq!(
+        cli.list_revisions(bookmark).unwrap()[0].commit,
+        initial.range.head
+    );
+
+    let still_listed = cli.workspaces(&repo).unwrap();
+    assert_eq!(find_workspace(&still_listed, "default").head, checkout.head);
+    let refreshed = cli.diff(&repo, checkout, Snapshot::Refresh).unwrap();
+    assert_ne!(refreshed.range.head, checkout.head.commit);
+    assert_eq!(
+        cli.diff(&repo, bookmark, Snapshot::Refresh).unwrap(),
+        initial
+    );
 }
 
 #[test]
@@ -996,6 +1144,71 @@ fn workspace_levels_are_the_bookmarks_between_each_workspace_and_its_parent() {
         },
         "a single bookmark is the task: no toggle"
     );
+}
+
+#[test]
+fn long_loose_history_does_not_spend_the_checkout_layout_budget() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    if !jj_available() {
+        return;
+    }
+    let fixture = setup();
+    let root = &fixture.root;
+    run_jj(&fixture.second, &["new", "main"]);
+    let parent = commit_with_file(&fixture.second, "stack.txt", "parent\n", "stack parent");
+    run_jj(root, &["bookmark", "create", "stack-base", "-r", &parent]);
+    let child = fixture._temp.path().join("child");
+    add_workspace(root, &child, "child", &parent);
+    let tip = commit_with_file(&child, "stack.txt", "child\n", "stack child");
+    run_jj(root, &["bookmark", "create", "stack-tip", "-r", &tip]);
+
+    let cli = JjCli::new();
+    let repo = cli.repo(root).unwrap();
+    let checkout_layout = cli.workspace_layout(&repo).unwrap();
+    assert_eq!(checkout_layout.parents["child"].name, "second");
+    assert!(checkout_layout.bookmarks.contains_key("child"));
+
+    let mut import = Command::new("git")
+        .current_dir(root)
+        .arg(format!(
+            "--git-dir={}",
+            fixture._temp.path().join("origin.git").display()
+        ))
+        .args(["fast-import", "--quiet"])
+        .stdin(Stdio::piped())
+        .spawn()
+        .expect("start fast-import");
+    let mut stream = import.stdin.take().expect("import stdin");
+    for i in 0..4100 {
+        writeln!(
+            stream,
+            "commit refs/heads/long-topic\ncommitter Test <test@example.test> {} +0000\ndata 2\nok",
+            1_700_000_000 + i
+        )
+        .unwrap();
+        if i == 0 {
+            writeln!(stream, "from {}", fixture.main_commit).unwrap();
+        }
+        writeln!(stream).unwrap();
+    }
+    drop(stream);
+    assert!(import.wait().unwrap().success());
+    run_jj(root, &["git", "fetch", "--bookmark", "long-topic"]);
+    run_jj(
+        root,
+        &["bookmark", "set", "long-topic", "-r", "long-topic@origin"],
+    );
+    let listed = cli.workspaces(&repo).unwrap();
+    assert_eq!(
+        find_workspace(&listed, "long-topic").kind,
+        WorkspaceKind::Bookmark
+    );
+
+    let with_loose = cli.workspace_layout(&repo).unwrap();
+    assert_eq!(with_loose.parents, checkout_layout.parents);
+    assert_eq!(with_loose.bookmarks, checkout_layout.bookmarks);
 }
 
 #[test]

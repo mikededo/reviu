@@ -184,6 +184,7 @@ fn a_replacement_inherits_the_disk_review_but_not_its_feedback_destination() {
                     name: "ws".into(),
                     path: "/checkouts/replacement".into(),
                     is_default: false,
+                    kind: Default::default(),
                     active_at: None,
                     head: Revision {
                         commit: sent_head,

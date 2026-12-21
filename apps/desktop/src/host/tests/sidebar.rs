@@ -598,6 +598,51 @@ fn empty_group_is_hidden_when_the_project_has_no_empty_rows() {
     assert!(app.find("workspace-main").is_some());
 }
 
+#[test]
+fn bookmarks_render_after_the_empty_group_without_checkout_actions() {
+    let section = "bookmark-section-/repo";
+    assert!(!mount(EMPTY_SNAPSHOT, "dark", false).shown(section));
+
+    let snapshot = EMPTY_SNAPSHOT
+        .replace(
+            "launch = { editor = false, terminal = false }",
+            "launch = { editor = true, terminal = true }",
+        )
+        .replace(
+            "empty_open = false,",
+            r#"empty_open = false,
+            bookmark_rows = {
+                {
+                    name = "topic",
+                    status = "unreviewed",
+                    working = false,
+                    active = false,
+                    hidden = false,
+                },
+            },"#,
+        );
+    let mut app = mount(&snapshot, "dark", true);
+    assert_eq!(app.text(section), "Bookmarks");
+    assert!(app.bounds("empty-/repo").y < app.bounds(section).y);
+    assert!(app.bounds(section).y < app.bounds("workspace-topic").y);
+    right_click(&mut app, "workspace-topic");
+    for label in [
+        "Abrir revisión",
+        "Copiar nombre",
+        "Marcar como revisado",
+        "Ocultar",
+    ] {
+        assert!(app.find(&format!(r#"role:menuitem "{label}""#)).is_some());
+    }
+    for label in [
+        "Abrir en el editor",
+        "Abrir en la terminal",
+        "Copiar ruta del workspace",
+    ] {
+        assert!(app.find(&format!(r#"role:menuitem "{label}""#)).is_none());
+    }
+}
+
 fn menu_snapshot(editor: bool, terminal: bool) -> String {
     format!(
         r#"{{

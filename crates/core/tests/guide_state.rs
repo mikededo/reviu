@@ -23,7 +23,7 @@ use reviu_core::domain::review::{
 };
 use reviu_core::domain::settings::Settings;
 use reviu_core::domain::workspace::{
-    ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace,
+    ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace, WorkspaceKind,
 };
 use reviu_core::ports::{
     GuideStore, PortError, ReviewStore, SettingsStore, Snapshot, ThreadInfo, ThreadMessage,
@@ -51,6 +51,7 @@ fn ws(name: &str) -> Workspace {
             description: "desc".into(),
         },
         is_default: name == "default",
+        kind: Default::default(),
         active_at: None,
     }
 }
@@ -456,6 +457,37 @@ impl Harness {
             },
         )
     }
+}
+
+#[test]
+fn bookmark_guide_requests_never_target_the_default_checkout() {
+    let mut state = AppState::new();
+    let mut bookmark = ws("branch");
+    bookmark.kind = WorkspaceKind::Bookmark;
+    bookmark.path = "/repo".into();
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((
+            repo(),
+            vec![WorkspaceEntry {
+                workspace: bookmark,
+                review: WorkspaceReview::default(),
+                review_error: None,
+                threads: Vec::new(),
+                stats: Load::Idle,
+            }],
+        ))),
+    );
+    update(&mut state, Msg::OpenWorkspace("branch".into()));
+    state.open.as_mut().unwrap().guide_load = GuideLoad::Missing;
+
+    assert!(matches!(
+        view::guide(&state),
+        Some(GuideScreen::Empty {
+            request: Some(view::RequestView::Unavailable)
+        })
+    ));
+    assert!(update(&mut state, Msg::RequestGuide).is_empty());
 }
 
 #[test]

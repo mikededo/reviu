@@ -7,8 +7,8 @@ use reviu_core::app::view::{SidebarConnectorStart, SidebarConnectors, SidebarIte
 use reviu_core::domain::review::WorkspaceReview;
 use reviu_core::domain::settings::Settings;
 use reviu_core::domain::workspace::{
-    ChangeId, CommitId, Repo, Revision, StackNode, Workspace, WorkspaceBookmarks, WorkspaceLayout,
-    workspace_layout,
+    ChangeId, CommitId, Repo, Revision, StackNode, Workspace, WorkspaceBookmarks, WorkspaceKind,
+    WorkspaceLayout, workspace_layout,
 };
 
 fn node(
@@ -41,6 +41,7 @@ fn ws(name: &str, head: &str) -> Workspace {
             description: format!("{name} description"),
         },
         is_default: false,
+        kind: Default::default(),
         active_at: None,
     }
 }
@@ -200,6 +201,64 @@ fn load_levels(effects: &[Effect]) -> Vec<(CommitId, CommitId, u64)> {
             _ => None,
         })
         .collect()
+}
+
+#[test]
+fn loose_rows_have_their_own_section_and_never_change_the_checkout_rail_or_empty_group() {
+    let baseline = shop_state();
+    let before = sidebar(&baseline).into_iter().next().unwrap();
+    let mut state = shop_state();
+    let mut loose = entry("team/topic", "topic");
+    loose.workspace.kind = WorkspaceKind::Bookmark;
+    loose.workspace.path = repo().root;
+    loose.stats = Load::Ready(DiffStats {
+        files: 1,
+        additions: 2,
+        deletions: 1,
+    });
+    let mut empty = loose.clone();
+    empty.workspace.name = "empty-bookmark".to_string();
+    empty.stats = Load::Ready(DiffStats::default());
+    let mut hidden = loose.clone();
+    hidden.workspace.name = "hidden-bookmark".to_string();
+    hidden.review.hidden = true;
+    let mut pending = loose.clone();
+    pending.workspace.name = "pending-bookmark".to_string();
+    pending.stats = Load::Idle;
+    state.workspaces.extend([loose, empty, hidden, pending]);
+    state.bookmarks.insert(
+        "team/topic".to_string(),
+        shop_layout().bookmarks["movement"].clone(),
+    );
+    state
+        .open_levels
+        .insert((repo().root, "team/topic".to_string()));
+
+    let shown = sidebar(&state).into_iter().next().unwrap();
+    assert_eq!(shown.rows, before.rows);
+    assert_eq!(shown.rail, before.rail);
+    assert_eq!(shown.empty, before.empty);
+    assert_eq!(shown.bookmark_rows.len(), 3);
+    assert_eq!(shown.bookmark_rows[0].name, "team/topic");
+    assert!(shown.bookmark_rows[0].checkout_path.is_none());
+    assert_eq!(
+        shown.bookmark_rows[1].level.as_ref().unwrap().label,
+        "bank-account"
+    );
+    assert_eq!(
+        shown.bookmark_rows[2].level.as_ref().unwrap().label,
+        "movement-detail"
+    );
+
+    state.show_hidden = true;
+    let shown = sidebar(&state).into_iter().next().unwrap();
+    assert_eq!(shown.bookmark_rows.last().unwrap().name, "hidden-bookmark");
+    assert!(
+        !shown
+            .bookmark_rows
+            .iter()
+            .any(|row| row.name == "empty-bookmark")
+    );
 }
 
 #[test]

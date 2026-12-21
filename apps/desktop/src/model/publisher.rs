@@ -747,6 +747,7 @@ struct SidebarEntryInput {
     name: String,
     path: PathBuf,
     default: bool,
+    kind: reviu_core::domain::workspace::WorkspaceKind,
     head: CommitId,
     // Orders Home's workspaces and projects; it can change while the head stays.
     active_at: Option<i64>,
@@ -771,6 +772,7 @@ impl SidebarEntryInput {
             name: entry.workspace.name.clone(),
             path: entry.workspace.path.clone(),
             default: entry.workspace.is_default,
+            kind: entry.workspace.kind,
             head: entry.workspace.head.commit.clone(),
             active_at: entry.workspace.active_at,
             reviewed_at: entry.review.reviewed_at.clone(),
@@ -785,6 +787,7 @@ impl SidebarEntryInput {
         self.name == entry.workspace.name
             && self.path == entry.workspace.path
             && self.default == entry.workspace.is_default
+            && self.kind == entry.workspace.kind
             && self.head == entry.workspace.head.commit
             && self.active_at == entry.workspace.active_at
             && self.reviewed_at == entry.review.reviewed_at
@@ -1307,6 +1310,7 @@ impl CodeOpenInput {
 }
 
 struct OpenEntryInput {
+    kind: reviu_core::domain::workspace::WorkspaceKind,
     name: String,
     path: PathBuf,
     head: CommitId,
@@ -1317,6 +1321,7 @@ struct OpenEntryInput {
 impl OpenEntryInput {
     fn capture(entry: &WorkspaceEntry) -> Self {
         Self {
+            kind: entry.workspace.kind,
             name: entry.workspace.name.clone(),
             path: entry.workspace.path.clone(),
             head: entry.workspace.head.commit.clone(),
@@ -1329,6 +1334,7 @@ impl OpenEntryInput {
         self.name == entry.workspace.name
             && self.path == entry.workspace.path
             && self.head == entry.workspace.head.commit
+            && self.kind == entry.workspace.kind
             && self.same_code_review(&entry.review)
             && self.review_error == entry.review_error
     }
@@ -1345,6 +1351,7 @@ impl OpenEntryInput {
     fn update(&mut self, entry: &WorkspaceEntry) {
         self.name.clone_from(&entry.workspace.name);
         self.path.clone_from(&entry.workspace.path);
+        self.kind = entry.workspace.kind;
         if self.head != entry.workspace.head.commit {
             self.head.clone_from(&entry.workspace.head.commit);
         }

@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 
 use crate::app::view::review_preview;
 use crate::domain::review::{Comment, FeedbackThread, WorkspaceReview};
-use crate::domain::workspace::{CommitId, Repo, Workspace};
+use crate::domain::workspace::{CommitId, Repo, Workspace, WorkspaceKind};
 use crate::ports::{PortError, ThreadCandidates, ThreadInfo};
 
 use super::{AppState, Effect, Msg, Ports, ReviewEdit, Route, WorkspaceEntry, record_review_edit};
@@ -79,6 +79,7 @@ pub enum FeedbackEffect {
         request: u64,
         repo: Repo,
         workspace_path: PathBuf,
+        kind: WorkspaceKind,
     },
     Send {
         request: u64,
@@ -95,16 +96,35 @@ pub(super) fn run(ports: &Ports, effect: FeedbackEffect) -> Msg {
             request,
             repo,
             workspace_path,
-        } => FeedbackMsg::CandidatesLoaded {
-            request,
-            handoff: ports
-                .reviews
-                .handoff_thread(&repo, &workspace_path)
-                .unwrap_or_default(),
-            result: threads
+            kind,
+        } => {
+            let handoff = match kind {
+                WorkspaceKind::Checkout => ports
+                    .reviews
+                    .handoff_thread(&repo, &workspace_path)
+                    .unwrap_or_default(),
+                WorkspaceKind::Bookmark => None,
+            };
+            let result = threads
                 .feedback_candidates(&repo, &workspace_path)
-                .map_err(error_text),
-        },
+                .map(|mut candidates| {
+                    if kind == WorkspaceKind::Bookmark {
+                        for thread in &mut candidates.available {
+                            thread.here = false;
+                        }
+                        candidates
+                            .available
+                            .sort_by(|left, right| right.updated_at.cmp(&left.updated_at));
+                    }
+                    candidates
+                })
+                .map_err(error_text);
+            FeedbackMsg::CandidatesLoaded {
+                request,
+                handoff,
+                result,
+            }
+        }
         FeedbackEffect::Send {
             request,
             repo,
@@ -131,6 +151,7 @@ pub(super) fn run(ports: &Ports, effect: FeedbackEffect) -> Msg {
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
 struct Checkout {
+    kind: WorkspaceKind,
     root: PathBuf,
     name: String,
     path: PathBuf,
@@ -139,6 +160,7 @@ struct Checkout {
 impl Checkout {
     fn new(repo: &Repo, workspace: &Workspace) -> Self {
         Self {
+            kind: workspace.kind,
             root: repo.root.clone(),
             name: workspace.name.clone(),
             path: workspace.path.clone(),
@@ -146,7 +168,7 @@ impl Checkout {
     }
 
     fn matches(&self, workspace: &Workspace) -> bool {
-        self.name == workspace.name && self.path == workspace.path
+        self.kind == workspace.kind && self.name == workspace.name && self.path == workspace.path
     }
 }
 
@@ -219,6 +241,7 @@ impl SubmittedReview {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct SentEdit {
+    kind: WorkspaceKind,
     head: CommitId,
     thread: FeedbackThread,
     review: SubmittedReview,
@@ -226,7 +249,7 @@ pub(super) struct SentEdit {
 
 impl SentEdit {
     pub(super) fn applies_to(&self, workspace: &Workspace) -> bool {
-        self.thread.workspace_path == workspace.path
+        self.kind == workspace.kind && self.thread.workspace_path == workspace.path
     }
 
     pub(super) fn apply(&self, review: &mut WorkspaceReview) {
@@ -262,9 +285,13 @@ impl Feedback {
     }
 
     fn sending(&self, checkout: &Checkout) -> bool {
-        self.deliveries
-            .values()
-            .any(|send| send.checkout.root == checkout.root && send.checkout.path == checkout.path)
+        self.deliveries.values().any(|send| {
+            let pending = &send.checkout;
+            pending.kind == checkout.kind
+                && pending.root == checkout.root
+                && pending.path == checkout.path
+                && (checkout.kind == WorkspaceKind::Checkout || pending.name == checkout.name)
+        })
     }
 }
 
@@ -342,12 +369,14 @@ fn open_panel(state: &mut AppState) -> Vec<Effect> {
         session.loading = !has_candidates;
         session.lookup_error = None;
     }
+    let kind = checkout.kind;
     state.feedback.open = Some(checkout);
     state.feedback.changed();
     vec![Effect::Feedback(FeedbackEffect::Candidates {
         request,
         repo,
         workspace_path: path,
+        kind,
     })]
 }
 
@@ -367,6 +396,7 @@ pub(super) fn prefetch(state: &mut AppState) -> Option<Effect> {
         return None;
     }
     let request = state.feedback.fresh_id();
+    let kind = checkout.kind;
     let session = state.feedback.sessions.entry(checkout).or_default();
     session.ticket = request;
     session.pending = true;
@@ -375,6 +405,7 @@ pub(super) fn prefetch(state: &mut AppState) -> Option<Effect> {
         request,
         repo,
         workspace_path: path,
+        kind,
     }))
 }
 
@@ -496,7 +527,9 @@ pub(super) fn update(state: &mut AppState, msg: FeedbackMsg) -> Vec<Effect> {
             Vec::new()
         }
         FeedbackMsg::HandoffRecorded(root) => {
-            if open_session(state).is_some_and(|(_, _, checkout)| checkout.root == root) {
+            if open_session(state).is_some_and(|(_, _, checkout)| {
+                checkout.root == root && checkout.kind == WorkspaceKind::Checkout
+            }) {
                 open_panel(state)
             } else {
                 Vec::new()
@@ -673,6 +706,7 @@ fn delivered(
             .map(|draft| (draft.id.clone(), draft.clone())),
     );
     let edit = SentEdit {
+        kind: checkout.kind,
         head,
         thread: receipt,
         review,

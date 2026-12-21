@@ -54,13 +54,15 @@ pub struct SidebarProject {
     pub rows: Vec<SidebarItem>,
     pub empty: Vec<SidebarItem>,
     pub empty_open: bool,
+    pub bookmark_rows: Vec<SidebarItem>,
     pub rail: Vec<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct SidebarItem {
     pub name: String,
-    pub path: PathBuf,
+    #[serde(rename = "path")]
+    pub checkout_path: Option<PathBuf>,
     pub status: ReviewStatus,
     pub working: bool,
     pub active: bool,
@@ -162,6 +164,7 @@ fn sidebar_project(
         rows: Vec::new(),
         empty: Vec::new(),
         empty_open: state.open_empty.contains(path),
+        bookmark_rows: Vec::new(),
         rail: Vec::new(),
     }
 }
@@ -174,6 +177,7 @@ fn sidebar_rows(
     bookmarks: &BTreeMap<String, WorkspaceBookmarks>,
 ) {
     let mut rows = Vec::new();
+    let mut bookmark_rows = Vec::new();
     let mut pending = false;
     for entry in entries {
         let hidden = entry.review.hidden;
@@ -191,7 +195,7 @@ fn sidebar_rows(
             project.live && crate::app::state::workspace_active(state, &entry.workspace.name);
         let item = SidebarItem {
             name: entry.workspace.name.clone(),
-            path: entry.workspace.path.clone(),
+            checkout_path: entry.workspace.checkout_path().map(Path::to_path_buf),
             status,
             working: working(entry),
             active,
@@ -205,7 +209,11 @@ fn sidebar_rows(
             levels_open: false,
             level: None,
         };
-        if !empty || (active && state.settings.hide_empty) {
+        if item.checkout_path.is_none() {
+            if !empty {
+                bookmark_rows.push(item);
+            }
+        } else if !empty || (active && state.settings.hide_empty) {
             rows.push(item);
         } else if !state.settings.hide_empty {
             project.empty.push(item);
@@ -213,7 +221,12 @@ fn sidebar_rows(
     }
     let forest = sidebar_forest(state, &project.path, rows, parents);
     project.rows = with_levels(state, &project.path, project.live, forest, bookmarks);
-    project.inert = !pending && project.rows.is_empty() && project.empty.is_empty();
+    project.bookmark_rows =
+        with_levels(state, &project.path, project.live, bookmark_rows, bookmarks);
+    project.inert = !pending
+        && project.rows.is_empty()
+        && project.empty.is_empty()
+        && project.bookmark_rows.is_empty();
     let mut rail: Vec<usize> = project
         .rows
         .iter()
@@ -368,7 +381,7 @@ fn level_rows(
             SidebarItem {
                 // A name no workspace can take keeps the sub-row apart in the connectors.
                 name: format!("{}\u{1}{}", row.name, commit.as_str()),
-                path: row.path.clone(),
+                checkout_path: row.checkout_path.clone(),
                 status: row.status,
                 working: false,
                 active,
@@ -956,11 +969,20 @@ pub fn review_preview(state: &AppState) -> ReviewPreview {
         .and_then(|open| open.diff.ready())
         .map(|diff| diff.range.head.short())
         .unwrap_or_else(|| entry.workspace.head.commit.short());
+    let location = if entry.workspace.checkout_path().is_none() {
+        Some(format!(
+            "Bookmark: {name} (sin workspace propio; repo: {})",
+            entry.workspace.path.display()
+        ))
+    } else {
+        super::state::feedback::new_thread_path(state)
+            .map(|path| format!("Ruta del workspace: {}", path.display()))
+    };
     ReviewPreview {
         message: review_message(
             name,
             &revision,
-            super::state::feedback::new_thread_path(state),
+            location,
             &files,
             &guide,
             &entry.review.note,
@@ -1070,7 +1092,7 @@ fn guide_items(drafts: &[DraftView], resolved: Option<&ResolvedGuide>) -> Vec<Re
 fn review_message(
     name: &str,
     revision: &str,
-    workspace_path: Option<&std::path::Path>,
+    location: Option<String>,
     files: &[ReviewFileGroup],
     guide: &[ReviewGuideItemView],
     note: &str,
@@ -1113,9 +1135,7 @@ fn review_message(
         return String::new();
     }
     let mut lines = vec![format!("Feedback de revisión · {name} (rev {revision})")];
-    if let Some(path) = workspace_path {
-        lines.push(format!("Ruta del workspace: {}", path.display()));
-    }
+    lines.extend(location);
     lines.push(String::new());
     lines.extend(body);
     lines.join("\n")

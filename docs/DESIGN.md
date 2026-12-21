@@ -14,7 +14,7 @@ Use monospace for code and identifiers. Let names lead; truncate them before dis
 
 ## Layout
 
-Align controls on a shared baseline. Reserve space for late data and hover actions so a target never moves under the pointer. Keep rows out of a list until they can appear in their final position.
+Align controls on a shared baseline. Reserve space for late data and hover actions so a target never moves under the pointer. Keep rows out of a list until they can appear in their final position. Label only the secondary group, and only when it has rows.
 
 When large files are still loading, keep the reader on the same line and show the loading status in place of review progress. Keep review actions disabled until the full patch arrives.
 

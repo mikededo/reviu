@@ -10,7 +10,7 @@ use serde::Serialize;
 
 use crate::domain::diff::{Diff, FileDiff, FileStatus, Line, LineKind};
 use crate::domain::settings::{DiffLayout, TestBody};
-use crate::domain::workspace::{DiffRange, RepoPath};
+use crate::domain::workspace::{DiffRange, RepoPath, Workspace};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Row {
@@ -426,7 +426,7 @@ impl ComposerLines {
 }
 
 pub(crate) struct OutlineView<'a> {
-    pub checkout: &'a std::path::Path,
+    pub workspace: &'a Workspace,
     pub outlines: &'a mut Outlines,
     pub session: &'a Session,
     pub drafts: &'a [Comment],
@@ -453,7 +453,7 @@ impl OutlineView<'_> {
         );
         for index in outline.order(sort, &drafts) {
             let draft = drafts[index];
-            let key = outline.identity(self.checkout, index);
+            let key = outline.identity(self.workspace, index);
             let open = self.session.open.get(&key).copied().unwrap_or(draft);
             rows.push(
                 1,

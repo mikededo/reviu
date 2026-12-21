@@ -35,9 +35,14 @@ function M.read(read: () -> any): any
 	return if type(view) == "table" then view.request else nil
 end
 
+function M.can_request(read: () -> any): boolean
+	local request = M.read(read)
+	return type(request) ~= "table" or request.state ~= "unavailable"
+end
+
 function M.send(read: () -> any, dispatch: Dispatch)
 	local view = guide(read)
-	if type(view) == "table" then
+	if type(view) == "table" and M.can_request(read) then
 		dispatch("request_guide", view.workspace_key)
 	end
 end
@@ -134,7 +139,7 @@ function M.bar(read: () -> any, dispatch: Dispatch): Node
 		local view = ready()
 		if view == nil then
 			return ""
-		elseif view.request ~= nil then
+		elseif view.request ~= nil and M.can_request(read) then
 			return "request"
 		end
 		return if view.stale_notice == true then "stale" else ""
@@ -173,8 +178,10 @@ function M.bar(read: () -> any, dispatch: Dispatch): Node
 						line_height = "$font.line.md",
 						color = "$text.secondary",
 					},
-					InlineAction("guide-update", "Actualizar guía", function()
-						M.send(read, dispatch)
+					ui.show(function(): boolean return M.can_request(read) end, function(): Node
+						return InlineAction("guide-update", "Actualizar guía", function()
+							M.send(read, dispatch)
+						end)
 					end),
 					ignore(read, dispatch),
 				}

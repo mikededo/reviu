@@ -27,6 +27,7 @@ pub struct SidebarConnector {
 #[derive(Default)]
 pub struct SidebarConnectors {
     projects: HashMap<PathBuf, ProjectConnectors>,
+    bookmarks: HashMap<PathBuf, ProjectConnectors>,
     #[cfg(test)]
     builds: usize,
 }
@@ -41,17 +42,21 @@ impl SidebarConnectors {
     pub fn update(&mut self, projects: &[SidebarProject]) {
         let roots: HashSet<_> = projects.iter().map(|project| &project.path).collect();
         self.projects.retain(|root, _| roots.contains(root));
+        self.bookmarks.retain(|root, _| roots.contains(root));
         for project in projects {
+            if project.bookmark_rows.is_empty() {
+                self.bookmarks.remove(&project.path);
+            } else {
+                let cached = self.bookmarks.entry(project.path.clone()).or_default();
+                if !cached.matches(&project.bookmark_rows) {
+                    cached.rebuild(&project.bookmark_rows);
+                }
+            }
             let cached = self.projects.entry(project.path.clone()).or_default();
             if cached.matches(&project.rows) {
                 continue;
             }
-            cached.topology = project
-                .rows
-                .iter()
-                .map(|row| (row.name.clone(), row.parent.clone(), row.stacked))
-                .collect();
-            cached.connectors = sidebar_connectors(&project.rows);
+            cached.rebuild(&project.rows);
             #[cfg(test)]
             {
                 self.builds += 1;
@@ -64,9 +69,22 @@ impl SidebarConnectors {
             .get(root)
             .map_or(&[], |project| project.connectors.as_slice())
     }
+    pub fn for_bookmarks(&self, root: &Path) -> &[SidebarConnector] {
+        self.bookmarks
+            .get(root)
+            .map_or(&[], |project| project.connectors.as_slice())
+    }
 }
 
 impl ProjectConnectors {
+    fn rebuild(&mut self, rows: &[SidebarItem]) {
+        self.topology = rows
+            .iter()
+            .map(|row| (row.name.clone(), row.parent.clone(), row.stacked))
+            .collect();
+        self.connectors = sidebar_connectors(rows);
+    }
+
     fn matches(&self, rows: &[SidebarItem]) -> bool {
         self.topology.len() == rows.len()
             && self
@@ -189,7 +207,7 @@ mod tests {
     fn row(name: &str, parent: Option<&str>) -> SidebarItem {
         SidebarItem {
             name: name.into(),
-            path: PathBuf::from("/project").join(name),
+            checkout_path: Some(PathBuf::from("/project").join(name)),
             status: ReviewStatus::Unreviewed,
             working: false,
             active: false,
@@ -218,6 +236,7 @@ mod tests {
             inert: false,
             empty: vec![],
             empty_open: false,
+            bookmark_rows: Vec::new(),
             rail: Vec::new(),
             rows: vec![
                 row("base", None),

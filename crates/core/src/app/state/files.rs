@@ -1,12 +1,11 @@
-use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use serde::Serialize;
 
 use crate::app::repo_tree::{RepoFiles, RepoRow};
 use crate::domain::files::{FileBlame, FileContent};
-use crate::domain::workspace::{RepoPath, Workspace};
+use crate::domain::workspace::{CommitId, RepoPath, Workspace, WorkspaceKey, WorkspaceKind};
 use crate::ports::Snapshot;
 
 use super::{AppState, Effect, Load, Msg, Ports, Route, Tab};
@@ -17,24 +16,47 @@ pub struct FileBrowser {
     pub filter: String,
     pub expanded: BTreeSet<RepoPath>,
     pub rows: Arc<Vec<RepoRow>>,
-    listed_head: Option<crate::domain::workspace::CommitId>,
+    listed_head: Option<CommitId>,
+    bookmark_head: Option<CommitId>,
     pub tabs: Vec<OpenFile>,
     pub active: Option<RepoPath>,
     list_request: Option<u64>,
 }
 
 impl FileBrowser {
-    fn new() -> Self {
+    fn new(workspace: &Workspace) -> Self {
         Self {
             files: Load::Loading,
             filter: String::new(),
             expanded: BTreeSet::new(),
             rows: Arc::new(Vec::new()),
             listed_head: None,
+            bookmark_head: (workspace.kind == WorkspaceKind::Bookmark)
+                .then(|| workspace.head.commit.clone()),
             tabs: Vec::new(),
             active: None,
             list_request: None,
         }
+    }
+
+    fn refresh_head(&mut self, workspace: &Workspace) -> bool {
+        if let Some(head) = &mut self.bookmark_head
+            && *head != workspace.head.commit
+        {
+            head.clone_from(&workspace.head.commit);
+            self.files = Load::Loading;
+            self.listed_head = None;
+            self.list_request = None;
+            for tab in &mut self.tabs {
+                tab.content = Load::Loading;
+                tab.blame = Load::Idle;
+                tab.request = None;
+                tab.blame_request = None;
+            }
+            rebuild_rows(self);
+            return true;
+        }
+        false
     }
 
     pub fn active_file(&self) -> Option<&OpenFile> {
@@ -185,7 +207,8 @@ impl AppState {
             .workspaces
             .iter()
             .find(|entry| &entry.workspace.name == name)?;
-        self.file_browsers.get(&entry.workspace.path)
+        self.file_browsers
+            .get(&WorkspaceKey::from(&entry.workspace))
     }
 }
 
@@ -216,7 +239,7 @@ fn enter_inner(state: &mut AppState, snapshot: Snapshot, force: bool) -> Vec<Eff
     let browser = state
         .file_browsers
         .entry(checkout)
-        .or_insert_with(FileBrowser::new);
+        .or_insert_with(|| FileBrowser::new(&workspace));
     let mut effects = Vec::new();
     if let Some(request) = list_request {
         browser.list_request = Some(request);
@@ -505,7 +528,7 @@ fn step(state: &mut AppState, delta: i32) -> Vec<Effect> {
 
 fn read_tab(
     state: &mut AppState,
-    checkout: &PathBuf,
+    checkout: &WorkspaceKey,
     workspace: Workspace,
     path: RepoPath,
 ) -> Vec<Effect> {
@@ -545,7 +568,7 @@ fn apply_listed(
     let head = state
         .workspaces
         .iter()
-        .find(|entry| entry.workspace.path == checkout)
+        .find(|entry| WorkspaceKey::from(&entry.workspace) == checkout)
         .map(|entry| entry.workspace.head.commit.clone());
     let Some(browser) = state.file_browsers.get_mut(&checkout) else {
         return false;
@@ -676,16 +699,32 @@ pub(super) fn run_effect(ports: &Ports, effect: Effect) -> Msg {
     }
 }
 
-pub(super) fn retain_browsers(state: &mut AppState) {
-    let live: BTreeSet<PathBuf> = state
+pub(super) fn retain_browsers(state: &mut AppState) -> bool {
+    let active = match &state.route {
+        Route::Workspace {
+            name,
+            tab: Tab::Files,
+        } => Some(name.as_str()),
+        _ => None,
+    };
+    let mut active_moved = false;
+    let live: BTreeMap<_, _> = state
         .workspaces
         .iter()
-        .filter(|entry| !state.recovery.contains(&entry.workspace.name))
-        .map(|entry| entry.workspace.path.clone())
+        .map(|entry| &entry.workspace)
+        .filter(|workspace| !state.recovery.contains(&workspace.name))
+        .map(|workspace| (WorkspaceKey::from(workspace), workspace))
         .collect();
-    state
-        .file_browsers
-        .retain(|checkout, _| live.contains(checkout));
+    state.file_browsers.retain(|key, browser| {
+        let Some(workspace) = live.get(key) else {
+            return false;
+        };
+        if browser.refresh_head(workspace) && active == Some(workspace.name.as_str()) {
+            active_moved = true;
+        }
+        true
+    });
+    active_moved
 }
 
 pub(super) fn background_reads(state: &AppState, snapshotted: bool) -> Vec<Effect> {
@@ -707,28 +746,28 @@ pub(super) fn background_reads(state: &AppState, snapshotted: bool) -> Vec<Effec
         return Vec::new();
     };
     let workspace = entry.workspace.clone();
+    let key = WorkspaceKey::from(&workspace);
     let head = workspace.head.commit.clone();
-    let listed = state
-        .file_browsers
-        .get(&workspace.path)
-        .is_some_and(|browser| {
-            matches!(browser.files, Load::Ready(_)) && browser.listed_head.as_ref() == Some(&head)
-        });
+    let listed = state.file_browsers.get(&key).is_some_and(|browser| {
+        matches!(browser.files, Load::Ready(_)) && browser.listed_head.as_ref() == Some(&head)
+    });
     let mut effects = Vec::new();
     // A snapshot in this pass can change the tree before the in-memory head does.
     // Listing still has to run; it just must not snapshot a second time.
-    if !listed || snapshotted {
+    let checkout = workspace.checkout_path().is_some();
+    if !listed || (snapshotted && checkout) {
         effects.push(Effect::ListFiles {
             workspace: workspace.clone(),
             request: 0,
-            snapshot: if snapshotted {
+            snapshot: if snapshotted || !checkout {
                 Snapshot::Skip
             } else {
                 Snapshot::Refresh
             },
         });
     }
-    if let Some(browser) = state.file_browsers.get(&entry.workspace.path)
+    if checkout
+        && let Some(browser) = state.file_browsers.get(&key)
         && let Some(active) = browser.active_file()
     {
         effects.push(Effect::ReadFile {
@@ -750,7 +789,7 @@ pub(super) fn accept_background(state: &mut AppState, msg: FilesMsg) -> Option<V
             let browser = state
                 .file_browsers
                 .entry(checkout)
-                .or_insert_with(FileBrowser::new);
+                .or_insert_with(|| FileBrowser::new(&workspace));
             if browser.list_request.is_some() {
                 return None;
             }
@@ -818,7 +857,7 @@ fn add_ancestors(expanded: &mut BTreeSet<RepoPath>, path: &RepoPath) -> bool {
     changed
 }
 
-fn active_workspace(state: &AppState) -> Option<(Workspace, PathBuf)> {
+fn active_workspace(state: &AppState) -> Option<(Workspace, WorkspaceKey)> {
     let Route::Workspace { name, .. } = &state.route else {
         return None;
     };
@@ -826,10 +865,13 @@ fn active_workspace(state: &AppState) -> Option<(Workspace, PathBuf)> {
         .workspaces
         .iter()
         .find(|entry| &entry.workspace.name == name)?;
-    Some((entry.workspace.clone(), entry.workspace.path.clone()))
+    Some((
+        entry.workspace.clone(),
+        WorkspaceKey::from(&entry.workspace),
+    ))
 }
 
-fn active_files_workspace(state: &AppState) -> Option<(Workspace, PathBuf)> {
+fn active_files_workspace(state: &AppState) -> Option<(Workspace, WorkspaceKey)> {
     let Route::Workspace {
         name,
         tab: Tab::Files,
@@ -841,10 +883,13 @@ fn active_files_workspace(state: &AppState) -> Option<(Workspace, PathBuf)> {
         .workspaces
         .iter()
         .find(|entry| &entry.workspace.name == name)?;
-    Some((entry.workspace.clone(), entry.workspace.path.clone()))
+    Some((
+        entry.workspace.clone(),
+        WorkspaceKey::from(&entry.workspace),
+    ))
 }
 
-fn active_checkout(state: &AppState) -> Option<PathBuf> {
+fn active_checkout(state: &AppState) -> Option<WorkspaceKey> {
     active_workspace(state).map(|(_, checkout)| checkout)
 }
 

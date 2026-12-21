@@ -184,6 +184,7 @@ fn workspace(name: &str, path: &str) -> Workspace {
             description: "task".to_string(),
         },
         is_default: true,
+        kind: Default::default(),
         active_at: None,
     }
 }

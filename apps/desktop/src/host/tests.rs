@@ -768,6 +768,7 @@ fn workspace(name: &str, head: &str) -> Workspace {
             description: format!("{name} description"),
         },
         is_default: name == "default",
+        kind: Default::default(),
         active_at: None,
     }
 }

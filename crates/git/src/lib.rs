@@ -1101,6 +1101,7 @@ impl Vcs for GitCli {
                     description,
                 },
                 is_default,
+                kind: reviu_core::domain::workspace::WorkspaceKind::Checkout,
                 active_at: None,
             });
         }

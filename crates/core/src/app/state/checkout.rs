@@ -132,7 +132,12 @@ fn not_found(state: &mut AppState, id: u64, root: PathBuf) {
         .workspaces
         .iter()
         .filter(|entry| !state.recovery.contains(&entry.workspace.name))
-        .map(|entry| (entry.workspace.name.clone(), entry.workspace.path.clone()))
+        .filter_map(|entry| {
+            Some((
+                entry.workspace.name.clone(),
+                entry.workspace.checkout_path()?.to_path_buf(),
+            ))
+        })
         .collect();
     state
         .checkout_outcomes
@@ -158,9 +163,10 @@ fn workspace_holding(state: &AppState, request: &CheckoutRequest) -> Option<Stri
         .workspaces
         .iter()
         .filter(|entry| !state.recovery.contains(&entry.workspace.name))
-        .filter(|entry| request.path.starts_with(&entry.workspace.path))
-        .max_by_key(|entry| entry.workspace.path.components().count())
-        .map(|entry| entry.workspace.name.clone())
+        .filter_map(|entry| Some((entry.workspace.checkout_path()?, &entry.workspace.name)))
+        .filter(|(path, _)| request.path.starts_with(path))
+        .max_by_key(|(path, _)| path.components().count())
+        .map(|(_, name)| name.clone())
 }
 
 fn show(

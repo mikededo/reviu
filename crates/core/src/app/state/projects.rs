@@ -1250,8 +1250,11 @@ fn retain_listed_parents<'a>(
     parents: &mut BTreeMap<String, WorkspaceParent>,
     entries: impl Iterator<Item = &'a WorkspaceEntry>,
 ) {
-    let names: BTreeSet<_> = entries.map(|entry| &entry.workspace.name).collect();
-    parents.retain(|name, parent| names.contains(name) && names.contains(&parent.name));
+    let checkouts: BTreeSet<_> = entries
+        .filter(|entry| entry.workspace.checkout_path().is_some())
+        .map(|entry| &entry.workspace.name)
+        .collect();
+    parents.retain(|name, parent| checkouts.contains(name) && checkouts.contains(&parent.name));
 }
 
 fn retain_listed_bookmarks<'a>(
@@ -2069,9 +2072,10 @@ fn open_in(state: &AppState, project: &Path, workspace: &str, app: LaunchApp) ->
         .into_iter()
         .flatten()
         .find(|entry| entry.workspace.name == workspace)
-        .map(|entry| Effect::OpenWith {
+        .and_then(|entry| entry.workspace.checkout_path())
+        .map(|path| Effect::OpenWith {
             app: app.to_owned(),
-            path: entry.workspace.path.clone(),
+            path: path.to_path_buf(),
         })
         .into_iter()
         .collect()

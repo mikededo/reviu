@@ -487,7 +487,10 @@ fn resolve_workspace(
         .map_err(|error| error.to_string())?;
     let mut best: Option<(usize, Workspace)> = None;
     for workspace in workspaces {
-        let path = fs::canonicalize(&workspace.path).unwrap_or_else(|_| workspace.path.clone());
+        let Some(checkout) = workspace.checkout_path() else {
+            continue;
+        };
+        let path = fs::canonicalize(checkout).unwrap_or_else(|_| checkout.to_path_buf());
         if !directory.starts_with(&path) {
             continue;
         }

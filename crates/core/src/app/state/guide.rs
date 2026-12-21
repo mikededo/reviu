@@ -1227,6 +1227,9 @@ pub fn guide_view_request(state: &AppState, workspace: &str) -> Option<RequestVi
         .workspaces
         .iter()
         .find(|entry| entry.workspace.name == workspace)?;
+    if entry.workspace.checkout_path().is_none() {
+        return Some(RequestView::Unavailable);
+    }
     if state
         .guide_sends
         .values()
@@ -1576,7 +1579,8 @@ fn request_guide(state: &mut AppState) -> Vec<Effect> {
         return Vec::new();
     };
     let workspace = entry.workspace.clone();
-    if entry.review_error.is_some()
+    if workspace.checkout_path().is_none()
+        || entry.review_error.is_some()
         || state.recovery.contains(&name)
         || state
             .guide_sends
@@ -2296,7 +2300,9 @@ impl AppState {
         };
         self.workspaces
             .iter()
-            .find(|entry| &entry.workspace.name == name)
+            .find(|entry| {
+                &entry.workspace.name == name && entry.workspace.checkout_path().is_some()
+            })
             .is_some_and(|entry| {
                 let stopped = self
                     .guide_watches
@@ -2336,7 +2342,10 @@ impl AppState {
         else {
             return Vec::new();
         };
-        let pending = entry.review.guide_request.is_some();
+        let pending = entry
+            .workspace
+            .checkout_path()
+            .and(entry.review.guide_request.as_ref());
         let sending = self
             .guide_sends
             .values()
@@ -2345,7 +2354,7 @@ impl AppState {
         let mut effects = Vec::new();
         let watch = self.guide_watches.get(name);
         let attempt = watch.map_or(0, |watch| watch.attempt);
-        if let Some(request) = &entry.review.guide_request
+        if let Some(request) = pending
             && !watch.is_some_and(|watch| watch.stopped)
         {
             effects.push(Effect::LoadGuideProgress {
@@ -2355,14 +2364,14 @@ impl AppState {
                 attempt,
             });
         }
-        if pending && turn.is_multiple_of(4) {
+        if pending.is_some() && turn.is_multiple_of(4) {
             effects.push(Effect::LoadGuideCandidates {
                 repo: repo.clone(),
                 workspace: entry.workspace.clone(),
                 attempt,
             });
         }
-        if (matches!(tab, super::Tab::Guide) || pending || sending || uncertain)
+        if (matches!(tab, super::Tab::Guide) || pending.is_some() || sending || uncertain)
             && open.guide_load_request.is_none()
         {
             let known = known_guide(self);

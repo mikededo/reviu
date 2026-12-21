@@ -395,6 +395,16 @@ pub(crate) fn checkout_identity(root: &Path, path: &Path) -> String {
     workspace_identity(root, path.to_string_lossy().as_ref())
 }
 
+fn workspace_location_key(
+    root: &Path,
+    workspace: &reviu_core::domain::workspace::Workspace,
+) -> String {
+    match workspace.checkout_path() {
+        Some(path) => checkout_identity(root, path),
+        None => format!("bookmark:{}", workspace_identity(root, &workspace.name)),
+    }
+}
+
 fn checkout_key(state: &AppState) -> String {
     if workspace_key(state).is_empty() {
         return String::new();
@@ -412,7 +422,7 @@ fn checkout_key(state: &AppState) -> String {
     else {
         return String::new();
     };
-    checkout_identity(&repo.root, &entry.workspace.path)
+    workspace_location_key(&repo.root, &entry.workspace)
 }
 
 pub(crate) fn reading_key(state: &AppState) -> String {
@@ -880,6 +890,7 @@ fn sidebar_projection(state: &AppState, connectors: &mut SidebarConnectors) -> V
                 project,
                 home.as_deref(),
                 connectors.for_project(&project.path),
+                connectors.for_bookmarks(&project.path),
             )
         })
         .collect::<Vec<_>>();
@@ -890,6 +901,7 @@ fn sidebar_project_value(
     project: &SidebarProject,
     home: Option<&Path>,
     connectors: &[SidebarConnector],
+    bookmark_connectors: &[SidebarConnector],
 ) -> Value {
     let (state, error) = match &project.state {
         ProjectState::Loading => ("loading", None),
@@ -913,15 +925,11 @@ fn sidebar_project_value(
         ("removable", Value::Bool(project.removable)),
         ("inert", Value::Bool(project.inert)),
         ("rows", rows(&project.rows)),
+        ("connectors", sidebar_connector_values(connectors)),
+        ("bookmark_rows", rows(&project.bookmark_rows)),
         (
-            "connectors",
-            Value::List(
-                connectors
-                    .iter()
-                    .map(sidebar_connector_value)
-                    .collect::<Vec<_>>()
-                    .into(),
-            ),
+            "bookmark_connectors",
+            sidebar_connector_values(bookmark_connectors),
         ),
         (
             "rail",
@@ -937,6 +945,16 @@ fn sidebar_project_value(
         ("empty", rows(&project.empty)),
         ("empty_open", Value::Bool(project.empty_open)),
     ])
+}
+
+fn sidebar_connector_values(connectors: &[SidebarConnector]) -> Value {
+    Value::List(
+        connectors
+            .iter()
+            .map(sidebar_connector_value)
+            .collect::<Vec<_>>()
+            .into(),
+    )
 }
 
 fn sidebar_connector_value(connector: &SidebarConnector) -> Value {
@@ -958,7 +976,12 @@ fn sidebar_connector_value(connector: &SidebarConnector) -> Value {
 fn sidebar_value(item: &SidebarItem) -> Value {
     Value::record([
         ("name", Value::from(item.name.as_str())),
-        ("path", Value::from(item.path.to_string_lossy().as_ref())),
+        (
+            "path",
+            item.checkout_path.as_ref().map_or(Value::Nil, |path| {
+                Value::from(path.to_string_lossy().as_ref())
+            }),
+        ),
         ("status", Value::from(status_name(item.status))),
         ("working", Value::Bool(item.working)),
         ("active", Value::Bool(item.active)),

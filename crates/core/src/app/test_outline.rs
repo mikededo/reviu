@@ -1,12 +1,11 @@
 use std::collections::BTreeMap;
-use std::path::PathBuf;
 use std::sync::Arc;
 
 use crate::app::context::ExpandedFile;
 use crate::domain::diff::{Diff, FileDiff, Hunk, Line, LineKind};
 use crate::domain::review::{Anchor, Comment, Side, Target};
 use crate::domain::settings::{FileKind, file_kind};
-use crate::domain::workspace::RepoPath;
+use crate::domain::workspace::{RepoPath, Workspace, WorkspaceKey};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Hash)]
 pub enum TestSort {
@@ -850,11 +849,11 @@ impl Outline {
 
     pub(crate) fn identity(
         &self,
-        checkout: &std::path::Path,
+        workspace: &Workspace,
         index: usize,
-    ) -> (PathBuf, RepoPath, Option<Key>) {
+    ) -> (WorkspaceKey, RepoPath, Option<Key>) {
         (
-            checkout.to_owned(),
+            WorkspaceKey::from(workspace),
             self.source.path.clone(),
             self.tests[index].key.clone(),
         )
@@ -882,7 +881,7 @@ impl Outline {
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Session {
     pub sort: TestSort,
-    pub open: BTreeMap<(PathBuf, RepoPath, Option<Key>), bool>,
+    pub open: BTreeMap<(WorkspaceKey, RepoPath, Option<Key>), bool>,
 }
 
 pub(crate) type RevealedTestGaps = BTreeMap<(usize, usize), Vec<std::ops::Range<usize>>>;

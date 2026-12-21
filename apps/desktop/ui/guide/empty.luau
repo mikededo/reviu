@@ -326,7 +326,7 @@ function M.view(props: Props): Node
 				items = "center",
 				gap = "$space.2",
 				ui.switch(function(): string
-					return if RequestStatus.read(read) == nil then "generate" else "request"
+					return if not RequestStatus.can_request(read) then "" elseif RequestStatus.read(read) == nil then "generate" else "request"
 				end, {
 					generate = function(): Node
 						return Pill {

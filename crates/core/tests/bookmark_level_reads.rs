@@ -44,6 +44,7 @@ fn workspace(project: &str, head: &str) -> Workspace {
             description: String::new(),
         },
         is_default: false,
+        kind: Default::default(),
         active_at: None,
     }
 }

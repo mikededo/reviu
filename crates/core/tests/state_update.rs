@@ -233,6 +233,7 @@ fn ws(name: &str, head: &str) -> Workspace {
             description: format!("{name} description"),
         },
         is_default: name == "default",
+        kind: Default::default(),
         active_at: None,
     }
 }
@@ -296,6 +297,44 @@ fn finish_added_outlines(state: &mut AppState, effects: Vec<Effect>) {
 
 fn open(state: &AppState) -> &reviu_core::app::state::OpenWorkspace {
     state.open.as_ref().expect("open workspace")
+}
+
+#[test]
+fn simplified_test_expansion_is_isolated_across_bookmarks_and_their_checkout() {
+    use reviu_core::app::view::{RowView, row_view};
+    use reviu_core::domain::workspace::WorkspaceKind;
+
+    let mut checkout = entry("default");
+    checkout.workspace.path = repo().root;
+    let mut branch = entry("branch");
+    branch.workspace.path.clone_from(&checkout.workspace.path);
+    branch.workspace.kind = WorkspaceKind::Bookmark;
+    let mut sibling = entry("sibling");
+    sibling.workspace.path.clone_from(&checkout.workspace.path);
+    sibling.workspace.kind = WorkspaceKind::Bookmark;
+    let mut state = state_with_entries(vec![checkout, branch, sibling]);
+    let diff = |head: &str| {
+        let mut diff = diff_of(&[], head);
+        diff.files = parse_git_patch(
+            "diff --git a/a.test.ts b/a.test.ts\nnew file mode 100644\n--- /dev/null\n+++ b/a.test.ts\n@@ -0,0 +1 @@\n+it('added', fn)\n",
+        )
+        .unwrap();
+        diff
+    };
+    open_diff(&mut state, "branch", diff("branch-head"));
+    update(&mut state, Msg::ToggleTest(2));
+    assert!(matches!(
+        row_view(&state, 2),
+        Some(RowView::Test { open: true, .. })
+    ));
+
+    for name in ["sibling", "default"] {
+        open_diff(&mut state, name, diff(&format!("{name}-head")));
+        assert!(matches!(
+            row_view(&state, 2),
+            Some(RowView::Test { open: false, .. })
+        ));
+    }
 }
 
 #[test]

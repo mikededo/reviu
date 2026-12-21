@@ -83,7 +83,7 @@ fn files_key(state: &AppState) -> Option<String> {
         .workspaces
         .iter()
         .find(|entry| &entry.workspace.name == name)?;
-    Some(super::checkout_identity(&repo.root, &entry.workspace.path))
+    Some(super::workspace_location_key(&repo.root, &entry.workspace))
 }
 
 fn listing_input(files: &Load<Arc<RepoFiles>>) -> ListingInput {

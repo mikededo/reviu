@@ -285,7 +285,7 @@ end
 
 local function failed_view(read: () -> any, dispatch: Dispatch): Node
 	local function requested(): boolean
-		return RequestStatus.read(read) ~= nil
+		return RequestStatus.read(read) ~= nil and RequestStatus.can_request(read)
 	end
 	return ui.column {
 		id = "guide-error",
@@ -329,7 +329,7 @@ local function failed_view(read: () -> any, dispatch: Dispatch): Node
 				end,
 			},
 			ui.show(function(): boolean
-				return not requested()
+				return not requested() and RequestStatus.can_request(read)
 			end, function(): Node
 				return InlineAction("guide-request-another", "Pedir otra guía", function()
 					RequestStatus.send(read, dispatch)

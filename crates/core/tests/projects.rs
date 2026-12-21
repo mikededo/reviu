@@ -37,6 +37,7 @@ fn entry(project: &str, name: &str) -> WorkspaceEntry {
                 description: String::new(),
             },
             is_default: name == "default",
+            kind: Default::default(),
             active_at: None,
         },
         review: WorkspaceReview::default(),
@@ -671,6 +672,50 @@ fn a_slow_poll_applies_before_issuing_one_follow_up_for_the_latest_heads() {
     assert_eq!(state.parents["child"].tip.as_str(), "last-tip");
     assert!(parent_request(&done, "live").is_none());
     assert!(parent_request(&poll(&mut state, "live", &listing), "live").is_none());
+}
+
+#[test]
+fn a_late_layout_cannot_make_a_loose_bookmark_a_stack_child_or_parent() {
+    use reviu_core::domain::workspace::WorkspaceKind;
+
+    for forgotten in ["child", "parent"] {
+        let mut state = AppState::new();
+        let mut listing = vec![
+            entry("live", "parent"),
+            entry("live", "child"),
+            entry("live", "other-parent"),
+            entry("live", "other-child"),
+        ];
+        let initial = live(&mut state, "live", listing.clone());
+        let in_flight = parent_request(&initial, "live").unwrap();
+
+        let replacement = listing
+            .iter_mut()
+            .find(|entry| entry.workspace.name == forgotten)
+            .unwrap();
+        replacement.workspace.kind = WorkspaceKind::Bookmark;
+        replacement.workspace.path = path("live");
+        poll(&mut state, "live", &listing);
+        update(
+            &mut state,
+            parents(
+                "live",
+                in_flight,
+                &[
+                    ("child", "parent", "old-tip"),
+                    ("other-child", "other-parent", "other-tip"),
+                ],
+            ),
+        );
+        assert!(
+            !state.parents.contains_key("child"),
+            "{forgotten} is now a bookmark"
+        );
+        assert_eq!(state.parents["other-child"].name, "other-parent");
+        let effects = update(&mut state, open("live", "child"));
+        assert!(effects.iter().any(|effect| matches!(effect, Effect::LoadDiff { workspace, .. } if workspace.name == "child")));
+        assert_eq!(state.open.as_ref().unwrap().comparison, Comparison::Task);
+    }
 }
 
 #[test]

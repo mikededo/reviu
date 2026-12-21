@@ -40,8 +40,8 @@ use crate::domain::review::{
     Anchor, Comment, GuideRequest, ReviewStatus, Side, Target, WorkspaceReview,
 };
 use crate::domain::workspace::{
-    CommitId, RefsVersion, Repo, RepoPath, Revision, Workspace, WorkspaceBookmarks,
-    WorkspaceLayout, WorkspaceParent,
+    CommitId, RefsVersion, Repo, RepoPath, Revision, Workspace, WorkspaceBookmarks, WorkspaceKey,
+    WorkspaceKind, WorkspaceLayout, WorkspaceParent,
 };
 use crate::ports::{DiffTarget, ReviewStore, Snapshot, ThreadInfo, Threads, Vcs};
 
@@ -205,6 +205,7 @@ struct CachedWorkspace {
     /// The checkout the diff was read from, so a later listing can tell it
     /// is still the same one.
     path: PathBuf,
+    kind: WorkspaceKind,
     diff: Arc<Diff>,
     view: Option<CachedView>,
     diff_bytes: usize,
@@ -214,7 +215,7 @@ struct CachedWorkspace {
 
 impl CachedWorkspace {
     fn new(
-        (root, path): (PathBuf, PathBuf),
+        (root, path, kind): (PathBuf, PathBuf, WorkspaceKind),
         name: String,
         diff: Arc<Diff>,
         view: Option<CachedView>,
@@ -222,6 +223,7 @@ impl CachedWorkspace {
         Self {
             root,
             path,
+            kind,
             diff_bytes: diff_bytes(&diff),
             expanded_bytes: 0,
             view_overhead_bytes: view.as_ref().map_or(0, view_overhead_bytes),
@@ -236,6 +238,7 @@ impl CachedWorkspace {
     /// its listing never has.
     fn shows(&self, workspace: &Workspace) -> bool {
         self.name == workspace.name
+            && self.kind == workspace.kind
             && self.path == workspace.path
             && self.diff.range.head.checkout_id() == workspace.head.commit.checkout_id()
     }
@@ -334,14 +337,14 @@ impl AppState {
     }
 
     /// Where a live workspace's ready task is cached: its project and checkout.
-    fn cache_key(&self, name: &str) -> (PathBuf, PathBuf) {
-        let path = self
+    fn cache_key(&self, name: &str) -> (PathBuf, PathBuf, WorkspaceKind) {
+        let (path, kind) = self
             .workspaces
             .iter()
             .find(|entry| entry.workspace.name == name)
-            .map(|entry| entry.workspace.path.clone())
+            .map(|entry| (entry.workspace.path.clone(), entry.workspace.kind))
             .unwrap_or_default();
-        (self.cache_root(), path)
+        (self.cache_root(), path, kind)
     }
 
     /// Whether the task cache holds `workspace` of project `root` as listed.
@@ -736,7 +739,7 @@ pub struct AppState {
     guide_gone_in_flight: bool,
     guide_gone_retry: bool,
     pub(super) next_guide_request: u64,
-    pub(super) file_browsers: BTreeMap<PathBuf, FileBrowser>,
+    file_browsers: BTreeMap<WorkspaceKey, FileBrowser>,
     pub(super) next_file_request: u64,
     pending_checkout: Option<checkout::PendingCheckout>,
     prefetch: Option<Prefetch>,
@@ -1818,10 +1821,9 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
 
 fn list_repo(ports: &Ports, cwd: &Path) -> Result<(Repo, Vec<WorkspaceEntry>), String> {
     load_repo(ports, ports.vcs.as_ref(), cwd, |workspace| {
-        ports
-            .threads
-            .for_workspace(&workspace.path)
-            .unwrap_or_default()
+        workspace.checkout_path().map_or_else(Vec::new, |path| {
+            ports.threads.for_workspace(path).unwrap_or_default()
+        })
     })
 }
 
@@ -2288,7 +2290,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 state
                     .tests
                     .open
-                    .insert(outline.identity(&entry.workspace.path, index), !open);
+                    .insert(outline.identity(&entry.workspace, index), !open);
                 rebuild_rows(state);
             }
             Vec::new()
@@ -2537,7 +2539,7 @@ pub fn sidebar_pending(
 fn hides_by_stats(state: &AppState, root: &Path, entry: &WorkspaceEntry) -> bool {
     let active = state.repo.ready().is_some_and(|repo| repo.root == root)
         && workspace_active(state, &entry.workspace.name);
-    state.settings.hide_empty && !active
+    entry.workspace.checkout_path().is_none() || (state.settings.hide_empty && !active)
 }
 
 fn start_repo_load(state: &mut AppState, cwd: PathBuf) -> Vec<Effect> {
@@ -2788,7 +2790,16 @@ fn read_confirmed_open(state: &mut AppState) -> Vec<Effect> {
 }
 
 fn same_checkout(a: &Workspace, b: &Workspace) -> bool {
-    a.name == b.name && a.path == b.path
+    a.kind == b.kind && a.name == b.name && a.path == b.path
+}
+
+fn order_live_workspaces(workspaces: &mut [WorkspaceEntry]) {
+    workspaces.sort_by_key(|entry| {
+        (
+            entry.workspace.checkout_path().is_none(),
+            entry.workspace.name == "default",
+        )
+    });
 }
 
 fn repo_loaded(
@@ -2798,13 +2809,7 @@ fn repo_loaded(
 ) -> Vec<Effect> {
     let rule_effects = guide_rules::repo_loaded(state, &repo);
     let palette_selection = selected_palette(state);
-    if let Some(index) = workspaces
-        .iter()
-        .position(|entry| entry.workspace.name == "default")
-    {
-        let default = workspaces.remove(index);
-        workspaces.push(default);
-    }
+    order_live_workspaces(workspaces);
     let previous_root = state
         .repo
         .ready()
@@ -3015,13 +3020,7 @@ pub fn refresh_workspaces(
         return None;
     }
     projects::resolve_known_stats(state, &repo.root, &listed);
-    if let Some(index) = listed
-        .iter()
-        .position(|entry| entry.workspace.name == "default")
-    {
-        let default = listed.remove(index);
-        listed.push(default);
-    }
+    order_live_workspaces(&mut listed);
 
     state.update_guide_listing(&listed);
     let mut effects: Vec<_> = guide::settle_gone_effect(state).into_iter().collect();
@@ -3092,11 +3091,13 @@ pub fn refresh_workspaces(
             && !state.stats_requests.contains_key(&old.workspace.name);
         owes_read |= unread;
         let mut workspace = listed_entry.workspace;
-        if heads_match {
-            workspace.head.commit = old.workspace.head.commit.clone();
-        }
-        if let Some(displayed) = displayed_open_head(state, &workspace.name) {
-            workspace.head.commit = displayed;
+        if workspace.checkout_path().is_some() {
+            if heads_match {
+                workspace.head.commit = old.workspace.head.commit.clone();
+            }
+            if let Some(displayed) = displayed_open_head(state, &workspace.name) {
+                workspace.head.commit = displayed;
+            }
         }
         // A read can fail just before a recovered draft finishes saving.
         // Unlock editing only once the store confirms the retained review.
@@ -3155,7 +3156,9 @@ pub fn refresh_workspaces(
         repo,
         &unchanged_stats,
     ));
-    files::retain_browsers(state);
+    if files::retain_browsers(state) {
+        effects.extend(files::reload_files(state, Snapshot::Skip));
+    }
     let root = state.cache_root();
     state
         .ready_cache
@@ -3421,7 +3424,7 @@ fn sync_open_displayed_head(state: &mut AppState) {
     if let Some(entry) = state
         .workspaces
         .iter_mut()
-        .find(|entry| entry.workspace.name == name)
+        .find(|entry| entry.workspace.name == name && entry.workspace.checkout_path().is_some())
     {
         entry.workspace.head.commit = head;
     }
@@ -3461,7 +3464,11 @@ fn show_diff_stats(state: &mut AppState, name: &str, shown_head: CommitId, diff:
     else {
         return false;
     };
-    entry.workspace.head.commit = shown_head;
+    if entry.workspace.checkout_path().is_some() {
+        entry.workspace.head.commit = shown_head;
+    } else if diff.range.head != entry.workspace.head.commit {
+        return false;
+    }
     entry.stats = Load::Ready(DiffStats::of(diff));
     true
 }
@@ -3779,7 +3786,11 @@ fn prefetch_loaded(state: &mut AppState, result: Result<Diff, String>) -> Vec<Ef
     };
     prefetch.request = None;
     let cached = CachedWorkspace::new(
-        (prefetch.root.clone(), prefetch.workspace.path.clone()),
+        (
+            prefetch.root.clone(),
+            prefetch.workspace.path.clone(),
+            prefetch.workspace.kind,
+        ),
         prefetch.workspace.name.clone(),
         Arc::new(diff),
         None,
@@ -3813,12 +3824,21 @@ fn prefetch_loaded(state: &mut AppState, result: Result<Diff, String>) -> Vec<Ef
         .position(|entry| entry.root == cached.root && entry.name == cached.name);
     // An entry from an earlier visit to the same checkout keeps its view.
     let cached = match replaced.and_then(|index| state.ready_cache.remove(index)) {
-        Some(old) if old.path == cached.path && old.diff == cached.diff => old,
-        Some(old) if old.path == cached.path => {
+        Some(old)
+            if old.path == cached.path && old.kind == cached.kind && old.diff == cached.diff =>
+        {
+            old
+        }
+        Some(old) if old.path == cached.path && old.kind == cached.kind => {
             let view = old
                 .view
                 .map(|view| remap_view(&old.diff, &cached.diff, view));
-            CachedWorkspace::new((cached.root, cached.path), cached.name, cached.diff, view)
+            CachedWorkspace::new(
+                (cached.root, cached.path, cached.kind),
+                cached.name,
+                cached.diff,
+                view,
+            )
         }
         _ => cached,
     };
@@ -4196,10 +4216,11 @@ fn remember_open(state: &mut AppState) {
         _ => (diff, view, measured_diff, measured_expanded),
     };
     show_diff_stats(state, &name, diff.range.head.clone(), &diff);
-    let (root, path) = state.cache_key(&name);
+    let (root, path, kind) = state.cache_key(&name);
     state.ready_cache.push_back(CachedWorkspace {
         root,
         path,
+        kind,
         name,
         diff,
         diff_bytes: measured_diff,
@@ -4806,7 +4827,7 @@ fn reveal_draft(state: &mut AppState, workspace: &str, id: &str) -> Vec<Effect> 
                 .and_then(|index| outline.tests[index].key.clone());
             state.tests.open.insert(
                 (
-                    entry.workspace.path.clone(),
+                    WorkspaceKey::from(&entry.workspace),
                     RepoPath::new(&draft.path),
                     key,
                 ),
@@ -5546,7 +5567,7 @@ fn rebuild_draft_rows<'a>(
         return;
     }
     let view = OutlineView {
-        checkout: &entry.workspace.path,
+        workspace: &entry.workspace,
         outlines: &mut open.outlines,
         session: &state.tests,
         drafts: &entry.review.drafts,
@@ -5600,7 +5621,7 @@ fn rebuild_with_context(state: &mut AppState, expanded: BTreeMap<usize, Expanded
                         && !recovery.contains(&open.name)
                 })
                 .map(|entry| OutlineView {
-                    checkout: &entry.workspace.path,
+                    workspace: &entry.workspace,
                     outlines: &mut open.outlines,
                     session: tests,
                     drafts: &entry.review.drafts,

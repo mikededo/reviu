@@ -30,6 +30,7 @@ pub enum GuideScreen {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub enum RequestView {
+    Unavailable,
     Sending,
     Failed(GuideRequestFailure),
     Pending {

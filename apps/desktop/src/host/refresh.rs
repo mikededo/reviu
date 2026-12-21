@@ -36,7 +36,12 @@ impl Desktop {
                 .workspaces
                 .iter()
                 .find(|entry| &entry.workspace.name == name)
-                .map(|entry| entry.workspace.path.clone())
+                .and_then(|entry| {
+                    entry
+                        .workspace
+                        .checkout_path()
+                        .map(std::path::Path::to_path_buf)
+                })
         };
         let Some(path) = path else {
             self.workspace_watch.borrow_mut().take();
@@ -185,8 +190,21 @@ impl Desktop {
             .load(std::sync::atomic::Ordering::SeqCst);
         let project = self.project_generation.get();
         let request = self.state.borrow().next_request;
-        let files = matches!(effect, Effect::ListFiles { .. } | Effect::ReadFile { .. })
-            .then(|| self.state.borrow().file_request_mark());
+        let files = match &effect {
+            Effect::ListFiles { workspace, .. } | Effect::ReadFile { workspace, .. } => {
+                let state = self.state.borrow();
+                if workspace.checkout_path().is_none()
+                    && !state
+                        .workspaces
+                        .iter()
+                        .any(|entry| entry.workspace == *workspace)
+                {
+                    return true;
+                }
+                Some(state.file_request_mark())
+            }
+            _ => None,
+        };
         // A foreground read already in flight may finish first: this one would then be older.
         if files.is_some() && self.state.borrow().file_reads_pending() {
             return true;

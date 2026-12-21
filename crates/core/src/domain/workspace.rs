@@ -109,17 +109,52 @@ pub struct Revision {
     pub description: String,
 }
 
+#[derive(
+    Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
+)]
+pub enum WorkspaceKind {
+    #[default]
+    Checkout,
+    Bookmark,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Workspace {
     pub name: String,
     pub path: PathBuf,
     pub head: Revision,
     pub is_default: bool,
+    #[serde(default)]
+    pub kind: WorkspaceKind,
     /// When its head was last written, in Unix seconds: the committer time,
     /// which jj moves on every snapshot of the working copy and Git on each
     /// commit. `None` when the backend could not say.
     #[serde(default)]
     pub active_at: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum WorkspaceKey {
+    Checkout(PathBuf),
+    Bookmark { path: PathBuf, name: String },
+}
+
+impl From<&Workspace> for WorkspaceKey {
+    fn from(workspace: &Workspace) -> Self {
+        match workspace.kind {
+            WorkspaceKind::Checkout => Self::Checkout(workspace.path.clone()),
+            WorkspaceKind::Bookmark => Self::Bookmark {
+                path: workspace.path.clone(),
+                name: workspace.name.clone(),
+            },
+        }
+    }
+}
+
+impl Workspace {
+    pub fn checkout_path(&self) -> Option<&std::path::Path> {
+        (self.kind == WorkspaceKind::Checkout).then_some(self.path.as_path())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

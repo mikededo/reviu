@@ -75,6 +75,7 @@ fn drafts_value(drafts: &[DraftView]) -> Value {
 
 fn request_value(request: &view::RequestView) -> Value {
     match request {
+        view::RequestView::Unavailable => Value::record([("state", Value::from("unavailable"))]),
         view::RequestView::Sending => Value::record([("state", Value::from("sending"))]),
         view::RequestView::Failed(failure) => Value::record([
             (

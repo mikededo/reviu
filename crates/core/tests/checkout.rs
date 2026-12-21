@@ -7,7 +7,7 @@ use reviu_core::app::state::{
 use reviu_core::domain::review::WorkspaceReview;
 use reviu_core::domain::workspace::{
     BookmarkLevel, ChangeId, CommitId, Repo, Revision, Workspace, WorkspaceBookmarks,
-    WorkspaceLayout, WorkspaceParent,
+    WorkspaceKind, WorkspaceLayout, WorkspaceParent,
 };
 
 fn repo() -> Repo {
@@ -28,6 +28,7 @@ fn entry(name: &str, path: &str) -> WorkspaceEntry {
                 description: String::new(),
             },
             is_default: name == "default",
+            kind: Default::default(),
             active_at: None,
         },
         review: WorkspaceReview::default(),
@@ -99,6 +100,19 @@ fn a_launch_request_opens_its_workspace_once_the_repo_is_listed() {
     update(&mut state, Msg::RepoLoaded(Ok((repo(), listing()))));
     assert_eq!(state.route, route("feature", Tab::Guide));
     assert_eq!(state.take_checkout_outcomes(), opened("feature"));
+}
+
+#[test]
+fn a_path_open_selects_the_checkout_not_a_bookmark_at_the_same_path() {
+    let mut bookmark = entry("loose", "/repo");
+    bookmark.workspace.kind = WorkspaceKind::Bookmark;
+    let mut entries = listing();
+    entries.insert(0, bookmark);
+    let mut state = loaded(entries);
+
+    update(&mut state, request("/repo", Tab::Files));
+    assert_eq!(state.route, route("default", Tab::Files));
+    assert_eq!(state.take_checkout_outcomes(), opened("default"));
 }
 
 #[test]

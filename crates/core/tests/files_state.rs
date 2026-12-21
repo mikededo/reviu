@@ -14,7 +14,7 @@ use reviu_core::domain::diff::Diff;
 use reviu_core::domain::files::{BlameLine, FileBlame, FileContent, FileText};
 use reviu_core::domain::review::WorkspaceReview;
 use reviu_core::domain::workspace::{
-    ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace,
+    ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace, WorkspaceKind,
 };
 use reviu_core::ports::Snapshot;
 
@@ -35,6 +35,7 @@ fn ws(name: &str, path: &str) -> Workspace {
             description: format!("{name} description"),
         },
         is_default: name == "default",
+        kind: Default::default(),
         active_at: None,
     }
 }
@@ -614,6 +615,128 @@ fn switching_workspace_routes_late_replies_to_the_browser_that_asked() {
     );
     listed(&mut state, newest, &["fresh.rs"]);
     assert_eq!(state.file_browser().expect("a browser").rows.len(), 1);
+}
+
+#[test]
+fn a_bookmark_sharing_the_checkout_path_gets_its_own_tree_tabs_and_new_head() {
+    let mut state = AppState::new();
+    let checkout = entry("default", "/repo");
+    let mut bookmark = entry("bookmark", "/repo");
+    bookmark.workspace.kind = WorkspaceKind::Bookmark;
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((repo(), vec![checkout.clone(), bookmark.clone()]))),
+    );
+
+    open_workspace(&mut state, "default");
+    let request = list_effect(&update(&mut state, Msg::SetTab(Tab::Files)))
+        .unwrap()
+        .0;
+    listed(&mut state, request, &["checkout.rs"]);
+    update(
+        &mut state,
+        Msg::Files(FilesMsg::Open(RepoPath::new("checkout.rs"))),
+    );
+
+    open_workspace(&mut state, "bookmark");
+    let request = list_effect(&update(&mut state, Msg::SetTab(Tab::Files)))
+        .unwrap()
+        .0;
+    assert!(state.file_browser().unwrap().tabs.is_empty());
+    listed(&mut state, request, &["bookmark.rs"]);
+    assert_eq!(
+        state.file_browser().unwrap().rows[0].path.as_str(),
+        "bookmark.rs"
+    );
+
+    update(&mut state, Msg::SetTab(Tab::Code));
+    let stale = list_effect(&update(&mut state, Msg::SetTab(Tab::Files)))
+        .unwrap()
+        .0;
+    bookmark.workspace.head.commit = CommitId::new("moved-bookmark");
+    let effects = state
+        .accept_background(Msg::RepoLoaded(Ok((repo(), vec![checkout, bookmark]))))
+        .unwrap();
+    listed(&mut state, stale, &["bookmark.rs"]);
+    assert!(state.file_browser().unwrap().rows.is_empty());
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::ListFiles { workspace, request, .. }
+            if workspace.head.commit.as_str() == "moved-bookmark" && *request != 0
+    )));
+
+    update(&mut state, Msg::OpenWorkspace("default".into()));
+    assert_eq!(
+        state.file_browser().unwrap().tabs[0].path.as_str(),
+        "checkout.rs"
+    );
+}
+
+#[test]
+fn an_open_bookmark_file_settles_if_its_path_becomes_a_directory() {
+    let mut state = AppState::new();
+    let mut bookmark = entry("bookmark", "/repo");
+    bookmark.workspace.kind = WorkspaceKind::Bookmark;
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((repo(), vec![bookmark.clone()]))),
+    );
+    open_workspace(&mut state, "bookmark");
+    let list = list_effect(&update(&mut state, Msg::SetTab(Tab::Files)))
+        .unwrap()
+        .0;
+    listed(&mut state, list, &["docs"]);
+    let path = RepoPath::new("docs");
+    let old = read_effect(&update(
+        &mut state,
+        Msg::Files(FilesMsg::Open(path.clone())),
+    ))
+    .unwrap()
+    .0;
+    read_text(&mut state, old, "docs", "old text");
+    let stale = read_effect(&update(
+        &mut state,
+        Msg::Files(FilesMsg::Open(path.clone())),
+    ))
+    .unwrap()
+    .0;
+
+    bookmark.workspace.head.commit = CommitId::new("moved-bookmark");
+    let effects = state
+        .accept_background(Msg::RepoLoaded(Ok((repo(), vec![bookmark]))))
+        .unwrap();
+    let moved = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::ReadFile {
+                workspace,
+                request,
+                path: file,
+            } if workspace.head.commit.as_str() == "moved-bookmark" && *file == path => {
+                Some(*request)
+            }
+            _ => None,
+        })
+        .expect("the moved bookmark reloads the open file through a tracked request");
+    assert_ne!(moved, 0);
+    read_text(&mut state, stale, "docs", "stale text");
+    assert!(matches!(
+        state.file_browser().unwrap().active_file().unwrap().content,
+        Load::Loading
+    ));
+
+    update(
+        &mut state,
+        Msg::Files(FilesMsg::Read {
+            request: moved,
+            path,
+            result: Err("docs is not a regular file or symlink".into()),
+        }),
+    );
+    assert!(matches!(
+        &state.file_browser().unwrap().active_file().unwrap().content,
+        Load::Failed(message) if message.contains("not a regular file")
+    ));
 }
 
 #[test]

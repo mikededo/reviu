@@ -107,7 +107,7 @@ impl Vcs for JjCli {
     }
 
     fn stack_graph(&self, ws: &Workspace) -> Result<Option<StackGraph>, PortError> {
-        self.library.stack(&ws.path, &[])
+        self.library.stack(ws, &[])
     }
 
     fn stack_with_known(
@@ -115,7 +115,7 @@ impl Vcs for JjCli {
         ws: &Workspace,
         known: &[Workspace],
     ) -> Result<Option<StackGraph>, PortError> {
-        self.library.stack(&ws.path, known)
+        self.library.stack(ws, known)
     }
 
     fn file_at(
@@ -143,22 +143,25 @@ impl Vcs for JjCli {
     }
 
     fn list_files(&self, ws: &Workspace, snapshot: Snapshot) -> Result<Vec<RepoPath>, PortError> {
-        self.library.list_files(&ws.path, snapshot)
+        self.library.list_files(ws, snapshot)
     }
 
     fn read_file(&self, ws: &Workspace, path: &RepoPath) -> Result<FileContent, PortError> {
-        read_worktree_content(&ws.path, path)
+        match ws.checkout_path() {
+            Some(root) => read_worktree_content(root, path),
+            None => self.library.read_committed_file(ws, path),
+        }
     }
 
     fn blame(&self, ws: &Workspace, path: &RepoPath, text: &str) -> Result<FileBlame, PortError> {
-        resolve_worktree_entry(&ws.path, path)?;
-        self.library.blame(&ws.path, path, text)
+        if let Some(root) = ws.checkout_path() {
+            resolve_worktree_entry(root, path)?;
+        }
+        self.library.blame(ws, path, text)
     }
 
     fn diff(&self, _repo: &Repo, ws: &Workspace, snapshot: Snapshot) -> Result<Diff, PortError> {
-        self.library
-            .prepare(&ws.path, DiffTarget::Task, snapshot)?
-            .full()
+        self.library.prepare(ws, DiffTarget::Task, snapshot)?.full()
     }
 
     fn diff_if_changed(
@@ -168,7 +171,7 @@ impl Vcs for JjCli {
         snapshot: Snapshot,
         previous: &Diff,
     ) -> Result<Option<Diff>, PortError> {
-        let prepared = self.library.prepare(&ws.path, DiffTarget::Task, snapshot)?;
+        let prepared = self.library.prepare(ws, DiffTarget::Task, snapshot)?;
         if prepared.range == previous.range {
             return Ok(None);
         }
@@ -183,7 +186,7 @@ impl Vcs for JjCli {
         snapshot: Snapshot,
         preview: &mut dyn FnMut(Diff),
     ) -> Result<Diff, PortError> {
-        let prepared = self.library.prepare(&ws.path, target, snapshot)?;
+        let prepared = self.library.prepare(ws, target, snapshot)?;
         if let Some(diff) = prepared.preview() {
             preview(diff);
         }
@@ -191,7 +194,7 @@ impl Vcs for JjCli {
     }
 
     fn list_revisions(&self, ws: &Workspace) -> Result<Vec<Revision>, PortError> {
-        self.library.revisions(&ws.path)
+        self.library.revisions(ws)
     }
 
     fn compare(
@@ -203,7 +206,7 @@ impl Vcs for JjCli {
         snapshot: Snapshot,
     ) -> Result<Diff, PortError> {
         self.library
-            .prepare(&ws.path, DiffTarget::Compare { base, head }, snapshot)?
+            .prepare(ws, DiffTarget::Compare { base, head }, snapshot)?
             .full()
     }
 }
