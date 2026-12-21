@@ -25,6 +25,7 @@ What is still unchecked and what Reviu knowingly does not do. How a check was do
 - Until the first context expansion reads the base file, the tail control may show without a count.
 - A comment range stays on one side of a single hunk.
 - Inactive jj workspaces show only recorded changes; opening one snapshots it.
+- The refresh watcher reads ignore rules inside the checkout only. A path ignored only by a linked worktree's `info/exclude` or Git's global excludes file still wakes the watcher; the minimum pause limits how often that triggers a refresh.
 
 ## Installed builds
 
