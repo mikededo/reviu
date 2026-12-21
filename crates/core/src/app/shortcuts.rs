@@ -1,10 +1,8 @@
-use std::path::PathBuf;
-
 use serde::Serialize;
 
 use crate::domain::workspace::{DiffRange, RepoPath};
 
-use super::state::{AppState, GuideLoad, Route, Tab};
+use super::state::{AppState, GuideLoad, Route, Tab, WorkspaceIdentity};
 use super::view::{self, ComposerAnchor};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
@@ -263,9 +261,7 @@ pub struct Request {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Scope {
-    root: PathBuf,
-    workspace: String,
-    checkout: PathBuf,
+    workspace: WorkspaceIdentity,
     tab: Tab,
     range: Option<DiffRange>,
     file: Option<RepoPath>,
@@ -323,9 +319,7 @@ fn scope(state: &AppState, surface: Surface, action: &str, row: usize) -> Option
         _ => None,
     };
     Some(Scope {
-        root: state.repo.ready()?.root.clone(),
-        workspace: name.clone(),
-        checkout: entry.workspace.path.clone(),
+        workspace: WorkspaceIdentity::new(&state.repo.ready()?.root, &entry.workspace),
         tab: *tab,
         range: diff.map(|diff| diff.range.clone()),
         file,

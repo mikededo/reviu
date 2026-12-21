@@ -2,6 +2,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::domain::diff::Diff;
+use crate::domain::workspace::Workspace;
 use crate::ports::{PortError, Snapshot};
 
 use super::{
@@ -16,7 +17,7 @@ impl AppState {
     pub fn retain_compositions(
         &mut self,
         listed: &mut Vec<WorkspaceEntry>,
-        protected: impl Fn(&str) -> bool,
+        protected: impl Fn(&Workspace) -> bool,
     ) {
         self.unfiltered_listing = Some(
             listed
@@ -27,7 +28,7 @@ impl AppState {
         let mut missing = BTreeSet::new();
         for entry in &self.workspaces {
             let name = &entry.workspace.name;
-            let protected = protected(name)
+            let protected = protected(&entry.workspace)
                 || self
                     .repo_root
                     .as_deref()

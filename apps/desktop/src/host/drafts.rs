@@ -506,10 +506,10 @@ fn as_u32(value: &Value) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use std::path::{Path, PathBuf};
+    use std::path::PathBuf;
 
-    use reviu_core::app::state::{Load, OpenWorkspace, Tab};
-    use reviu_core::domain::workspace::Repo;
+    use reviu_core::app::state::{Load, OpenWorkspace, Tab, WorkspaceEntry};
+    use reviu_core::domain::workspace::{ChangeId, Repo, Revision, Workspace};
 
     use super::*;
 
@@ -524,6 +524,24 @@ mod tests {
             tab: Tab::Code,
         };
         state.open = Some(OpenWorkspace::new(workspace.to_string(), 0));
+        state.workspaces.push(WorkspaceEntry {
+            workspace: Workspace {
+                name: workspace.into(),
+                path: format!("/repo/{workspace}").into(),
+                head: Revision {
+                    commit: CommitId::new("head"),
+                    change: ChangeId::new("change"),
+                    description: String::new(),
+                },
+                is_default: false,
+                kind: Default::default(),
+                active_at: None,
+            },
+            review: Default::default(),
+            review_error: None,
+            threads: Vec::new(),
+            stats: Load::Idle,
+        });
         state
     }
 
@@ -543,7 +561,7 @@ mod tests {
     #[test]
     fn parses_draft_dispatch_payloads() {
         let state = state_for("/repo", "a");
-        let key = model::workspace_identity(Path::new("/repo"), "a");
+        let key = model::workspace_key(&state);
         let add = Value::record([
             ("workspace", Value::from("a")),
             ("workspace_key", Value::from(key.as_str())),
@@ -662,7 +680,7 @@ mod tests {
     #[test]
     fn parses_scroll_to_composer_only_for_current_rows_and_workspace() {
         let mut state = state_for("/repo", "a");
-        let key = model::workspace_identity(Path::new("/repo"), "a");
+        let key = model::workspace_key(&state);
         let diff = reviu_core::domain::diff::Diff {
             range: reviu_core::domain::workspace::DiffRange {
                 base: CommitId::new("aaaaaaaaaaaa1111"),
@@ -764,7 +782,7 @@ mod tests {
     #[test]
     fn parses_scroll_to_draft_only_for_the_active_workspace() {
         let state = state_for("/repo", "a");
-        let key = model::workspace_identity(Path::new("/repo"), "a");
+        let key = model::workspace_key(&state);
         let valid = Value::record([
             ("workspace", Value::from("a")),
             ("workspace_key", Value::from(key.as_str())),
@@ -794,7 +812,7 @@ mod tests {
     #[test]
     fn rejects_malformed_draft_payloads() {
         let state = state_for("/repo", "a");
-        let key = model::workspace_identity(Path::new("/repo"), "a");
+        let key = model::workspace_key(&state);
         let bad_side = Value::record([
             ("workspace", Value::from("a")),
             ("workspace_key", Value::from(key.as_str())),
@@ -850,8 +868,8 @@ mod tests {
     #[test]
     fn rejects_draft_payloads_from_another_workspace_or_repo() {
         let state = state_for("/repo", "b");
-        let active_key = model::workspace_identity(Path::new("/repo"), "b");
-        let clone_key = model::workspace_identity(Path::new("/repo"), "a");
+        let active_key = model::workspace_key(&state);
+        let clone_key = model::workspace_key(&state_for("/repo", "a"));
         assert_ne!(active_key, clone_key);
 
         let add_from_clone = Value::record([
@@ -884,7 +902,7 @@ mod tests {
             ("workspace", Value::from("b")),
             (
                 "workspace_key",
-                Value::from(model::workspace_identity(Path::new("/other"), "b").as_str()),
+                Value::from(model::workspace_key(&state_for("/other", "b")).as_str()),
             ),
             ("base", Value::from("shared-base")),
             ("head", Value::from("shared-head")),

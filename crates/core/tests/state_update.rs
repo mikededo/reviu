@@ -4534,7 +4534,7 @@ fn home_reload_recovery_guard_retains_the_checkout_and_suppresses_its_reads() {
     let mut replacement = entry("a");
     replacement.workspace.path = PathBuf::from("/repo/replacement");
     let mut entries = vec![replacement.clone(), entry("b")];
-    state.retain_compositions(&mut entries, |name| name == "a");
+    state.retain_compositions(&mut entries, |workspace| workspace.name == "a");
     let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
     let kept = state
         .workspaces
@@ -4587,7 +4587,7 @@ fn hide_empty_keeps_a_recovery_entry_listed_since_no_read_will_decide_it() {
     let mut replacement = entry("a");
     replacement.workspace.path = PathBuf::from("/repo/replacement");
     let mut entries = vec![replacement, entry("b")];
-    state.retain_compositions(&mut entries, |name| name == "a");
+    state.retain_compositions(&mut entries, |workspace| workspace.name == "a");
     update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
 
     let shown: Vec<_> = state
@@ -4676,7 +4676,7 @@ fn home_reload_keeps_the_cached_diff_of_a_recovery_workspace() {
     update(&mut state, Msg::OpenWorkspace("b".into()));
     update(&mut state, Msg::GoHome);
     let mut entries = vec![entry("b")];
-    state.retain_compositions(&mut entries, |name| name == "a");
+    state.retain_compositions(&mut entries, |workspace| workspace.name == "a");
     let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
     assert!(effects.iter().all(|effect| {
         !matches!(
@@ -4704,12 +4704,12 @@ fn repo_listing_error_keeps_the_recovery_workspace_cached_diff() {
     update(&mut state, Msg::OpenWorkspace("b".into()));
     update(&mut state, Msg::GoHome);
     let mut entries = vec![entry("b")];
-    state.retain_compositions(&mut entries, |name| name == "a");
+    state.retain_compositions(&mut entries, |workspace| workspace.name == "a");
     update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
     update(&mut state, Msg::RepoLoaded(Err("listing failed".into())));
     assert_eq!(state.repo, Load::Failed("listing failed".into()));
     let mut entries = vec![entry("b")];
-    state.retain_compositions(&mut entries, |name| name == "a");
+    state.retain_compositions(&mut entries, |workspace| workspace.name == "a");
     update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
     let reopen = update(&mut state, Msg::OpenWorkspace("a".into()));
     assert!(
@@ -4733,7 +4733,7 @@ fn recovery_suppresses_a_pending_comparison_and_clears_its_spinner() {
     update(&mut state, Msg::SelectComparison(choice.clone()));
     assert_eq!(open(&state).pending_comparison.as_ref(), Some(&choice));
     let mut entries = vec![entry("b")];
-    state.retain_compositions(&mut entries, |name| name == "a");
+    state.retain_compositions(&mut entries, |workspace| workspace.name == "a");
     let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
     assert_eq!(open(&state).pending_comparison, None);
     assert!(
@@ -4753,7 +4753,7 @@ fn repo_listing_error_keeps_all_cached_diffs_for_the_next_reconciliation() {
     update(&mut state, Msg::GoHome);
     update(&mut state, Msg::RepoLoaded(Err("listing failed".into())));
     let mut entries = vec![entry("b")];
-    state.retain_compositions(&mut entries, |name| name == "a");
+    state.retain_compositions(&mut entries, |workspace| workspace.name == "a");
     update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
     let reopen = update(&mut state, Msg::OpenWorkspace("a".into()));
     assert!(
@@ -4774,7 +4774,7 @@ fn recovery_suppresses_a_cold_read_and_marks_the_diff_failed() {
     assert_eq!(open(&state).diff, Load::Loading);
     let mut entries = vec![entry("a"), entry("b")];
     entries[0].workspace.path = PathBuf::from("/repo/replacement");
-    state.retain_compositions(&mut entries, |name| name == "a");
+    state.retain_compositions(&mut entries, |workspace| workspace.name == "a");
     update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
     assert_eq!(
         open(&state).diff,
@@ -4791,7 +4791,7 @@ fn recovery_keeps_a_cached_diff_only_when_the_checkout_path_matches() {
     update(&mut state, Msg::OpenWorkspace("b".into()));
     update(&mut state, Msg::GoHome);
     let mut listing = vec![entry("b")];
-    state.retain_compositions(&mut listing, |name| name == "a");
+    state.retain_compositions(&mut listing, |workspace| workspace.name == "a");
     update(&mut state, Msg::RepoLoaded(Ok((repo(), listing))));
     let mut replacement = entry("a");
     replacement.workspace.path = PathBuf::from("/repo/replacement");
@@ -5957,7 +5957,7 @@ fn a_recovery_workspace_never_hides_behind_remembered_empty_stats() {
         Msg::RepoLoaded(Ok((repo(), vec![entry("a"), entry("b")]))),
     );
     let mut entries = vec![entry("b")];
-    state.retain_compositions(&mut entries, |name| name == "a");
+    state.retain_compositions(&mut entries, |workspace| workspace.name == "a");
 
     update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
 
@@ -6106,7 +6106,7 @@ fn a_dirty_git_worktree_with_changes_keeps_its_counts_on_the_next_listing() {
 }
 
 fn poll_with_recovery(state: &mut AppState, mut listed: Vec<WorkspaceEntry>) -> Vec<Effect> {
-    state.retain_compositions(&mut listed, |name| name == "a");
+    state.retain_compositions(&mut listed, |workspace| workspace.name == "a");
     refresh_workspaces(state, &repo(), listed).unwrap_or_default()
 }
 
@@ -6144,7 +6144,7 @@ fn hide_empty_keeps_a_recovery_entry_listed_even_after_an_empty_read() {
     let mut state = loaded_with_stats(&[("a", &[]), ("b", &["b.rs"])]);
 
     let mut entries = vec![entry("b")];
-    state.retain_compositions(&mut entries, |name| name == "a");
+    state.retain_compositions(&mut entries, |workspace| workspace.name == "a");
     update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
 
     assert_eq!(shown(&state), ["b", "a"]);

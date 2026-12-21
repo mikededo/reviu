@@ -814,7 +814,7 @@ fn recovery_workspaces_are_never_listed_or_read() {
     );
 
     let mut entries = vec![entry("b", "/repo/b")];
-    state.retain_compositions(&mut entries, |name| name == "a");
+    state.retain_compositions(&mut entries, |workspace| workspace.name == "a");
     let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
     assert!(list_effect(&effects).is_none());
     assert!(read_effect(&effects).is_none());

@@ -145,7 +145,7 @@ enum ReviewEdit {
         id: String,
     },
     DraftRestored {
-        path: PathBuf,
+        identity: WorkspaceIdentity,
         comment: Comment,
         index: usize,
     },
@@ -159,20 +159,37 @@ enum ReviewEdit {
     StaleGuideIgnored(String),
 }
 
-type DeliveryCheckout = (PathBuf, String, PathBuf);
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct WorkspaceIdentity {
+    root: PathBuf,
+    name: String,
+    path: PathBuf,
+    kind: WorkspaceKind,
+}
+
+impl WorkspaceIdentity {
+    pub(super) fn new(root: &Path, workspace: &Workspace) -> Self {
+        Self {
+            root: root.to_path_buf(),
+            name: workspace.name.clone(),
+            path: workspace.path.clone(),
+            kind: workspace.kind,
+        }
+    }
+
+    fn matches(&self, workspace: &Workspace) -> bool {
+        (self.name.as_str(), self.path.as_path(), self.kind) == workspace_location(workspace)
+    }
+}
+
+fn workspace_location(workspace: &Workspace) -> (&str, &Path, WorkspaceKind) {
+    (&workspace.name, &workspace.path, workspace.kind)
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 enum DeferredDelivery {
     Feedback(Box<SentEdit>),
     Guide(Option<GuideRequest>),
-}
-
-fn delivery_checkout(repo: &Repo, workspace: &Workspace) -> DeliveryCheckout {
-    (
-        repo.root.clone(),
-        workspace.name.clone(),
-        workspace.path.clone(),
-    )
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -754,7 +771,7 @@ pub struct AppState {
     provisional_listing: Option<PathBuf>,
     next_review_edit: u64,
     review_edits: Vec<PendingReviewEdit>,
-    deferred_deliveries: BTreeMap<DeliveryCheckout, Vec<DeferredDelivery>>,
+    deferred_deliveries: BTreeMap<WorkspaceIdentity, Vec<DeferredDelivery>>,
     review_load_mark: Option<u64>,
     feedback: Feedback,
     pub guide_command: String,
@@ -1010,29 +1027,30 @@ impl AppState {
         !self.deferred_deliveries.is_empty()
     }
 
-    fn defer_delivery(&mut self, repo: &Repo, workspace: &Workspace, edit: DeferredDelivery) {
+    fn defer_delivery(&mut self, identity: WorkspaceIdentity, edit: DeferredDelivery) {
         self.deferred_deliveries
-            .entry(delivery_checkout(repo, workspace))
+            .entry(identity)
             .or_default()
             .push(edit);
     }
 
-    pub fn review_is_locked(&self, root: &Path, workspace: &str) -> bool {
+    fn listed_workspace(&self, root: &Path, name: &str) -> Option<&WorkspaceEntry> {
         let entries = if self.retains_repo_root(root) {
             self.workspaces.as_slice()
-        } else if let Some(overview) = self
-            .projects
-            .iter()
-            .filter_map(|slot| slot.overview.ready())
-            .find(|overview| overview.repo.root == root)
-        {
-            overview.workspaces.as_slice()
         } else {
-            return false;
+            self.projects
+                .iter()
+                .filter_map(|slot| slot.overview.ready())
+                .find(|overview| overview.repo.root == root)?
+                .workspaces
+                .as_slice()
         };
-        entries
-            .iter()
-            .any(|entry| entry.workspace.name == workspace && entry.review_error.is_some())
+        entries.iter().find(|entry| entry.workspace.name == name)
+    }
+
+    pub fn review_is_locked(&self, root: &Path, workspace: &str) -> bool {
+        self.listed_workspace(root, workspace)
+            .is_some_and(|entry| entry.review_error.is_some())
     }
 
     pub fn merge_repaired_reviews(
@@ -2784,21 +2802,23 @@ fn start_repo_load(state: &mut AppState, cwd: PathBuf) -> Vec<Effect> {
 }
 
 impl PendingReviewEdit {
-    fn applies_to(&self, workspace: &Workspace) -> bool {
+    fn applies_to(&self, root: &Path, workspace: &Workspace) -> bool {
         self.workspace == workspace.name
             && match &self.edit {
                 ReviewEdit::FeedbackSent(edit) => edit.applies_to(workspace),
-                ReviewEdit::DraftRestored { path, .. } => workspace.path == *path,
+                ReviewEdit::DraftRestored { identity, .. } => {
+                    identity.root == root && identity.matches(workspace)
+                }
                 _ => true,
             }
     }
 }
 
-fn apply_review_edits(workspaces: &mut [WorkspaceEntry], edits: &[PendingReviewEdit]) {
+fn apply_review_edits(root: &Path, workspaces: &mut [WorkspaceEntry], edits: &[PendingReviewEdit]) {
     for pending in edits {
         let Some(entry) = workspaces
             .iter_mut()
-            .find(|entry| pending.applies_to(&entry.workspace))
+            .find(|entry| pending.applies_to(root, &entry.workspace))
         else {
             continue;
         };
@@ -2867,10 +2887,12 @@ fn reconcile_review_edits(
     edits: &[PendingReviewEdit],
     repo: &Repo,
 ) -> Vec<Effect> {
-    apply_review_edits(workspaces, edits);
+    apply_review_edits(&repo.root, workspaces, edits);
     let mut effects = Vec::new();
     for entry in workspaces.iter() {
-        if !edits.iter().any(|edit| edit.applies_to(&entry.workspace))
+        if !edits
+            .iter()
+            .any(|edit| edit.applies_to(&repo.root, &entry.workspace))
             || entry.review_error.is_some()
         {
             continue;
@@ -2903,7 +2925,7 @@ fn reconcile_deliveries(state: &mut AppState, repo: &Repo) -> Vec<Effect> {
         }
         let Some(edits) = state
             .deferred_deliveries
-            .remove(&delivery_checkout(repo, &entry.workspace))
+            .remove(&WorkspaceIdentity::new(&repo.root, &entry.workspace))
         else {
             continue;
         };
@@ -3032,7 +3054,7 @@ fn read_confirmed_open(state: &mut AppState) -> Vec<Effect> {
 }
 
 fn same_checkout(a: &Workspace, b: &Workspace) -> bool {
-    a.kind == b.kind && a.name == b.name && a.path == b.path
+    workspace_location(a) == workspace_location(b)
 }
 
 fn order_live_workspaces(workspaces: &mut [WorkspaceEntry]) {
@@ -3760,11 +3782,11 @@ fn stats_loaded(
                 return Vec::new();
             }
             let key = state.cache_key(&workspace);
-            state.comment_buffers.refresh_diff(
-                &workspace_identity(&key.0, &workspace),
-                &Comparison::Task,
-                &diff,
-            );
+            if let Some(scope) = state.workspace_scope(&workspace) {
+                state
+                    .comment_buffers
+                    .refresh_diff(&scope, &Comparison::Task, &diff);
+            }
             if let Some(cached) = state
                 .ready_cache
                 .iter_mut()
@@ -4324,12 +4346,10 @@ fn install_open_diff(
         return;
     };
     let name = open.name.clone();
-    if let Some(repo) = state.repo.ready() {
-        state.comment_buffers.refresh_diff(
-            &workspace_identity(&repo.root, &name),
-            &open.comparison,
-            &diff,
-        );
+    if let Some(scope) = state.workspace_scope(&name) {
+        state
+            .comment_buffers
+            .refresh_diff(&scope, &open.comparison, &diff);
     }
     let prepared = crate::app::palette::prepare_files(&diff);
     if let Some(open) = state.open.as_mut() {
@@ -5637,7 +5657,7 @@ fn delete_draft(state: &mut AppState, workspace: String, id: String) -> Vec<Effe
     let Some(repo) = state.repo.ready().cloned() else {
         return Vec::new();
     };
-    let (review, removed, index, path) = {
+    let (review, removed, index, identity) = {
         let Some(entry) = state
             .workspaces
             .iter_mut()
@@ -5661,19 +5681,12 @@ fn delete_draft(state: &mut AppState, workspace: String, id: String) -> Vec<Effe
             entry.review.clone(),
             removed,
             index,
-            entry.workspace.path.clone(),
+            WorkspaceIdentity::new(&repo.root, &entry.workspace),
         )
     };
     rebuild_draft_rows(state, &workspace, [&removed.target]);
     record_review_edit(state, &workspace, ReviewEdit::DraftDeleted { id });
-    let expire = comment_editors::offer_undo(
-        state,
-        repo.root.clone(),
-        workspace.clone(),
-        path,
-        removed,
-        index,
-    );
+    let expire = comment_editors::offer_undo(state, identity, removed, index);
     vec![
         Effect::SaveReview {
             repo,

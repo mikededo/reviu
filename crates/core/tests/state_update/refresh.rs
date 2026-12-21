@@ -318,7 +318,7 @@ fn refresh_recovery_workspace_never_reads_a_renamed_checkout() {
     let mut renamed = entry("renamed");
     renamed.workspace.path = entry("a").workspace.path;
     let mut entries = vec![renamed];
-    state.retain_compositions(&mut entries, |name| name == "a");
+    state.retain_compositions(&mut entries, |workspace| workspace.name == "a");
     state.accept_background(Msg::RepoLoaded(Ok((repo(), entries))));
     update(&mut state, Msg::GoHome);
     assert!(update(&mut state, Msg::OpenWorkspace("a".into())).is_empty());
@@ -368,7 +368,7 @@ fn reused_workspace_name_recovers_the_review_but_reads_the_new_checkout() {
     let mut replacement = entry("a");
     replacement.workspace.path = PathBuf::from("/repo/replacement");
     let mut pending = vec![renamed.clone(), replacement.clone()];
-    state.retain_compositions(&mut pending, |name| name == "a");
+    state.retain_compositions(&mut pending, |workspace| workspace.name == "a");
     state.accept_background(Msg::RepoLoaded(Ok((repo(), pending))));
     assert_eq!(open(&state).name, "a");
 
@@ -505,7 +505,7 @@ fn warm_cache_protects_drafts_and_recovery_from_memory_eviction() {
         );
     }
     let mut recovered = vec![entry("a"), entry("c")];
-    state.retain_compositions(&mut recovered, |name| name == "b");
+    state.retain_compositions(&mut recovered, |workspace| workspace.name == "b");
     assert!(recovered.iter().any(|entry| entry.workspace.name == "b"));
     let (name, request) = requests
         .iter()
@@ -717,7 +717,7 @@ fn warm_cache_counts_expanded_files_towards_the_memory_budget() {
 fn a_checkout_back_from_recovery_in_its_place_gets_its_tracked_stats_read() {
     let mut state = state_with_workspaces(&["a", "b"]);
     let mut gone = vec![entry("a")];
-    state.retain_compositions(&mut gone, |name| name == "b");
+    state.retain_compositions(&mut gone, |workspace| workspace.name == "b");
     state.accept_background(Msg::RepoLoaded(Ok((repo(), gone))));
     assert_eq!(state.workspaces.len(), 2, "recovery keeps b in its place");
 

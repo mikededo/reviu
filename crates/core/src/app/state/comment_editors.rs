@@ -1,14 +1,14 @@
 use std::collections::BTreeMap;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::time::Duration;
 
 use crate::domain::diff::Diff;
 use crate::domain::review::{Anchor, AnchorState, Side};
-use crate::domain::workspace::{DiffRange, RepoPath};
+use crate::domain::workspace::{DiffRange, RepoPath, Workspace, WorkspaceKind};
 
 use super::{
-    AppState, Comment, Comparison, Effect, ReviewEdit, WorkspaceEntry, WorkspaceReview,
-    make_line_anchor, rebuild_draft_rows, record_review_edit,
+    AppState, Comment, Comparison, Effect, ReviewEdit, WorkspaceEntry, WorkspaceIdentity,
+    WorkspaceReview, make_line_anchor, rebuild_draft_rows, record_review_edit, workspace_location,
 };
 
 const DRAFT_UNDO_WINDOW: Duration = Duration::from_secs(6);
@@ -35,9 +35,25 @@ struct ParkedDiff {
     body: String,
 }
 
-pub fn workspace_identity(root: &Path, workspace: &str) -> String {
-    let root = root.to_string_lossy();
-    format!("{}:{}:{}:{}", root.len(), root, workspace.len(), workspace)
+pub fn workspace_identity(root: &Path, workspace: &Workspace) -> String {
+    workspace_scope(root, workspace_location(workspace))
+}
+
+fn workspace_scope(root: &Path, (name, path, kind): (&str, &Path, WorkspaceKind)) -> String {
+    let root: Vec<_> = root.iter().collect();
+    let path: Vec<_> = path.iter().collect();
+    format!("{kind:?}:{root:?}:{path:?}:{name}")
+}
+
+impl AppState {
+    pub fn workspace_scope(&self, name: &str) -> Option<String> {
+        let root = &self.repo.ready()?.root;
+        let entry = self
+            .workspaces
+            .iter()
+            .find(|entry| entry.workspace.name == name)?;
+        Some(workspace_identity(root, &entry.workspace))
+    }
 }
 
 pub fn park_diff_buffer(state: &mut AppState, workspace: &str, place: DiffBufferPlace, body: &str) {
@@ -45,9 +61,8 @@ pub fn park_diff_buffer(state: &mut AppState, workspace: &str, place: DiffBuffer
         return;
     }
     let current = state.open.as_ref().and_then(|open| {
-        let root = &state.repo.ready()?.root;
         let diff = open.diff.ready()?;
-        if workspace_identity(root, &open.name) != workspace || diff.range != place.range {
+        if state.workspace_scope(&open.name)?.as_str() != workspace || diff.range != place.range {
             return None;
         }
         let index = diff.files.iter().position(|file| file.path == place.path)?;
@@ -55,7 +70,7 @@ pub fn park_diff_buffer(state: &mut AppState, workspace: &str, place: DiffBuffer
     });
     let source = current.or_else(|| {
         let cached = state.ready_cache.iter().find(|cached| {
-            workspace_identity(&cached.root, &cached.name) == workspace
+            workspace_scope(&cached.root, (&cached.name, &cached.path, cached.kind)) == workspace
                 && cached.diff.range == place.range
         })?;
         let file = cached
@@ -152,18 +167,14 @@ impl Buffers {
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct DeletedDraft {
     token: u64,
-    root: PathBuf,
-    workspace: String,
-    path: PathBuf,
+    identity: WorkspaceIdentity,
     comment: Comment,
     index: usize,
 }
 
 pub(super) fn offer_undo(
     state: &mut AppState,
-    root: PathBuf,
-    workspace: String,
-    path: PathBuf,
+    identity: WorkspaceIdentity,
     comment: Comment,
     index: usize,
 ) -> Effect {
@@ -171,9 +182,7 @@ pub(super) fn offer_undo(
     let token = state.next_request;
     state.deleted_draft = Some(DeletedDraft {
         token,
-        root,
-        workspace,
-        path,
+        identity,
         comment,
         index,
     });
@@ -185,24 +194,24 @@ pub(super) fn offer_undo(
 
 pub(super) fn undo_token(state: &AppState) -> Option<u64> {
     let deleted = state.deleted_draft.as_ref()?;
-    let repo = state.repo.ready()?;
-    (repo.root == deleted.root
-        && state
-            .workspaces
-            .iter()
-            .any(|entry| deleted.matches(entry) && entry.review_error.is_none()))
-    .then_some(deleted.token)
+    undo_target(state, deleted).map(|_| deleted.token)
 }
 
-impl DeletedDraft {
-    fn matches(&self, entry: &WorkspaceEntry) -> bool {
-        entry.workspace.name == self.workspace && entry.workspace.path == self.path
+fn undo_target(state: &AppState, deleted: &DeletedDraft) -> Option<usize> {
+    if state.repo.ready()?.root != deleted.identity.root {
+        return None;
     }
+    state.workspaces.iter().position(|entry| {
+        entry.review_error.is_none() && deleted.identity.matches(&entry.workspace)
+    })
 }
 
 pub(super) fn retain_checkout(state: &mut AppState, root: &Path, workspaces: &[WorkspaceEntry]) {
     if state.deleted_draft.as_ref().is_some_and(|deleted| {
-        deleted.root != root || !workspaces.iter().any(|entry| deleted.matches(entry))
+        deleted.identity.root != root
+            || !workspaces
+                .iter()
+                .any(|entry| deleted.identity.matches(&entry.workspace))
     }) {
         state.deleted_draft = None;
     }
@@ -210,17 +219,14 @@ pub(super) fn retain_checkout(state: &mut AppState, root: &Path, workspaces: &[W
 
 pub(super) fn discard_delivered(
     state: &mut AppState,
-    root: &Path,
-    name: &str,
-    path: &Path,
+    identity: &WorkspaceIdentity,
     was_delivered: impl FnOnce(&Comment) -> bool,
 ) {
-    if state.deleted_draft.as_ref().is_some_and(|deleted| {
-        deleted.root == root
-            && deleted.workspace == name
-            && deleted.path == path
-            && was_delivered(&deleted.comment)
-    }) {
+    if state
+        .deleted_draft
+        .as_ref()
+        .is_some_and(|deleted| deleted.identity == *identity && was_delivered(&deleted.comment))
+    {
         state.deleted_draft = None;
     }
 }
@@ -236,29 +242,28 @@ pub(super) fn expire(state: &mut AppState, token: u64) {
 }
 
 pub(super) fn undo(state: &mut AppState, token: u64) -> Vec<Effect> {
-    if undo_token(state) != Some(token) {
-        return Vec::new();
-    }
-    let Some(repo) = state.repo.ready().cloned() else {
-        return Vec::new();
-    };
-    let Some(DeletedDraft {
-        workspace,
-        path,
-        comment,
-        index,
-        ..
-    }) = state.deleted_draft.take()
+    let Some(target) = state
+        .deleted_draft
+        .as_ref()
+        .filter(|deleted| deleted.token == token)
+        .and_then(|deleted| undo_target(state, deleted))
     else {
         return Vec::new();
     };
-    let Some(entry) = state
-        .workspaces
-        .iter_mut()
-        .find(|entry| entry.workspace.name == workspace && entry.workspace.path == path)
+    let (
+        Some(repo),
+        Some(DeletedDraft {
+            identity,
+            comment,
+            index,
+            ..
+        }),
+    ) = (state.repo.ready().cloned(), state.deleted_draft.take())
     else {
         return Vec::new();
     };
+    let entry = &mut state.workspaces[target];
+    let workspace = identity.name.clone();
     if !insert(&mut entry.review, &comment, index) {
         return Vec::new();
     }
@@ -268,7 +273,7 @@ pub(super) fn undo(state: &mut AppState, token: u64) -> Vec<Effect> {
         state,
         &workspace,
         ReviewEdit::DraftRestored {
-            path,
+            identity,
             comment,
             index,
         },

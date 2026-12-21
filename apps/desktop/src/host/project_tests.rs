@@ -1581,7 +1581,7 @@ fn home_reload_keeps_composer_checkout_until_the_composer_closes() {
             .iter()
             .any(|event| event.as_str() == "old:diff:a:Refresh")
     }));
-    let key = crate::model::workspace_identity(&root, "a");
+    let key = crate::model::workspace_key(&desktop.state.borrow());
     let set_composing = |open: bool| {
         let next = desktop
             .composing
@@ -1639,7 +1639,7 @@ fn home_reload_keeps_composer_checkout_until_the_composer_closes() {
 }
 
 #[test]
-fn replaced_checkout_scopes_the_reading_key_to_its_path() {
+fn replaced_checkout_gets_its_own_workspace_and_reading_keys() {
     use reviu_core::app::state::Msg;
     use zgx_script::{PathKey, Value};
 
@@ -1713,7 +1713,7 @@ fn replaced_checkout_scopes_the_reading_key_to_its_path() {
     wait_text(&mut app, "route", "workspace");
     let state = desktop.state.borrow();
     let new_reading = crate::model::reading_key(&state);
-    assert_eq!(crate::model::workspace_key(&state), workspace_key);
+    assert_ne!(crate::model::workspace_key(&state), workspace_key);
     assert_ne!(new_reading, old_reading);
     assert!(
         desktop.reading_rows.get().field(&new_reading).is_none(),
@@ -1966,7 +1966,7 @@ fn workspace_key_is_scoped_by_repo_root_for_same_workspace_name() {
             root: PathBuf::from("/work/other"),
             name: "other".to_string(),
         },
-        vec![workspace("a", "other-head")],
+        vec![workspace("a", "a-head")],
         events,
     ));
     let done = start_switch_with(&app, &desktop, PathBuf::from("/work/other"), new_vcs);
@@ -1984,9 +1984,6 @@ fn workspace_key_is_scoped_by_repo_root_for_same_workspace_name() {
         "workspace key did not change across projects: old={old_key:?}, new={:?}",
         app.text("workspace_key")
     );
-    let new_key = app.text("workspace_key");
-    assert!(old_key.contains("/work/repo"), "old key: {old_key:?}");
-    assert!(new_key.contains("/work/other"), "new key: {new_key:?}");
 }
 
 #[test]
@@ -2021,7 +2018,7 @@ fn home_reload_guard_uses_the_retained_repo_after_a_listing_failure() {
             .iter()
             .any(|event| event.as_str() == "old:diff:a:Refresh")
     }));
-    let key = crate::model::workspace_identity(&root, "a");
+    let key = crate::model::workspace_key(&desktop.state.borrow());
     let set_composing = |open: bool| {
         let next = desktop
             .composing
@@ -2546,7 +2543,7 @@ fn same_root_picker_after_a_listing_error_uses_the_recovery_guard() {
             .iter()
             .any(|event| event.as_str() == "old:diff:a:Refresh")
     }));
-    let key = crate::model::workspace_identity(&root, "a");
+    let key = crate::model::workspace_key(&desktop.state.borrow());
     let next = desktop
         .composing
         .get()

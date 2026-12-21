@@ -1279,7 +1279,7 @@ pub fn resize_comment_range(
     let first = composer_row(state, start)?;
     let last = composer_row(state, end_anchor)?;
     let target = range_target(state, first, last, side)?;
-    let scope = super::state::workspace_identity(&state.repo.ready()?.root, workspace);
+    let scope = state.workspace_scope(workspace)?;
     let place = super::state::DiffBufferPlace {
         range: DiffRange {
             base: target.base,

@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use serde::Serialize;
@@ -16,7 +16,7 @@ use crate::ports::{PortError, Snapshot, ThreadInfo, ThreadMessage, Vcs};
 
 use super::{
     AppState, DeferredDelivery, Effect, Msg, NoticeKind, OpenWorkspace, Ports, Route, Tab,
-    WorkspaceEntry, delivery_checkout as request_key,
+    WorkspaceEntry, WorkspaceIdentity, same_checkout,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
@@ -1241,6 +1241,14 @@ fn shown_guide(load: &GuideLoad) -> Option<String> {
     }
 }
 
+fn request_key(repo: &Repo, workspace: &Workspace) -> (PathBuf, String, PathBuf) {
+    (
+        repo.root.clone(),
+        workspace.name.clone(),
+        workspace.path.clone(),
+    )
+}
+
 fn may_have_arrived(state: &AppState, repo: &Repo, workspace: &Workspace) -> bool {
     state
         .guide_request_errors
@@ -1289,9 +1297,10 @@ fn pending_request<'a>(
     repo: &Repo,
     entry: &'a WorkspaceEntry,
 ) -> Option<&'a GuideRequest> {
+    entry.workspace.checkout_path()?;
     if let Some(deferred) = state
         .deferred_deliveries
-        .get(&request_key(repo, &entry.workspace))
+        .get(&WorkspaceIdentity::new(&repo.root, &entry.workspace))
         .and_then(|receipts| {
             receipts.iter().rev().find_map(|receipt| match receipt {
                 DeferredDelivery::Guide(request) => Some(request),
@@ -1453,7 +1462,9 @@ fn apply_guide_result(
                     send.published = true;
                 }
             }
-            if let Some(deferred) = state.deferred_deliveries.get_mut(&key)
+            if let Some(deferred) = state
+                .deferred_deliveries
+                .get_mut(&WorkspaceIdentity::new(&repo.root, &entry.workspace))
                 && let Some(request) = deferred.iter_mut().rev().find_map(|receipt| match receipt {
                     DeferredDelivery::Guide(request) => Some(request),
                     _ => None,
@@ -1839,14 +1850,20 @@ fn guide_requested(
         previous,
     };
     let name = workspace.name.clone();
-    if state.review_is_locked(&repo.root, &name) {
-        state.defer_delivery(&repo, &workspace, DeferredDelivery::Guide(Some(request)));
-        if state.retains_repo_root(&repo.root) {
+    let live = state.retains_repo_root(&repo.root);
+    let listed = state.listed_workspace(&repo.root, &name);
+    let own = listed.is_some_and(|entry| same_checkout(&entry.workspace, &workspace));
+    if listed.is_some_and(|entry| !own || entry.review_error.is_some()) {
+        state.defer_delivery(
+            WorkspaceIdentity::new(&repo.root, &workspace),
+            DeferredDelivery::Guide(Some(request)),
+        );
+        if live {
             watch_again(state, &name);
         }
         return Vec::new();
     }
-    if state.retains_repo_root(&repo.root)
+    if live
         && let Some(entry) = state
             .workspaces
             .iter_mut()
@@ -2414,11 +2431,8 @@ impl AppState {
         else {
             return Vec::new();
         };
-        let requested_thread = entry
-            .workspace
-            .checkout_path()
-            .and_then(|_| pending_request(self, &repo, entry))
-            .map(|request| request.thread_id.clone());
+        let requested_thread =
+            pending_request(self, &repo, entry).map(|request| request.thread_id.clone());
         let pending = requested_thread.is_some();
         let sending = self
             .guide_sends

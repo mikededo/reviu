@@ -15,7 +15,7 @@ use reviu_core::app::state::feedback::{FeedbackEffect, FeedbackMsg};
 use reviu_core::app::state::{
     AppState, CheckoutOutcome, CheckoutRequest, Comparison, DiffLayout, Effect, FilesMsg, Load,
     Msg, Ports, Route, Tab, ThemeChoice, ThemeMsg, ThemeSource, WorkspaceEntry, run_effect,
-    run_effect_with_preview, update,
+    run_effect_with_preview, update, workspace_identity,
 };
 use reviu_core::app::view;
 use reviu_core::domain::config::LaunchApp;
@@ -23,7 +23,7 @@ use reviu_core::domain::diff::{Diff, LineKind};
 use reviu_core::domain::files::{FileContent, relative_time};
 use reviu_core::domain::settings::{FileKind, TestBody};
 use reviu_core::domain::theme::{Appearance, ThemeId};
-use reviu_core::domain::workspace::{CommitId, Repo, RepoPath};
+use reviu_core::domain::workspace::{CommitId, Repo, RepoPath, Workspace};
 use reviu_core::ports::{PortError, Vcs, VcsFor};
 #[cfg(test)]
 use reviu_core::ports::{ThreadInfo, Threads};
@@ -2373,17 +2373,17 @@ impl Desktop {
         if !state.retains_repo_root(&repo.root) {
             return Msg::RepoLoaded(Ok((repo, entries)));
         }
-        state.retain_compositions(&mut entries, |name| {
-            self.protects_workspace(&repo.root, name)
+        state.retain_compositions(&mut entries, |workspace| {
+            self.protects_workspace(&repo.root, workspace)
         });
         Msg::RepoLoaded(Ok((repo, entries)))
     }
 
-    pub(super) fn protects_workspace(&self, root: &Path, name: &str) -> bool {
-        let key = model::workspace_identity(root, name);
+    pub(super) fn protects_workspace(&self, root: &Path, workspace: &Workspace) -> bool {
+        let key = workspace_identity(root, workspace);
         self.composing.get().field(&key).and_then(as_bool) == Some(true)
             || lock(&self.review_writes)
-                .get(&(root.to_path_buf(), name.to_string()))
+                .get(&(root.to_path_buf(), workspace.name.clone()))
                 .is_some_and(|write| *lock(&write.status) != WriteStatus::Saved)
     }
 

@@ -2164,6 +2164,54 @@ fn guide_text_comment_appears_on_its_point() {
 }
 
 #[test]
+fn a_retry_deferred_behind_a_replacement_does_not_keep_the_old_stop() {
+    let harness = Harness::new();
+    let mut state = harness.state();
+    let loaded = harness.open_guide(&mut state);
+    update(&mut state, loaded);
+    state.workspaces[0].review.guide_request = Some(GuideRequest {
+        thread_id: "t3".into(),
+        thread_title: "Thread t3".into(),
+        thread_url: "https://t3.example/t3".into(),
+        previous: None,
+    });
+    for working in [true, false, false] {
+        state.accept_background(Msg::GuideCandidatesLoaded {
+            workspace: "a".into(),
+            attempt: 0,
+            result: Ok(vec![thread("t3", working, false)]),
+        });
+    }
+    state.accept_background(Msg::GuideLoaded {
+        request: 0,
+        workspace: "a".into(),
+        known: known_guide(&state),
+        result: Ok(GuideLoadResult::Unchanged),
+    });
+    assert!(matches!(
+        guide_view_request(&state, "a"),
+        Some(view::RequestView::Pending { stopped: true, .. })
+    ));
+
+    let retry = update(&mut state, Msg::RequestGuide).remove(0);
+    let acknowledged = reviu_core::app::state::run_effect(&harness.ports(), retry);
+    let checkout = state.workspaces.to_vec();
+    let mut bookmark = checkout.clone();
+    bookmark[0].workspace.kind = WorkspaceKind::Bookmark;
+    bookmark[0].review_error = Some("unreadable".into());
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), bookmark))));
+    assert!(update(&mut state, acknowledged).is_empty());
+    assert!(state.has_deferred_deliveries());
+
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), checkout))));
+    assert!(!state.has_deferred_deliveries());
+    assert!(matches!(
+        guide_view_request(&state, "a"),
+        Some(view::RequestView::Pending { stopped: false, .. })
+    ));
+}
+
+#[test]
 fn background_candidate_lists_confirm_stopped_and_fill_the_thread_link() {
     let mut harness = Harness::new();
     let mut state = harness.state();

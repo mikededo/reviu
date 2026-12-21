@@ -6,7 +6,10 @@ use crate::domain::review::{Comment, FeedbackThread, WorkspaceReview};
 use crate::domain::workspace::{CommitId, Repo, Workspace, WorkspaceKind};
 use crate::ports::{PortError, Snapshot, ThreadCandidates, ThreadInfo};
 
-use super::{AppState, Effect, Msg, Ports, ReviewEdit, Route, WorkspaceEntry, record_review_edit};
+use super::{
+    AppState, Effect, Msg, Ports, ReviewEdit, Route, WorkspaceEntry, WorkspaceIdentity,
+    record_review_edit,
+};
 
 const WAITING: &str = "El hilo espera una respuesta tuya. Contéstale antes de enviar: tu mensaje contaría como la respuesta.";
 const ANSWERED: &str = "Tu mensaje ha llegado como respuesta a una pregunta del hilo. Míralo antes de volver a enviarlo.";
@@ -155,35 +158,12 @@ pub(super) fn run(ports: &Ports, effect: FeedbackEffect) -> Msg {
     Msg::Feedback(result)
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-struct Checkout {
-    kind: WorkspaceKind,
-    root: PathBuf,
-    name: String,
-    path: PathBuf,
-}
-
-impl Checkout {
-    fn new(repo: &Repo, workspace: &Workspace) -> Self {
-        Self {
-            kind: workspace.kind,
-            root: repo.root.clone(),
-            name: workspace.name.clone(),
-            path: workspace.path.clone(),
-        }
-    }
-
-    fn matches(&self, workspace: &Workspace) -> bool {
-        self.kind == workspace.kind && self.name == workspace.name && self.path == workspace.path
-    }
-}
-
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
 pub(super) struct Feedback {
     next_id: u64,
     version: u64,
-    open: Option<Checkout>,
-    sessions: BTreeMap<Checkout, Session>,
+    open: Option<WorkspaceIdentity>,
+    sessions: BTreeMap<WorkspaceIdentity, Session>,
     deliveries: BTreeMap<u64, Delivery>,
     close_after_delivery: bool,
 }
@@ -222,7 +202,7 @@ impl Failure {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct Delivery {
-    checkout: Checkout,
+    checkout: WorkspaceIdentity,
     review: SubmittedReview,
     head: CommitId,
     target: DeliveryTarget,
@@ -295,7 +275,9 @@ impl Feedback {
         id: &str,
         body: &str,
     ) -> Option<Comment> {
-        let session = self.sessions.get_mut(&Checkout::new(repo, workspace))?;
+        let session = self
+            .sessions
+            .get_mut(&WorkspaceIdentity::new(&repo.root, workspace))?;
         let draft = session.sent_drafts.get(id)?;
         if draft.body == body {
             return None;
@@ -305,7 +287,7 @@ impl Feedback {
         draft
     }
 
-    fn sending(&self, checkout: &Checkout) -> bool {
+    fn sending(&self, checkout: &WorkspaceIdentity) -> bool {
         self.deliveries.values().any(|send| {
             let pending = &send.checkout;
             pending.kind == checkout.kind
@@ -366,9 +348,9 @@ fn active(state: &AppState) -> Option<(&Repo, &WorkspaceEntry)> {
     Some((state.repo.ready()?, entry))
 }
 
-fn active_checkout(state: &AppState) -> Option<Checkout> {
+fn active_checkout(state: &AppState) -> Option<WorkspaceIdentity> {
     let (repo, entry) = active(state)?;
-    Some(Checkout::new(repo, &entry.workspace))
+    Some(WorkspaceIdentity::new(&repo.root, &entry.workspace))
 }
 
 pub(super) fn sync_checkout(state: &mut AppState, effects: &mut Vec<Effect>) {
@@ -401,7 +383,7 @@ fn open_panel(state: &mut AppState) -> Vec<Effect> {
     let Some((repo, entry)) = active(state) else {
         return close_panel(state);
     };
-    let checkout = Checkout::new(repo, &entry.workspace);
+    let checkout = WorkspaceIdentity::new(&repo.root, &entry.workspace);
     let repo = repo.clone();
     let path = checkout.path.clone();
     let showing = state.feedback.open.as_ref() == Some(&checkout);
@@ -443,7 +425,7 @@ fn prefetch(state: &mut AppState) -> Option<Effect> {
         let (repo, entry) = active(state)?;
         (repo.clone(), entry.workspace.clone())
     };
-    let checkout = Checkout::new(&repo, &workspace);
+    let checkout = WorkspaceIdentity::new(&repo.root, &workspace);
     let path = checkout.path.clone();
     let busy = state
         .feedback
@@ -551,7 +533,7 @@ fn selected_thread<'a>(session: &'a Session, entry: &WorkspaceEntry) -> Option<&
         })
 }
 
-fn open_session(state: &AppState) -> Option<(&Session, &WorkspaceEntry, &Checkout)> {
+fn open_session(state: &AppState) -> Option<(&Session, &WorkspaceEntry, &WorkspaceIdentity)> {
     let (repo, entry) = active(state)?;
     let checkout = state
         .feedback
@@ -633,7 +615,7 @@ fn choose(state: &mut AppState, ticket: u64, choice: Choice) {
     }
 }
 
-fn displayed_head(state: &AppState, checkout: &Checkout) -> Option<CommitId> {
+fn displayed_head(state: &AppState, checkout: &WorkspaceIdentity) -> Option<CommitId> {
     let open = state
         .open
         .as_ref()
@@ -669,7 +651,7 @@ fn can_send(
     state: &AppState,
     session: &Session,
     entry: &WorkspaceEntry,
-    checkout: &Checkout,
+    checkout: &WorkspaceIdentity,
 ) -> bool {
     entry.review_error.is_none()
         && !state.feedback.sending(checkout)
@@ -743,13 +725,9 @@ fn delivered(
         target,
     } = state.feedback.deliveries.remove(&request)?;
     if result.is_ok() {
-        super::comment_editors::discard_delivered(
-            state,
-            &checkout.root,
-            &checkout.name,
-            &checkout.path,
-            |draft| review.contains_draft(draft),
-        );
+        super::comment_editors::discard_delivered(state, &checkout, |draft| {
+            review.contains_draft(draft)
+        });
     }
     state.feedback.changed();
     if result.is_err() {
@@ -827,12 +805,7 @@ fn delivered(
         review,
     };
     if entry.review_error.is_some() {
-        let workspace = entry.workspace.clone();
-        state.defer_delivery(
-            &repo,
-            &workspace,
-            super::DeferredDelivery::Feedback(Box::new(edit)),
-        );
+        state.defer_delivery(checkout, super::DeferredDelivery::Feedback(Box::new(edit)));
         return Some(Vec::new());
     }
     edit.apply(&mut entry.review);
@@ -974,7 +947,7 @@ fn failure_notice(failure: &Failure, selected: Option<&ThreadInfo>) -> Option<Fe
 
 pub fn panel(state: &AppState) -> Option<FeedbackPanel> {
     let (repo, entry) = active(state)?;
-    let checkout = Checkout::new(repo, &entry.workspace);
+    let checkout = WorkspaceIdentity::new(&repo.root, &entry.workspace);
     let session = state.feedback.sessions.get(&checkout)?;
     let open = state.feedback.open.as_ref() == Some(&checkout);
     let sending = state.feedback.sending(&checkout);

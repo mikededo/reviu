@@ -375,23 +375,25 @@ fn palette_group_name(group: PaletteGroup) -> &'static str {
     }
 }
 
-pub(crate) use reviu_core::app::state::workspace_identity;
-
 pub(crate) fn workspace_key(state: &AppState) -> String {
     let Route::Workspace { name, .. } = &state.route else {
         return String::new();
     };
-    let Some(open) = state.open.as_ref().filter(|open| open.name == *name) else {
-        return String::new();
-    };
-    let Some(repo) = state.repo.ready() else {
-        return String::new();
-    };
-    workspace_identity(&repo.root, &open.name)
+    state
+        .open
+        .as_ref()
+        .filter(|open| open.name == *name)
+        .and_then(|_| state.workspace_scope(name))
+        .unwrap_or_default()
 }
 
 pub(crate) fn checkout_identity(root: &Path, path: &Path) -> String {
-    workspace_identity(root, path.to_string_lossy().as_ref())
+    location_key(root, path.to_string_lossy().as_ref())
+}
+
+fn location_key(root: &Path, location: &str) -> String {
+    let root = root.to_string_lossy();
+    format!("{}:{}:{}:{}", root.len(), root, location.len(), location)
 }
 
 fn workspace_location_key(
@@ -400,7 +402,7 @@ fn workspace_location_key(
 ) -> String {
     match workspace.checkout_path() {
         Some(path) => checkout_identity(root, path),
-        None => format!("bookmark:{}", workspace_identity(root, &workspace.name)),
+        None => format!("bookmark:{}", location_key(root, &workspace.name)),
     }
 }
 

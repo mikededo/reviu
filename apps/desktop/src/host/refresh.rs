@@ -339,8 +339,9 @@ impl Desktop {
                 if state.repo.ready() != Some(repo) {
                     return false;
                 }
-                state
-                    .retain_compositions(entries, |name| self.protects_workspace(&repo.root, name));
+                state.retain_compositions(entries, |workspace| {
+                    self.protects_workspace(&repo.root, workspace)
+                });
                 repaired = self.merge_repaired_reviews(&state, repo, entries);
             }
             let Some(mut effects) = state.accept_background(msg) else {
