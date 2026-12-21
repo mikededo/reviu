@@ -455,7 +455,7 @@ fn mount_with_config(
         settings: settings as Arc<dyn SettingsStore>,
         config,
         launcher: Arc::new(crate::project::MacLauncher),
-        vcs_for: Arc::new(crate::repository::PathVcs),
+        vcs_for: Arc::new(crate::repository::PathVcs::default()),
     };
     let cwd = cwd.to_path_buf();
     let app = TestApp::new(move |runtime| {

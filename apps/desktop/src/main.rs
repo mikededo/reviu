@@ -54,15 +54,16 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let config = FileConfigStore::new(PathBuf::from(home).join(".reviu/config.toml"));
     let store = Arc::new(FsStore::default_location()?.with_config(config.clone()));
     let data_dir = store.base().to_path_buf();
+    let patch_cache = data_dir.join("patches");
     let ports = Ports {
-        vcs: repository::vcs(&vcs_dir),
+        vcs: repository::vcs(&vcs_dir, Some(&patch_cache)),
         reviews: store.clone() as Arc<dyn ReviewStore>,
         guides: store.clone() as Arc<dyn GuideStore>,
         threads: Arc::new(T3Threads::new()) as Arc<dyn Threads>,
         settings: store.clone() as Arc<dyn SettingsStore>,
         config: Arc::new(config),
         launcher: Arc::new(project::MacLauncher),
-        vcs_for: Arc::new(repository::PathVcs),
+        vcs_for: Arc::new(repository::PathVcs::with_patch_cache(patch_cache)),
     };
 
     let thread = reviu_t3::current_thread();

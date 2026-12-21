@@ -63,7 +63,7 @@ fn check_refresh(tool: &str) {
         None,
     ));
     let (desktop, mut app) = mount(
-        crate::repository::vcs(&root),
+        crate::repository::vcs(&root, None),
         reviews.clone(),
         Arc::default(),
         &root,

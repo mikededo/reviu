@@ -742,7 +742,7 @@ impl Harness {
             settings: self.settings.clone(),
             config: Arc::new(crate::project::MemoryConfig::default()),
             launcher: Arc::new(crate::project::MacLauncher),
-            vcs_for: Arc::new(crate::repository::PathVcs),
+            vcs_for: Arc::new(crate::repository::PathVcs::default()),
         }
     }
 }

@@ -14,7 +14,7 @@ use jj_cli::diff_util::DiffFormat;
 use jj_cli::diff_util::DiffRenderer;
 use jj_cli::diff_util::LineDiffOptions;
 use jj_cli::diff_util::UnifiedDiffOptions;
-use jj_cli::diff_util::get_copy_records;
+use jj_cli::diff_util::show_git_diff;
 use jj_cli::formatter::PlainTextFormatter;
 use jj_cli::revset_util::RevsetExpressionEvaluator;
 use jj_cli::revset_util::default_symbol_resolver;
@@ -26,6 +26,8 @@ use jj_lib::backend::TreeValue;
 use jj_lib::commit::Commit;
 use jj_lib::config::ConfigGetError;
 use jj_lib::conflicts::ConflictMarkerStyle;
+use jj_lib::conflicts::ConflictMaterializeOptions;
+use jj_lib::copies::CopiesTreeDiffEntry;
 use jj_lib::copies::CopyRecords;
 use jj_lib::default_backend_factories::default_backend_factories;
 use jj_lib::default_backend_factories::default_working_copy_factories;
@@ -80,6 +82,8 @@ use reviu_core::domain::workspace::{RefsVersion, WorkspaceLayout};
 use reviu_core::ports::DiffTarget;
 use reviu_core::ports::PortError;
 use reviu_core::ports::Snapshot;
+
+use super::patches::{PatchCache, SectionKey, split_sections};
 
 const REVISION_LIMIT: usize = 100;
 const STACK_LIMIT: usize = 4096;
@@ -140,6 +144,7 @@ impl DiffRead {
 
 pub(super) struct PreparedDiff {
     repo: Arc<ReadonlyRepo>,
+    patches: Option<Arc<PatchCache>>,
     base: Commit,
     head: Commit,
     pub(super) range: DiffRange,
@@ -148,9 +153,15 @@ pub(super) struct PreparedDiff {
 
 impl PreparedDiff {
     pub(super) fn full(self) -> Result<ReviewDiff, PortError> {
-        let mut diff = self
-            .read
-            .finish(|| compute_diff_between(&self.repo, &self.range, &self.base, &self.head))?;
+        let mut diff = self.read.finish(|| {
+            compute_diff_between(
+                &self.repo,
+                &self.range,
+                &self.base,
+                &self.head,
+                self.patches.as_deref(),
+            )
+        })?;
         diff.range = self.range;
         Ok(diff)
     }
@@ -164,6 +175,7 @@ impl PreparedDiff {
 
 pub(super) struct Library {
     sessions: Mutex<HashMap<PathBuf, Arc<Mutex<Session>>>>,
+    patches: Option<Arc<PatchCache>>,
 }
 
 struct Session {
@@ -176,9 +188,10 @@ struct Session {
 }
 
 impl Library {
-    pub(super) fn new() -> Self {
+    pub(super) fn new(patches: Option<PatchCache>) -> Self {
         Self {
             sessions: Mutex::new(HashMap::new()),
+            patches: patches.map(Arc::new),
         }
     }
 
@@ -250,6 +263,7 @@ impl Library {
             let read = session.shared.join((base.id().clone(), head.id().clone()));
             Ok(PreparedDiff {
                 repo: Arc::clone(&session.repo),
+                patches: self.patches.clone(),
                 base,
                 head,
                 range,
@@ -808,6 +822,7 @@ fn compute_diff_between(
     range: &DiffRange,
     base_commit: &Commit,
     head_commit: &Commit,
+    patches: Option<&PatchCache>,
 ) -> Result<ReviewDiff, PortError> {
     let before = base_commit.tree();
     let after = head_commit.tree();
@@ -815,18 +830,12 @@ fn compute_diff_between(
     // The Git backend finds renames in the first tree of a conflicted commit only, which can
     // pair a deletion with a file that did not change in the merged tree.
     if !base_commit.has_conflict() && !head_commit.has_conflict() {
-        copies.add_records(
-            get_copy_records(
-                repo.store(),
-                base_commit.id(),
-                head_commit.id(),
-                &EverythingMatcher,
-            )
-            .block_on()
-            .map_err(repo_error)?,
-        );
+        copies.add_records(super::copies::copy_records(repo, base_commit, head_commit)?);
     }
-    let patch = git_diff(repo, &before, &after, &EverythingMatcher, &copies)?;
+    let patch = match patches {
+        Some(patches) => cached_git_diff(repo, &before, &after, &copies, patches)?,
+        None => git_diff(repo, &before, &after, &EverythingMatcher, &copies)?,
+    };
     diff_from_patch(range, &patch)
 }
 
@@ -910,6 +919,94 @@ fn diff_from_patch(range: &DiffRange, patch: &str) -> Result<ReviewDiff, PortErr
     })
 }
 
+/// The same patch as [`git_diff`] over every path, with only the sections
+/// the cache lacks rendered.
+fn cached_git_diff(
+    repo: &ReadonlyRepo,
+    before: &MergedTree,
+    after: &MergedTree,
+    copies: &CopyRecords,
+    patches: &PatchCache,
+) -> Result<String, PortError> {
+    let entries: Vec<CopiesTreeDiffEntry> = before
+        .diff_with_copies(after, &EverythingMatcher, copies)
+        .collect()
+        .block_on();
+    let keys: Vec<Option<SectionKey>> = entries.iter().map(SectionKey::of).collect();
+    let cached: Vec<Option<String>> = keys
+        .iter()
+        .map(|key| key.as_ref().and_then(|key| patches.get(key)))
+        .collect();
+    let missing: Vec<CopiesTreeDiffEntry> = entries
+        .into_iter()
+        .zip(&cached)
+        .filter_map(|(entry, section)| section.is_none().then_some(entry))
+        .collect();
+    let expected = missing.len();
+    let rendered = git_diff_entries(repo, before, after, missing)?;
+    let fresh = split_sections(&rendered);
+    if fresh.len() != expected {
+        return Err(invalid(format!(
+            "jj rendered {} patch sections for {expected} paths",
+            fresh.len()
+        )));
+    }
+    let mut fresh = fresh.into_iter();
+    let mut patch = String::new();
+    for (key, section) in keys.iter().zip(cached) {
+        if let Some(section) = section {
+            patch.push_str(&section);
+            continue;
+        }
+        let section = fresh.next().expect("one section per missing path");
+        if let Some(key) = key {
+            patches.put(key, section);
+        }
+        patch.push_str(section);
+    }
+    Ok(patch)
+}
+
+fn git_diff_entries(
+    repo: &ReadonlyRepo,
+    before: &MergedTree,
+    after: &MergedTree,
+    entries: Vec<CopiesTreeDiffEntry>,
+) -> Result<String, PortError> {
+    if entries.is_empty() {
+        return Ok(String::new());
+    }
+    let materialize = ConflictMaterializeOptions {
+        marker_style: ConflictMarkerStyle::Diff,
+        marker_len: None,
+        merge: repo.store().merge_options().clone(),
+    };
+    let mut buffer = Vec::new();
+    let mut formatter = PlainTextFormatter::new(&mut buffer);
+    show_git_diff(
+        &mut formatter,
+        repo.store(),
+        futures::stream::iter(entries).boxed(),
+        Diff {
+            before: before.labels(),
+            after: after.labels(),
+        },
+        &unified_options(),
+        &materialize,
+    )
+    .block_on()
+    .map_err(|error| invalid(error.to_string()))?;
+    String::from_utf8(buffer).map_err(|error| invalid(format!("diff is not UTF-8: {error}")))
+}
+
+fn unified_options() -> UnifiedDiffOptions {
+    UnifiedDiffOptions {
+        context: 3,
+        show_path_prefix: true,
+        line_diff: LineDiffOptions::default(),
+    }
+}
+
 fn git_diff(
     repo: &ReadonlyRepo,
     before: &MergedTree,
@@ -921,16 +1018,11 @@ fn git_diff(
         cwd: PathBuf::from("/"),
         base: PathBuf::from("/"),
     };
-    let options = UnifiedDiffOptions {
-        context: 3,
-        show_path_prefix: true,
-        line_diff: LineDiffOptions::default(),
-    };
     let renderer = DiffRenderer::new(
         repo,
         &converter,
         ConflictMarkerStyle::Diff,
-        vec![DiffFormat::Git(Box::new(options))],
+        vec![DiffFormat::Git(Box::new(unified_options()))],
     );
     let mut buffer = Vec::new();
     let mut formatter = PlainTextFormatter::new(&mut buffer);

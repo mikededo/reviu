@@ -1,6 +1,8 @@
 //! Driven adapter: jj behind the `Vcs` port, loaded in process.
 
+mod copies;
 mod library;
+mod patches;
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -69,7 +71,16 @@ impl JjCli {
     pub fn new() -> Self {
         Self {
             files: Arc::new(Mutex::new(FileTextCache::default())),
-            library: library::Library::new(),
+            library: library::Library::new(None),
+        }
+    }
+
+    /// Keeps the line diffs of large files in `dir`, so a range that shares a
+    /// file pair with an earlier read, in this run or a past one, skips them.
+    pub fn with_patch_cache(dir: PathBuf) -> Self {
+        Self {
+            files: Arc::new(Mutex::new(FileTextCache::default())),
+            library: library::Library::new(Some(patches::PatchCache::new(dir))),
         }
     }
 }

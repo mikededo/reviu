@@ -18,7 +18,7 @@ pub(crate) fn checkout_location(path: &Path) -> Result<CheckoutLocation, PortErr
     } else {
         &path
     };
-    let vcs = vcs(cwd);
+    let vcs = vcs(cwd, None);
     Ok(CheckoutLocation {
         checkout_path: vcs.checkout_root(cwd)?,
         repo_root: vcs.repo(cwd)?.root,
@@ -32,7 +32,18 @@ enum Selection {
     None,
 }
 
-pub(crate) struct PathVcs;
+#[derive(Default)]
+pub(crate) struct PathVcs {
+    patch_cache: Option<PathBuf>,
+}
+
+impl PathVcs {
+    pub(crate) fn with_patch_cache(dir: PathBuf) -> Self {
+        Self {
+            patch_cache: Some(dir),
+        }
+    }
+}
 
 impl VcsFor for PathVcs {
     fn vcs(&self, path: &Path) -> Arc<dyn Vcs> {
@@ -42,7 +53,7 @@ impl VcsFor for PathVcs {
         if let Some(hit) = adapters.get(&key) {
             return Arc::clone(hit);
         }
-        let created = vcs(path);
+        let created = vcs(path, self.patch_cache.as_deref());
         adapters.insert(key, Arc::clone(&created));
         created
     }
@@ -68,9 +79,13 @@ fn marker_root(cwd: &Path) -> Option<PathBuf> {
         .map(Path::to_path_buf)
 }
 
-pub(crate) fn vcs(cwd: &Path) -> Arc<dyn Vcs> {
+/// `patch_cache` keeps jj's line diffs of large files between reads and runs.
+pub(crate) fn vcs(cwd: &Path, patch_cache: Option<&Path>) -> Arc<dyn Vcs> {
     match select(cwd) {
-        Selection::Jj => Arc::new(JjCli::new()),
+        Selection::Jj => Arc::new(match patch_cache {
+            Some(dir) => JjCli::with_patch_cache(dir.to_path_buf()),
+            None => JjCli::new(),
+        }),
         Selection::Git => Arc::new(GitCli::new()),
         Selection::None => Arc::new(NoRepository::new(cwd.to_path_buf())),
     }

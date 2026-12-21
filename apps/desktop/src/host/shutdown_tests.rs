@@ -248,7 +248,7 @@ fn shutdown_drains_pending_saves_in_order_and_stops_enqueuing() {
             PathBuf::from("/work/repo"),
         ])),
         launcher: Arc::new(crate::project::MacLauncher),
-        vcs_for: Arc::new(crate::repository::PathVcs),
+        vcs_for: Arc::new(crate::repository::PathVcs::default()),
     };
     let (mut app, desktop) = mount(ports);
 

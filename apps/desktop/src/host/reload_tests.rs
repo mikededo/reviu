@@ -247,7 +247,7 @@ fn optimistic_review_edit_during_blocked_repo_load_survives_stale_reply() {
         settings: Arc::new(FakeSettingsStore),
         config: Arc::new(crate::project::MemoryConfig::default()),
         launcher: Arc::new(crate::project::MacLauncher),
-        vcs_for: Arc::new(crate::repository::PathVcs),
+        vcs_for: Arc::new(crate::repository::PathVcs::default()),
     };
     let mut app = mount(ports);
 

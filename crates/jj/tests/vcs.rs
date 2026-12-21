@@ -1168,3 +1168,105 @@ fn the_preview_omits_large_files_but_final_rename_detection_is_unchanged() {
     assert_eq!(paths(&full), ["moved.txt", "task.txt"]);
     assert_eq!(full.files[0].status, FileStatus::Renamed);
 }
+
+fn numbered_lines(count: usize, label: &str) -> String {
+    (0..count)
+        .map(|line| format!("{label} line {line}\n"))
+        .collect()
+}
+
+fn commit_all(root: &Path, description: &str) -> CommitId {
+    run_jj(root, &["commit", "-m", description]);
+    CommitId::new(
+        run_jj(root, &["log", "-r", "@-", "--no-graph", "-T", "commit_id"])
+            .trim()
+            .to_string(),
+    )
+}
+
+#[test]
+fn renames_and_copies_are_found_beside_a_large_modified_file() {
+    if !jj_available() {
+        return;
+    }
+    let fixture = setup();
+    let root = &fixture.root;
+    fs::write(root.join("big.txt"), numbered_lines(20_000, "big")).expect("write big");
+    fs::write(root.join("notes.txt"), numbered_lines(10, "note")).expect("write notes");
+    let base = commit_all(root, "sources");
+
+    let big = numbered_lines(20_000, "big").replace("big line 7\n", "big line seven\n");
+    fs::write(root.join("big.txt"), big).expect("edit big");
+    let notes = numbered_lines(10, "note").replace("note line 3\n", "note line three\n");
+    fs::write(root.join("notes.txt"), &notes).expect("edit notes");
+    fs::write(root.join("copy.txt"), format!("{notes}copied\n")).expect("write copy");
+    fs::rename(root.join("base.txt"), root.join("moved.txt")).expect("rename");
+    let head = commit_all(root, "changes");
+
+    let cli = JjCli::new();
+    let repo = cli.repo(root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let ws = find_workspace(&workspaces, "default");
+    let diff = cli
+        .compare(&repo, ws, &base, Some(&head), Snapshot::Skip)
+        .expect("compare");
+    let status = |path: &str| {
+        let file = diff
+            .files
+            .iter()
+            .find(|file| file.path.as_str() == path)
+            .unwrap_or_else(|| panic!("missing {path}"));
+        (
+            file.status,
+            file.old_path.as_ref().map(|path| path.as_str().to_string()),
+        )
+    };
+    assert_eq!(status("big.txt"), (FileStatus::Modified, None));
+    assert_eq!(
+        status("copy.txt"),
+        (FileStatus::Copied, Some("notes.txt".to_string()))
+    );
+    assert_eq!(
+        status("moved.txt"),
+        (FileStatus::Renamed, Some("base.txt".to_string()))
+    );
+    assert!(!paths(&diff).contains(&"base.txt"));
+}
+
+#[test]
+fn a_cached_patch_reads_back_as_the_rendered_diff_after_a_restart_and_follows_edits() {
+    if !jj_available() {
+        return;
+    }
+    let fixture = setup();
+    let root = &fixture.root;
+    let cache = fixture._temp.path().join("patches");
+    fs::write(root.join("big.txt"), numbered_lines(5_000, "old")).expect("write big");
+    fs::write(root.join("small.txt"), "small\n").expect("write small");
+    let base = commit_all(root, "base");
+    fs::write(root.join("big.txt"), numbered_lines(5_000, "new")).expect("rewrite big");
+    let head = commit_all(root, "rewrite");
+    fs::write(root.join("small.txt"), "small, edited\n").expect("edit small");
+    let edited = commit_all(root, "edit beside the rewrite");
+
+    let compare = |cli: &JjCli, head: &CommitId| {
+        let repo = cli.repo(root).expect("repo");
+        let workspaces = cli.workspaces(&repo).expect("workspaces");
+        let ws = find_workspace(&workspaces, "default");
+        cli.compare(&repo, ws, &base, Some(head), Snapshot::Skip)
+            .expect("compare")
+    };
+    let rendered = compare(&JjCli::new(), &head);
+    assert_eq!(
+        compare(&JjCli::with_patch_cache(cache.clone()), &head),
+        rendered
+    );
+    assert!(fs::read_dir(&cache).expect("cache dir").next().is_some());
+
+    let restarted = JjCli::with_patch_cache(cache);
+    assert_eq!(compare(&restarted, &head), rendered);
+    assert_eq!(
+        compare(&restarted, &edited),
+        compare(&JjCli::new(), &edited)
+    );
+}
