@@ -29,6 +29,13 @@ const MAX_PAUSE: Duration = Duration::from_secs(30);
 const EXPIRY_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const EXPIRY_RETRY_INTERVAL: Duration = Duration::from_secs(60);
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RefreshRead {
+    Complete,
+    Incomplete,
+    Stop,
+}
+
 async fn wait_for_refresh(touches: &mut LatestReceiver<()>, ended: Instant, pause: Duration) {
     let early = {
         let mut timer = pin!(zgx::timer::sleep_until(ended + pause));
@@ -147,7 +154,7 @@ impl Desktop {
         }
         let reads = self.state.borrow_mut().background_guide_reads(turn);
         for effect in reads {
-            if !self.refresh_read(effect).await {
+            if self.refresh_read(effect).await == RefreshRead::Stop {
                 return;
             }
         }
@@ -160,15 +167,18 @@ impl Desktop {
         // The open diff is what the reader is waiting on. The listing can follow it.
         let reads = self.state.borrow_mut().background_reads(turn);
         let (open_diff, reads) = split_open_diff(reads);
-        if let Some(effect) = open_diff
-            && !self.refresh_read(effect).await
-        {
-            return;
+        let mut complete = true;
+        if let Some(effect) = open_diff {
+            match self.refresh_read(effect).await {
+                RefreshRead::Stop => return,
+                RefreshRead::Incomplete => complete = false,
+                RefreshRead::Complete => {}
+            }
         }
         let Some(listing) = self.state.borrow().background_listing() else {
             return;
         };
-        if !self.refresh_read(listing).await {
+        if self.refresh_read(listing).await == RefreshRead::Stop {
             return;
         }
         for effect in reads {
@@ -191,18 +201,23 @@ impl Desktop {
                 self.stats_fanout.borrow_mut().active -= 1;
                 self.pump_stats_fanout();
             }
-            if !current {
-                return;
+            match current {
+                RefreshRead::Stop => return,
+                RefreshRead::Incomplete => complete = false,
+                RefreshRead::Complete => {}
             }
         }
         let stack = self.state.borrow().background_stack();
         if let Some(effect) = stack {
-            self.refresh_read(effect).await;
+            complete &= self.refresh_read(effect).await == RefreshRead::Complete;
+        }
+        if complete && self.state.borrow_mut().finish_background_refresh() {
+            self.publish();
         }
     }
 
     /// Stop the pass if a newer foreground operation superseded this read.
-    async fn refresh_read(&self, effect: Effect) -> bool {
+    async fn refresh_read(&self, effect: Effect) -> RefreshRead {
         let generation = self
             .repo_generation
             .load(std::sync::atomic::Ordering::SeqCst);
@@ -217,7 +232,8 @@ impl Desktop {
                         .iter()
                         .any(|entry| entry.workspace == *workspace)
                 {
-                    return true;
+                    // The bookmark left the list: nothing is left to read.
+                    return RefreshRead::Complete;
                 }
                 Some(state.file_request_mark())
             }
@@ -225,7 +241,7 @@ impl Desktop {
         };
         // A foreground read already in flight may finish first: this one would then be older.
         if files.is_some() && self.state.borrow().file_reads_pending() {
-            return true;
+            return RefreshRead::Incomplete;
         }
         let snapshots = matches!(
             effect,
@@ -235,14 +251,14 @@ impl Desktop {
             }
         );
         if snapshots && self.composer_open() {
-            return true;
+            return RefreshRead::Incomplete;
         }
         let active = matches!(
             effect,
             Effect::LoadDiff { .. } | Effect::LoadComparison { .. }
         );
         if active && self.composer_open() {
-            return true;
+            return RefreshRead::Incomplete;
         }
         let previous = active
             .then(|| {
@@ -271,7 +287,7 @@ impl Desktop {
             let _ = send.send(msg.filter(|_| !unchanged));
         });
         let Some(msg) = receive.recv().await else {
-            return false;
+            return RefreshRead::Stop;
         };
         if self.shutting_down.get()
             || generation
@@ -282,20 +298,33 @@ impl Desktop {
             || request != self.state.borrow().next_request
             || self.diff_started.get().is_some()
         {
-            return false;
+            return RefreshRead::Stop;
         }
         if active && self.composer_open() {
-            return true;
+            return RefreshRead::Incomplete;
         }
         // A file opened or reloaded since: its own read is newer than this one.
         if files.is_some_and(|mark| mark != self.state.borrow().file_request_mark()) {
-            return true;
+            return RefreshRead::Incomplete;
         }
-        let Some(msg) = msg else { return true };
-        self.runtime.batch(|| self.apply_background(msg))
+        let Some(msg) = msg else {
+            return RefreshRead::Complete;
+        };
+        let incomplete = matches!(
+            &msg,
+            Msg::DiffLoaded { result: Err(_), .. } | Msg::StatsLoaded { result: Err(_), .. }
+        );
+        if !self.runtime.batch(|| self.apply_background(msg)) {
+            RefreshRead::Stop
+        } else if incomplete {
+            RefreshRead::Incomplete
+        } else {
+            RefreshRead::Complete
+        }
     }
 
     pub(super) fn apply_background(&self, mut msg: Msg) -> bool {
+        let continue_pass = !matches!(msg, Msg::BackgroundJjFailed(_));
         let effects = {
             let mut state = self.state.borrow_mut();
             let mut repaired = std::collections::BTreeSet::new();
@@ -315,7 +344,7 @@ impl Desktop {
                 repaired = self.merge_repaired_reviews(&state, repo, entries);
             }
             let Some(mut effects) = state.accept_background(msg) else {
-                return true;
+                return continue_pass;
             };
             super::extend_repaired_review_saves(&state, repaired, &mut effects);
             self.restore_task_anchor(&state);
@@ -324,7 +353,7 @@ impl Desktop {
         self.publish();
         self.spawn_effects(effects);
         self.await_feedback_close();
-        true
+        continue_pass
     }
 
     fn composer_open(&self) -> bool {

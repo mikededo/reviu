@@ -11,3 +11,6 @@ workspace = true
 [dependencies]
 reviu-core = { path = "../core" }
 tempfile = "3"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1.6", features = ["process"] }

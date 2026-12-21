@@ -11,3 +11,5 @@ Each `jj` process paid its startup before doing the work, and opened the reposit
 ## Consequences
 
 `reviu-jj` depends on `jj-lib` and `jj-cli` at 0.47.1, the version of the `jj` used when this was written. A newer jj on disk can read a repository this library cannot, until the dependency moves with it. The Git adapter is unchanged.
+
+Another jj writer can publish between Reviu's last operation-head check and the publication of its snapshot, as with two concurrent `jj` commands. That leaves two operation heads: Reviu reports them without merging them, and the next `jj` command reconciles them.

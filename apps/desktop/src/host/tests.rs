@@ -2463,6 +2463,95 @@ fn code_snapshot_exposes_review_error_and_blocks_review_mutations() {
 }
 
 #[test]
+fn background_jj_failures_keep_the_diff_and_show_only_actionable_notices() {
+    struct RefreshVcs {
+        fixture: Arc<FakeVcs>,
+        mode: AtomicUsize,
+    }
+
+    impl Vcs for RefreshVcs {
+        fn repo(&self, cwd: &Path) -> Result<Repo, PortError> {
+            self.fixture.repo(cwd)
+        }
+
+        fn workspaces(&self, repo: &Repo) -> Result<Vec<Workspace>, PortError> {
+            if self.mode.load(Ordering::SeqCst) == 1 {
+                return Err(PortError::JjDivergentOperations);
+            }
+            self.fixture.workspaces(repo)
+        }
+
+        fn diff(
+            &self,
+            repo: &Repo,
+            workspace: &Workspace,
+            snapshot: Snapshot,
+        ) -> Result<Diff, PortError> {
+            match (self.mode.load(Ordering::SeqCst), snapshot) {
+                (2, Snapshot::Refresh) => Err(PortError::JjStaleWorkingCopy),
+                (3, Snapshot::Refresh) => Err(PortError::InvalidData("transient".into())),
+                _ => self.fixture.diff(repo, workspace, snapshot),
+            }
+        }
+    }
+
+    let harness = harness();
+    let vcs = Arc::new(RefreshVcs {
+        fixture: harness.vcs.clone(),
+        mode: AtomicUsize::new(0),
+    });
+    let mut ports = harness.ports();
+    ports.vcs = vcs.clone();
+    let (desktop, mut app) = mount_shell_with_ports(ports, None);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.shown("code-ready")));
+    let diff = || {
+        desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .unwrap()
+            .diff
+            .ready()
+            .unwrap()
+            .clone()
+    };
+    let last_good = diff();
+    for (mode, expected) in [
+        (3, None),
+        (1, Some("operaciones divergentes")),
+        (1, Some("operaciones divergentes")),
+        (0, None),
+        (2, Some("desactualizada")),
+        (2, Some("desactualizada")),
+        (3, Some("desactualizada")),
+        (0, None),
+    ] {
+        vcs.mode.store(mode, Ordering::SeqCst);
+        let worker = desktop.clone();
+        let done = Rc::new(std::cell::Cell::new(false));
+        let finished = done.clone();
+        app.executor.borrow_mut().spawn(async move {
+            worker.refresh_once(0).await;
+            finished.set(true);
+        });
+        assert!(app.wait_until(|_| done.get()));
+        let notice = desktop.state.borrow().notice.clone();
+        if let Some(expected) = expected {
+            assert!(
+                notice.is_some_and(|notice| notice.text.contains(expected)),
+                "mode={mode}, expected {expected}"
+            );
+        } else {
+            assert_eq!(notice, None, "mode={mode}");
+        }
+        assert_eq!(diff(), last_good);
+    }
+}
+
+#[test]
 fn a_repaired_review_unlocks_and_only_merges_pending_drafts_and_marks() {
     use reviu_core::domain::review::{Comment, StopMark, Target};
 

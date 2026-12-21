@@ -208,7 +208,8 @@ pub(super) fn run_effect(ports: &Ports, effect: Effect) -> Msg {
         ),
         Effect::LoadOverview { path } => {
             let vcs = ports.vcs_for.vcs(&path);
-            let result = load_repo(ports, vcs.as_ref(), &path, |_| Vec::new());
+            let result =
+                load_repo(ports, vcs.as_ref(), &path, |_| Vec::new()).map_err(super::vcs_error);
             Msg::OverviewLoaded { path, result }
         }
         Effect::LoadParents {

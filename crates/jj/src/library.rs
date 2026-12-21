@@ -430,8 +430,9 @@ impl Library {
         let loader = default_workspace_loader_factory()
             .create(root)
             .map_err(load_error)?;
-        let repo = FileIdentity::from_symlink_path(loader.repo_path())?;
-        let working_copy = FileIdentity::from_symlink_path(root.join(".jj/working_copy"))?;
+        let repo = FileIdentity::from_symlink_path(loader.repo_path().canonicalize()?)?;
+        let working_copy =
+            FileIdentity::from_symlink_path(root.join(".jj/working_copy").canonicalize()?)?;
         let mut sessions = self
             .sessions
             .lock()
@@ -1674,6 +1675,61 @@ pub(super) fn commit_pair(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    fn assert_session_reopens_after_symlink_target_replacement(directory: &str) {
+        use std::{fs, os::unix::fs::symlink, process::Command};
+
+        let tmp = tempfile::tempdir().unwrap();
+        let output = Command::new("jj")
+            .args(["git", "init", "--no-colocate", "ws"])
+            .current_dir(tmp.path())
+            .output();
+        let output = match output {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return,
+            output => output.unwrap(),
+        };
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let root = tmp.path().join("ws");
+        let link = root.join(".jj").join(directory);
+        let target = tmp.path().join("target");
+        let retired = tmp.path().join("retired");
+        fs::rename(&link, &target).unwrap();
+        symlink(&target, &link).unwrap();
+        let library = Library::new(None);
+        let before = library.session(&root).unwrap();
+        assert!(Arc::ptr_eq(&before, &library.session(&root).unwrap()));
+
+        fs::rename(&target, &retired).unwrap();
+        assert!(
+            Command::new("cp")
+                .arg("-R")
+                .arg(&retired)
+                .arg(&target)
+                .status()
+                .unwrap()
+                .success()
+        );
+        let after = library.session(&root).unwrap();
+        assert!(!Arc::ptr_eq(&before, &after));
+        assert!(Arc::ptr_eq(&after, &library.session(&root).unwrap()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacing_only_the_symlinked_repository_reopens_the_session() {
+        assert_session_reopens_after_symlink_target_replacement("repo");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn replacing_only_the_symlinked_working_copy_reopens_the_session() {
+        assert_session_reopens_after_symlink_target_replacement("working_copy");
+    }
 
     #[test]
     fn overlapping_reads_share_only_the_same_immutable_range_and_release_it() {

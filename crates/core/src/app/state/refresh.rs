@@ -2,7 +2,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use crate::domain::diff::Diff;
-use crate::ports::Snapshot;
+use crate::ports::{PortError, Snapshot};
 
 use super::{
     AppState, Comparison, DiffStats, Effect, Msg, NoticeKind, Route, accept_comparison_diff,
@@ -216,6 +216,17 @@ impl AppState {
         }
     }
 
+    pub fn finish_background_refresh(&mut self) -> bool {
+        let count = self.notice_parts.len();
+        self.notice_parts
+            .retain(|part| part.kind != NoticeKind::JjRefresh);
+        if count == self.notice_parts.len() {
+            return false;
+        }
+        self.sync_notice();
+        true
+    }
+
     /// Passive failures leave the last successful view in place. Reserve request
     /// IDs only when committing changes, so polling never preempts a user action.
     pub fn accept_background(&mut self, msg: Msg) -> Option<Vec<Effect>> {
@@ -223,6 +234,23 @@ impl AppState {
             return None;
         }
         match msg {
+            Msg::BackgroundJjFailed(text) => {
+                if self
+                    .notice_parts
+                    .iter()
+                    .any(|part| part.kind == NoticeKind::JjRefresh && part.text == text)
+                {
+                    return None;
+                }
+                self.notice_parts
+                    .retain(|part| part.kind != NoticeKind::JjRefresh);
+                self.notice_parts.push(super::NoticePart {
+                    kind: NoticeKind::JjRefresh,
+                    text: text.into(),
+                });
+                self.sync_notice();
+                Some(Vec::new())
+            }
             Msg::RepoLoaded(Ok((repo, entries))) => {
                 let mut effects = refresh_workspaces(self, &repo, entries)?;
                 super::feedback::route_changed(self, &mut effects);
@@ -338,24 +366,18 @@ impl AppState {
     }
 }
 
-/// A failed discovery is retried on the next pass. A successful empty graph
-/// is authoritative and can remove a previously displayed stack.
-pub fn run_background_effect(ports: &Ports, effect: Effect) -> Option<Msg> {
-    match effect {
-        Effect::LoadStack {
-            workspace,
-            request,
-            known,
-        } => {
-            let stack = ports
-                .vcs
-                .stack_with_known(&workspace, &known)
-                .ok()?
-                .and_then(Stack::from_graph);
-            Some(Msg::StackLoaded { request, stack })
-        }
-        other => Some(run_effect(ports, other)),
+pub(super) fn background_reply<T>(
+    result: Result<T, PortError>,
+    reply: impl FnOnce(Result<T, String>) -> Msg,
+) -> Msg {
+    if let Some(text) = result.as_ref().err().and_then(super::jj_recovery_hint) {
+        return Msg::BackgroundJjFailed(text);
     }
+    reply(result.map_err(super::vcs_error))
+}
+
+pub fn run_background_effect(ports: &Ports, effect: Effect) -> Option<Msg> {
+    ports.run_background_effect_with_previous(effect, None)
 }
 
 impl Ports {
@@ -364,8 +386,11 @@ impl Ports {
         effect: Effect,
         previous: Option<&Diff>,
     ) -> Option<Msg> {
-        let Some(previous) = previous else {
-            return run_background_effect(self, effect);
+        let diff = |repo, workspace, snapshot| match previous {
+            Some(previous) => self
+                .vcs
+                .diff_if_changed(repo, workspace, snapshot, previous),
+            None => self.vcs.diff(repo, workspace, snapshot).map(Some),
         };
         match effect {
             Effect::LoadDiff {
@@ -374,30 +399,52 @@ impl Ports {
                 workspace,
                 snapshot,
             } => {
+                let result = diff(&repo, &workspace, snapshot).transpose()?;
+                Some(background_reply(result, |result| Msg::DiffLoaded {
+                    request,
+                    result,
+                }))
+            }
+            Effect::LoadComparison {
+                request,
+                repo,
+                workspace,
+                base,
+                head,
+                snapshot,
+            } => {
                 let result = self
                     .vcs
-                    .diff_if_changed(&repo, &workspace, snapshot, previous)
-                    .transpose()?
-                    .map_err(super::vcs_error);
-                Some(Msg::DiffLoaded { request, result })
+                    .compare(&repo, &workspace, &base, head.as_ref(), snapshot);
+                Some(background_reply(result, |result| Msg::DiffLoaded {
+                    request,
+                    result,
+                }))
             }
             Effect::LoadStats {
                 repo,
                 workspace,
                 request,
             } => {
-                let result = self
-                    .vcs
-                    .diff_if_changed(&repo, &workspace, Snapshot::Skip, previous)
-                    .transpose()?
-                    .map_err(super::vcs_error);
-                Some(Msg::StatsLoaded {
+                let result = diff(&repo, &workspace, Snapshot::Skip).transpose()?;
+                Some(background_reply(result, |result| Msg::StatsLoaded {
                     workspace: workspace.name,
                     request,
                     result,
-                })
+                }))
             }
-            other => run_background_effect(self, other),
+            Effect::LoadStack {
+                workspace,
+                request,
+                known,
+            } => match self.vcs.stack_with_known(&workspace, &known) {
+                Ok(graph) => Some(Msg::StackLoaded {
+                    request,
+                    stack: graph.and_then(Stack::from_graph),
+                }),
+                Err(error) => super::jj_recovery_hint(&error).map(Msg::BackgroundJjFailed),
+            },
+            other => Some(run_effect(self, other)),
         }
     }
 }

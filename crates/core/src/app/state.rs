@@ -653,6 +653,7 @@ enum NoticeKind {
     RepoOpen,
     ReviewLoad,
     DiffLoad,
+    JjRefresh,
     ContextLoad,
     Comparison,
     SaveFailure,
@@ -862,10 +863,12 @@ impl AppState {
             self.notice_parts.clear();
         }
         if kind == NoticeKind::SaveFailure {
-            self.notice_parts.clear();
-        } else {
             self.notice_parts
-                .retain(|part| part.kind == NoticeKind::SaveFailure);
+                .retain(|part| part.kind == NoticeKind::JjRefresh);
+        } else {
+            self.notice_parts.retain(|part| {
+                matches!(part.kind, NoticeKind::SaveFailure | NoticeKind::JjRefresh)
+            });
         }
         self.notice_parts.push(NoticePart {
             kind,
@@ -1153,6 +1156,7 @@ pub enum Msg {
         listing: Result<(Repo, Vec<WorkspaceEntry>), String>,
         refs: Option<RefsVersion>,
     },
+    BackgroundJjFailed(&'static str),
     ForgetProject(PathBuf),
     ConfigLoaded(Result<(Config, Vec<PathBuf>), String>),
     OverviewLoaded {
@@ -1705,15 +1709,22 @@ pub fn run_effect_with_preview(
                 .save(&settings)
                 .map_err(|error| error.to_string()),
         ),
-        Effect::LoadRepo { cwd } => Msg::RepoLoaded(list_repo(ports, &cwd)),
+        Effect::LoadRepo { cwd } => Msg::RepoLoaded(list_repo(ports, &cwd).map_err(vcs_error)),
         Effect::PollRepo { cwd } => {
             let listing = list_repo(ports, &cwd);
-            // A failed read only means this pass cannot tell; heads still can.
-            let refs = listing
-                .as_ref()
-                .ok()
-                .and_then(|(repo, _)| ports.vcs.refs_version(repo).ok().flatten());
-            Msg::RepoPolled { listing, refs }
+            let refs = match listing.as_ref() {
+                Ok((repo, _)) => match ports.vcs.refs_version(repo) {
+                    Ok(refs) => refs,
+                    Err(error) => {
+                        if let Some(text) = jj_recovery_hint(&error) {
+                            return Msg::BackgroundJjFailed(text);
+                        }
+                        None
+                    }
+                },
+                Err(_) => None,
+            };
+            refresh::background_reply(listing, |listing| Msg::RepoPolled { listing, refs })
         }
         effect @ (Effect::LoadConfig
         | Effect::LoadOverview { .. }
@@ -1896,12 +1907,20 @@ pub fn run_effect_with_preview(
     }
 }
 
-fn vcs_error(error: PortError) -> String {
+fn jj_recovery_hint(error: &PortError) -> Option<&'static str> {
     match error {
-        PortError::JjDivergentOperations => "jj tiene operaciones divergentes en este repositorio. Ejecuta `jj status` en él y vuelve a intentarlo.".into(),
-        PortError::JjStaleWorkingCopy => "La copia de trabajo de jj está desactualizada. Ejecuta `jj workspace update-stale` y vuelve a intentarlo.".into(),
-        other => other.to_string(),
+        PortError::JjDivergentOperations => Some(
+            "jj tiene operaciones divergentes en este repositorio. Ejecuta `jj status` en él y vuelve a intentarlo.",
+        ),
+        PortError::JjStaleWorkingCopy => Some(
+            "La copia de trabajo de jj está desactualizada. Ejecuta `jj workspace update-stale` y vuelve a intentarlo.",
+        ),
+        _ => None,
     }
+}
+
+fn vcs_error(error: PortError) -> String {
+    jj_recovery_hint(&error).map_or_else(|| error.to_string(), str::to_owned)
 }
 
 fn load_repo(
@@ -1909,9 +1928,9 @@ fn load_repo(
     vcs: &dyn Vcs,
     cwd: &Path,
     threads: impl Fn(&Workspace) -> Vec<ThreadInfo>,
-) -> Result<(Repo, Vec<WorkspaceEntry>), String> {
-    let repo = vcs.repo(cwd).map_err(|error| error.to_string())?;
-    let workspaces = vcs.workspaces(&repo).map_err(vcs_error)?;
+) -> Result<(Repo, Vec<WorkspaceEntry>), PortError> {
+    let repo = vcs.repo(cwd)?;
+    let workspaces = vcs.workspaces(&repo)?;
     let entries = workspaces
         .into_iter()
         .map(|workspace| {
@@ -1961,7 +1980,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     effects
 }
 
-fn list_repo(ports: &Ports, cwd: &Path) -> Result<(Repo, Vec<WorkspaceEntry>), String> {
+fn list_repo(ports: &Ports, cwd: &Path) -> Result<(Repo, Vec<WorkspaceEntry>), PortError> {
     load_repo(ports, ports.vcs.as_ref(), cwd, |workspace| {
         workspace.checkout_path().map_or_else(Vec::new, |path| {
             ports.threads.for_workspace(path).unwrap_or_default()
@@ -2188,6 +2207,9 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::SwitchFromCache { .. } => Vec::new(),
         Msg::RepoLoaded(Err(text)) => live_listing_failed(state, text),
+        Msg::BackgroundJjFailed(text) => state
+            .accept_background(Msg::BackgroundJjFailed(text))
+            .unwrap_or_default(),
         Msg::RepoPolled { listing, refs } => {
             let root = listing.as_ref().ok().map(|(repo, _)| repo.root.clone());
             let mut effects = reduce(state, Msg::RepoLoaded(listing));

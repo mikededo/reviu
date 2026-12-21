@@ -4,9 +4,12 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{ErrorKind, Read};
+#[cfg(unix)]
+use std::os::unix::process::CommandExt as _;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output, Stdio};
+use std::process::{Child, Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
+use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
 use reviu_core::domain::diff::{Diff, fnv1a_64, parse_git_patch};
@@ -16,7 +19,6 @@ use reviu_core::domain::workspace::{
     Workspace, WorkspaceLayout, workspace_layout,
 };
 use reviu_core::ports::{PortError, Snapshot, Vcs};
-use tempfile::NamedTempFile;
 
 const GIT_TIMEOUT: Duration = Duration::from_secs(120);
 const POLL_INTERVAL: Duration = Duration::from_millis(5);
@@ -216,34 +218,9 @@ impl GitCli {
         })
     }
 
-    // A descendant can keep a pipe open long after Git has exited.
     fn run_command(&self, command: &mut Command) -> std::io::Result<Output> {
-        let stdout = NamedTempFile::new()?;
-        let stderr = NamedTempFile::new()?;
-        let mut child = command
-            .stdout(stdout.reopen()?)
-            .stderr(stderr.reopen()?)
-            .spawn()?;
         let deadline = Instant::now() + self.timeout;
-        let status = loop {
-            let error = match child.try_wait() {
-                Ok(Some(status)) => break status,
-                Ok(None) if Instant::now() < deadline => {
-                    std::thread::sleep(POLL_INTERVAL);
-                    continue;
-                }
-                Ok(None) => std::io::Error::new(ErrorKind::TimedOut, "Git no respondió a tiempo"),
-                Err(error) => error,
-            };
-            let _ = child.kill();
-            let _ = child.wait();
-            return Err(error);
-        };
-        Ok(Output {
-            status,
-            stdout: command_output(stdout)?,
-            stderr: command_output(stderr)?,
-        })
+        run_until(command, |_| Instant::now() >= deadline)
     }
 
     fn output(&self, cwd: &Path, args: &[&str]) -> Result<Output, PortError> {
@@ -1519,12 +1496,72 @@ impl Vcs for GitCli {
     }
 }
 
-fn command_output(file: NamedTempFile) -> std::io::Result<Vec<u8>> {
-    let file = file.into_file();
-    let len = file.metadata()?.len();
-    let mut bytes = Vec::new();
-    file.take(len).read_to_end(&mut bytes)?;
-    Ok(bytes)
+fn run_until(
+    command: &mut Command,
+    mut expired: impl FnMut(&Child) -> bool,
+) -> std::io::Result<Output> {
+    #[cfg(unix)]
+    command.process_group(0);
+    let mut child = command
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()?;
+    let stdout = capture_pipe(child.stdout.take().expect("piped stdout"));
+    let stderr = capture_pipe(child.stderr.take().expect("piped stderr"));
+    let status = loop {
+        // Keep the leader unreaped while a descendant might still own a pipe.
+        if stdout.is_finished() && stderr.is_finished() {
+            match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) => {}
+                Err(error) => {
+                    terminate(&mut child);
+                    return Err(error);
+                }
+            }
+        }
+        if expired(&child) {
+            terminate(&mut child);
+            return Err(std::io::Error::new(
+                ErrorKind::TimedOut,
+                "Git no respondió a tiempo",
+            ));
+        }
+        thread::sleep(POLL_INTERVAL);
+    };
+    Ok(Output {
+        status,
+        stdout: collected_output(stdout)?,
+        stderr: collected_output(stderr)?,
+    })
+}
+
+fn capture_pipe(mut pipe: impl Read + Send + 'static) -> JoinHandle<std::io::Result<Vec<u8>>> {
+    thread::spawn(move || {
+        let mut bytes = Vec::new();
+        pipe.read_to_end(&mut bytes)?;
+        Ok(bytes)
+    })
+}
+
+fn collected_output(read: JoinHandle<std::io::Result<Vec<u8>>>) -> std::io::Result<Vec<u8>> {
+    read.join()
+        .map_err(|_| std::io::Error::other("Git output reader panicked"))?
+}
+
+fn terminate(child: &mut Child) {
+    #[cfg(unix)]
+    if rustix::process::kill_process_group(
+        rustix::process::Pid::from_child(child),
+        rustix::process::Signal::KILL,
+    )
+    .is_ok()
+    {
+        let _ = child.wait();
+        return;
+    }
+    let _ = child.kill();
+    let _ = child.wait();
 }
 
 enum ResolvedWorktreeEntry {
@@ -2180,6 +2217,51 @@ mod tests {
             .status()
             .unwrap();
         assert!(!alive.success());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn expiry_kills_other_members_of_the_git_process_group() {
+        use std::{os::unix::process::ExitStatusExt, sync::mpsc};
+
+        let (group, receive_group) = mpsc::sync_channel(0);
+        let (expire, expired) = mpsc::sync_channel(0);
+        let command = thread::spawn(move || {
+            run_until(
+                Command::new("/bin/sh")
+                    .args(["-c", "read release"])
+                    .stdin(Stdio::piped()),
+                |child| {
+                    group.send(i32::try_from(child.id()).unwrap()).unwrap();
+                    expired.recv().unwrap();
+                    true
+                },
+            )
+        });
+        let mut member = Command::new("/bin/sh")
+            .args(["-c", "printf 'ready\\n'; read release; exit 0"])
+            .process_group(receive_group.recv().unwrap())
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut ready = [0; 6];
+        member
+            .stdout
+            .take()
+            .unwrap()
+            .read_exact(&mut ready)
+            .unwrap();
+        assert_eq!(&ready, b"ready\n");
+        expire.send(()).unwrap();
+        assert_eq!(
+            command.join().unwrap().unwrap_err().kind(),
+            ErrorKind::TimedOut
+        );
+        assert_eq!(
+            member.wait().unwrap().signal(),
+            Some(rustix::process::Signal::KILL.as_raw())
+        );
     }
 
     #[test]
