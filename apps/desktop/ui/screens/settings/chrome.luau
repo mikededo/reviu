@@ -14,7 +14,7 @@ local SEARCH_ICON = 14
 
 local NAV_ITEMS = {
 	{ value = "appearance", label = "Apariencia", icon = "palette" },
-	{ value = "code", label = "Código", icon = "code" },
+	{ value = "code", label = "Cambios", icon = "code" },
 	{ value = "guide", label = "Guías", icon = "guide" },
 	{ value = "visibility", label = "Visibilidad", icon = "eye" },
 }
@@ -335,7 +335,7 @@ local function title(props: HeaderProps): Node
 		function(): string
 			local current = props.section()
 			if current == "code" then
-				return "Código"
+				return "Cambios"
 			elseif current == "guide" then
 				return "Guías"
 			elseif current == "visibility" then

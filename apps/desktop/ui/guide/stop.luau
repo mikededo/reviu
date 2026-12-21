@@ -790,7 +790,7 @@ local function actions(
 			Pill {
 			id = "guide-review",
 			text = function(): string
-				return if reviewed() then "Revisada" else "Marcar revisada"
+				return if reviewed() then "Revisada" else "Marcar la tarea como revisada"
 			end,
 			tone = "ghost",
 			leading = ui.show(reviewed, function(): Node

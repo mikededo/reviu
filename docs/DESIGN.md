@@ -12,6 +12,12 @@ Reserve amber for the guide and blue for the reviewer’s own notes. Keep additi
 
 Use monospace for code and identifiers. Let names lead; truncate them before displacing actions. Prefer a short Spanish label or a count over a sentence explaining the interface.
 
+## Vocabulary
+
+A *workspace* is the checkout on disk and its sidebar row. A *tarea* is the work being reviewed: the guide, the full comparison and the mark *Revisada* refer to the task. Mark a guide stop *leída*, a file *visto* and a task *revisada*.
+
+Use *ocultar* to leave files or workspaces out of view, *filtrar* to narrow a visible tree, and *buscar* to jump to a result, as in ⌘K and ⌘P. Use *Abrir hilo*, *Test* for one and *Tests* for the kind or section. Keep the developer terms *workspace*, *diff*, *stack*, *commit*, *test*, *lockfile*, *token* and *feedback*.
+
 ## Layout
 
 Align controls on a shared baseline. Reserve space for late data and hover actions so a target never moves under the pointer. Keep rows out of a list until they can appear in their final position. Label only the secondary group, and only when it has rows.

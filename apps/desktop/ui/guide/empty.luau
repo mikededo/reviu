@@ -21,7 +21,7 @@ local SECTIONS: { Section } = {
 	{ title = "El código", answers = "Las líneas que lo hacen" },
 	{ title = "Decisiones", answers = "Qué se eligió y por qué" },
 	{ title = "Preguntas", answers = "Lo que el agente no sabe" },
-	{ title = "Pruebas", answers = "Qué queda comprobado" },
+	{ title = "Tests", answers = "Qué queda comprobado" },
 	{ title = "Otros archivos", answers = "Lo que no necesita explicación" },
 }
 local LIT = 3

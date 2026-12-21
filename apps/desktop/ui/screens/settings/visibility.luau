@@ -114,7 +114,7 @@ local Visibility = ui.component(function(props: Props): Node
 			end,
 		})
 	end
-	table.insert(files, switch("settings-set-apart", "Apartar los archivos ocultos", "set_apart",
+	table.insert(files, switch("settings-set-apart", "Sacar los archivos ocultos de la revisión", "set_apart",
 		"Encendido: salen del árbol, del diff y de los recuentos. Apagado: se quedan en su sitio, plegados."))
 	return ui.column {
 		id = "settings-visibility",

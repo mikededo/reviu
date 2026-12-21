@@ -690,8 +690,8 @@ local Tree = ui.component(function(props: { read: () -> any, dispatch: Dispatch,
 							on_change = function(text: string)
 								dispatch("files_filter", text)
 							end,
-							label = "Buscar archivo",
-							placeholder = "Buscar archivo…",
+							label = "Filtrar archivos",
+							placeholder = "Filtrar archivos…",
 							on_key = on_search_key,
 						}),
 					},

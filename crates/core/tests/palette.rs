@@ -157,7 +157,7 @@ fn home_candidates_list_visible_workspaces_then_actions_without_files() {
             "No ajustar las líneas largas",
             "Cambiar tema: Oscuro",
             "Cambiar tema: Claro",
-            "Mostrar ocultos",
+            "Mostrar workspaces ocultos",
         ]
     );
     assert_eq!(list[0].group, PaletteGroup::Workspaces);
@@ -173,7 +173,7 @@ fn home_candidates_list_visible_workspaces_then_actions_without_files() {
     assert!(
         list.iter()
             .any(|item| item.command == Command::ShowHidden(false)
-                && item.title == "Ocultar ocultos")
+                && item.title == "Dejar de mostrar los workspaces ocultos")
     );
 
     let mut dark = state.clone();
@@ -246,7 +246,7 @@ fn workspace_details_use_spanish_status_names() {
     assert_eq!(
         details,
         vec![
-            "Revisado",
+            "Revisada",
             "Feedback enviado",
             "Nuevos cambios",
             "Sin revisar"
@@ -510,7 +510,7 @@ fn workspace_context_adds_files_and_only_currently_meaningful_actions() {
     assert_eq!(titles(&list)[4], "Ir a Guía");
     assert_eq!(titles(&list)[5], "Ir a Código");
     assert_eq!(titles(&list)[6], "Enviar feedback");
-    assert_eq!(titles(&list)[11], "Marcar workspace como revisado");
+    assert_eq!(titles(&list)[11], "Marcar la tarea como revisada");
 
     let files = items(&state, "@");
     assert_eq!(
@@ -560,7 +560,7 @@ fn workspace_context_adds_files_and_only_currently_meaningful_actions() {
     );
     let list = items(&state, ">");
     assert!(list.iter().any(|item| {
-        item.command == Command::ToggleReviewed && item.title == "Quitar la marca de revisado"
+        item.command == Command::ToggleReviewed && item.title == "Quitar la marca de revisada"
     }));
 }
 

@@ -106,7 +106,7 @@ local STATUS_LABEL: { [string]: string } = {
 	changed = "Nuevos cambios",
 	sent = "Feedback enviado",
 	working = "Trabajando",
-	done = "Revisado",
+	done = "Revisada",
 	empty = "Sin cambios",
 }
 
@@ -148,7 +148,7 @@ local function context_items(
 	return {
 		Menu.title(name),
 		Menu.item {
-			label = if reviewed then "Marcar como sin revisar" else "Marcar como revisado",
+			label = if reviewed then "Marcar como sin revisar" else "Marcar como revisada",
 			disabled = working,
 			on_click = function()
 				dispatch("toggle_project_reviewed", { project = project, workspace = name })
@@ -208,7 +208,7 @@ local function workspace_context_items(
 			end,
 		},
 		Menu.item {
-			label = if reviewed then "Marcar como sin revisar" else "Marcar como revisado",
+			label = if reviewed then "Marcar como sin revisar" else "Marcar como revisada",
 			disabled = item.working,
 			on_click = function()
 				dispatch("toggle_project_reviewed", { project = project, workspace = item.name })

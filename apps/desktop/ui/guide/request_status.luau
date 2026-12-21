@@ -110,7 +110,7 @@ function M.view(read: () -> any, dispatch: Dispatch, place: "page" | "center" | 
 				text_size = "$font.size.md",
 				line_height = "$font.line.md",
 				color = "$reviu.accent.ink",
-				ui.span { "Ver hilo", literal = true, href = href },
+				ui.span { "Abrir hilo", literal = true, href = href },
 			}
 		end),
 		ui.show(retryable, function(): Node

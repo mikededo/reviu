@@ -393,6 +393,9 @@ local function header_view(
 
 	local mark_done = Button {
 		id = "mark-done",
+		label = function(): string
+			return if display() == "done" then "Revisada" else "Marcar la tarea como revisada"
+		end,
 		disabled = function(): boolean
 			local h = read().header
 			return h == nil or not h.can_review
@@ -418,7 +421,7 @@ local function header_view(
 		Icon.view("check", 14),
 		ui.text {
 			function(): string
-				return if display() == "done" then "Revisado" else "Marcar como revisado"
+				return if display() == "done" then "Revisada" else "Marcar como revisada"
 			end,
 			text_size = "$reviu.font.size.12",
 			weight = "$font.weight.medium",

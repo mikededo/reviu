@@ -709,7 +709,7 @@ fn workspace_menu_lists_launch_items_only_for_configured_apps() {
         right_click(&mut app, "workspace-alpha");
         for label in [
             "Abrir revisión",
-            "Marcar como revisado",
+            "Marcar como revisada",
             "Ocultar",
             "Copiar nombre",
             "Copiar ruta del workspace",
@@ -759,7 +759,7 @@ fn workspace_menu_is_a_titled_panel_whose_rows_hover_like_ghost_buttons() {
     app.frames(2);
     let panel = app.bounds("role:menu");
     let first = app.bounds(r#"role:menuitem "Abrir revisión""#);
-    let second = app.bounds(r#"role:menuitem "Marcar como revisado""#);
+    let second = app.bounds(r#"role:menuitem "Marcar como revisada""#);
     assert!(
         (panel.width - 264.).abs() < 0.5,
         "menu width {}",

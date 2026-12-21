@@ -398,9 +398,9 @@ fn candidates(state: &AppState) -> Vec<PaletteItem> {
     }
     if let Some((_, _, reviewed)) = super::state::open_reviewed(state) {
         let title = if reviewed {
-            "Quitar la marca de revisado"
+            "Quitar la marca de revisada"
         } else {
-            "Marcar workspace como revisado"
+            "Marcar la tarea como revisada"
         };
         items.push(action(Command::ToggleReviewed, title));
     }
@@ -417,9 +417,9 @@ fn candidates(state: &AppState) -> Vec<PaletteItem> {
     }
     if state.workspaces.iter().any(|entry| entry.review.hidden) {
         let title = if state.show_hidden {
-            "Ocultar ocultos"
+            "Dejar de mostrar los workspaces ocultos"
         } else {
-            "Mostrar ocultos"
+            "Mostrar workspaces ocultos"
         };
         items.push(action(Command::ShowHidden(!state.show_hidden), title));
     }
@@ -490,7 +490,7 @@ fn status_label(status: ReviewStatus) -> &'static str {
         ReviewStatus::Unreviewed => "Sin revisar",
         ReviewStatus::NewChanges => "Nuevos cambios",
         ReviewStatus::FeedbackSent => "Feedback enviado",
-        ReviewStatus::Reviewed => "Revisado",
+        ReviewStatus::Reviewed => "Revisada",
     }
 }
 

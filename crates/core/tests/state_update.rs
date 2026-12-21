@@ -5343,7 +5343,7 @@ fn historical_review_targets_the_visible_head_and_invalidates_old_navigation() {
         palette_items(&state, "")
             .iter()
             .any(|item| item.command == PaletteCommand::ToggleReviewed
-                && item.title == "Quitar la marca de revisado")
+                && item.title == "Quitar la marca de revisada")
     );
     update(
         &mut state,
