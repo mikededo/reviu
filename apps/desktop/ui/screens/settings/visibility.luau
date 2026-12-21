@@ -21,7 +21,7 @@ local KINDS = {
 }
 
 -- Changed lines above which a file waits behind a note; "0" holds back none.
-local LARGE = {
+local LARGE: { Segmented.Option } = {
 	{ label = "2.000", value = "2000" },
 	{ label = "5.000", value = "5000" },
 	{ label = "10.000", value = "10000" },

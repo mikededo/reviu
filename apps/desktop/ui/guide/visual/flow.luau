@@ -278,7 +278,8 @@ local function horizontal_layout(
 	local function place_labels(
 		node_ys_table: { number }
 	): ({ { x: number, y: number } }, number)
-		local groups: { { { spec: number, pref: number } } } = {}
+		type PreferredLabel = { spec: number, pref: number }
+		local groups: { { PreferredLabel } } = {}
 		for band = 1, math.max(1, n_layers - 1) do
 			groups[band] = {}
 		end
@@ -293,7 +294,7 @@ local function horizontal_layout(
 		local placements: { { x: number, y: number } } = {}
 		local max_bottom = 0
 		for _, group in groups do
-			table.sort(group, function(a, b)
+			table.sort(group, function(a: PreferredLabel, b: PreferredLabel)
 				return a.pref < b.pref
 			end)
 			local cursor = 0
@@ -431,7 +432,7 @@ local function vertical_layout(
 	end
 	local band_h: { number } = {}
 	for li = 1, math.max(1, n_layers - 1) do
-		local entry = bands[li] or {}
+		local entry: { BandLabel } = bands[li] or {}
 		local order: { number } = {}
 		for index = 1, #entry do
 			order[index] = index

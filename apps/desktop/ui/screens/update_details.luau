@@ -26,23 +26,23 @@ return function(opts: {
 }): Node
 	local open = ui.use_state(false)
 	local read = opts.read
-	local function field(key: "stage" | "label" | "target" | "title" | "subtitle" | "message" | "action" | "action_intent" | "refusal" | "internal"): () -> string
+	local function field(select: (Details) -> string?): () -> string
 		return function(): string
 			local value = read()
-			return if value then value[key] or "" else ""
+			return if value then select(value) or "" else ""
 		end
 	end
-	local label = field("label")
-	local stage = field("stage")
-	local target = ui.computed(field("target"))
+	local label = field(function(value) return value.label end)
+	local stage = field(function(value) return value.stage end)
+	local target = ui.computed(field(function(value) return value.target end))
 	ui.effect(function()
 		if open:get() and target:get() ~= "" then
 			opts.dispatch("update_details")
 		end
 	end)
 
-	local function caption(key: "subtitle" | "message" | "internal"): Node
-		local text = field(key)
+	local function caption(select: (Details) -> string?): Node
+		local text = field(select)
 		return ui.show(function(): boolean return text() ~= "" end, function(): Node
 			return ui.text { text, literal = true, wrap = true, color = "$text.secondary", text_size = "$font.size.sm" }
 		end)
@@ -92,9 +92,9 @@ return function(opts: {
 		rounded = Menu.STYLE.rounded,
 		shadow = Menu.STYLE.shadow,
 		build = function(): Node
-			local refusal = field("refusal")
-			local action = field("action")
-			local intent = field("action_intent")
+			local refusal = field(function(value) return value.refusal end)
+			local action = field(function(value) return value.action end)
+			local intent = field(function(value) return value.action_intent end)
 			local sections = ui.computed(function()
 				local value = read()
 				return if value then value.sections else {}
@@ -105,8 +105,8 @@ return function(opts: {
 				gap = "$space.3",
 				ui.column {
 					gap = "$space.1",
-					ui.text { field("title"), id = "update-details-title", literal = true, weight = "$font.weight.semibold" },
-					caption("subtitle"),
+					ui.text { field(function(value) return value.title end), id = "update-details-title", literal = true, weight = "$font.weight.semibold" },
+					caption(function(value) return value.subtitle end),
 				},
 				ui.scroll {
 					id = "update-details-list",
@@ -116,9 +116,9 @@ return function(opts: {
 					ui.column {
 						w_full = true,
 						gap = "$space.3",
-						caption("message"),
+						caption(function(value) return value.message end),
 						ui.each(sections, function(section): Node
-							local items = {}
+							local items: { Node } = {}
 							for _, item in section.items do
 								table.insert(items, ui.text { item, literal = true, wrap = true, weight = "$font.weight.semibold", text_size = "$font.size.sm" })
 							end
@@ -129,7 +129,7 @@ return function(opts: {
 								if section.more then ui.text { section.more, literal = true, color = "$text.secondary", text_size = "$font.size.sm" } else nil,
 							}
 						end, { gap = "$space.3", w_full = true }),
-						caption("internal"),
+						caption(function(value) return value.internal end),
 					},
 				},
 				ui.column {

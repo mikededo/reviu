@@ -1,7 +1,6 @@
 --!strict
 local Metrics = require("../ds/metrics")
 local Button = require("../ds/button")
-local Action = require("../ds/action")
 local Elbow = require("../ds/elbow")
 local Icon = require("../ds/icon")
 local IconAction = require("../ds/icon_action")
@@ -456,7 +455,8 @@ local function stats_content(row: State<WorkspaceItem>, prefix: string, field: "
 		if stats == nil then
 			return ""
 		end
-		return `{prefix}{stats[field]}`
+		local text = if field == "additions_text" then stats.additions_text else stats.deletions_text
+		return `{prefix}{text}`
 	end
 end
 
@@ -598,7 +598,7 @@ local function workspace_row(
 			local item = row:get()
 			return if item.active then "$selection.item" else TRANSPARENT
 		end,
-		cursor = function(): string
+		cursor = function(): Cursor
 			return if row:get().working then "default" else "pointer"
 		end,
 		opacity = function(): number

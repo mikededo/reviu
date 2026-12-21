@@ -2,7 +2,6 @@
 -- Code tab composition: changed-files tree beside the continuous diff, with
 -- loading, failure, empty and ready states driven by model.code.
 
-local Metrics = require("../ds/metrics")
 local Action = require("../ds/action")
 local Empty = require("../ds/empty")
 local Width = require("../ds/width")

@@ -64,7 +64,9 @@ local function note_from(payload: any): string?
 	return `{author}, {when} · {summary}`
 end
 
-local function blame_note(text: string, line: string, offset: number, list_width: number): any
+type BlameNote = { text: string, left: number, offset: number }
+
+local function blame_note(text: string, line: string, offset: number, list_width: number): BlameNote?
 	local width = ui.measure_text(RowView.expand_tabs(line), {
 		size = theme_number("reviu.font.size.12", 12),
 		font = (ui.theme.get("font.mono") :: string?) or "monospace",
@@ -103,7 +105,7 @@ local FileText = ui.component(function(props: {
 	local visible: { [number]: boolean } = {}
 	local restoring = saved_row ~= nil and saved_row > 1
 	local tearing_down = false
-	local row_notes: { [number]: State<any> } = {}
+	local row_notes: { [number]: State<BlameNote?> } = {}
 	local hovered: number? = nil
 	local armed: number? = nil
 	local keyboard_line: number? = nil
@@ -225,14 +227,15 @@ local FileText = ui.component(function(props: {
 		if not list then
 			return
 		end
-		if saved_row == nil then
+		local row = saved_row
+		if row == nil then
 			restoring = false
 			return
 		end
 		ui.after(0, function()
 			local el = list_ref:peek()
 			if el then
-				el:scroll_to_row(saved_row, { align = "start" })
+				el:scroll_to_row(row, { align = "start" })
 			end
 			ui.after(0, function()
 				restoring = false
@@ -330,7 +333,7 @@ local FileText = ui.component(function(props: {
 		local resolved = payload.spans
 		local is_resolved = resolved ~= nil
 		local across = if wrap then nil else { offset = across_offset, columns = columns }
-		local note = ui.use_state(nil :: any)
+		local note = ui.use_state<<BlameNote?>>(nil)
 		row_notes[index] = note
 
 		local function on_visible(visible_now: boolean)

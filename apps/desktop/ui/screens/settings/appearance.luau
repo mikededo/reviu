@@ -74,9 +74,10 @@ local ThemeRow = ui.component(function(props: RowProps): Node
 	end
 	local function actions(): Node
 		local items: { Node } = { icon_action("duplicate", "Duplicar", "copy", duplicate) }
-		if theme then
+		local custom = theme
+		if custom then
 			table.insert(items, 1, icon_action("edit", "Editar", "pencil-simple", function()
-				props.dispatch("theme_edit", theme.id)
+				props.dispatch("theme_edit", custom.id)
 			end))
 			table.insert(items, icon_action("delete", "Eliminar", "trash", function()
 				confirming:set(true)

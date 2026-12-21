@@ -2,7 +2,6 @@
 -- Text actions over ds/button: raised and ghost for standalone commands, inline and
 -- primary for inline actions, and note for saving the reader's feedback.
 
-local Metrics = require("./metrics")
 local Button = require("./button")
 
 export type Tone = "raised" | "ghost" | "inline" | "primary" | "note"
@@ -51,7 +50,7 @@ return function(props: Props): Node
 		active.border_color = "$reviu.mine"
 		active.scale = 0.97
 	end
-	local control: ContainerProps = {
+	local control: Button.Props = {
 		id = props.id,
 		label = props.label,
 		rounded = props.rounded,

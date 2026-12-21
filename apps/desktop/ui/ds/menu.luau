@@ -9,7 +9,7 @@ local PANEL_PADDING = ui.raw(5, "menu panel padding")
 local ROW_HEIGHT = ui.raw(28, "menu row height")
 local ROW_X = "$reviu.space.compact"
 
-M.STYLE = {
+local STYLE: Styles = {
 	bg = "$surface.overlay",
 	border = 1,
 	border_color = "$border",
@@ -72,5 +72,7 @@ function M.separator(): Node
 		ui.div { h = 1, w_full = true, bg = "$border" },
 	}
 end
+
+M.STYLE = STYLE
 
 return M

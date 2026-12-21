@@ -19,7 +19,7 @@ fn fill(input: FillInput) -> vec4<f32> {
 local M = {}
 
 -- `props` with the lines behind them.
-function M.fill(props: { [any]: any }, offset: number?): { [any]: any }
+function M.fill(props: ContainerProps, offset: number?): ContainerProps
 	props.bg = "$reviu.hover"
 	props.bg_shader = LINES
 	props.shader_params = { "$reviu.line", { offset or 0, 0, 0, 0 } }

@@ -161,7 +161,7 @@ local function draft_label(n: number): string
 end
 
 type TabProps = {
-	id: string,
+	tab_id: string,
 	label: string,
 	value: "code" | "guide" | "files",
 	active: () -> boolean,
@@ -176,7 +176,7 @@ local TabButton = ui.component(function(props: TabProps): Node
 	end
 	-- A native button darkens under the pointer, which hides the filled pill.
 	return ui.row {
-		id = props.id,
+		id = props.tab_id,
 		h = Metrics.view_pill(),
 		px = "$reviu.space.compact",
 		py = 0,
@@ -229,7 +229,7 @@ local function tab_button(
 	dispatch: (kind: string, value: any?) -> ()
 ): Node
 	return TabButton {
-		id = id,
+		tab_id = id,
 		label = label,
 		value = value,
 		active = active,

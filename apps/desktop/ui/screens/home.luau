@@ -1,5 +1,4 @@
 --!strict
-local Metrics = require("../ds/metrics")
 local Button = require("../ds/button")
 local kbd = require("../ds/kbd")
 local Menu = require("../ds/menu")
@@ -382,7 +381,7 @@ local function list_row(props: {
 	dim: boolean,
 	disabled: boolean,
 	on_click: () -> (),
-	context_menu: () -> { Node },
+	context_menu: (PointerEvent) -> { Node },
 }): Node
 	return Button {
 		row = true,
@@ -442,7 +441,7 @@ local function card_row(card: Card, dispatch: (kind: string, value: any?) -> ())
 				dispatch("open_project_workspace", { project = card.project, workspace = card.name })
 			end
 		end,
-		context_menu = function()
+		context_menu = function(_event: PointerEvent)
 			return Sidebar.context_items(card.name, card.status, card.working, card.visibility_label, dispatch, card.project)
 		end,
 	}
@@ -458,7 +457,7 @@ local function project_row(project: Sidebar.Project, dispatch: (kind: string, va
 		on_click = function()
 			dispatch("switch_project", project.root)
 		end,
-		context_menu = function()
+		context_menu = function(_event: PointerEvent)
 			return {
 				Menu.title(project.name),
 				Menu.item {

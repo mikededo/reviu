@@ -9,7 +9,7 @@ export type Props = {
 	label: string | (() -> string),
 	expanded: State<boolean>?,
 	icon: Node,
-	on_click: (() -> ())?,
+	on_click: Props_on_click,
 	size: number | string?,
 	tooltip: (string | Node)?,
 	description: (string | (() -> string))?,
@@ -20,7 +20,7 @@ export type Props = {
 	-- Shown but not clickable: no pointer, hover or press, while focus and
 	-- the context menu still work.
 	inert: boolean?,
-	context_menu: (() -> { Node })?,
+	context_menu: Props_context_menu,
 	context_menu_style: Styles?,
 }
 

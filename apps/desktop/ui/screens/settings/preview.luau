@@ -10,8 +10,8 @@ local M = {}
 
 M.HEIGHT = 162
 
-type Span = { text: string, token: string }
-type Line = { number: string, sign: string, kind: "context" | "add" | "del", spans: { Span } }
+type CodeSpan = { text: string, token: string }
+type Line = { number: string, sign: string, kind: "context" | "add" | "del", spans: { CodeSpan } }
 
 local LINES: { Line } = {
 	{ number = "12", sign = "", kind = "context", spans = {
@@ -43,7 +43,7 @@ local LINES: { Line } = {
 local function code_line(line: Line): Node
 	local tint = if line.kind == "context" then nil else line.kind
 	local ink = if line.kind == "add" then "$success" elseif line.kind == "del" then "$danger" else "$text.tertiary"
-	local spans: { Node } = {}
+	local spans: { Span } = {}
 	for _, span in line.spans do
 		table.insert(spans, ui.span { span.text, color = `$reviu.syntax.{span.token}` })
 	end

@@ -27,15 +27,34 @@ type Box = {
 	color: string,
 }
 
-type Geo = {
-	mode: string,
-	W: number,
-	H: number,
-	texts: { Box },
-	line_y: number,
-	marks: { { [string]: any } },
-	marker_x: number,
+type SlotBox = {
+	text: string,
+	event: number?,
+	part: string?,
+	x: number,
+	y: number,
+	w: number,
+	h: number,
+	align: string,
+	color: string,
 }
+type Slot = { x: number, w: number, dates: { SlotBox }, label: SlotBox, note: SlotBox? }
+type Row = {
+	event: Event,
+	event_index: number,
+	date_text: string,
+	date_h: number,
+	label_h: number,
+	note_h: number,
+	has_note: boolean,
+	row_h: number,
+}
+type HorizontalMark = { range: boolean, x: number, w: number, ring_x: number }
+type VerticalMark = { range: boolean, bar_y: number, bar_h: number, ring_y: number }
+type Dimensions = { W: number, H: number, texts: { Box }, line_y: number, marker_x: number }
+type Horizontal = Dimensions & { mode: "horizontal", marks: { HorizontalMark } }
+type Vertical = Dimensions & { mode: "vertical", marks: { VerticalMark } }
+type Geo = Horizontal | Vertical
 
 local SLOT_GAP = 16
 local DATES_AIR = 8
@@ -90,17 +109,17 @@ local function horizontal(
 	end_refs: { [number]: Ref },
 	label_refs: { Ref },
 	note_refs: { Ref }
-): Geo
+): Horizontal
 	local n = #events
 	local slotW = math.max(1, (W - SLOT_GAP * math.max(0, n - 1)) / n)
 	local half = math.max(1, (slotW - DATES_AIR) / 2)
-	local slots: { { [string]: any } } = {}
+	local slots: { Slot } = {}
 	local date_area = 0
 	for i, event in events do
 		local x = (i - 1) * (slotW + SLOT_GAP)
-		local dates = {}
+		local dates: { SlotBox } = {}
 		if event["end"] ~= nil and event["end"] ~= "" then
-			local start_box = {
+			local start_box: SlotBox = {
 				text = event.start,
 				part = "start",
 				x = x,
@@ -110,7 +129,7 @@ local function horizontal(
 				align = "start",
 				color = "$text.primary",
 			}
-			local end_box = {
+			local end_box: SlotBox = {
 				text = event["end"] :: string,
 				part = "end",
 				x = x + slotW - half,
@@ -172,7 +191,7 @@ local function horizontal(
 	local line_y = date_area + DATE_GAP + TRACK_H / 2
 	local label_top = date_area + DATE_GAP + TRACK_H + AFTER_TRACK
 	local texts: { Box } = {}
-	local marks: { { [string]: any } } = {}
+	local marks: { HorizontalMark } = {}
 	local H = 0
 	for index, slot in slots do
 		local event = events[index]
@@ -245,7 +264,7 @@ local function vertical(
 	date_refs: { Ref },
 	label_refs: { Ref },
 	note_refs: { Ref }
-): Geo
+): Vertical
 	local n = #events
 	local date_w = math.min(132, math.max(56, W * 0.28))
 	date_w = math.min(date_w, math.max(32, W * 0.45))
@@ -253,7 +272,7 @@ local function vertical(
 	local text_w = math.max(1, W - date_w - MARKER_W - 2 * gap)
 	local text_x = date_w + gap + MARKER_W + gap
 	local marker_x = date_w + gap + MARKER_W / 2
-	local rows: { { [string]: any } } = {}
+	local rows: { Row } = {}
 	for i, event in events do
 		local range = event["end"] ~= nil and event["end"] ~= ""
 		local date_text = if range then event.start .. "\n" .. (event["end"] :: string) else event.start
@@ -275,7 +294,7 @@ local function vertical(
 		})
 	end
 	local texts: { Box } = {}
-	local marks: { { [string]: any } } = {}
+	local marks: { VerticalMark } = {}
 	local y = 0
 	for index, row in rows do
 		local event = row.event
@@ -406,7 +425,7 @@ local Timeline = ui.component(function(props: Props): Node
 	end
 
 	local function render_branch(expected_mode: string): Node
-		local cards = {}
+		local cards: { Node } = {}
 		for index, box in geo:get().texts do
 			local box_index = index
 			table.insert(cards, box_node(box, function(): Box
@@ -431,7 +450,7 @@ local Timeline = ui.component(function(props: Props): Node
 					if g.mode ~= expected_mode then
 						return
 					end
-					if expected_mode == "horizontal" then
+					if g.mode == "horizontal" then
 						c:line(0, g.line_y, g.W, g.line_y, "$border.strong", 1)
 						for _, mark in g.marks do
 							if mark.range then

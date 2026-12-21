@@ -14,6 +14,8 @@ local Shortcuts = require("../shortcuts")
 
 type Dispatch = (string, any?) -> ()
 type ComposerReveal = "pending" | "revealed" | "cancelled"
+type PlacementMode = "inline" | "docked"
+type Placement = { mode: PlacementMode, width: number, align: "start" | "center" }
 
 export type Target = {
 	workspace_key: string,
@@ -72,9 +74,9 @@ local inline_mounted = ui.state("comments.inline_mounted", 0)
 local anchor_geometry = ui.state("comments.anchor_geometry", { session = 0, one_sided = false, digits = 1 })
 local inline_shown = ui.state("comments.inline_shown", 0)
 local closing_mode = ui.state("comments.closing_mode", "")
-local closing_placement = ui.state("comments.closing_placement", nil :: any)
+local closing_placement = ui.state<<Placement?>>("comments.closing_placement", nil)
 local inline_copy = ui.state("comments.inline_copy", 0)
-local current_placement: any = nil
+local current_placement: Placement? = nil
 local session_dispatch: Dispatch? = nil
 local M = {}
 
@@ -498,7 +500,7 @@ local function inline_anchor_row(target: any, snapshot: any): number?
 	return row
 end
 
-local placement_cache = {
+local placement_cache: { key: string, value: Placement } = {
 	key = "",
 	value = { mode = "docked", width = COMPOSER_MIN, align = "center" },
 }
@@ -519,7 +521,7 @@ local function composer_target_key(target: any): string
 	}, "|")
 end
 
-local function composer_placement(read: () -> any, has_anchor: boolean): any
+local function composer_placement(read: () -> any, has_anchor: boolean): Placement
 	local snapshot = read()
 	local layout = if type(snapshot) == "table" and snapshot.layout == "split" then "split" else "unified"
 	local anchored = anchor_geometry:get()
@@ -544,7 +546,7 @@ local function composer_placement(read: () -> any, has_anchor: boolean): any
 			padding = ui.theme.get("space.6") :: number,
 		})
 	end)
-	local placement = { mode = "docked", width = COMPOSER_MIN, align = "center" }
+	local placement: Placement = { mode = "docked", width = COMPOSER_MIN, align = "center" }
 	if ok and type(value) == "table" and type(value.width) == "number" and value.width > 0 then
 		placement = {
 			mode = if value.mode == "inline" then "inline" else "docked",
@@ -566,15 +568,12 @@ end
 local function close_composer()
 	local target = target_state:peek()
 	local session = composer_session:peek()
-	local placement = current_placement
-	local mode = if session ~= 0 and inline_copy:peek() == session
+	local current = current_placement
+	local mode: PlacementMode = if session ~= 0 and inline_copy:peek() == session
 		then "inline"
 		else "docked"
-	if type(placement) ~= "table" or placement.mode ~= mode then
-		placement = if mode == "inline"
-			then { mode = "inline", width = COMPOSER_MAX, align = "start" }
-			else { mode = "docked", width = COMPOSER_MAX, align = "center" }
-	end
+	local placement: Placement = if current ~= nil and current.mode == mode then current
+		else { mode = mode, width = COMPOSER_MAX, align = if mode == "inline" then "start" else "center" }
 	closing_mode:set(mode)
 	closing_placement:set({
 		mode = mode,
@@ -1651,7 +1650,7 @@ function M.composer(read: any, dispatch: Dispatch, in_code: () -> boolean): Node
 			current_placement = nil
 		end
 	end)
-	local function docked_placement(): any
+	local function docked_placement(): Placement
 		if target_state:get() == nil and type(closing_target:get()) == "table" then
 			local frozen = closing_placement:get()
 			if type(frozen) == "table" then
@@ -1671,7 +1670,7 @@ function M.composer(read: any, dispatch: Dispatch, in_code: () -> boolean): Node
 		y = function(): number
 			return (1 - composer_progress:get()) * COMPOSER_RISE
 		end,
-		items = function(): string
+		items = function(): Align
 			return docked_placement().align
 		end,
 		px = "$space.6",
@@ -1833,18 +1832,21 @@ function M.composer_slot(
 				if not slot or not composer or not list then
 					return
 				end
-				local pad = ui.theme.get("space.4") :: number?
-				if type(pad) ~= "number" then
-					pad = 8
-				end
-				local visible_height = math.min(height - pad, composer.height)
+				local space = ui.theme.get("space.4")
+				local pad = if type(space) == "number" then space else 8
+				local composer_height, anchor_y = composer.height, slot.y
+				local viewport_top, viewport_height = list.y, list.height
+				assert(composer_height ~= nil and anchor_y ~= nil and viewport_top ~= nil and viewport_height ~= nil)
+				local visible_height = math.min(height - pad, composer_height)
 				local delta = ui.call_sync("diff.composer_reveal_delta", {
-					anchor_bottom = slot.y + pad,
+					anchor_bottom = anchor_y + pad,
 					composer_height = visible_height,
-					viewport_top = list.y,
-					viewport_bottom = list.y + list.height,
+					viewport_top = viewport_top,
+					viewport_bottom = viewport_top + viewport_height,
 				})
-				if height >= slot.height then
+				local slot_height = slot.height
+				assert(slot_height ~= nil)
+				if height >= slot_height then
 					composer_reveal = "revealed"
 				end
 				if type(delta) ~= "number" or delta == 0 then

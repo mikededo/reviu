@@ -691,8 +691,9 @@ local function view(
 				if current_payload.type == "line" then
 					old, new = current_payload.old_no, current_payload.new_no
 				else
-					old = if current_payload.left then current_payload.left.no else nil
-					new = if current_payload.right then current_payload.right.no else nil
+					local left, right = current_payload.left, current_payload.right
+					old = if left then left.no else nil
+					new = if right then right.no else nil
 				end
 				local line_ref = ui.ref()
 				local syntax: rows.SyntaxPaint = {}
@@ -1445,7 +1446,7 @@ local function view(
 		end,
 		scrollbar = false,
 		overscroll = "contain",
-		scroll_padding = function(): { top: number }
+		scroll_padding = function(): ScrollPadding
 			return { top = header_height() }
 		end,
 		row = function(key: string, index: State<number>): Node

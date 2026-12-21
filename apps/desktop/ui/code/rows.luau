@@ -321,7 +321,7 @@ local function hunk(row: HunkHeader | rv.Tail, env: Env): Node
 		local label = if tail then "Expandir contexto hasta el final" else "Expandir contexto"
 		local count = row.omitted
 		local detail = if count == nil then "" elseif count == 1 then "1 línea sin cambios" else `{count} líneas sin cambios`
-		local control: ContainerProps = {
+		local control: Button.Props = {
 			id = if env.preview then nil else `expand-context-{row.row}`,
 			label = if env.preview then nil else label,
 			description = if not env.preview and count then detail else nil,
@@ -644,7 +644,7 @@ local function note(row: Note, env: Env): Node
 			on_visible = env.on_visible,
 		})
 	end
-	local props: { [any]: any } = {
+	local props: ContainerProps = {
 		w_full = true,
 		items = "center",
 		justify = "end",
@@ -668,9 +668,10 @@ local function note(row: Note, env: Env): Node
 end
 
 local function code_start(row: rv.RowView, layout: Layout): () -> number
-	local line_row = row.type == "line" or row.type == "split_line"
-	local one_sided = line_row and row.one_sided
-	local digits = if line_row then row.digits else nil
+	local one_sided, digits = false, nil
+	if row.type == "line" or row.type == "split_line" then
+		one_sided, digits = row.one_sided, row.digits
+	end
 	return function(): number
 		return Metrics.code_start(layout, one_sided, digits)
 	end

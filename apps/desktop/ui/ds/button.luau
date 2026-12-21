@@ -3,7 +3,7 @@ require("./theme")
 
 -- `row`: a list row, whose hover fill shows and clears on the pointer's frame.
 -- A row is crossed by the pointer on its way elsewhere; a fade trails behind it.
-type Props = Merge<ContainerProps, { [number]: Child, row: boolean? }>
+export type Props = Merge<ContainerProps, { [number]: Child, row: boolean? }>
 
 type StyleBase = string | number | (() -> string | number) | nil
 

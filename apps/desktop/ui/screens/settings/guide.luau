@@ -21,7 +21,7 @@ local FIELD_PAD_Y = 6
 local FIELD_BORDER = 1
 local FALLBACK_WIDTH = 560
 
-local DAYS = {
+local DAYS: { Segmented.Option } = {
 	{ label = "Nunca", value = "0" },
 	{ label = "7 días", value = "7" },
 	{ label = "14 días", value = "14" },

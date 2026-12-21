@@ -182,7 +182,7 @@ return ui.component(function(props: Props): Node
 		apply_alpha(math.clamp(x / width, 0, 1), false)
 	end
 
-	local function hex_props(id: string)
+	local function hex_props(id: string): InputProps
 		return {
 			id = id,
 			label = "Color hexadecimal",
@@ -379,7 +379,7 @@ return ui.component(function(props: Props): Node
 			on_key = function(e: KeyEvent): boolean
 				local step = if e.shift then 0.1 else 0.01
 				local c = parsed_peek()
-				local hue, saturation, value = Color.rgb_to_hsv(c.r, c.g, c.b, hue_state:peek())
+				local _, saturation, value = Color.rgb_to_hsv(c.r, c.g, c.b, hue_state:peek())
 				if e.key == "ArrowLeft" then
 					apply_sv(saturation - step, value, true)
 				elseif e.key == "ArrowRight" then
@@ -445,7 +445,7 @@ return ui.component(function(props: Props): Node
 				aria_hidden = true,
 				x = function(): number
 					local width = math.max(sv_ref.width or PICKER_W - 22, 1)
-					local _, saturation, value = hsv_tracked()
+					local _, saturation = hsv_tracked()
 					return saturation * width - THUMB / 2
 				end,
 				y = function(): number

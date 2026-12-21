@@ -4,7 +4,6 @@
 
 local Action = require("../ds/action")
 local EmptyMotif = require("../ds/empty")
-local Icon = require("../ds/icon")
 local Width = require("../ds/width")
 require("../ds/theme")
 local EmptyState = require("../guide/empty")

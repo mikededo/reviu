@@ -59,20 +59,18 @@ local LEAD = {
 	color = "$text.primary",
 }
 
-local BLOCK_TITLE = {
+local BLOCK_TITLE: Prose.Style = {
 	text_size = "$font.size.xxl",
 	line_height = "$guide.font.line.heading",
 	color = "$text.primary",
 	weight = "$font.weight.semibold",
-	wrap = true,
 }
 
-local DECISION_TITLE = {
+local DECISION_TITLE: Prose.Style = {
 	text_size = "$font.size.xl",
 	line_height = "$reviu.font.line.doc",
 	color = "$text.primary",
 	weight = "$font.weight.semibold",
-	wrap = true,
 }
 
 local DECISION_BODY = {

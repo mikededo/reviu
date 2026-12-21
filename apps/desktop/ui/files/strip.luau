@@ -15,7 +15,7 @@ local function snapshot_of(read: () -> any): any
 	return if type(snapshot) == "table" then snapshot else EMPTY
 end
 
-local FileTab = ui.component(function(props: { item: State<any>, path: string, dispatch: Dispatch, tab_ref: any, on_resize: () -> () }): Node
+local FileTab = ui.component(function(props: { item: State<any>, path: string, dispatch: Dispatch, tab_ref: any, on_resize: (Size, Element) -> () }): Node
 	local path = props.path
 	local dispatch = props.dispatch
 	local hovered = ui.use_state(false)
@@ -233,7 +233,7 @@ local Strip = ui.component(function(props: { read: () -> any, dispatch: Dispatch
 			path = path,
 			dispatch = dispatch,
 			tab_ref = ref,
-			on_resize = function()
+			on_resize = function(_size: Size, _element: Element)
 				ui.after(0, reveal_active)
 			end,
 		}

@@ -385,7 +385,7 @@ ui.effect(function()
 		end
 		return name
 	end
-	local function assigned_name(appearance: string): string
+	local function assigned_name(appearance: "dark" | "light"): string
 		local id = if appearance == "dark" then themes.dark else themes.light
 		local theme = find_custom(id)
 		if theme ~= nil and (theme.base == "dark" or theme.base == "light") then
@@ -396,7 +396,7 @@ ui.effect(function()
 		end
 		return Theme.for_mode(appearance)
 	end
-	local ok, choice_mode, target_mode, target_name, dark_name, light_name = pcall(function()
+	local ok, choice_mode, target_mode, target_name, dark_name, light_name = pcall(function(): (string, string, string?, string, string)
 		local dark = assigned_name("dark")
 		local light = assigned_name("light")
 		local draft = if type(themes.draft) == "table" then themes.draft else nil
@@ -435,6 +435,7 @@ ui.effect(function()
 		if target_mode == "follow" then
 			ui.theme.follow_system { dark = dark_name, light = light_name }
 		else
+			assert(target_name ~= nil)
 			ui.theme.set(target_name)
 		end
 	end)

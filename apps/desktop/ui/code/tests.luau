@@ -12,7 +12,7 @@ local SQUARE = Metrics.status()
 local STROKE = Metrics.hairline()
 local ICON = Metrics.body()
 local BLEED = Metrics.icon_gap()
-local FOCUS = { outline = RING, outline_offset = ui.raw(-2, "keep the focus ring inside the row"), outline_color = "$focus.ring" }
+local FOCUS: Styles = { outline = RING, outline_offset = ui.raw(-2, "keep the focus ring inside the row"), outline_color = "$focus.ring" }
 
 local function sign(status: string): Node
 	local color = if status == "added" then "$reviu.add" elseif status == "removed" then "$reviu.del" else "$text.secondary"

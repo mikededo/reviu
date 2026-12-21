@@ -234,6 +234,19 @@ function M.Groups(props: GroupsProps): Node
 		local draft = Model.draft(props.read)
 		return if draft then draft.groups or {} else {}
 	end)
+	local group_options: EachOptions = {
+		key = function(group: any): string
+			return group.id
+		end,
+		id = "settings-group-rows",
+		role = "tablist",
+		focus_group = "vertical",
+		w_full = true,
+		gap = "$space.1",
+		items = "stretch",
+	}
+	local labelled = group_options :: { label: string? }
+	labelled.label = "Grupos de tokens"
 	return column("settings-groups",
 		Button {
 			id = "settings-theme-back",
@@ -312,18 +325,7 @@ function M.Groups(props: GroupsProps): Node
 			-- The third parameter keeps a row mounted while its count changes.
 			ui.each(groups, function(group: any, _index: any, _now: any): Node
 				return group_row(group, props)
-			end, {
-				key = function(group: any): string
-					return group.id
-				end,
-				id = "settings-group-rows",
-				role = "tablist",
-				label = "Grupos de tokens",
-				focus_group = "vertical",
-				w_full = true,
-				gap = "$space.1",
-				items = "stretch",
-			}),
+			end, group_options),
 		}
 	)
 end
