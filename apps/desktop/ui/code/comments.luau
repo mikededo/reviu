@@ -167,22 +167,38 @@ local function edited(target: any, body: string): boolean
 	return type(target) == "table" and body ~= (target.original_body or "")
 end
 
-local function session_edited(session: any): boolean
-	return type(session) == "table" and edited(session.target, session.body or "")
+local function draft_place(target: any): string
+	if target.mode == "edit" then
+		return `diff:edit:{target.id}`
+	end
+	return string.format("diff:new:%q:%q:%q:%q:%d:%d",
+		target.base, target.head, target.path, target.side or "", target.start or 0, target["end"] or 0)
+end
+
+local function keep_body(target: any)
+	if type(target) == "table" then
+		ui.call_sync("draft.buffer", {
+			op = "keep", workspace = target.workspace_key, place = draft_place(target),
+			body = body_state:peek(), original = target.original_body or "",
+		})
+	end
+end
+
+local function take_body(target: any): string
+	if type(target) ~= "table" then
+		return ""
+	end
+	local text = ui.call_sync("draft.buffer", {
+		op = "take", workspace = target.workspace_key, place = draft_place(target),
+	})
+	return if type(text) == "string" then text else target.original_body or ""
 end
 
 function M.has_unsaved_text(): boolean
-	if note_pending:get() or edited(target_state:get(), body_state:get()) or session_edited(parked:get()) then
-		return true
-	end
-	for _, session in pairs(sessions:get()) do
-		if session_edited(session) or session_edited(session.parked) then
-			return true
-		end
-	end
-	return false
+	return note_pending:get() or edited(target_state:get(), body_state:get())
+		or ui.call_sync("draft.has_diff_buffers") == true
 end
--- Keep a removed workspace reachable until its editor closes. Text stays in Luau.
+-- Keep a removed workspace reachable until its editor closes.
 local composing = ui.shared("comments.composing", {} :: { [string]: boolean })
 ui.effect(function()
 	local key = scope_key:get()
@@ -192,9 +208,10 @@ ui.effect(function()
 end)
 
 local function capture_composer(): any
+	local target = target_state:peek()
+	keep_body(target)
 	return {
-		target = target_state:peek(),
-		body = if target_state:peek() ~= nil then body_state:peek() else "",
+		target = target,
 		selection = selection:peek(),
 		anchor = anchor:peek(),
 		pending = pending_state:peek(),
@@ -208,7 +225,7 @@ local function restore_composer(session: any)
 	closing_mode:set("")
 	closing_placement:set(nil)
 	target_state:set(session.target)
-	body_state:set(session.body or "")
+	body_state:set(take_body(session.target))
 	selection:set(session.selection)
 	anchor:set(session.anchor)
 	pending_state:set(session.pending)
@@ -583,6 +600,11 @@ local function close_composer()
 	end
 end
 
+local function park_composer()
+	keep_body(target_state:peek())
+	close_composer()
+end
+
 local function trim_body(body: string): string
 	-- Use the same Unicode whitespace rules as draft persistence.
 	return ui.call_sync("draft.trim", body)
@@ -611,8 +633,7 @@ local function begin_edit(draft: any, snapshot: any, workspace_key: string)
 	selection:set(nil)
 	anchor:set(nil)
 	pending_state:set(nil)
-	body_state:set(draft_body(current))
-	target_state:set({
+	local target = {
 		mode = "edit",
 		id = current.id,
 		original_body = draft_body(current),
@@ -625,7 +646,9 @@ local function begin_edit(draft: any, snapshot: any, workspace_key: string)
 		start = current.start,
 		["end"] = current["end"],
 		outdated = current.outdated == true,
-	})
+	}
+	body_state:set(take_body(target))
+	target_state:set(target)
 	new_composer_session()
 	remember_composer_focus()
 end
@@ -1423,7 +1446,7 @@ local function composer_body(
 				if not e["repeat"] then try_save(read, dispatch) end
 				return true
 			elseif e.key == "Escape" then
-				close_composer()
+				park_composer()
 				return true
 			end
 			return false
@@ -1515,7 +1538,7 @@ local function composer_body(
 				label = "Cancelar comentario",
 				text = "Cancelar",
 				color = "$text.secondary",
-				on_click = close_composer,
+				on_click = park_composer,
 			},
 			Action {
 				tone = "primary",
@@ -1925,8 +1948,6 @@ function M.compose_file(snapshot: any, path: string)
 		if current.base == snapshot.base and current.head == snapshot.head then
 			return
 		end
-	else
-		body_state:set("")
 	end
 	anchor:set(nil)
 	selection:set(nil)
@@ -1940,6 +1961,9 @@ function M.compose_file(snapshot: any, path: string)
 		head = snapshot.head,
 		path = path,
 	}
+	if not current then
+		body_state:set(take_body(next_target))
+	end
 	target_state:set(next_target)
 	if previous_key ~= composer_target_key(next_target) then
 		new_composer_session()
@@ -1969,9 +1993,6 @@ local function compose(target: Target, first: Target?)
 	end
 	anchor:set(first or target)
 	selection:set(selected)
-	if type(current) ~= "table" or current.mode ~= "create" then
-		body_state:set("")
-	end
 	pending_state:set(nil)
 	local previous_key = if type(current) == "table" then composer_target_key(current) else ""
 	local next_target = {
@@ -1985,6 +2006,9 @@ local function compose(target: Target, first: Target?)
 		start = selected.start,
 		["end"] = selected["end"],
 	}
+	if type(current) ~= "table" then
+		body_state:set(take_body(next_target))
+	end
 	target_state:set(next_target)
 	if previous_key ~= composer_target_key(next_target) then
 		new_composer_session()

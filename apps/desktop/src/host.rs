@@ -202,6 +202,11 @@ pub(crate) fn install(
     host.function("draft.trim", |body| {
         Value::from(as_text(&body).unwrap_or_default().trim())
     });
+    host.function("draft.buffer", call(drafts::buffer));
+    host.function(
+        "draft.has_diff_buffers",
+        call(|desktop, _| Value::Bool(desktop.state.borrow().comment_buffers.has_diff_buffers())),
+    );
     host.function("diff.target", call(drafts::target));
     host.function("diff.composer_row", call(drafts::composer_row));
     host.function("diff.composer_layout", drafts::composer_layout);
@@ -1874,6 +1879,14 @@ impl Desktop {
                 self.start_update_build();
                 continue;
             }
+            if let Effect::ExpireDraftUndo { token, delay } = effect {
+                let results = self.results.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(delay);
+                    results.push(Reply::Msg(Msg::DraftUndoExpired(token)));
+                });
+                continue;
+            }
             if let Effect::Feedback(FeedbackEffect::Send { request, .. }) = &effect {
                 self.deliver_feedback(*request, effect);
                 continue;
@@ -2726,6 +2739,7 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         }
         "show_hidden" => Some(Msg::ShowHidden(as_bool(value?)?)),
         "dismiss_notice" => Some(Msg::DismissNotice),
+        "undo_draft_delete" => Some(Msg::UndoDraftDelete(as_u64(value?)?)),
         "palette_open" => Some(Msg::Palette(PaletteMsg::Open)),
         "palette_close" => Some(Msg::Palette(PaletteMsg::Close)),
         "palette_query" => Some(Msg::Palette(PaletteMsg::Query(

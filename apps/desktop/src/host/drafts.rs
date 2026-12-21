@@ -364,6 +364,34 @@ pub(super) fn parse_scroll_to_composer(state: &AppState, value: &Value) -> Optio
     })
 }
 
+pub(super) fn buffer(desktop: &Desktop, value: Value) -> Value {
+    let Some((workspace, place)) = value
+        .field("workspace")
+        .and_then(as_text)
+        .zip(value.field("place").and_then(as_text))
+    else {
+        return Value::Nil;
+    };
+    let mut state = desktop.state.borrow_mut();
+    let buffers = &mut state.comment_buffers;
+    let text = match value.field("op").and_then(as_text) {
+        Some("keep") => {
+            if let Some((body, original)) = value
+                .field("body")
+                .and_then(as_text)
+                .zip(value.field("original").and_then(as_text))
+            {
+                buffers.keep(workspace, place, body, original);
+            }
+            None
+        }
+        Some("take") => buffers.take(workspace, place),
+        Some("read") => buffers.read(workspace, place).map(str::to_owned),
+        _ => None,
+    };
+    text.as_deref().map_or(Value::Nil, Value::from)
+}
+
 pub(super) fn parse_delete_draft(state: &AppState, value: &Value) -> Option<Msg> {
     let workspace = field_text(value, "workspace")?.to_string();
     let workspace_key = field_text(value, "workspace_key")?;

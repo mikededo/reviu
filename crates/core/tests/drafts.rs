@@ -547,7 +547,7 @@ fn edit_and_delete_draft_operate_by_identity_and_preserve_review_state() {
         },
     );
     let review = state.workspaces[0].review.clone();
-    assert_eq!(effects, vec![save_review("a", &review)]);
+    assert_eq!(effects[0], save_review("a", &review));
     assert_eq!(review.drafts.len(), 1);
     assert_eq!(review.drafts[0].id, first.id);
     assert_eq!(review.reviewed_at, Some(CommitId::new("a-head")));
@@ -585,6 +585,64 @@ fn edit_and_delete_draft_operate_by_identity_and_preserve_review_state() {
         assert_eq!(state.workspaces[0].review, before);
         assert!(state.workspaces[1].review.drafts.is_empty());
     }
+}
+
+#[test]
+fn deleted_drafts_can_only_be_restored_by_their_live_undo_token() {
+    use std::time::Duration;
+
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", rich_diff("a-head"));
+    for id in ["one", "two", "three"] {
+        update(
+            &mut state,
+            file_draft(id, "a", "base", "a-head", "src/a.rs", id),
+        );
+    }
+    let before = state.workspaces[0].review.clone();
+    fn delete(state: &mut AppState) -> u64 {
+        let effects = update(
+            state,
+            Msg::DeleteDraft {
+                workspace: "a".into(),
+                id: "two".into(),
+            },
+        );
+        let token = state.draft_undo_token().expect("undo token");
+        assert_eq!(
+            effects[1],
+            Effect::ExpireDraftUndo {
+                token,
+                delay: Duration::from_secs(6)
+            }
+        );
+        token
+    }
+    let token = delete(&mut state);
+    assert_eq!(state.workspaces[0].review.drafts.len(), 2);
+    assert_eq!(
+        update(&mut state, Msg::UndoDraftDelete(token)),
+        [save_review("a", &before)]
+    );
+    assert_eq!(state.workspaces[0].review, before);
+
+    let latest = delete(&mut state);
+    update(&mut state, Msg::DraftUndoExpired(token));
+    assert_eq!(state.draft_undo_token(), Some(latest));
+    update(&mut state, Msg::DraftUndoExpired(latest));
+    assert!(update(&mut state, Msg::UndoDraftDelete(latest)).is_empty());
+    assert_eq!(state.workspaces[0].review.drafts.len(), 2);
+
+    let token = {
+        update(
+            &mut state,
+            file_draft("two", "a", "base", "a-head", "src/a.rs", "two"),
+        );
+        delete(&mut state)
+    };
+    assert!(state.clear_stale_project_notice());
+    assert!(update(&mut state, Msg::UndoDraftDelete(token)).is_empty());
+    assert_eq!(state.workspaces[0].review.drafts.len(), 2);
 }
 
 #[test]
@@ -746,7 +804,9 @@ fn reload_reconciles_draft_journal_and_rejects_duplicate_ids() {
                 id: "draft-19".to_string(),
             },
         )
-        .len(),
+        .iter()
+        .filter(|effect| matches!(effect, Effect::SaveReview { .. }))
+        .count(),
         1
     );
     assert_eq!(
@@ -821,7 +881,9 @@ fn reload_reconciles_draft_journal_and_rejects_duplicate_ids() {
                 id: "draft-20".to_string(),
             },
         )
-        .len(),
+        .iter()
+        .filter(|effect| matches!(effect, Effect::SaveReview { .. }))
+        .count(),
         1
     );
     update(&mut state, Msg::GoHome);
@@ -2275,7 +2337,7 @@ fn add_file_draft_anchors_file_target_without_side_and_saves_review() {
         },
     );
     let review = state.workspaces[0].review.clone();
-    assert_eq!(effects, vec![save_review("a", &review)]);
+    assert_eq!(effects[0], save_review("a", &review));
     assert!(review.drafts.is_empty());
     assert_eq!(review.reviewed_at, Some(CommitId::new("a-head")));
 }

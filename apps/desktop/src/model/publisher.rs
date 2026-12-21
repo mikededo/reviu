@@ -492,6 +492,12 @@ impl CachedModel {
             ("needs_project", Value::Bool(input.needs_project)),
             ("error", optional_text(input.error.as_deref())),
             ("notice", optional_text(input.notice.as_deref())),
+            (
+                "draft_undo",
+                input
+                    .draft_undo
+                    .map_or(Value::Nil, |id| Value::Num(id as f64)),
+            ),
             ("update", self.update.value.clone()),
             ("show_hidden", Value::Bool(input.show_hidden)),
             ("set_apart", Value::Bool(input.set_apart)),
@@ -534,6 +540,7 @@ struct ScalarInput {
     needs_project: bool,
     error: Option<String>,
     notice: Option<String>,
+    draft_undo: Option<u64>,
     show_hidden: bool,
     set_apart: bool,
     simplified_tests: bool,
@@ -560,6 +567,7 @@ impl ScalarInput {
             needs_project,
             error: error.map(str::to_string),
             notice: view::notice_text(state).map(str::to_owned),
+            draft_undo: state.draft_undo_token(),
             show_hidden: state.show_hidden,
             set_apart: state.settings.set_apart,
             simplified_tests: state.settings.simplified_tests,
@@ -585,6 +593,7 @@ impl ScalarInput {
             && self.needs_project == needs_project
             && self.error.as_deref() == error
             && self.notice.as_deref() == view::notice_text(state)
+            && self.draft_undo == state.draft_undo_token()
             && self.show_hidden == state.show_hidden
             && self.set_apart == state.settings.set_apart
             && self.simplified_tests == state.settings.simplified_tests

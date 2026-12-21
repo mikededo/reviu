@@ -3771,6 +3771,39 @@ fn guide_round_trip_does_not_restart_a_composer_reveal_cancelled_by_wheel() {
 }
 
 #[test]
+fn closing_a_diff_composer_keeps_only_unsubmitted_text_at_its_place() {
+    let harness = harness_with_draft();
+    let (_desktop, mut app) = open_shell(&harness);
+    assert!(app.wait_until(|app| app.shown("line-gutter-new-5")));
+    app.click("line-gutter-new-5");
+    wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2");
+    app.keys("Escape");
+    wait_composer_closed(&mut app);
+    app.click("line-gutter-new-5");
+    wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2");
+    assert_eq!(composer_value(&mut app).as_deref(), Some(""));
+
+    app.fill("comment-composer-input", "  Texto sin guardar  ");
+    app.keys("Escape");
+    wait_composer_closed(&mut app);
+    app.click("line-gutter-new-5");
+    wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2");
+    assert_eq!(
+        composer_value(&mut app).as_deref(),
+        Some("  Texto sin guardar  ")
+    );
+
+    app.click("comment-composer-cancel");
+    wait_composer_closed(&mut app);
+    app.click("line-gutter-new-5");
+    wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2");
+    assert_eq!(
+        composer_value(&mut app).as_deref(),
+        Some("  Texto sin guardar  ")
+    );
+}
+
+#[test]
 fn composer_exit_animation_keeps_exactly_one_copy() {
     let harness = harness_with_draft();
     let (_desktop, mut app) = open_shell(&harness);

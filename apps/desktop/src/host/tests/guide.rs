@@ -810,6 +810,40 @@ diff --git a/src/a.rs b/src/a.rs
 }
 
 #[test]
+fn deleting_a_guide_comment_offers_undo_in_its_original_position() {
+    let harness = harness(Some(sample_guide()));
+    let (desktop, app) = open_workspace(&harness, (1100., 720.));
+    let (desktop, mut app) = open_guide(desktop, app);
+    app.click("guide-rail-uno");
+    let line = "guide-line:change|uno|0|0:new:2";
+    assert!(app.wait_until(|app| app.find(line).is_some()));
+    comment(&mut app, &desktop, line, "Primero", 1);
+    comment(&mut app, &desktop, line, "Segundo", 2);
+    let before = drafts(&desktop);
+    let button = format!("comment-delete-{}", before[0].id);
+    bring_into_view(&mut app, &button);
+    app.click(&button);
+    wait_drafts(&desktop, &mut app, 1);
+    assert!(app.wait_until(|app| app.shown("notice-undo-draft")));
+    app.click("notice-undo-draft");
+    wait_drafts(&desktop, &mut app, 2);
+    assert_eq!(drafts(&desktop), before);
+    assert!(!app.shown("notice-undo-draft"));
+
+    bring_into_view(&mut app, &button);
+    app.click(&button);
+    wait_drafts(&desktop, &mut app, 1);
+    let token = desktop
+        .state
+        .borrow()
+        .draft_undo_token()
+        .expect("undo token");
+    desktop.apply(Msg::DraftUndoExpired(token));
+    assert!(app.wait_until(|app| !app.shown("notice-undo-draft")));
+    assert_eq!(drafts(&desktop), before[1..]);
+}
+
+#[test]
 fn a_line_outside_the_diff_acknowledges_the_exact_guide_draft() {
     let mut guide = sample_guide();
     guide.guide.stops[0].changes[0].code[0].path = RepoPath::new("src/reference.rs");
@@ -1010,6 +1044,34 @@ fn unfinished_text_survives_changing_stop_and_tab() {
     bring_into_view(&mut app, "guide-comment-cancel");
     app.click("guide-comment-cancel");
     assert!(app.wait_until(|app| !app.shown("guide-comment-composer")));
+    app.hover("guide-block-cambio-uno");
+    app.click("guide-comment-cambio-uno");
+    assert!(app.wait_until(|app| app.shown("guide-comment-composer")));
+    assert_eq!(
+        text_value(&mut app, "guide-comment-input").as_deref(),
+        Some("Borrador a medias")
+    );
+
+    app.keys("Escape");
+    assert!(app.wait_until(|app| !app.shown("guide-comment-composer")));
+    app.hover("guide-block-cambio-uno");
+    app.click("guide-comment-cambio-uno");
+    assert!(app.wait_until(|app| app.shown("guide-comment-composer")));
+    assert_eq!(
+        text_value(&mut app, "guide-comment-input").as_deref(),
+        Some("Borrador a medias")
+    );
+
+    app.fill("guide-comment-input", "");
+    app.keys("Escape");
+    assert!(app.wait_until(|app| !app.shown("guide-comment-composer")));
+    app.hover("guide-block-cambio-uno");
+    app.click("guide-comment-cambio-uno");
+    assert!(app.wait_until(|app| app.shown("guide-comment-composer")));
+    assert_eq!(
+        text_value(&mut app, "guide-comment-input").as_deref(),
+        Some("")
+    );
     assert_eq!(app.error(), None);
 }
 

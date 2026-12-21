@@ -131,6 +131,12 @@ pub(crate) fn full_value_with_images(
         ("error", optional_text(error)),
         ("notice", optional_text(notice)),
         (
+            "draft_undo",
+            state
+                .draft_undo_token()
+                .map_or(Value::Nil, |id| Value::Num(id as f64)),
+        ),
+        (
             "update",
             update_details_value(updates::details(state).as_ref()),
         ),

@@ -1,4 +1,5 @@
 mod checkout;
+mod comment_editors;
 pub mod feedback;
 pub mod files;
 pub mod guide;
@@ -141,6 +142,10 @@ enum ReviewEdit {
     },
     DraftDeleted {
         id: String,
+    },
+    DraftRestored {
+        comment: Comment,
+        index: usize,
     },
     Note(String),
     ReadStop {
@@ -710,6 +715,8 @@ pub struct AppState {
     pub palette: Option<PaletteState>,
     pub notice: Option<Notice>,
     notice_parts: Vec<NoticePart>,
+    deleted_draft: Option<comment_editors::DeletedDraft>,
+    pub comment_buffers: comment_editors::Buffers,
     pub next_request: u64,
     pub next_scroll: u64,
     cwd: Option<PathBuf>,
@@ -782,6 +789,8 @@ impl AppState {
             palette: None,
             notice: None,
             notice_parts: Vec::new(),
+            deleted_draft: None,
+            comment_buffers: comment_editors::Buffers::default(),
             next_request: 0,
             next_scroll: 0,
             cwd: None,
@@ -1007,16 +1016,21 @@ impl AppState {
         );
     }
 
+    pub fn draft_undo_token(&self) -> Option<u64> {
+        comment_editors::undo_token(self)
+    }
+
     pub fn clear_stale_project_notice(&mut self) -> bool {
+        let cleared_undo = self.deleted_draft.take().is_some();
         if self.notice.is_none() {
             self.notice_parts.clear();
-            return false;
+            return cleared_undo;
         }
         let before = self.notice.clone();
         self.notice_parts
             .retain(|part| part.kind == NoticeKind::SaveFailure);
         self.sync_notice();
-        self.notice != before
+        cleared_undo || self.notice != before
     }
 }
 
@@ -1382,6 +1396,8 @@ pub enum Msg {
     Files(FilesMsg),
     Saved(Result<(), String>),
     DismissNotice,
+    UndoDraftDelete(u64),
+    DraftUndoExpired(u64),
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1389,6 +1405,10 @@ pub enum Effect {
     InstallUpdate,
     LoadUpdateDetails(CommitId),
     Feedback(FeedbackEffect),
+    ExpireDraftUndo {
+        token: u64,
+        delay: std::time::Duration,
+    },
     LoadSettings,
     LoadConfig,
     LoadOverview {
@@ -1574,6 +1594,7 @@ pub fn run_effect_with_preview(
             commits: None,
         },
         Effect::Feedback(effect) => feedback::run(ports, effect),
+        Effect::ExpireDraftUndo { .. } => unreachable!("the host schedules draft undo expiry"),
         Effect::LoadSettings => {
             Msg::SettingsLoaded(ports.settings.load().map_err(|error| error.to_string()))
         }
@@ -2074,6 +2095,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             commit,
         } => projects::open_level(state, project, workspace, commit),
         Msg::SwitchFromCache { project } if !state.has_unsaved_repo_guide_rules() => {
+            state.deleted_draft = None;
             projects::switch_from_cache(state, project)
         }
         Msg::SwitchFromCache { .. } => Vec::new(),
@@ -2480,6 +2502,11 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             body,
         } => edit_draft(state, workspace, id, body),
         Msg::DeleteDraft { workspace, id } => delete_draft(state, workspace, id),
+        Msg::UndoDraftDelete(token) => comment_editors::undo(state, token),
+        Msg::DraftUndoExpired(token) => {
+            comment_editors::expire(state, token);
+            Vec::new()
+        }
         Msg::ScrollToDraft { workspace, id } => {
             scroll_to_draft(state, &workspace, &id);
             Vec::new()
@@ -2548,6 +2575,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             Vec::new()
         }
         Msg::DismissNotice => {
+            state.deleted_draft = None;
             state.notice = None;
             state.notice_parts.clear();
             Vec::new()
@@ -2669,6 +2697,9 @@ fn apply_review_edits(workspaces: &mut [WorkspaceEntry], edits: &[PendingReviewE
                     .review
                     .drafts
                     .retain(|draft| draft.id.as_str() != id.as_str());
+            }
+            ReviewEdit::DraftRestored { comment, index } => {
+                comment_editors::insert(&mut entry.review, comment, *index);
             }
             ReviewEdit::Note(note) => entry.review.note = note.clone(),
             ReviewEdit::FeedbackSent(edit) => edit.apply(&mut entry.review),
@@ -2922,6 +2953,7 @@ fn repo_loaded(
         BTreeSet::new()
     };
     if !same_repo {
+        state.deleted_draft = None;
         // The departing project's open task waits under its root with the rest.
         remember_open(state);
     }
@@ -5425,7 +5457,7 @@ fn delete_draft(state: &mut AppState, workspace: String, id: String) -> Vec<Effe
     let Some(repo) = state.repo.ready().cloned() else {
         return Vec::new();
     };
-    let (review, removed) = {
+    let (review, removed, index) = {
         let Some(entry) = state
             .workspaces
             .iter_mut()
@@ -5445,15 +5477,20 @@ fn delete_draft(state: &mut AppState, workspace: String, id: String) -> Vec<Effe
             return Vec::new();
         };
         let removed = entry.review.drafts.remove(index);
-        (entry.review.clone(), removed)
+        (entry.review.clone(), removed, index)
     };
     rebuild_draft_rows(state, &workspace, [&removed.target]);
     record_review_edit(state, &workspace, ReviewEdit::DraftDeleted { id });
-    vec![Effect::SaveReview {
-        repo,
-        workspace,
-        review,
-    }]
+    let expire =
+        comment_editors::offer_undo(state, repo.root.clone(), workspace.clone(), removed, index);
+    vec![
+        Effect::SaveReview {
+            repo,
+            workspace,
+            review,
+        },
+        expire,
+    ]
 }
 
 fn palette_update(state: &mut AppState, msg: PaletteMsg) -> Vec<Effect> {

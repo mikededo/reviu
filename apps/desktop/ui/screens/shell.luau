@@ -82,6 +82,7 @@ export type Model = {
 	needs_project: boolean,
 	error: string?,
 	notice: string?,
+	draft_undo: number?,
 	show_hidden: boolean,
 	sidebar: { SidebarItem },
 	home: HomeModel,
@@ -677,6 +678,13 @@ local function notice_text(read: () -> Model, project_error: any): string
 	return n
 end
 
+local function draft_undo(read: () -> Model, project_error: any): number?
+	if notice_text(read, project_error) == "" then
+		return read().draft_undo
+	end
+	return nil
+end
+
 local function error_view(read: () -> Model, dispatch: (kind: string, value: any?) -> ()): Node
 	local retry = Action {
 		tone = "raised",
@@ -767,7 +775,7 @@ local Shell = ui.component(function(props: ShellProps): Node
 	}
 
 	local notice = ui.show(function(): boolean
-		return notice_text(read, project_error) ~= ""
+		return notice_text(read, project_error) ~= "" or draft_undo(read, project_error) ~= nil
 	end, ui.row {
 		-- Bottom right, as far from the panel's right edge as from its bottom:
 		-- the panel's 8 pt inset plus 12 pt inside it, on both sides.
@@ -798,7 +806,7 @@ local Shell = ui.component(function(props: ShellProps): Node
 			role = "status",
 			ui.text {
 				function(): string
-					return notice_text(read, project_error)
+					return if draft_undo(read, project_error) ~= nil then "Comentario eliminado" else notice_text(read, project_error)
 				end,
 				literal = true,
 				wrap = true,
@@ -809,6 +817,16 @@ local Shell = ui.component(function(props: ShellProps): Node
 				text_size = "$reviu.font.size.12",
 				color = "$text.primary",
 			},
+			ui.show(function(): boolean
+				return draft_undo(read, project_error) ~= nil
+			end, Action {
+				id = "notice-undo-draft",
+				tone = "inline",
+				text = "Deshacer",
+				on_click = function()
+					dispatch("undo_draft_delete", draft_undo(read, project_error))
+				end,
+			}),
 			IconAction {
 				id = "notice-dismiss",
 				label = "Cerrar aviso",

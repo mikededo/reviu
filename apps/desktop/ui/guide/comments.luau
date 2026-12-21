@@ -11,6 +11,7 @@ type Dispatch = (string, any?) -> ()
 
 local sessions = ui.state("guide.comments.sessions", {} :: { [string]: any })
 local active = ui.state("guide.comments.active", {} :: { [string]: string })
+local buffer_version = ui.state("guide.comments.buffer_version", 0)
 local return_focus: any = nil
 local available_slots: { [string]: { [string]: boolean } } = {}
 
@@ -169,14 +170,26 @@ function M.is_active(read: () -> any, slot: string): boolean
 	return active:get()[ws_key] == gkey
 end
 
+local function buffer_place(session: any): string
+	return if session.mode == "edit" then `guide:edit:{session.draft_id}` else `guide:new:{session.slot}`
+end
+
+local function buffer_text(session: any): string?
+	buffer_version:get()
+	local text = ui.call_sync("draft.buffer", {
+		op = "read", workspace = session.ws_key, place = buffer_place(session),
+	})
+	return if type(text) == "string" then text else nil
+end
+
 function M.body(read: () -> any, slot: string): string
 	local _, ws_key = workspace(read)
 	if ws_key == "" then
 		return ""
 	end
 	local session = sessions:get()[global_key(ws_key, slot)]
-	if type(session) == "table" and type(session.body) == "string" then
-		return session.body
+	if type(session) == "table" then
+		return buffer_text(session) or session.saved or ""
 	end
 	return ""
 end
@@ -187,16 +200,21 @@ function M.set_body(read: () -> any, slot: string, text: string)
 		return
 	end
 	local gkey = global_key(ws_key, slot)
-	if sessions:peek()[gkey] == nil then
+	local session = sessions:peek()[gkey]
+	if type(session) ~= "table" then
 		return
 	end
-	patch_session(gkey, { body = text })
+	ui.call_sync("draft.buffer", {
+		op = "keep", workspace = ws_key, place = buffer_place(session),
+		body = text, original = session.saved or "",
+	})
+	buffer_version:set(buffer_version:peek() + 1)
 end
 
 -- A text block or a line has one composer: what the reader is writing in it wins over
 -- opening another comment there.
 local function unfinished(session: any): boolean
-	return type(session) == "table" and (session.body or "") ~= (session.saved or "")
+	return type(session) == "table" and buffer_text(session) ~= nil
 end
 
 function M.has_unsaved_text(read: () -> any): boolean
@@ -245,7 +263,6 @@ function M.open_text(read: () -> any, point: string, title: string)
 			point = point,
 			title = title,
 			mode = "create",
-			body = "",
 		})
 	end
 	activate(ws_key, gkey)
@@ -280,7 +297,6 @@ function M.open_line(read: () -> any, key: any, side: string, number: number, pa
 			side = side,
 			number = number,
 			mode = "create",
-			body = "",
 		})
 	end
 	activate(ws_key, gkey)
@@ -303,7 +319,6 @@ function M.open_edit(read: () -> any, slot: string, draft: any)
 			draft_id = draft.id,
 			mode = "edit",
 			saved = body,
-			body = body,
 		})
 	end
 	activate(ws_key, gkey)
@@ -316,7 +331,13 @@ function M.cancel(read: () -> any, slot: string)
 		return
 	end
 	local gkey = global_key(ws_key, slot)
-	remove_session(gkey)
+	if unfinished(sessions:peek()[gkey]) then
+		local next_active = copy_table(active:peek())
+		next_active[ws_key] = nil
+		active:set(next_active)
+	else
+		remove_session(gkey)
+	end
 	restore_focus()
 end
 
@@ -334,7 +355,7 @@ function M.save(read: () -> any, dispatch: Dispatch, slot: string)
 	if type(session) ~= "table" then
 		return
 	end
-	local body = if type(session.body) == "string" then session.body else ""
+	local body = buffer_text(session) or session.saved or ""
 	local trimmed = trim_body(body)
 	if trimmed == "" then
 		return
@@ -411,12 +432,15 @@ function M.sync(read: () -> any)
 			if type(session) == "table" and session.pending ~= nil then
 				if pending_found(session.pending, drafts) then
 					changed = true
-					local keep = type(session.body) == "string" and session.body ~= session.pending.raw_body
-					if keep then
+					local body = buffer_text(session) or session.saved or ""
+					if body ~= session.pending.raw_body then
 						local updated = copy_table(session)
 						updated.pending = nil
 						next_all[gkey] = updated
 					else
+						ui.call_sync("draft.buffer", {
+							op = "take", workspace = session.ws_key, place = buffer_place(session),
+						})
 						next_all[gkey] = nil
 						if type(session.ws_key) == "string" and session.ws_key ~= "" then
 							if next_active == nil then
