@@ -28,6 +28,7 @@ What is still unchecked and what Reviu knowingly does not do. How a check was do
 - Inactive jj workspaces show only recorded changes; opening one snapshots it.
 - A refresh waits up to 30 s for another jj command to release the working copy, then reports it and tries again on the next refresh. jj-lib's own lock has no deadline, so a command that takes the lock between Reviu's wait and jj-lib's is waited for without limit.
 - The refresh watcher reads ignore rules inside the checkout only. A path ignored only by a linked worktree's `info/exclude` or Git's global excludes file still wakes the watcher; the minimum pause limits how often that triggers a refresh.
+- `./check.sh` fails on a known vulnerability in the locked dependencies and needs `cargo-audit` installed. It does not report advisories that only call a crate unmaintained or unsound (`.cargo/audit.toml`); today those are `heapless`, `lru`, `bincode`, `ttf-parser` and three `zbus` crates, none a direct dependency.
 
 ## Installed builds
 
