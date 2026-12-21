@@ -1917,6 +1917,9 @@ fn jj_recovery_hint(error: &PortError) -> Option<&'static str> {
         PortError::JjStaleWorkingCopy => Some(
             "La copia de trabajo de jj está desactualizada. Ejecuta `jj workspace update-stale` y vuelve a intentarlo.",
         ),
+        PortError::JjWorkingCopyBusy => Some(
+            "Otro comando de jj mantiene bloqueada la copia de trabajo. Espera a que termine y vuelve a intentarlo.",
+        ),
         _ => None,
     }
 }

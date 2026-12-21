@@ -5,6 +5,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
+use std::time::{Duration, Instant};
 
 use futures::StreamExt as _;
 use futures::TryStreamExt as _;
@@ -456,6 +457,34 @@ impl Library {
     }
 }
 
+const WORKING_COPY_WAIT: Duration = Duration::from_secs(30);
+const WORKING_COPY_POLL: Duration = Duration::from_millis(50);
+
+/// jj-lib only offers a wait without a deadline for this lock
+/// (`LocalWorkingCopy::start_mutation`), so a holder that never finishes would
+/// stall every refresh. Waiting here first bounds that case; a holder that takes
+/// the lock between this wait and jj-lib's own is still waited for.
+fn wait_for_working_copy(workspace_root: &Path, wait: Duration) -> Result<(), PortError> {
+    let path = workspace_root
+        .join(".jj")
+        .join("working_copy")
+        .join("working_copy.lock");
+    let deadline = Instant::now() + wait;
+    loop {
+        if FileLock::try_lock(path.clone())
+            .map_err(repo_error)?
+            .is_some()
+        {
+            return Ok(());
+        }
+        let left = deadline.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Err(PortError::JjWorkingCopyBusy);
+        }
+        std::thread::sleep(left.min(WORKING_COPY_POLL));
+    }
+}
+
 fn single_operation_head(loader: &RepoLoader) -> Result<OperationId, PortError> {
     let mut heads = loader
         .op_heads_store()
@@ -533,6 +562,7 @@ impl Session {
     fn snapshot(&mut self) -> Result<(), PortError> {
         let workspace_name = self.workspace.workspace_name().to_owned();
         let workspace_root = self.workspace.workspace_root().to_path_buf();
+        wait_for_working_copy(&workspace_root, WORKING_COPY_WAIT)?;
         let mut locked = self
             .workspace
             .start_working_copy_mutation()
@@ -1675,6 +1705,48 @@ pub(super) fn commit_pair(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn working_copy_dir() -> (tempfile::TempDir, PathBuf) {
+        let tmp = tempfile::tempdir().unwrap();
+        let state = tmp.path().join(".jj").join("working_copy");
+        std::fs::create_dir_all(&state).unwrap();
+        let lock = state.join("working_copy.lock");
+        (tmp, lock)
+    }
+
+    #[test]
+    fn a_held_working_copy_lock_fails_the_wait_at_its_deadline() {
+        let (root, lock) = working_copy_dir();
+        let _held = FileLock::lock(lock).unwrap();
+
+        let started = Instant::now();
+        let result = wait_for_working_copy(root.path(), Duration::from_millis(120));
+
+        assert!(matches!(result, Err(PortError::JjWorkingCopyBusy)));
+        assert!(started.elapsed() >= Duration::from_millis(120));
+    }
+
+    #[test]
+    fn the_wait_ends_when_the_working_copy_lock_is_released() {
+        let (root, lock) = working_copy_dir();
+        let held = FileLock::lock(lock).unwrap();
+        let holder = std::thread::spawn(move || {
+            std::thread::sleep(Duration::from_millis(150));
+            drop(held);
+        });
+
+        let result = wait_for_working_copy(root.path(), Duration::from_secs(30));
+
+        holder.join().unwrap();
+        assert!(result.is_ok());
+    }
+
+    #[test]
+    fn a_free_working_copy_lock_does_not_wait() {
+        let (root, _) = working_copy_dir();
+
+        assert!(wait_for_working_copy(root.path(), Duration::ZERO).is_ok());
+    }
 
     #[cfg(unix)]
     fn assert_session_reopens_after_symlink_target_replacement(directory: &str) {

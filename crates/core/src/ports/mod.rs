@@ -33,6 +33,8 @@ pub enum PortError {
     JjDivergentOperations,
     #[error("the jj working copy is stale")]
     JjStaleWorkingCopy,
+    #[error("another jj command holds the working copy")]
+    JjWorkingCopyBusy,
     #[error("the thread is waiting for user input")]
     ThreadAwaitingUser,
     #[error("the message was used as an answer to a thread question")]
