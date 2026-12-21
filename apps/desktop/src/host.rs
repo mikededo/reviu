@@ -35,6 +35,7 @@ use crate::model;
 use crate::syntax::{self, FileKey, HighlightedFile, RowSyntax, SyntaxCache};
 
 pub(crate) const UNSAVED_FEEDBACK: &str = "unsaved feedback";
+pub(crate) const UNSAVED_GUIDE_RULES: &str = "unsaved guide rules";
 const DISPATCH_ACTION: &str = "app.dispatch";
 const FILE_SYNTAX_WORKERS: usize = 2;
 
@@ -552,7 +553,10 @@ impl Desktop {
     /// live on its overview's listing and the core asks for the real one.
     /// Unsaved feedback keeps the switch on the path that waits for it.
     fn switch_from_cache(&self, root: PathBuf, cwd: PathBuf, vcs: &Arc<dyn Vcs>) -> bool {
-        if !self.state.borrow().can_switch_from_cache() || self.has_unsaved_feedback() {
+        if !self.state.borrow().can_switch_from_cache()
+            || self.state.borrow().has_unsaved_repo_guide_rules()
+            || self.has_unsaved_feedback()
+        {
             return false;
         }
         // Supersede a switch still reading, as a new one would.
@@ -613,6 +617,7 @@ impl Desktop {
         self.settle_checkouts(outcomes);
         self.repo_generation.fetch_add(1, Ordering::SeqCst);
         self.retry_failed_feedback();
+        self.apply(Msg::SaveRepoGuideRules);
         let generation = self.project_generation.get().saturating_add(1);
         self.project_generation.set(generation);
         let candidate = Arc::new(Ports {
@@ -787,7 +792,7 @@ impl Desktop {
             return;
         }
         let (pending, failed) = self.feedback_write_state();
-        if pending {
+        if pending || self.state.borrow().repo_guide_rules_saving() {
             self.wait_for_save_barrier(move || Reply::Project {
                 generation,
                 ports,
@@ -804,6 +809,8 @@ impl Desktop {
         }
         let result = if failed {
             Err(UNSAVED_FEEDBACK.into())
+        } else if self.state.borrow().has_unsaved_repo_guide_rules() {
+            Err(UNSAVED_GUIDE_RULES.into())
         } else {
             self.finish_project(ports, msg, cwd, reply.workspace_root.as_deref())
         };
@@ -859,7 +866,7 @@ impl Desktop {
             // Keep the adapter that produced the retained workspace list.
             let effects = self.state.borrow_mut().resolve_live_project(cwd);
             self.apply(Msg::GoHome);
-            self.spawn_effects(effects, false);
+            self.spawn_effects(effects);
         } else {
             if self.has_unsaved_feedback() {
                 return Err(UNSAVED_FEEDBACK.into());
@@ -1667,7 +1674,6 @@ impl Desktop {
             self.publish();
             return;
         }
-        let feedback_edit = msg.edits_feedback();
         let blame_bumped = matches!(&msg, Msg::Files(FilesMsg::Blamed { .. }))
             || matches!(&msg, Msg::Files(FilesMsg::Read { request, .. }) if *request != 0);
         let forgotten = if let Msg::ForgetProject(root) = &msg {
@@ -1752,7 +1758,7 @@ impl Desktop {
             self.blame_version.set(version);
             let _ = self.blame_signal.set(Value::Num(version as f64));
         }
-        self.spawn_effects(effects, feedback_edit);
+        self.spawn_effects(effects);
     }
 
     pub(crate) fn live_project_root(&self) -> Option<PathBuf> {
@@ -1857,7 +1863,7 @@ impl Desktop {
         }
     }
 
-    fn spawn_effects(&self, effects: Vec<Effect>, feedback_edit: bool) {
+    fn spawn_effects(&self, effects: Vec<Effect>) {
         let mut stats_tickets = HashMap::new();
         for effect in effects {
             if let Effect::LoadUpdateDetails(target) = effect {
@@ -1882,16 +1888,26 @@ impl Desktop {
                 continue;
             }
             if is_save(&effect) {
-                let failed: fn(String) -> Msg = match &effect {
+                let error = "the save worker is not running".to_string();
+                let failed = match &effect {
                     Effect::AddProject(_) | Effect::RemoveProject(_) => {
-                        |error| Msg::ConfigWritten(Err(error))
+                        Msg::ConfigWritten(Err(error))
                     }
-                    Effect::SeedProjects(_) => |error| Msg::ProjectsSeeded(Err(error)),
-                    _ => |error| Msg::Saved(Err(error)),
+                    Effect::SeedProjects(_) => Msg::ProjectsSeeded(Err(error)),
+                    Effect::SaveGuideRules {
+                        repo,
+                        request,
+                        rules,
+                    } => Msg::RepoGuideRulesSaved {
+                        repo: repo.clone(),
+                        request: *request,
+                        rules: rules.clone(),
+                        result: Err(error),
+                    },
+                    _ => Msg::Saved(Err(error)),
                 };
-                if !self.enqueue_save(effect, feedback_edit) {
-                    let msg = failed("the save worker is not running".to_string());
-                    self.results.push(Reply::Msg(msg));
+                if !self.enqueue_save(effect) {
+                    self.results.push(Reply::Msg(failed));
                 }
                 continue;
             }
@@ -2254,7 +2270,8 @@ impl Desktop {
             let mut failed = BTreeSet::new();
             let mut retries = Vec::new();
             for ((root, name), write) in writes.iter() {
-                if *lock(&write.status) != WriteStatus::Failed {
+                if *lock(&write.status) != WriteStatus::Failed || state.review_is_locked(root, name)
+                {
                     continue;
                 }
                 if let Some(retry) = &write.retry {
@@ -2266,7 +2283,7 @@ impl Desktop {
             retries.extend(state.failed_feedback_retries(&failed));
             retries
         };
-        self.spawn_effects(retries, false);
+        self.spawn_effects(retries);
     }
 
     fn guard_reload_listing(&self, msg: Msg) -> Msg {
@@ -2291,7 +2308,7 @@ impl Desktop {
                 .is_some_and(|write| *lock(&write.status) != WriteStatus::Saved)
     }
 
-    fn enqueue_save(&self, effect: Effect, feedback_edit: bool) -> bool {
+    fn enqueue_save(&self, effect: Effect) -> bool {
         if self.shutting_down.get() {
             return false;
         }
@@ -2303,21 +2320,19 @@ impl Desktop {
         let review = match &effect {
             Effect::SaveReview {
                 repo, workspace, ..
-            } => Some((repo, workspace, None)),
+            } => Some((
+                repo,
+                workspace,
+                (!self.state.borrow().retains_repo_root(&repo.root)).then(|| effect.clone()),
+            )),
             Effect::SaveGuideRequest {
                 repo, workspace, ..
             } => Some((repo, workspace, Some(effect.clone()))),
             _ => None,
         };
         let review_write = review.is_some();
-        let write_status = review.and_then(|(repo, workspace, retry)| {
+        let write_status = review.map(|(repo, workspace, retry)| {
             let key = (repo.root.clone(), workspace.clone());
-            let tracked = writes
-                .get(&key)
-                .is_some_and(|write| *lock(&write.status) != WriteStatus::Saved);
-            if !(feedback_edit || retry.is_some() || tracked) {
-                return None;
-            }
             let status = Arc::new(Mutex::new(WriteStatus::Pending));
             writes.insert(
                 key,
@@ -2326,7 +2341,7 @@ impl Desktop {
                     retry,
                 },
             );
-            Some(status)
+            status
         });
         let write_status = write_status.or_else(|| self.track_settings_write(&effect));
         let sent = worker
@@ -2426,7 +2441,10 @@ impl Desktop {
                             }
                         }
                         let msg = run_effect(&ports, *effect);
-                        let saved = matches!(msg, Msg::Saved(Ok(())) | Msg::ConfigWritten(Ok(())));
+                        let rules_saved =
+                            matches!(msg, Msg::RepoGuideRulesSaved { result: Ok(()), .. });
+                        let saved = rules_saved
+                            || matches!(msg, Msg::Saved(Ok(())) | Msg::ConfigWritten(Ok(())));
                         for status in statuses.into_iter().flatten() {
                             *lock(&status) = if saved {
                                 WriteStatus::Saved
@@ -2434,7 +2452,7 @@ impl Desktop {
                                 WriteStatus::Failed
                             };
                         }
-                        if !saved {
+                        if !saved || rules_saved {
                             results.push(Reply::Msg(msg));
                         }
                     }

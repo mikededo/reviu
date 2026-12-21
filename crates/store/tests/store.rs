@@ -436,6 +436,7 @@ fn corrupt_review_is_invalid_and_left_unchanged() {
     let error = ReviewStore::load(&store, &repo, "ws").unwrap_err();
     assert!(matches!(error, PortError::InvalidData(_)));
     assert!(error.to_string().contains(&file.display().to_string()));
+    assert!(ReviewStore::save(&store, &repo, "ws", &WorkspaceReview::default()).is_err());
     assert_eq!(fs::read_to_string(&file).unwrap(), original);
 }
 

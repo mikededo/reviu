@@ -3,6 +3,7 @@
 -- for writing them, both general and for the open repository.
 
 require("../../ds/theme")
+local Action = require("../../ds/action")
 local Segmented = require("../../ds/segmented")
 local Layout = require("./layout")
 local Model = require("./model")
@@ -34,7 +35,8 @@ type RuleFieldProps = {
 	placeholder: string?,
 	value: () -> string,
 	enabled: () -> boolean,
-	error: (() -> string)?,
+	error: (() -> string?)?,
+	retry_label: (() -> string?)?,
 	on_input: (string) -> (),
 	on_flush: () -> (),
 }
@@ -119,6 +121,9 @@ local RuleField = ui.component(function(props: RuleFieldProps): Node
 		end
 		return props.error()
 	end
+	local function retry_label(): string?
+		return if props.retry_label then props.retry_label() else nil
+	end
 	local fields: { [any]: any } = {
 		id = props.id,
 		ref = ref,
@@ -171,6 +176,17 @@ local RuleField = ui.component(function(props: RuleFieldProps): Node
 			w_full = true,
 			text_size = "$font.size.sm",
 			color = "$danger",
+		}),
+		ui.show(function(): boolean
+			return retry_label() ~= nil
+		end, Action {
+			id = props.id .. "-retry",
+			text = function(): string
+				return retry_label() or ""
+			end,
+			tone = "inline",
+			color = "$danger",
+			on_click = flush,
 		}),
 	}
 end)
@@ -331,6 +347,11 @@ local Guide = ui.component(function(props: Props): Node
 							end,
 							error = function(): string?
 								return repo_error_of(props.read)
+							end,
+							retry_label = function(): string?
+								local repo = repo_of(props.read)
+								local label = if repo then repo.retry_label else nil
+								return if type(label) == "string" then label else nil
 							end,
 							on_input = function(text: string)
 								props.dispatch("set_repo_guide_rules", text)

@@ -1436,6 +1436,53 @@ fn failed_note_save_keeps_the_note_across_reload_and_project_switch() {
 }
 
 #[test]
+fn a_failed_reviewed_mark_holds_the_project_until_the_write_is_retried() {
+    use super::UNSAVED_FEEDBACK;
+    use reviu_core::app::state::Msg;
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let reviews = Arc::new(FakeReviews::new(
+        WorkspaceReview::default(),
+        events.clone(),
+        None,
+    ));
+    let project = |name: &'static str| {
+        Arc::new(RecordingVcs::new(
+            name,
+            Repo {
+                root: PathBuf::from("/work").join(name),
+                name: name.into(),
+            },
+            vec![workspace("a", "a-head")],
+            events.clone(),
+        ))
+    };
+    let (desktop, mut app) = mount(
+        project("old"),
+        reviews.clone(),
+        Arc::default(),
+        Path::new("/work/old"),
+    );
+    wait_text(&mut app, "repo_state", "ready");
+    reviews.fail_save.store(true, Ordering::SeqCst);
+    desktop.apply(Msg::SetReviewed {
+        workspace: "a".into(),
+        reviewed: true,
+    });
+    wait_text(&mut app, "notice", "No se pudo guardar");
+    let switch = start_switch_with(&app, &desktop, "/work/new".into(), project("new"));
+    assert_eq!(wait_switch(&mut app, &switch), Err(UNSAVED_FEEDBACK.into()));
+    assert_eq!(
+        desktop.state.borrow().workspaces[0].review.reviewed_at,
+        Some(CommitId::new("a-head"))
+    );
+    reviews.fail_save.store(false, Ordering::SeqCst);
+    let switch = start_switch_with(&app, &desktop, "/work/new".into(), project("new"));
+    assert_eq!(wait_switch(&mut app, &switch), Ok(true));
+    assert_eq!(reviews.saved.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn home_reload_retries_failed_note_and_waits_for_save_before_reading() {
     use reviu_core::app::state::Msg;
 
@@ -1675,7 +1722,7 @@ fn replaced_checkout_scopes_the_reading_key_to_its_path() {
 }
 
 #[test]
-fn failed_pending_save_notice_survives_project_switch() {
+fn a_project_switch_waits_for_a_pending_review_mark_and_keeps_it_on_failure() {
     let events = Arc::new(Mutex::new(Vec::new()));
     let (started_tx, started_rx) = mpsc::channel();
     let (release_tx, release_rx) = mpsc::channel();
@@ -1720,11 +1767,11 @@ fn failed_pending_save_notice_survives_project_switch() {
     release_tx.send(()).expect("release failing save");
 
     let result = wait_switch(&mut app, &done);
-    assert_eq!(result, Ok(true));
+    assert_eq!(result, Err(super::UNSAVED_FEEDBACK.into()));
     wait_text(&mut app, "repo_state", "ready");
     wait_text(&mut app, "route", "home");
     wait_text(&mut app, "notice", "No se pudo guardar");
-    wait_contains(&mut app, "home", "n:unreviewed");
+    wait_contains(&mut app, "home", "a:reviewed");
     assert!(reviews.saved.lock().expect("saved lock").is_empty());
 }
 
@@ -1771,11 +1818,21 @@ fn failed_pending_save_and_new_review_failure_are_both_visible() {
         vec![workspace("n", "n-head")],
         events.clone(),
     ));
-    let done = start_switch_with(&app, &desktop, PathBuf::from("/work/other"), new_vcs);
+    let done = start_switch_with(
+        &app,
+        &desktop,
+        PathBuf::from("/work/other"),
+        new_vcs.clone(),
+    );
     release_tx.send(()).expect("release failing save");
 
-    let result = wait_switch(&mut app, &done);
-    assert_eq!(result, Ok(true));
+    assert_eq!(
+        wait_switch(&mut app, &done),
+        Err(super::UNSAVED_FEEDBACK.into())
+    );
+    reviews.fail_save.store(false, Ordering::SeqCst);
+    let done = start_switch_with(&app, &desktop, PathBuf::from("/work/other"), new_vcs);
+    assert_eq!(wait_switch(&mut app, &done), Ok(true));
     wait_text(&mut app, "repo_state", "ready");
     wait_text(&mut app, "route", "home");
     let both_visible = app.wait_until(|app| {
@@ -1788,7 +1845,7 @@ fn failed_pending_save_and_new_review_failure_are_both_visible() {
         app.text("notice")
     );
     wait_contains(&mut app, "home", "n:unreviewed");
-    assert!(reviews.saved.lock().expect("saved lock").is_empty());
+    assert_eq!(reviews.saved.lock().expect("saved lock").len(), 1);
 
     reviews.fail_load.store(false, Ordering::SeqCst);
     let third_vcs = Arc::new(RecordingVcs::new(

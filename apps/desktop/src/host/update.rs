@@ -111,10 +111,13 @@ impl Desktop {
             .settings_writes
             .borrow()
             .values()
-            .filter(|(_, status)| *lock(status) == WriteStatus::Failed)
+            .filter(|(effect, status)| {
+                matches!(effect, Effect::SaveSettings(_)) && *lock(status) == WriteStatus::Failed
+            })
             .map(|(effect, _)| effect.clone())
             .collect();
-        self.spawn_effects(retries, false);
+        self.spawn_effects(retries);
+        self.apply(Msg::SaveRepoGuideRules);
     }
 
     fn check_update_restart(&self, discard_unsaved: bool) {

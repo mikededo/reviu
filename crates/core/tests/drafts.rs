@@ -1164,13 +1164,10 @@ fn repo_loaded_does_not_save_unreadable_or_missing_workspaces() {
     );
     assert_eq!(review_saves(&local).len(), 1);
 
+    let retained = state.workspaces[0].review.clone();
     let unreadable = WorkspaceEntry {
         workspace: ws("a", "a-head"),
-        review: WorkspaceReview {
-            drafts: vec![draft_a.clone()],
-            hidden: true,
-            ..WorkspaceReview::default()
-        },
+        review: WorkspaceReview::default(),
         review_error: Some("review broken".to_string()),
         threads: Vec::new(),
         stats: Load::Idle,
@@ -1187,6 +1184,23 @@ fn repo_loaded_does_not_save_unreadable_or_missing_workspaces() {
             .find(|entry| entry.workspace.name == "a")
             .and_then(|entry| entry.review_error.as_deref()),
         Some("review broken")
+    );
+
+    assert_eq!(state.workspaces[0].review, retained);
+    assert!(
+        state
+            .failed_feedback_retries(&["a".into()].into())
+            .is_empty()
+    );
+    assert!(
+        review_saves(&update(
+            &mut state,
+            Msg::SetReviewNote {
+                workspace: "a".into(),
+                note: "Locked".into(),
+            }
+        ))
+        .is_empty()
     );
 
     let mut missing = state_with_entries(vec![WorkspaceEntry {

@@ -8,7 +8,7 @@ use reviu_core::ports::{Launcher, PortError};
 use zgx_desktop::{FileDialogOptions, FileDialogs};
 use zgx_script::{ScriptHost, Value};
 
-use crate::host::{Desktop, UNSAVED_FEEDBACK};
+use crate::host::{Desktop, UNSAVED_FEEDBACK, UNSAVED_GUIDE_RULES};
 use crate::instance::{Request, Target};
 
 const OPEN_PROJECT: &str = "project.open";
@@ -154,6 +154,9 @@ async fn switch_result(
         Some(Err(error)) if error == crate::host::UNSAVED_FEEDBACK => {
             Err("Guarda los cambios de la revisión antes de cambiar de proyecto".to_string())
         }
+        Some(Err(error)) if error == UNSAVED_GUIDE_RULES => {
+            Err("Guarda las reglas de la guía antes de cambiar de proyecto".into())
+        }
         Some(Err(error)) if error.starts_with("not a repository") => {
             Err(not_a_repository.to_string())
         }
@@ -181,6 +184,9 @@ pub(crate) async fn open_requested(desktop: &Desktop, request: Request) -> Resul
         (Some(Err(error)), _) if error == UNSAVED_FEEDBACK => Err(
             "Reviu has review changes it could not save; the reader must resolve them in the window first"
                 .to_string(),
+        ),
+        (Some(Err(error)), _) if error == UNSAVED_GUIDE_RULES => Err(
+            "Reviu could not save the guide rules; the reader must resolve them in the window first".into(),
         ),
         (Some(Err(error)), _) => Err(error),
         (None, _) => Err("the project switch was interrupted".to_string()),

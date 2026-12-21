@@ -298,6 +298,7 @@ impl ReviewStore for FsStore {
         workspace: &str,
         review: &WorkspaceReview,
     ) -> Result<(), PortError> {
+        ReviewStore::load(self, repo, workspace)?;
         let path = self.review_path(repo, workspace);
         let json = serde_json::to_string_pretty(review)
             .map_err(|error| PortError::InvalidData(format!("{}: {error}", path.display())))?;

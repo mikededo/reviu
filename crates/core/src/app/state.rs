@@ -958,13 +958,39 @@ impl AppState {
         self.review_load_mark.is_some()
     }
 
+    pub fn repo_guide_rules_saving(&self) -> bool {
+        self.guide_rules.repo_pending.is_some()
+    }
+
+    pub fn has_unsaved_repo_guide_rules(&self) -> bool {
+        self.repo_guide_rules_saving() || self.guide_rules.repo_text != self.guide_rules.repo_saved
+    }
+
+    pub fn review_is_locked(&self, root: &Path, workspace: &str) -> bool {
+        let entries = if self.retains_repo_root(root) {
+            self.workspaces.as_slice()
+        } else if let Some(overview) = self
+            .projects
+            .iter()
+            .filter_map(|slot| slot.overview.ready())
+            .find(|overview| overview.repo.root == root)
+        {
+            overview.workspaces.as_slice()
+        } else {
+            return false;
+        };
+        entries
+            .iter()
+            .any(|entry| entry.workspace.name == workspace && entry.review_error.is_some())
+    }
+
     pub fn failed_feedback_retries(&self, failed: &BTreeSet<String>) -> Vec<Effect> {
         let Some(repo) = self.repo.ready().cloned() else {
             return Vec::new();
         };
         self.workspaces
             .iter()
-            .filter(|entry| failed.contains(&entry.workspace.name))
+            .filter(|entry| entry.review_error.is_none() && failed.contains(&entry.workspace.name))
             .map(|entry| Effect::SaveReview {
                 repo: repo.clone(),
                 workspace: entry.workspace.name.clone(),
@@ -1172,6 +1198,12 @@ pub enum Msg {
         repo: Repo,
         result: Result<String, String>,
     },
+    RepoGuideRulesSaved {
+        repo: Repo,
+        request: u64,
+        rules: String,
+        result: Result<(), String>,
+    },
     SetFilter(String),
     ToggleDir(RepoPath),
     ClickFile {
@@ -1350,27 +1382,6 @@ pub enum Msg {
     DismissNotice,
 }
 
-impl Msg {
-    pub fn edits_feedback(&self) -> bool {
-        matches!(
-            self,
-            Msg::AddDraft { .. }
-                | Msg::AddFileDraft { .. }
-                | Msg::EditDraft { .. }
-                | Msg::DeleteDraft { .. }
-                | Msg::SetReviewNote { .. }
-                | Msg::Feedback(FeedbackMsg::Delivered { result: Ok(_), .. })
-                | Msg::AddGuideDraft { .. }
-                | Msg::AddGuideLineDraft { .. }
-                | Msg::ReadStop { .. }
-                | Msg::ReadAndNext
-                | Msg::GuideRequested { .. }
-                | Msg::GuideLoaded { .. }
-                | Msg::GuideCandidatesLoaded { .. }
-        )
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     InstallUpdate,
@@ -1420,6 +1431,7 @@ pub enum Effect {
     },
     SaveGuideRules {
         repo: Repo,
+        request: u64,
         rules: String,
     },
     LoadRepo {
@@ -1569,12 +1581,22 @@ pub fn run_effect_with_preview(
                 .guide_rules(&repo)
                 .map_err(|error| error.to_string()),
         },
-        Effect::SaveGuideRules { repo, rules } => Msg::Saved(
-            ports
+        Effect::SaveGuideRules {
+            repo,
+            request,
+            rules,
+        } => {
+            let result = ports
                 .settings
                 .save_guide_rules(&repo, &rules)
-                .map_err(|error| error.to_string()),
-        ),
+                .map_err(|error| error.to_string());
+            Msg::RepoGuideRulesSaved {
+                repo,
+                request,
+                rules,
+                result,
+            }
+        }
         Effect::SaveSettings(settings) => Msg::Saved(
             ports
                 .settings
@@ -2005,6 +2027,20 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         Msg::RepoLoaded(result) if state.provisional_listing.is_some() => {
             confirm_provisional_listing(state, result)
         }
+        Msg::RepoLoaded(Ok((repo, _)))
+            if state.has_unsaved_repo_guide_rules()
+                && state
+                    .guide_rules
+                    .repo
+                    .as_ref()
+                    .is_some_and(|current| current.root != repo.root) =>
+        {
+            state.set_notice(
+                NoticeKind::SaveFailure,
+                "Guarda las reglas de la guía antes de cambiar de proyecto",
+            );
+            Vec::new()
+        }
         Msg::RepoLoaded(Ok((repo, workspaces))) => live_listing_loaded(state, repo, workspaces),
         msg @ (Msg::ForgetProject(_)
         | Msg::ConfigLoaded(_)
@@ -2034,7 +2070,10 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             workspace,
             commit,
         } => projects::open_level(state, project, workspace, commit),
-        Msg::SwitchFromCache { project } => projects::switch_from_cache(state, project),
+        Msg::SwitchFromCache { project } if !state.has_unsaved_repo_guide_rules() => {
+            projects::switch_from_cache(state, project)
+        }
+        Msg::SwitchFromCache { .. } => Vec::new(),
         Msg::RepoLoaded(Err(text)) => live_listing_failed(state, text),
         Msg::RepoPolled { listing, refs } => {
             let root = listing.as_ref().ok().map(|(repo, _)| repo.root.clone());
@@ -2214,6 +2253,15 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 effects.extend(guide::settle_all(state));
             }
             effects
+        }
+        Msg::RepoGuideRulesSaved {
+            repo,
+            request,
+            rules,
+            result,
+        } => {
+            guide_rules::saved(state, repo, request, rules, result);
+            Vec::new()
         }
         Msg::GuideRulesLoaded { repo, result } => {
             guide_rules::loaded(state, repo, result);
@@ -2577,6 +2625,9 @@ fn apply_review_edits(workspaces: &mut [WorkspaceEntry], edits: &[PendingReviewE
         else {
             continue;
         };
+        if entry.review_error.is_some() {
+            continue;
+        }
         match &pending.edit {
             ReviewEdit::Reviewed(value) => entry.review.reviewed_at = value.clone(),
             ReviewEdit::Hidden(hidden) => entry.review.hidden = *hidden,
@@ -2689,8 +2740,8 @@ fn live_listing_failed(state: &mut AppState, text: String) -> Vec<Effect> {
     checkout::listing_failed(state, &text);
     state.reset_repo_reload();
     state.clear_pending_open();
-    let mut effects = projects::retain_live(state, None);
-    effects.extend(guide_rules::repo_failed(state));
+    let effects = projects::retain_live(state, None);
+    guide_rules::repo_failed(state);
     state.stats_requests.clear();
     state.repo = Load::Failed(text);
     state.set_notice(NoticeKind::RepoOpen, "No se pudo abrir el repositorio");
@@ -2824,6 +2875,20 @@ fn repo_loaded(
         .map(|repo| repo.root.clone())
         .or_else(|| state.repo_root.clone());
     let same_repo = previous_root.as_ref() == Some(&repo.root);
+    if same_repo {
+        for entry in workspaces
+            .iter_mut()
+            .filter(|entry| entry.review_error.is_some())
+        {
+            if let Some(previous) = state
+                .workspaces
+                .iter()
+                .find(|previous| same_checkout(&previous.workspace, &entry.workspace))
+            {
+                entry.review.clone_from(&previous.review);
+            }
+        }
+    }
     let review_failed = workspaces.iter().any(|entry| entry.review_error.is_some());
     let retained = |name: &str| {
         same_repo
@@ -3109,11 +3174,9 @@ pub fn refresh_workspaces(
         }
         // A read can fail just before a recovered draft finishes saving.
         // Unlock editing only once the store confirms the retained review.
-        let mut review_error = old.review_error.clone();
-        if review_error.is_some()
-            && listed_entry.review_error.is_none()
-            && listed_entry.review == old.review
-        {
+        let read_failed = listed_entry.review_error.is_some();
+        let mut review_error = old.review_error.clone().or(listed_entry.review_error);
+        if review_error.is_some() && !read_failed && listed_entry.review == old.review {
             review_error = None;
         }
         let entry = WorkspaceEntry {

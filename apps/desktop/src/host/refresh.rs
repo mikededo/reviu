@@ -296,7 +296,6 @@ impl Desktop {
     }
 
     fn apply_background(&self, mut msg: Msg) -> bool {
-        let feedback_edit = msg.edits_feedback();
         let effects = {
             let mut state = self.state.borrow_mut();
             if let Msg::RepoLoaded(result)
@@ -320,7 +319,7 @@ impl Desktop {
             effects
         };
         self.publish();
-        self.spawn_effects(effects, feedback_edit);
+        self.spawn_effects(effects);
         true
     }
 

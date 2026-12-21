@@ -196,6 +196,7 @@ pub(crate) fn repo_guide_rules_value(view: Option<RepoGuideRulesView>) -> Value 
         ("text", Value::from(view.text.as_str())),
         ("disabled", Value::Bool(view.disabled)),
         ("error", optional_text(view.error.as_deref())),
+        ("retry_label", optional_text(view.retry_label)),
     ])
 }
 

@@ -4499,86 +4499,6 @@ fn home_reload_drops_checkout_state_when_a_workspace_name_is_reused() {
 }
 
 #[test]
-fn feedback_edit_classification_matches_review_feedback_messages() {
-    let base = CommitId::new("a-head");
-    let path = RepoPath::new("a.rs");
-    assert!(
-        Msg::AddDraft {
-            id: "d".into(),
-            workspace: "a".into(),
-            base: base.clone(),
-            head: base.clone(),
-            path: path.clone(),
-            side: Side::New,
-            start: 1,
-            end: 1,
-            body: "x".into(),
-        }
-        .edits_feedback()
-    );
-    assert!(
-        Msg::AddFileDraft {
-            id: "d".into(),
-            workspace: "a".into(),
-            base: base.clone(),
-            head: base.clone(),
-            path: path.clone(),
-            body: "x".into(),
-        }
-        .edits_feedback()
-    );
-    assert!(
-        Msg::EditDraft {
-            workspace: "a".into(),
-            id: "d".into(),
-            body: "x".into(),
-        }
-        .edits_feedback()
-    );
-    assert!(
-        Msg::DeleteDraft {
-            workspace: "a".into(),
-            id: "d".into(),
-        }
-        .edits_feedback()
-    );
-    assert!(
-        Msg::SetReviewNote {
-            workspace: "a".into(),
-            note: "x".into(),
-        }
-        .edits_feedback()
-    );
-    assert!(
-        Msg::AddGuideDraft {
-            id: "d".into(),
-            workspace: "a".into(),
-            point: "overview".into(),
-            title: "Resumen".into(),
-            body: "x".into(),
-        }
-        .edits_feedback()
-    );
-    assert!(!Msg::ToggleSeen(0).edits_feedback());
-    assert!(
-        !Msg::SetReviewed {
-            workspace: "a".into(),
-            reviewed: true,
-        }
-        .edits_feedback()
-    );
-    assert!(
-        !Msg::SetHidden {
-            workspace: "a".into(),
-            hidden: true,
-        }
-        .edits_feedback()
-    );
-    assert!(!Msg::Reload.edits_feedback());
-    assert!(!Msg::Saved(Ok(())).edits_feedback());
-}
-
-#[test]
 fn failed_feedback_retries_build_saves_for_failed_workspaces_only() {
     let mut state = state_with_entries(vec![entry("a"), entry("b")]);
     state.workspaces[0].review.note = "Keep me".into();
@@ -5582,7 +5502,7 @@ fn refresh_workspaces_does_not_churn_dirty_git_synthetic_head() {
             hidden: true,
             ..WorkspaceReview::default()
         },
-        review_error: Some("stale load".to_string()),
+        review_error: None,
         threads: Vec::new(),
         stats: Load::Failed("stale".to_string()),
     }];

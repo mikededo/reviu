@@ -1545,7 +1545,10 @@ fn an_update_cannot_restart_after_a_guide_rules_write_fails() {
     std::fs::write(&blocked, "Not a directory").unwrap();
     desktop.apply(Msg::SetRepoGuideRules("Conservar estas reglas".into()));
     desktop.apply(Msg::SaveRepoGuideRules);
-    desktop.save_barrier().unwrap().recv().unwrap();
+    assert!(app.wait_until(|_| {
+        reviu_core::app::state::repo_guide_rules_view(&desktop.state.borrow())
+            .is_some_and(|view| view.retry_label.is_some())
+    }));
     assert!(store.guide_rules(&repo).is_err());
 
     desktop.apply(Msg::BuildInstalled {
@@ -1562,10 +1565,13 @@ fn an_update_cannot_restart_after_a_guide_rules_write_fails() {
     assert!(desktop.restarting());
     desktop.apply(Msg::UpdateRestartCancelled);
     assert!(!desktop.restarting());
-    desktop.save_barrier().unwrap().recv().unwrap();
+    assert!(app.wait_until(|_| {
+        reviu_core::app::state::repo_guide_rules_view(&desktop.state.borrow())
+            .is_some_and(|view| view.retry_label.is_some())
+    }));
     std::fs::remove_file(blocked).unwrap();
     desktop.request_update_restart(false);
-    desktop.save_barrier().unwrap().recv().unwrap();
+    assert!(app.wait_until(|_| !desktop.state.borrow().has_unsaved_repo_guide_rules()));
     assert_eq!(store.guide_rules(&repo).unwrap(), "Conservar estas reglas");
     desktop.request_update_restart(false);
     assert!(desktop.close_requested());
@@ -5759,7 +5765,7 @@ fn slow_parents_read_coalesces_two_head_changes_into_one_follow_up() {
             .iter()
             .filter(|effect| matches!(effect, Effect::LoadParents { .. }))
             .count();
-        desktop.spawn_effects(effects, false);
+        desktop.spawn_effects(effects);
     }
     gate.release();
     assert_eq!(
@@ -5837,7 +5843,7 @@ fn stats_fanout_caps_workers_and_never_gates_foreground_work() {
         .borrow_mut()
         .accept_background(Msg::RepoLoaded(Ok((repo(), listing))))
         .expect("changed listing");
-    desktop.spawn_effects(effects, false);
+    desktop.spawn_effects(effects);
     let deadline = Instant::now() + Duration::from_millis(80);
     while Instant::now() < deadline {
         app.frames(1);

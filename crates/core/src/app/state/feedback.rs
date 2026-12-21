@@ -716,6 +716,9 @@ fn delivered(
         workspace_path: checkout.path.clone(),
     };
     session.sent = Some(receipt.clone());
+    if entry.review_error.is_some() {
+        return Some(Vec::new());
+    }
     // An editor can still hold unsaved text for one of the drafts we clear.
     session.sent_drafts.extend(
         entry

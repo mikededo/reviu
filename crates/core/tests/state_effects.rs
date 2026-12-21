@@ -506,10 +506,19 @@ fn load_and_save_guide_rules_call_the_settings_store() {
         &harness.ports(),
         Effect::SaveGuideRules {
             repo: repo.clone(),
+            request: 1,
             rules: "Nuevas".into(),
         },
     );
-    assert_eq!(msg, Msg::Saved(Ok(())));
+    assert_eq!(
+        msg,
+        Msg::RepoGuideRulesSaved {
+            repo: repo.clone(),
+            request: 1,
+            rules: "Nuevas".into(),
+            result: Ok(())
+        }
+    );
     assert_eq!(
         harness.calls(),
         vec!["rules.load:reviu", "rules.save:reviu:Nuevas"]
@@ -534,11 +543,17 @@ fn load_and_save_guide_rules_call_the_settings_store() {
         run_effect(
             &ports,
             Effect::SaveGuideRules {
-                repo,
+                repo: repo.clone(),
+                request: 2,
                 rules: "Otra".into(),
             }
         ),
-        Msg::Saved(Err("read only".into()))
+        Msg::RepoGuideRulesSaved {
+            repo,
+            request: 2,
+            rules: "Otra".into(),
+            result: Err("read only".into())
+        }
     );
 }
 

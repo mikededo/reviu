@@ -1,7 +1,7 @@
 use crate::domain::settings::Settings;
 use crate::domain::workspace::Repo;
 
-use super::{AppState, Effect, Load, save_settings_if_loaded};
+use super::{AppState, Effect, Load, NoticeKind, save_settings_if_loaded};
 
 pub const GUIDE_DAY_OPTIONS: [u32; 5] = [0, 7, 14, 30, 90];
 
@@ -13,6 +13,8 @@ pub struct GuideRulesState {
     pub repo_text: String,
     pub repo_saved: String,
     pub repo_load: Load<()>,
+    pub(super) repo_pending: Option<(u64, String)>,
+    repo_save_failed: bool,
 }
 
 impl Default for GuideRulesState {
@@ -24,6 +26,8 @@ impl Default for GuideRulesState {
             repo_text: String::new(),
             repo_saved: String::new(),
             repo_load: Load::Idle,
+            repo_pending: None,
+            repo_save_failed: false,
         }
     }
 }
@@ -34,6 +38,7 @@ pub struct RepoGuideRulesView {
     pub text: String,
     pub disabled: bool,
     pub error: Option<String>,
+    pub retry_label: Option<&'static str>,
 }
 
 pub fn repo_guide_rules_view(state: &AppState) -> Option<RepoGuideRulesView> {
@@ -53,6 +58,8 @@ pub fn repo_guide_rules_view(state: &AppState) -> Option<RepoGuideRulesView> {
         },
         disabled: !ready,
         error,
+        retry_label: (rules.repo_save_failed && rules.repo_saved != rules.repo_text)
+            .then_some("Reintentar"),
     })
 }
 
@@ -101,17 +108,47 @@ pub(super) fn save_repo(state: &mut AppState) -> Vec<Effect> {
     if state.guide_rules.repo_load.ready().is_none() {
         return Vec::new();
     }
-    if state.guide_rules.repo_saved == state.guide_rules.repo_text {
+    let rules = &mut state.guide_rules;
+    let pending = rules.repo_pending.as_ref().map(|(_, text)| text);
+    if pending.unwrap_or(&rules.repo_saved) == &rules.repo_text {
         return Vec::new();
     }
-    state
-        .guide_rules
-        .repo_saved
-        .clone_from(&state.guide_rules.repo_text);
+    state.next_request += 1;
+    let request = state.next_request;
+    rules.repo_pending = Some((request, rules.repo_text.clone()));
+    rules.repo_save_failed = false;
     vec![Effect::SaveGuideRules {
         repo,
-        rules: state.guide_rules.repo_text.clone(),
+        request,
+        rules: rules.repo_text.clone(),
     }]
+}
+
+pub(super) fn saved(
+    state: &mut AppState,
+    repo: Repo,
+    request: u64,
+    text: String,
+    result: Result<(), String>,
+) {
+    let rules = &mut state.guide_rules;
+    if rules.repo.as_ref() != Some(&repo) {
+        return;
+    }
+    if result.is_ok() {
+        rules.repo_saved = text;
+    }
+    if rules
+        .repo_pending
+        .as_ref()
+        .is_some_and(|(pending, _)| *pending == request)
+    {
+        rules.repo_pending = None;
+        rules.repo_save_failed = result.is_err() && rules.repo_saved != rules.repo_text;
+        if rules.repo_save_failed {
+            state.set_notice(NoticeKind::SaveFailure, "No se pudo guardar");
+        }
+    }
 }
 
 pub(super) fn set_days(state: &mut AppState, days: u32) -> Vec<Effect> {
@@ -144,41 +181,31 @@ pub(super) fn loaded(state: &mut AppState, repo: Repo, result: Result<String, St
 }
 
 pub(super) fn repo_loaded(state: &mut AppState, repo: &Repo) -> Vec<Effect> {
-    let mut effects = Vec::new();
-    if let Some(previous) = state.guide_rules.repo.clone() {
-        if previous.root == repo.root {
-            return effects;
-        }
-        if state.guide_rules.repo_load.ready().is_some()
-            && state.guide_rules.repo_text != state.guide_rules.repo_saved
-        {
-            effects.push(Effect::SaveGuideRules {
-                repo: previous,
-                rules: state.guide_rules.repo_text.clone(),
-            });
-        }
+    let rules = &mut state.guide_rules;
+    if rules
+        .repo
+        .as_ref()
+        .is_some_and(|previous| previous.root == repo.root)
+    {
+        return Vec::new();
     }
-    state.guide_rules.repo = Some(repo.clone());
-    state.guide_rules.repo_text.clear();
-    state.guide_rules.repo_saved.clear();
-    state.guide_rules.repo_load = Load::Loading;
-    effects.push(Effect::LoadGuideRules { repo: repo.clone() });
-    effects
+    clear_repo(rules);
+    rules.repo = Some(repo.clone());
+    rules.repo_load = Load::Loading;
+    vec![Effect::LoadGuideRules { repo: repo.clone() }]
 }
 
-pub(super) fn repo_failed(state: &mut AppState) -> Vec<Effect> {
-    let mut effects = Vec::new();
-    if let Some(previous) = state.guide_rules.repo.take()
-        && state.guide_rules.repo_load.ready().is_some()
-        && state.guide_rules.repo_text != state.guide_rules.repo_saved
-    {
-        effects.push(Effect::SaveGuideRules {
-            repo: previous,
-            rules: state.guide_rules.repo_text.clone(),
-        });
+pub(super) fn repo_failed(state: &mut AppState) {
+    if !state.has_unsaved_repo_guide_rules() {
+        clear_repo(&mut state.guide_rules);
     }
-    state.guide_rules.repo_text.clear();
-    state.guide_rules.repo_saved.clear();
-    state.guide_rules.repo_load = Load::Idle;
-    effects
+}
+
+fn clear_repo(rules: &mut GuideRulesState) {
+    rules.repo = None;
+    rules.repo_text.clear();
+    rules.repo_saved.clear();
+    rules.repo_load = Load::Idle;
+    rules.repo_pending = None;
+    rules.repo_save_failed = false;
 }

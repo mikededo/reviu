@@ -73,7 +73,7 @@ impl Desktop {
         for (request, worker) in self.deliveries.take() {
             let msg = worker.join().unwrap_or_else(|_| unknown(request));
             let effects = update(&mut self.state.borrow_mut(), msg);
-            self.spawn_effects(effects, true);
+            self.spawn_effects(effects);
         }
     }
 

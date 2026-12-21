@@ -1780,6 +1780,9 @@ fn guide_requested(
         previous,
     };
     let name = workspace.name;
+    if state.review_is_locked(&repo.root, &name) {
+        return Vec::new();
+    }
     if state.retains_repo_root(&repo.root)
         && let Some(entry) = state
             .workspaces

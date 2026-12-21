@@ -60,6 +60,23 @@ fn load_rules(state: &mut AppState, repo: &Repo, rules: &str) {
     );
 }
 
+fn save_rules(state: &mut AppState, repo: &Repo, text: &str) -> (u64, String) {
+    let effects = update(state, Msg::SaveRepoGuideRules);
+    let [
+        Effect::SaveGuideRules {
+            repo: target,
+            request,
+            rules,
+        },
+    ] = effects.as_slice()
+    else {
+        panic!("expected a rules save: {effects:?}");
+    };
+    assert_eq!(target, repo);
+    assert_eq!(rules, text);
+    (*request, rules.clone())
+}
+
 #[test]
 fn settings_and_repo_rules_save_only_changed_text_once() {
     let repo = repo_at("/repo", "reviu");
@@ -95,13 +112,19 @@ fn settings_and_repo_rules_save_only_changed_text_once() {
     assert!(update(&mut state, Msg::SetRepoGuideRules("Repo".into())).is_empty());
     assert!(update(&mut state, Msg::SaveRepoGuideRules).is_empty());
     assert!(update(&mut state, Msg::SetRepoGuideRules("Otro".into())).is_empty());
-    assert_eq!(
-        update(&mut state, Msg::SaveRepoGuideRules),
-        vec![Effect::SaveGuideRules {
-            repo: repo.clone(),
-            rules: "Otro".into(),
-        }]
+    let (request, rules) = save_rules(&mut state, &repo, "Otro");
+    assert!(update(&mut state, Msg::SaveRepoGuideRules).is_empty());
+    assert_eq!(state.guide_rules.repo_saved, "Repo");
+    update(
+        &mut state,
+        Msg::RepoGuideRulesSaved {
+            repo,
+            request,
+            rules,
+            result: Ok(()),
+        },
     );
+    assert_eq!(state.guide_rules.repo_saved, "Otro");
     assert!(update(&mut state, Msg::SaveRepoGuideRules).is_empty());
 }
 
@@ -146,56 +169,51 @@ fn guide_days_saves_only_known_options_and_keeps_the_rules_draft_separate() {
 }
 
 #[test]
-fn switching_repository_flushes_pending_repo_rules_to_the_old_repository() {
+fn a_failed_repo_rules_save_can_be_retried_before_switching_repositories() {
     let repo = repo_at("/repo", "reviu");
     let other = repo_at("/other", "otro");
     let mut state = loaded_state(&repo, Settings::default());
     load_rules(&mut state, &repo, "Viejo");
     update(&mut state, Msg::SetRepoGuideRules("Pendiente".into()));
+    let (request, rules) = save_rules(&mut state, &repo, "Pendiente");
+    update(
+        &mut state,
+        Msg::RepoGuideRulesSaved {
+            repo: repo.clone(),
+            request,
+            rules,
+            result: Err("disk full".into()),
+        },
+    );
+    assert_eq!(state.guide_rules.repo_saved, "Viejo");
+    let field = repo_guide_rules_view(&state).unwrap();
+    assert_eq!(field.text, "Pendiente");
+    assert_eq!(field.retry_label, Some("Reintentar"));
+    assert!(!field.disabled);
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((other.clone(), vec![entry("default")]))),
+    );
+    assert_eq!(state.repo.ready(), Some(&repo));
 
+    let (retry, rules) = save_rules(&mut state, &repo, "Pendiente");
+    assert_ne!(request, retry);
+    update(
+        &mut state,
+        Msg::RepoGuideRulesSaved {
+            repo,
+            request: retry,
+            rules,
+            result: Ok(()),
+        },
+    );
+    assert_eq!(repo_guide_rules_view(&state).unwrap().retry_label, None);
     let effects = update(
         &mut state,
         Msg::RepoLoaded(Ok((other.clone(), vec![entry("default")]))),
     );
-    let save = Effect::SaveGuideRules {
-        repo: repo.clone(),
-        rules: "Pendiente".into(),
-    };
-    let load = Effect::LoadGuideRules {
-        repo: other.clone(),
-    };
-    let save_at = effects.iter().position(|effect| *effect == save);
-    let load_at = effects.iter().position(|effect| *effect == load);
-    assert!(save_at.is_some(), "{effects:?}");
-    assert!(load_at.is_some(), "{effects:?}");
-    assert!(save_at < load_at, "{effects:?}");
-    assert!(!effects.iter().any(|effect| matches!(
-        effect,
-        Effect::SaveGuideRules { repo, .. } if repo == &other
-    )));
-    assert_eq!(state.guide_rules.repo, Some(other.clone()));
-    assert_eq!(state.guide_rules.repo_text, "");
-    assert_eq!(state.guide_rules.repo_load, Load::Loading);
-
-    update(
-        &mut state,
-        Msg::GuideRulesLoaded {
-            repo: repo.clone(),
-            result: Ok("Tarde".into()),
-        },
-    );
-    assert_eq!(state.guide_rules.repo_load, Load::Loading);
-    assert_eq!(state.guide_rules.repo_text, "");
-    load_rules(&mut state, &other, "Nuevo");
-    assert_eq!(state.guide_rules.repo_text, "Nuevo");
-    update(&mut state, Msg::SetRepoGuideRules("Cambio".into()));
-    assert_eq!(
-        update(&mut state, Msg::SaveRepoGuideRules),
-        vec![Effect::SaveGuideRules {
-            repo: other,
-            rules: "Cambio".into(),
-        }]
-    );
+    assert_eq!(state.repo.ready(), Some(&other));
+    assert!(effects.contains(&Effect::LoadGuideRules { repo: other }));
 }
 
 #[test]
