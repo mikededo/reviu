@@ -2463,6 +2463,157 @@ fn code_snapshot_exposes_review_error_and_blocks_review_mutations() {
 }
 
 #[test]
+fn a_repaired_review_unlocks_and_only_merges_pending_drafts_and_marks() {
+    use reviu_core::domain::review::{Comment, StopMark, Target};
+
+    for manual in [false, true] {
+        for pending in [false, true] {
+            for repair in ["equal", "other drafts", "missing draft"] {
+                let case = format!("manual={manual}, pending={pending}, repair={repair}");
+                let dir = std::env::temp_dir().join(format!(
+                    "reviu-repair-{}-{manual}-{pending}-{repair}",
+                    std::process::id()
+                ));
+                let _cleanup = RemoveDir(&dir);
+                let store = Arc::new(reviu_store::FsStore::new(dir.clone()));
+                let harness = harness();
+                let repo = harness.vcs.repo.as_ref().unwrap().clone();
+                let local = Comment {
+                    id: "local".into(),
+                    body: "Local".into(),
+                    target: Target::File(RepoPath::new("src/a.rs")),
+                    made_at: CommitId::new("bbbbbbbbbbbb2222"),
+                };
+                let initial = WorkspaceReview {
+                    drafts: vec![local.clone()],
+                    seen: BTreeMap::from([(RepoPath::new("src/a.rs"), 1)]),
+                    read_stops: BTreeMap::from([("local-stop".into(), StopMark::Legacy(2))]),
+                    ..WorkspaceReview::default()
+                };
+                ReviewStore::save(&*store, &repo, "a", &initial).unwrap();
+                let images = store.images_dir(&repo, "a");
+                let review_path = images
+                    .parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .join("review.json");
+                let mut ports = harness.ports();
+                ports.reviews = store.clone();
+                let (desktop, mut app) = mount_shell_with_ports(ports, None);
+                assert!(app.wait_until(|app| app.shown("workspace-a")), "{case}");
+                let poll = || {
+                    let msg = super::run_effect(
+                        &desktop.ports.borrow(),
+                        Effect::PollRepo {
+                            cwd: repo.root.clone(),
+                        },
+                    );
+                    assert!(desktop.apply_background(msg), "{case}");
+                };
+                std::fs::write(&review_path, "unreadable").unwrap();
+                let retained = if pending {
+                    desktop.apply(Msg::EditDraft {
+                        workspace: "a".into(),
+                        id: "local".into(),
+                        body: "Unsaved".into(),
+                    });
+                    desktop.apply(Msg::SetReviewed {
+                        workspace: "a".into(),
+                        reviewed: true,
+                    });
+                    desktop.save_barrier().unwrap().recv().unwrap();
+                    assert!(desktop.feedback_write_state().1, "{case}");
+                    let state = desktop.state.borrow();
+                    let review = state
+                        .workspaces
+                        .iter()
+                        .find(|entry| entry.workspace.name == "a")
+                        .unwrap()
+                        .review
+                        .clone();
+                    assert_eq!(review.drafts[0].body, "Unsaved", "{case}");
+                    review
+                } else {
+                    initial
+                };
+                poll();
+                assert!(
+                    desktop.state.borrow().review_is_locked(&repo.root, "a"),
+                    "{case}"
+                );
+                desktop.retry_failed_feedback();
+                assert_eq!(
+                    std::fs::read_to_string(&review_path).unwrap(),
+                    "unreadable",
+                    "{case}"
+                );
+
+                let mut disk = retained.clone();
+                if repair != "equal" {
+                    let other = Comment {
+                        id: "disk".into(),
+                        body: "Disk".into(),
+                        ..local.clone()
+                    };
+                    disk.drafts = if repair == "other drafts" {
+                        vec![local.clone(), other]
+                    } else {
+                        vec![other]
+                    };
+                    disk.seen.clear();
+                    disk.read_stops.clear();
+                    disk.reviewed_at = None;
+                }
+                std::fs::remove_file(&review_path).unwrap();
+                ReviewStore::save(&*store, &repo, "a", &disk).unwrap();
+                if manual {
+                    desktop.apply(Msg::Reload);
+                    assert!(
+                        app.wait_until(|_| !desktop.state.borrow().repo_reload_pending()),
+                        "{case}"
+                    );
+                } else {
+                    poll();
+                }
+                let state = desktop.state.borrow();
+                assert!(!state.review_is_locked(&repo.root, "a"), "{case}");
+                let mut expected = disk;
+                if pending && repair != "equal" {
+                    if repair == "missing draft" {
+                        expected.drafts.push(retained.drafts[0].clone());
+                    }
+                    expected.seen = retained.seen;
+                    expected.read_stops = retained.read_stops;
+                    expected.reviewed_at = retained.reviewed_at;
+                }
+                assert_eq!(
+                    state
+                        .workspaces
+                        .iter()
+                        .find(|entry| entry.workspace.name == "a")
+                        .unwrap()
+                        .review,
+                    expected,
+                    "{case}"
+                );
+                drop(state);
+                if let Some(done) = desktop.save_barrier() {
+                    done.recv().unwrap();
+                }
+                assert!(!desktop.feedback_write_state().1, "{case}");
+                assert_eq!(
+                    ReviewStore::load(&*store, &repo, "a").unwrap(),
+                    expected,
+                    "{case}"
+                );
+                desktop.shutdown();
+            }
+        }
+    }
+}
+
+#[test]
 fn header_geometry_stays_fixed_across_loading_ready_empty_failed_and_long_names() {
     const LONG: &str = "a-workspace-name-long-enough-to-need-truncation-in-the-header";
     let mut harness = harness();

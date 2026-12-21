@@ -298,6 +298,7 @@ impl Desktop {
     pub(super) fn apply_background(&self, mut msg: Msg) -> bool {
         let effects = {
             let mut state = self.state.borrow_mut();
+            let mut repaired = std::collections::BTreeSet::new();
             if let Msg::RepoLoaded(result)
             | Msg::RepoPolled {
                 listing: result, ..
@@ -311,10 +312,12 @@ impl Desktop {
                 }
                 state
                     .retain_compositions(entries, |name| self.protects_workspace(&repo.root, name));
+                repaired = self.merge_repaired_reviews(&state, repo, entries);
             }
-            let Some(effects) = state.accept_background(msg) else {
+            let Some(mut effects) = state.accept_background(msg) else {
                 return true;
             };
+            super::extend_repaired_review_saves(&state, repaired, &mut effects);
             self.restore_task_anchor(&state);
             effects
         };

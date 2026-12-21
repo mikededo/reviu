@@ -14,7 +14,7 @@ use reviu_core::app::palette::PaletteMsg;
 use reviu_core::app::state::feedback::{FeedbackEffect, FeedbackMsg};
 use reviu_core::app::state::{
     AppState, CheckoutOutcome, CheckoutRequest, Comparison, DiffLayout, Effect, FilesMsg, Load,
-    Msg, Ports, Route, Tab, ThemeChoice, ThemeMsg, ThemeSource, run_effect,
+    Msg, Ports, Route, Tab, ThemeChoice, ThemeMsg, ThemeSource, WorkspaceEntry, run_effect,
     run_effect_with_preview, update,
 };
 use reviu_core::app::view;
@@ -23,7 +23,7 @@ use reviu_core::domain::diff::{Diff, LineKind};
 use reviu_core::domain::files::{FileContent, relative_time};
 use reviu_core::domain::settings::{FileKind, TestBody};
 use reviu_core::domain::theme::{Appearance, ThemeId};
-use reviu_core::domain::workspace::{CommitId, RepoPath};
+use reviu_core::domain::workspace::{CommitId, Repo, RepoPath};
 use reviu_core::ports::{PortError, Vcs, VcsFor};
 #[cfg(test)]
 use reviu_core::ports::{ThreadInfo, Threads};
@@ -768,7 +768,7 @@ impl Desktop {
                     });
                     return;
                 }
-                if failed {
+                if failed && self.unlocked_feedback_write_failed() {
                     self.cancel_reload_for_failed_feedback();
                     return;
                 }
@@ -1693,7 +1693,7 @@ impl Desktop {
         self.runtime.batch(|| self.apply_message(msg, reading_row));
     }
 
-    fn apply_message(&self, msg: Msg, reading_row: Option<usize>) {
+    fn apply_message(&self, mut msg: Msg, reading_row: Option<usize>) {
         if self.shutting_down.get() && matches!(msg, Msg::Feedback(_)) {
             return;
         }
@@ -1760,7 +1760,14 @@ impl Desktop {
                 state.palette_diff_row =
                     reading_row.unwrap_or_else(|| self.palette_diff_row(&state));
             }
-            let effects = update(&mut state, msg);
+            let repaired = match &mut msg {
+                Msg::RepoLoaded(Ok((repo, entries))) => {
+                    self.merge_repaired_reviews(&state, repo, entries)
+                }
+                _ => BTreeSet::new(),
+            };
+            let mut effects = update(&mut state, msg);
+            extend_repaired_review_saves(&state, repaired, &mut effects);
             if let Some((key, anchor)) = task
                 && key != model::reading_key(&state)
             {
@@ -2271,7 +2278,7 @@ impl Desktop {
             });
             return;
         }
-        if failed {
+        if failed && self.unlocked_feedback_write_failed() {
             self.cancel_reload_for_failed_feedback();
             return;
         }
@@ -2315,6 +2322,29 @@ impl Desktop {
     fn feedback_write_state(&self) -> (bool, bool) {
         let (pending, failed) = feedback_write_state_of(&self.review_writes);
         (pending || !self.deliveries.borrow().is_empty(), failed)
+    }
+
+    fn unlocked_feedback_write_failed(&self) -> bool {
+        let state = self.state.borrow();
+        lock(&self.review_writes)
+            .iter()
+            .any(|((root, name), write)| {
+                *lock(&write.status) == WriteStatus::Failed && !state.review_is_locked(root, name)
+            })
+    }
+
+    fn merge_repaired_reviews(
+        &self,
+        state: &AppState,
+        repo: &Repo,
+        entries: &mut [WorkspaceEntry],
+    ) -> BTreeSet<String> {
+        let writes = lock(&self.review_writes);
+        state.merge_repaired_reviews(repo, entries, |name| {
+            writes
+                .get(&(repo.root.clone(), name.to_owned()))
+                .is_some_and(|write| *lock(&write.status) != WriteStatus::Saved)
+        })
     }
 
     fn has_unsaved_feedback(&self) -> bool {
@@ -3133,6 +3163,19 @@ fn as_u64(value: &Value) -> Option<u64> {
 
 fn one_based_index(value: &Value) -> Option<usize> {
     as_index(value)?.checked_sub(1)
+}
+
+fn extend_repaired_review_saves(
+    state: &AppState,
+    mut repaired: BTreeSet<String>,
+    effects: &mut Vec<Effect>,
+) {
+    for effect in effects.iter() {
+        if let Effect::SaveReview { workspace, .. } = effect {
+            repaired.remove(workspace);
+        }
+    }
+    effects.extend(state.failed_feedback_retries(&repaired));
 }
 
 fn feedback_write_state_of(writes: &ReviewWrites) -> (bool, bool) {

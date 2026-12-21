@@ -1030,6 +1030,45 @@ impl AppState {
             .any(|entry| entry.workspace.name == workspace && entry.review_error.is_some())
     }
 
+    pub fn merge_repaired_reviews(
+        &self,
+        repo: &Repo,
+        listed: &mut [WorkspaceEntry],
+        pending: impl Fn(&str) -> bool,
+    ) -> BTreeSet<String> {
+        if !self.retains_repo_root(&repo.root) {
+            return BTreeSet::new();
+        }
+        let mut repaired = BTreeSet::new();
+        for entry in listed {
+            if entry.review_error.is_some() || !pending(&entry.workspace.name) {
+                continue;
+            }
+            let Some(old) = self.workspaces.iter().find(|old| {
+                old.review_error.is_some() && same_checkout(&old.workspace, &entry.workspace)
+            }) else {
+                continue;
+            };
+            let review = &mut entry.review;
+            for draft in &old.review.drafts {
+                if !review.drafts.iter().any(|saved| saved.id == draft.id) {
+                    review.drafts.push(draft.clone());
+                }
+            }
+            for (path, fingerprint) in &old.review.seen {
+                review.seen.entry(path.clone()).or_insert(*fingerprint);
+            }
+            for (id, fingerprint) in &old.review.read_stops {
+                review.read_stops.entry(id.clone()).or_insert(*fingerprint);
+            }
+            if review.reviewed_at.is_none() {
+                review.reviewed_at.clone_from(&old.review.reviewed_at);
+            }
+            repaired.insert(entry.workspace.name.clone());
+        }
+        repaired
+    }
+
     pub fn failed_feedback_retries(&self, failed: &BTreeSet<String>) -> Vec<Effect> {
         let Some(repo) = self.repo.ready().cloned() else {
             return Vec::new();
@@ -2917,12 +2956,6 @@ fn confirm_provisional_listing(
         Ok(listing) => listing,
         Err(text) => return provisional_listing_failed(state, text),
     };
-    if adopt_read_reviews(state, &workspaces) {
-        // Seen marks live in the review: the open diff may not change, so its
-        // rows and tree must follow the adopted review now.
-        rebuild_rows(state);
-        rebuild_tree(state);
-    }
     let mut effects = refresh_workspaces(state, &repo, workspaces).unwrap_or_default();
     effects.extend(read_confirmed_open(state));
     effects
@@ -2932,28 +2965,6 @@ fn provisional_listing_failed(state: &mut AppState, text: String) -> Vec<Effect>
     let mut effects = reduce(state, Msg::GoHome);
     effects.extend(live_listing_failed(state, text));
     effects
-}
-
-/// An overview stores an unreadable review as empty and locked. Its locked
-/// entries have no edits of their own, so the review the listing read wins;
-/// recovery keeps its own and unlocks only on an equal read.
-/// Returns whether the open workspace took a review.
-fn adopt_read_reviews(state: &mut AppState, listed: &[WorkspaceEntry]) -> bool {
-    let open = state.open.as_ref().map(|open| open.name.clone());
-    let mut adopted_open = false;
-    for entry in &mut state.workspaces {
-        if entry.review_error.is_none() || state.recovery.contains(&entry.workspace.name) {
-            continue;
-        }
-        if let Some(read) = listed.iter().find(|read| {
-            read.review_error.is_none() && same_checkout(&read.workspace, &entry.workspace)
-        }) {
-            entry.review.clone_from(&read.review);
-            entry.review_error = None;
-            adopted_open |= open.as_deref() == Some(entry.workspace.name.as_str());
-        }
-    }
-    adopted_open
 }
 
 /// Reads the open workspace with a new request, superseding any read of its
@@ -3290,6 +3301,7 @@ pub fn refresh_workspaces(
     let mut unchanged_stats = BTreeSet::new();
     let mut refresh_flags = Vec::with_capacity(listed.len());
     let mut owes_read = false;
+    let mut repaired_open_review = false;
     for listed_entry in listed {
         let Some(old) = previous
             .iter()
@@ -3320,24 +3332,22 @@ pub fn refresh_workspaces(
                 workspace.head.commit = displayed;
             }
         }
-        let recovering_delivery = old.review_error.is_some()
-            && listed_entry.review_error.is_none()
+        let repaired = old.review_error.is_some() && listed_entry.review_error.is_none();
+        repaired_open_review |= repaired
             && state
-                .deferred_deliveries
-                .contains_key(&delivery_checkout(repo, &workspace));
-        let read_failed = listed_entry.review_error.is_some();
-        let mut review_error = old.review_error.clone().or(listed_entry.review_error);
-        if !read_failed && (recovering_delivery || listed_entry.review == old.review) {
-            review_error = None;
-        }
+                .open
+                .as_ref()
+                .is_some_and(|o| o.name == workspace.name);
         let entry = WorkspaceEntry {
             workspace,
-            review: if recovering_delivery {
+            review: if repaired {
                 listed_entry.review
             } else {
                 old.review.clone()
             },
-            review_error,
+            review_error: listed_entry
+                .review_error
+                .map(|error| old.review_error.clone().unwrap_or(error)),
             threads: old.threads.clone(),
             stats: old.stats.clone(),
         };
@@ -3378,6 +3388,10 @@ pub fn refresh_workspaces(
     }
     state.workspaces = merged;
     effects.extend(reconcile_deliveries(state, repo));
+    if repaired_open_review {
+        rebuild_rows(state);
+        rebuild_tree(state);
+    }
     effects.extend(projects::refresh_live_parent_stats(
         state,
         repo,
