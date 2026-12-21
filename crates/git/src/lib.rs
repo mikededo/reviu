@@ -7,6 +7,7 @@ use std::io::{ErrorKind, Read};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use reviu_core::domain::diff::{Diff, fnv1a_64, parse_git_patch};
 use reviu_core::domain::files::{BlameLine, FileBlame, FileContent, MAX_FILE_BYTES};
@@ -15,6 +16,10 @@ use reviu_core::domain::workspace::{
     Workspace, WorkspaceLayout, workspace_layout,
 };
 use reviu_core::ports::{PortError, Snapshot, Vcs};
+use tempfile::NamedTempFile;
+
+const GIT_TIMEOUT: Duration = Duration::from_secs(120);
+const POLL_INTERVAL: Duration = Duration::from_millis(5);
 
 const DIFF_CONFIG: [&str; 10] = [
     "-c",
@@ -103,6 +108,7 @@ impl FileTextCache {
 #[derive(Debug, Clone)]
 pub struct GitCli {
     binary: PathBuf,
+    timeout: Duration,
     files: Arc<Mutex<FileTextCache>>,
 }
 
@@ -116,6 +122,7 @@ impl GitCli {
     pub fn new() -> Self {
         Self {
             binary: PathBuf::from("git"),
+            timeout: GIT_TIMEOUT,
             files: Arc::new(Mutex::new(FileTextCache::default())),
         }
     }
@@ -192,7 +199,10 @@ impl GitCli {
         if let Some(stdin) = stdin {
             command.stdin(stdin);
         }
-        command.output().map_err(|error| {
+        self.run_command(&mut command).map_err(|error| {
+            if error.kind() == ErrorKind::TimedOut {
+                return PortError::Io(error);
+            }
             let command = self.command_line(cwd, args, options);
             let message = if error.kind() == ErrorKind::NotFound {
                 format!(
@@ -203,6 +213,36 @@ impl GitCli {
                 format!("failed to run `{command}`: {error}")
             };
             PortError::Io(std::io::Error::new(error.kind(), message))
+        })
+    }
+
+    // A descendant can keep a pipe open long after Git has exited.
+    fn run_command(&self, command: &mut Command) -> std::io::Result<Output> {
+        let stdout = NamedTempFile::new()?;
+        let stderr = NamedTempFile::new()?;
+        let mut child = command
+            .stdout(stdout.reopen()?)
+            .stderr(stderr.reopen()?)
+            .spawn()?;
+        let deadline = Instant::now() + self.timeout;
+        let status = loop {
+            let error = match child.try_wait() {
+                Ok(Some(status)) => break status,
+                Ok(None) if Instant::now() < deadline => {
+                    std::thread::sleep(POLL_INTERVAL);
+                    continue;
+                }
+                Ok(None) => std::io::Error::new(ErrorKind::TimedOut, "Git no respondió a tiempo"),
+                Err(error) => error,
+            };
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(error);
+        };
+        Ok(Output {
+            status,
+            stdout: command_output(stdout)?,
+            stderr: command_output(stderr)?,
         })
     }
 
@@ -349,7 +389,7 @@ impl GitCli {
             "--",
             path.as_str(),
         ];
-        let listed = command(&args).output()?;
+        let listed = self.run_command(&mut command(&args))?;
         if !listed.status.success() {
             return Err(self.failed_opts(root, &args, &listed, &options));
         }
@@ -374,7 +414,7 @@ impl GitCli {
             "--",
             path.as_str(),
         ];
-        let output = command(&args).stdin(fs::File::open(input)?).output()?;
+        let output = self.run_command(command(&args).stdin(fs::File::open(input)?))?;
         if !output.status.success() {
             return Err(self.failed_opts(root, &args, &output, &options));
         }
@@ -647,17 +687,16 @@ impl GitCli {
     }
 
     /// Every head's committer time, in one read for the whole listing. It only
-    /// orders Home, so a failed read leaves the times unknown instead of
-    /// failing the listing; a head whose commit is missing is skipped, so it
-    /// does not cost the others their times.
-    fn fill_active_at(&self, root: &Path, workspaces: &mut [Workspace]) {
+    /// orders Home, so failures other than a timeout leave the times unknown.
+    /// A missing commit does not cost the other heads their times.
+    fn fill_active_at(&self, root: &Path, workspaces: &mut [Workspace]) -> Result<(), PortError> {
         let heads: Vec<&str> = workspaces
             .iter()
             .map(|workspace| workspace.head.commit.as_str())
             .filter(|head| *head != "unborn")
             .collect();
         if heads.is_empty() {
-            return;
+            return Ok(());
         }
         let mut args = vec![
             "log",
@@ -668,8 +707,12 @@ impl GitCli {
         ];
         args.extend(heads);
         args.push("--");
-        let Ok(stdout) = self.run(root, &args) else {
-            return;
+        let stdout = match self.run(root, &args) {
+            Ok(stdout) => stdout,
+            Err(PortError::Io(error)) if error.kind() == ErrorKind::TimedOut => {
+                return Err(error.into());
+            }
+            Err(_) => return Ok(()),
         };
         let times: BTreeMap<&str, i64> = stdout
             .lines()
@@ -681,6 +724,7 @@ impl GitCli {
         for workspace in workspaces {
             workspace.active_at = times.get(workspace.head.commit.as_str()).copied();
         }
+        Ok(())
     }
 
     fn worktree_name(&self, path: &Path) -> Result<String, PortError> {
@@ -1105,7 +1149,7 @@ impl Vcs for GitCli {
                 active_at: None,
             });
         }
-        self.fill_active_at(&repo.root, &mut workspaces);
+        self.fill_active_at(&repo.root, &mut workspaces)?;
         Ok(workspaces)
     }
 
@@ -1468,6 +1512,14 @@ impl Vcs for GitCli {
             }
         }
     }
+}
+
+fn command_output(file: NamedTempFile) -> std::io::Result<Vec<u8>> {
+    let file = file.into_file();
+    let len = file.metadata()?.len();
+    let mut bytes = Vec::new();
+    file.take(len).read_to_end(&mut bytes)?;
+    Ok(bytes)
 }
 
 enum ResolvedWorktreeEntry {
@@ -2095,6 +2147,35 @@ fn worktree_has_entry(path: &Path, relative: &str) -> Result<bool, PortError> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(unix)]
+    #[test]
+    fn a_stuck_git_is_killed_and_the_read_times_out() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let temp = tempfile::tempdir().unwrap();
+        let binary = temp.path().join("git");
+        fs::write(&binary, "#!/bin/sh\necho $$ > \"$0.pid\"\nexec sleep 3\n").unwrap();
+        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
+        let cli = GitCli {
+            binary,
+            timeout: Duration::from_millis(500),
+            ..GitCli::new()
+        };
+
+        let error = cli.repo(temp.path()).unwrap_err();
+        assert!(
+            matches!(error, PortError::Io(ref err) if err.kind() == ErrorKind::TimedOut),
+            "{error}"
+        );
+        let pid = fs::read_to_string(temp.path().join("git.pid")).unwrap();
+        let alive = Command::new("/bin/kill")
+            .args(["-0", pid.trim()])
+            .stderr(Stdio::null())
+            .status()
+            .unwrap();
+        assert!(!alive.success());
+    }
 
     #[test]
     fn unchanged_fast_path_requires_the_complete_patch_and_both_endpoints() {
