@@ -83,7 +83,8 @@ local function path_cell(file: any, props: Props): Node
 			ui.text(text_props),
 		}
 	end
-	return ui.text(text_props)
+	-- As tall as the row of a file that opens, so the rows keep one rhythm.
+	return ui.row { w_full = true, min_w = 0, min_h = 24, items = "start", ui.text(text_props) }
 end
 
 local function columns_header(): Node
@@ -141,17 +142,14 @@ local function file_row(file: any, props: Props): Node
 			shrink = 1,
 			basis = 0,
 			min_w = 0,
-			ui.text {
-				note,
+			Prose.spans(note, {
 				literal = true,
 				wrap = true,
-				lines = 3,
-				truncate = true,
 				w_full = true,
 				text_size = "$font.size.lg",
 				line_height = "$font.line.lg",
-				color = "$text.primary",
-			},
+				color = if type(file.note) == "string" and file.note ~= "" then "$text.primary" else "$text.tertiary",
+			}),
 		},
 		ui.row {
 			w = ui.raw(122, "the two change count columns"),
@@ -181,6 +179,8 @@ local function view(props: Props): Node
 	local table_props: { [any]: any } = {
 		id = "guide-files-table",
 		w_full = true,
+		-- Wider than this the counts lose the path they belong to.
+		max_w = ui.raw(1120, "widest table of files"),
 		items = "stretch",
 		gap = 0,
 		columns_header(),

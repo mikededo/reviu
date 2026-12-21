@@ -7,10 +7,12 @@ use crate::app::state::{
     AppState, CodeKey, CodeRow, GuideLoad, OtherFile, ResolvedCode, ResolvedGuide, Route,
 };
 use crate::app::view::{DraftView, drafts};
+use crate::domain::diff::{Diff, FileStatus};
 use crate::domain::guide::{
     DbRelation, DbTable, FlowEdge, FlowNode, GuideImage, Stop, TableColumn, TimelineEvent, Visual,
 };
 use crate::domain::review::{ReviewStatus, Side};
+use crate::domain::settings::Settings;
 
 #[derive(Debug, Clone, PartialEq)]
 #[allow(clippy::large_enum_variant)]
@@ -56,6 +58,8 @@ pub struct GuideView {
     pub stale_notice: bool,
     pub request: Option<RequestView>,
     pub rail: Vec<RailItem>,
+    /// How many of the changed files the stops explain, while the guide is current.
+    pub coverage: Option<String>,
     pub position: GuidePosition,
     pub can_review: bool,
     pub reviewed: bool,
@@ -79,10 +83,18 @@ pub enum GuidePosition {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct OverviewCard {
     pub id: String,
+    pub area: String,
     pub title: String,
     pub before: Option<String>,
     pub after: Option<String>,
     pub lead: String,
+}
+
+/// A file a stop shows code from, with its place in the diff on screen.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct StopFile {
+    pub path: String,
+    pub file: Option<usize>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]
@@ -91,6 +103,7 @@ pub struct StopView {
     pub area: String,
     pub title: String,
     pub lead: String,
+    pub files: Vec<StopFile>,
     pub before: Option<String>,
     pub after: Option<String>,
     pub read: bool,
@@ -280,12 +293,53 @@ fn code_ref_view(
     }
 }
 
+fn stop_files(stop: &Stop, shown: Option<&Diff>, settings: &Settings) -> Vec<StopFile> {
+    let mut files: Vec<StopFile> = Vec::new();
+    let references = stop
+        .changes
+        .iter()
+        .flat_map(|change| change.code.iter())
+        .chain(stop.tests.iter())
+        .chain(stop.more.iter());
+    for reference in references {
+        // A renamed file is one file, under the name it has now. A copy leaves its
+        // source where it was.
+        let found = shown.and_then(|diff| {
+            let files = || diff.files.iter().enumerate();
+            files()
+                .find(|(_, file)| file.path == reference.path)
+                .or_else(|| {
+                    files().find(|(_, file)| {
+                        file.status == FileStatus::Renamed
+                            && file.old_path.as_ref() == Some(&reference.path)
+                    })
+                })
+        });
+        let path = found
+            .map_or(&reference.path, |(_, file)| &file.path)
+            .as_str();
+        if files.iter().any(|file| file.path == path) {
+            continue;
+        }
+        files.push(StopFile {
+            path: path.to_string(),
+            // Cambios does not select a file that is set apart.
+            file: found
+                .filter(|_| !settings.hides_file(path))
+                .map(|(index, _)| index),
+        });
+    }
+    files
+}
+
 fn build_stop(
     resolved: &ResolvedGuide,
     stop: &Stop,
     points: &BTreeMap<String, Vec<DraftView>>,
     line_drafts: &[DraftView],
     read: bool,
+    shown: Option<&Diff>,
+    settings: &Settings,
 ) -> StopView {
     let point = |id: &str| -> Vec<DraftView> { points.get(id).cloned().unwrap_or_default() };
     let visual_drafts = point(&format!("{}/visual", stop.id));
@@ -371,6 +425,7 @@ fn build_stop(
         area: stop.area.clone(),
         title: stop.title.clone(),
         lead: stop.lead.clone(),
+        files: stop_files(stop, shown, settings),
         before: stop.before.clone(),
         after: stop.after.clone(),
         read,
@@ -452,6 +507,7 @@ fn build_ready(
                 .iter()
                 .map(|stop| OverviewCard {
                     id: stop.id.clone(),
+                    area: stop.area.clone(),
                     title: stop.title.clone(),
                     before: stop.before.clone(),
                     after: stop.after.clone(),
@@ -480,6 +536,8 @@ fn build_ready(
                 &points,
                 &line_drafts,
                 is_read(&stop.id),
+                open.diff.ready().map(|diff| &**diff),
+                &state.settings,
             )),
             None => GuidePosition::Overview {
                 title: draft.title.clone(),
@@ -496,11 +554,20 @@ fn build_ready(
         ),
         _ => (false, false),
     };
+    let changed = resolved.explained + resolved.files.len();
+    let coverage = (!stale && changed > 0).then(|| {
+        format!(
+            "Explica {} de {}",
+            resolved.explained,
+            count_label(changed, "archivo", "archivos")
+        )
+    });
     GuideView {
         stale,
         stale_notice,
         request,
         rail,
+        coverage,
         position,
         can_review,
         reviewed,

@@ -25,17 +25,28 @@ local StopCard = ui.component(function(props: { card: any, read: () -> any, disp
 	local card = props.card
 	local has_before = type(card.before) == "string"
 	local has_after = type(card.after) == "string"
-	local children: { Node } = {
-		ui.text {
-			tostring(card.title or ""),
+	local children: { Node } = {}
+	if type(card.area) == "string" and card.area ~= "" then
+		table.insert(children, ui.text {
+			card.area,
 			literal = true,
 			wrap = true,
 			w_full = true,
-			text_size = ui.raw(20, "overview card title size"),
-			line_height = ui.raw(25, "overview card title line height"),
-			weight = "$font.weight.semibold",
-		},
-	}
+			mb = "$space.3",
+			text_size = "$font.size.md",
+			line_height = "$font.line.md",
+			weight = "$font.weight.medium",
+			color = "$text.secondary",
+		})
+	end
+	table.insert(children, Prose.spans(tostring(card.title or ""), {
+		literal = true,
+		wrap = true,
+		w_full = true,
+		text_size = ui.raw(20, "overview card title size"),
+		line_height = ui.raw(25, "overview card title line height"),
+		weight = "$font.weight.semibold",
+	}))
 	if has_before or has_after then
 		if has_before then
 			table.insert(children, ui.text {
@@ -47,8 +58,7 @@ local StopCard = ui.component(function(props: { card: any, read: () -> any, disp
 				weight = "$font.weight.semibold",
 				color = "$text.secondary",
 			})
-			table.insert(children, ui.text {
-				tostring(card.before or ""),
+			table.insert(children, Prose.spans(tostring(card.before or ""), {
 				literal = true,
 				wrap = true,
 				w_full = true,
@@ -56,7 +66,7 @@ local StopCard = ui.component(function(props: { card: any, read: () -> any, disp
 				text_size = ui.raw(15, "overview card body size"),
 				line_height = ui.raw(22.5, "overview card body line height"),
 				color = "$text.primary",
-			})
+			}))
 		end
 		if has_after then
 			table.insert(children, ui.text {
@@ -68,8 +78,7 @@ local StopCard = ui.component(function(props: { card: any, read: () -> any, disp
 				weight = "$font.weight.semibold",
 				color = "$text.secondary",
 			})
-			table.insert(children, ui.text {
-				tostring(card.after or ""),
+			table.insert(children, Prose.spans(tostring(card.after or ""), {
 				literal = true,
 				wrap = true,
 				w_full = true,
@@ -77,11 +86,10 @@ local StopCard = ui.component(function(props: { card: any, read: () -> any, disp
 				text_size = ui.raw(15, "overview card body size"),
 				line_height = ui.raw(22.5, "overview card body line height"),
 				color = "$text.primary",
-			})
+			}))
 		end
 	else
-		table.insert(children, ui.text {
-			tostring(card.lead or ""),
+		table.insert(children, Prose.spans(tostring(card.lead or ""), {
 			literal = true,
 			wrap = true,
 			w_full = true,
@@ -89,7 +97,7 @@ local StopCard = ui.component(function(props: { card: any, read: () -> any, disp
 			text_size = ui.raw(15, "overview card body size"),
 			line_height = ui.raw(22.5, "overview card body line height"),
 			color = "$text.primary",
-		})
+		}))
 	end
 	local content_props: { [any]: any } = {
 		w_full = true,
@@ -211,13 +219,17 @@ local function view(props: Props): Node
 			w_full = true,
 			items = "start",
 			gap = "$space.6",
-			Prose.rich(title, {
-				text_size = ui.raw(32, "stop and overview title size"),
-				line_height = ui.raw(36.8, "stop title line height 1.15"),
-				color = "$text.primary",
-				weight = "$font.weight.semibold",
-			}),
-			Prose.rich(lead, LEAD_STYLE),
+			ui.column {
+				w_full = true,
+				max_w = ui.raw(960, "measure of a stop or overview title"),
+				Prose.rich(title, {
+					text_size = ui.raw(32, "stop and overview title size"),
+					line_height = ui.raw(36.8, "stop title line height 1.15"),
+					color = "$text.primary",
+					weight = "$font.weight.semibold",
+				}),
+			},
+			Prose.measured(Prose.rich(lead, LEAD_STYLE)),
 		},
 	}
 	return ui.column {

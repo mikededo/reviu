@@ -487,6 +487,7 @@ fn load_guide_resolves_code_pairs_and_other_files() {
         panic!("ready guide");
     };
     assert_eq!(view.rail.len(), 3);
+    assert_eq!(view.coverage.as_deref(), Some("Explica 1 de 2 archivos"));
     assert_eq!(view.rail[0].area, "1 parada");
     assert_eq!(view.rail[2].title, "Otros archivos");
     let GuidePosition::Overview { title, cards, .. } = &view.position else {
@@ -534,6 +535,74 @@ fn load_guide_resolves_code_pairs_and_other_files() {
         panic!("files");
     };
     assert_eq!(files[0].file, Some(1), "its place in the diff on screen");
+}
+
+#[test]
+fn a_stop_lists_each_file_it_shows_once_with_the_place_cambios_can_open() {
+    use reviu_core::domain::diff::FileStatus;
+    use reviu_core::domain::settings::FileKind;
+    let mut harness = Harness::new();
+    let vcs = Arc::get_mut(&mut harness.vcs).unwrap();
+    let mut lock = vcs.diff.files[1].clone();
+    lock.path = RepoPath::new("Cargo.lock");
+    vcs.diff.files.push(lock);
+    vcs.diff.files[1].old_path = Some(RepoPath::new("src/was_b.rs"));
+    vcs.diff.files[1].status = FileStatus::Renamed;
+    // A copy of `src/a.rs` ahead of it in the diff is another file.
+    let mut copy = vcs.diff.files[1].clone();
+    copy.path = RepoPath::new("src/copy.rs");
+    copy.old_path = Some(RepoPath::new("src/a.rs"));
+    copy.status = FileStatus::Copied;
+    vcs.diff.files.insert(0, copy);
+    let mut first = stop("s1", "Parada uno");
+    first.changes[0]
+        .code
+        .push(code_ref("src/a.rs", Side::Old, 2, 2, "old"));
+    first.tests = vec![code_ref("tests/gone.rs", Side::New, 1, 1, "gone")];
+    first.more = vec![
+        code_ref("src/was_b.rs", Side::Old, 1, 1, "b"),
+        code_ref("src/b.rs", Side::New, 1, 1, "b"),
+        code_ref("Cargo.lock", Side::New, 1, 1, "b"),
+    ];
+    Arc::get_mut(&mut harness.guides).unwrap().load =
+        Ok(Some(guide_with(vec![first], "2026-01-01T00:00:00Z")));
+    let mut state = harness.state();
+    let loaded = harness.open_guide(&mut state);
+    update(&mut state, loaded);
+    update(&mut state, Msg::SelectStop("s1".into()));
+    let files = |state: &AppState| {
+        let Some(GuideScreen::Ready(guide)) = view::guide(state) else {
+            panic!("ready guide");
+        };
+        let GuidePosition::Stop(stop) = guide.position else {
+            panic!("stop");
+        };
+        stop.files
+            .into_iter()
+            .map(|file| (file.path, file.file))
+            .collect::<Vec<_>>()
+    };
+    let listed = |lock: Option<usize>| {
+        vec![
+            ("src/a.rs".to_string(), Some(1)),
+            ("tests/gone.rs".to_string(), None),
+            ("src/b.rs".to_string(), Some(2)),
+            ("Cargo.lock".to_string(), lock),
+        ]
+    };
+    update(&mut state, Msg::SetApart(false));
+    assert_eq!(files(&state), listed(Some(3)));
+
+    // A file set apart is not in Cambios: it is named, with nowhere to open.
+    update(&mut state, Msg::SetApart(true));
+    update(
+        &mut state,
+        Msg::SetFileHidden {
+            kind: FileKind::Lockfile,
+            hidden: true,
+        },
+    );
+    assert_eq!(files(&state), listed(None));
 }
 
 #[test]

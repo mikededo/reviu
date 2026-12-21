@@ -273,8 +273,13 @@ fn run_brief(
         Ok(found) => found,
         Err(message) => return fail(err, message),
     };
-    let diff = match ports.vcs.diff(&repo, &workspace, Snapshot::Refresh) {
-        Ok(diff) => diff,
+    let change = match guide_author::guide_change(
+        ports.vcs.as_ref(),
+        &repo,
+        &workspace,
+        Snapshot::Refresh,
+    ) {
+        Ok(change) => change,
         Err(error) => return fail(err, error),
     };
     let settings = match ports.settings.load() {
@@ -303,7 +308,8 @@ fn run_brief(
     let text = guide_author::brief(&BriefInput {
         command: &command,
         workspace: &workspace,
-        diff: &diff,
+        diff: &change.diff,
+        stacked_on: change.stacked_on.as_deref(),
         settings: &settings,
         general_rules: &settings.guide_rules,
         repository_rules: &repository_rules,

@@ -9,7 +9,7 @@ use crate::domain::guide::{
 use crate::domain::review::Side;
 use crate::domain::settings::{FileKind, FileRule, Settings, file_kind};
 use crate::domain::workspace::{Repo, RepoPath, Workspace};
-use crate::ports::{GuideStore, Snapshot, Vcs};
+use crate::ports::{GuideStore, PortError, Snapshot, Vcs};
 
 const FILE_LIST_LIMIT: usize = 200;
 const CHANGE_LINES_LIMIT: u32 = 40;
@@ -25,10 +25,40 @@ pub struct PrepareContext<'a> {
     pub images: &'a dyn ImageSource,
 }
 
+/// What a guide explains: what the workspace adds to the one it is stacked on,
+/// or its whole task. The same change the workspace opens on.
+pub struct GuideChange {
+    pub diff: Diff,
+    pub stacked_on: Option<String>,
+}
+
+pub fn guide_change(
+    vcs: &dyn Vcs,
+    repo: &Repo,
+    workspace: &Workspace,
+    snapshot: Snapshot,
+) -> Result<GuideChange, PortError> {
+    // Without a layout the app opens the whole task, so the guide explains that.
+    let parent = vcs
+        .workspace_layout(repo)
+        .ok()
+        .and_then(|mut layout| layout.parents.remove(&workspace.name));
+    let diff = match &parent {
+        Some(parent) => vcs.compare(repo, workspace, &parent.tip, None, snapshot)?,
+        None => vcs.diff(repo, workspace, snapshot)?,
+    };
+    Ok(GuideChange {
+        diff,
+        stacked_on: parent.map(|parent| parent.name),
+    })
+}
+
 pub struct BriefInput<'a> {
     pub command: &'a str,
     pub workspace: &'a Workspace,
     pub diff: &'a Diff,
+    /// The workspace this one is stacked on, whose changes the diff leaves out.
+    pub stacked_on: Option<&'a str>,
     pub settings: &'a Settings,
     pub general_rules: &'a str,
     pub repository_rules: &'a str,
@@ -53,8 +83,8 @@ pub fn prepare(
     context: PrepareContext<'_>,
 ) -> Result<Guide, Vec<GuideProblem>> {
     let mut problems = draft.problems();
-    let diff = match vcs.diff(repo, workspace, Snapshot::Refresh) {
-        Ok(diff) => diff,
+    let diff = match guide_change(vcs, repo, workspace, Snapshot::Refresh) {
+        Ok(change) => change.diff,
         Err(error) => {
             problems.push(GuideProblem {
                 place: "workspace".to_string(),
@@ -196,6 +226,12 @@ pub fn brief(input: &BriefInput<'_>) -> String {
     let _ = writeln!(output, "Workspace: {}", input.workspace.path.display());
     let _ = writeln!(output, "Base: {}", input.diff.range.base);
     let _ = writeln!(output, "Head: {}", input.diff.range.head);
+    if let Some(parent) = input.stacked_on {
+        let _ = writeln!(
+            output,
+            "Stacked on the workspace `{parent}`: the guide covers only what this one adds. Leave what `{parent}` changed out, even if this conversation also worked on it."
+        );
+    }
     output.push('\n');
     for file in input.diff.files.iter().take(FILE_LIST_LIMIT) {
         let rule = input.settings.rule_for(file.path.as_str());

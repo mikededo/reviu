@@ -70,6 +70,10 @@ local function row(
 	local function is_read(): boolean
 		return live().read == true
 	end
+	local function label(): string
+		local row_now = live()
+		return `{tostring(row_now.title or "")} · {tostring(row_now.area or "")}`
+	end
 	return Button {
 		id = `guide-rail-{id}`,
 		row = true,
@@ -91,10 +95,10 @@ local function row(
 		active = { bg = "$pressed" },
 		focus = { outline = 2, outline_offset = -2, outline_color = "$focus.ring", border = 0 },
 		role = "button",
-		label = function(): string
-			local row_now = live()
-			return `{tostring(row_now.title or "")} · {tostring(row_now.area or "")}`
-		end,
+		label = label,
+		-- The row has room for half a title: the rest, and its area, wait here.
+		tooltip = Tooltip.view(label),
+		tooltip_placement = { side = "right", align = "center", offset = 6 },
 		selected = current,
 		on_click = function()
 			dispatch("select_stop", id)
@@ -136,23 +140,7 @@ local function footer(read: () -> any, shown: State<number>, pin: Node): Node
 	local function text(): string
 		local snapshot = read()
 		local guide = if type(snapshot) == "table" then snapshot.guide else nil
-		local header = if type(snapshot) == "table" then snapshot.header else nil
-		local total = if type(header) == "table" and type(header.files) == "number" then math.floor(header.files) else 0
-		local other = 0
-		if type(guide) == "table" and type(guide.rail) == "table" then
-			for _, item in guide.rail do
-				if type(item) == "table" and item.id == "files" and type(item.area) == "string" then
-					other = tonumber(string.match(item.area, "^%d+")) or 0
-				end
-			end
-		end
-		-- The counts arrive with the diff, after the guide itself. A stale guide does not
-		-- know which of today's files it explains.
-		if total == 0 or (type(guide) == "table" and guide.stale == true) then
-			return ""
-		end
-		local explained = math.max(0, total - other)
-		return `{explained} de {total} archivos explicados`
+		return if type(guide) == "table" and type(guide.coverage) == "string" then guide.coverage else ""
 	end
 	return ui.row {
 		id = "guide-rail-footer",

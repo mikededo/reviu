@@ -173,6 +173,19 @@ function M.prose(text: string, style: Style, gap: number?): Node
 	return ui.column(props)
 end
 
+-- Past this a line is too long to find the next one: prose keeps it however wide the
+-- page is, and code and figures take the room.
+local MEASURE = ui.raw(720, "reading measure of guide prose")
+
+function M.measured(content: Node): Node
+	return ui.column {
+		w_full = true,
+		max_w = MEASURE,
+		items = "stretch",
+		content,
+	}
+end
+
 type CommentableProps = {
 	read: () -> any,
 	dispatch: Dispatch,

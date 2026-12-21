@@ -29,6 +29,9 @@ local INK_Y = 1
 local NUMBER_GAP = 8
 local BLOCK_PAD_X = 14
 local SPLIT_MIN = 760
+-- Side by side only while a line this long, or the longest one shown, fits in each
+-- half: two halves of wrapped code are harder to follow than one column.
+local SPLIT_COLUMNS = 100
 
 local SYNTAX_CACHE: { [string]: { any } } = {}
 
@@ -557,9 +560,14 @@ local Block = ui.component(function(props: Props): Node
 		return ui.column(props_table)
 	end
 
+	local function split_min(): number
+		local pad = (ui.theme.get("space.6") :: number?) or 16
+		local half = NUMBER_W + NUMBER_GAP + math.min(columns, SPLIT_COLUMNS) * Rows.char_w() + pad
+		return math.max(SPLIT_MIN, math.ceil(half * 2))
+	end
 	local function mode(): string
 		if has_left and has_right then
-			return if width:get() >= SPLIT_MIN then "split" else "unified"
+			return if width:get() >= split_min() then "split" else "unified"
 		end
 		return "single"
 	end

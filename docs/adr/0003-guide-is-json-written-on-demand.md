@@ -4,6 +4,8 @@ A guide written while the agent works captures reasoning better, but it would ma
 
 The agent hands a draft to `reviu guide save` instead of writing into Reviu's directory. Only a valid guide ever replaces the previous one, the commit ids and dates come from Reviu, and images are copied so they outlive the thread. `reviu guide brief` gives any agent the instructions, the reviewer's rules and the state of the workspace, so nothing has to be installed in the reviewed repository or in the agent.
 
+A guide explains the change Reviu opens the workspace on: from the trunk, or from the tip of the workspace it is stacked on. A thread that worked on several levels of a stack would otherwise explain the level below again, and the guide would never match the diff next to it.
+
 ## Considered Options
 
 - **A decision log the agent keeps while working, required in `AGENTS.md`.** Kept as a light, optional habit: it improves the guide, it is not a condition for one.

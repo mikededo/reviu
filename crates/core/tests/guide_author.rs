@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use reviu_core::app::guide_author::{
-    BriefInput, ImageSource, PrepareContext, brief, prepare, show_guide,
+    BriefInput, ImageSource, PrepareContext, brief, guide_change, prepare, show_guide,
 };
 use reviu_core::domain::diff::{Diff, FileDiff, FileStatus};
 use reviu_core::domain::guide::{
@@ -13,7 +13,8 @@ use reviu_core::domain::guide::{
 use reviu_core::domain::review::Side;
 use reviu_core::domain::settings::Settings;
 use reviu_core::domain::workspace::{
-    ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace,
+    ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace, WorkspaceLayout,
+    WorkspaceParent,
 };
 use reviu_core::ports::{GuideStore, PortError, Snapshot, Vcs};
 
@@ -520,6 +521,7 @@ fn brief_has_rules_files_and_the_stale_or_current_guide() {
         command: "reviu guide",
         workspace: &ws,
         diff: &diff,
+        stacked_on: None,
         settings: &settings,
         general_rules: "Regla general.",
         repository_rules: "Regla del repositorio.",
@@ -546,6 +548,7 @@ fn brief_has_rules_files_and_the_stale_or_current_guide() {
         command: "reviu guide",
         workspace: &ws,
         diff: &diff,
+        stacked_on: None,
         settings: &settings,
         general_rules: "",
         repository_rules: "",
@@ -579,6 +582,7 @@ fn brief_omits_the_current_guide_when_none_exists_and_limits_the_file_list() {
         command: "reviu guide",
         workspace: &ws,
         diff: &diff,
+        stacked_on: None,
         settings: &settings,
         general_rules: "",
         repository_rules: "",
@@ -604,10 +608,170 @@ fn brief_survives_a_guide_it_cannot_read() {
         command: "reviu guide",
         workspace: &workspace("default", "/ws"),
         diff: &brief_diff(Vec::new()),
+        stacked_on: None,
         settings: &Settings::default(),
         general_rules: "",
         repository_rules: "",
         guide: Err("unsupported\nguide schema 2".into()),
     });
     assert!(output.contains("cannot be read (unsupported guide schema 2)"));
+}
+
+/// A workspace stacked on `below`: its task reaches the trunk, its own change
+/// starts at the tip of `below`.
+#[derive(Default)]
+struct StackedVcs {
+    no_layout: bool,
+}
+
+impl Vcs for StackedVcs {
+    fn repo(&self, _cwd: &Path) -> Result<Repo, PortError> {
+        Ok(repo())
+    }
+
+    fn workspaces(&self, _repo: &Repo) -> Result<Vec<Workspace>, PortError> {
+        Ok(vec![
+            workspace("below", "/below"),
+            workspace("default", "/ws"),
+        ])
+    }
+
+    fn workspace_layout(&self, _repo: &Repo) -> Result<WorkspaceLayout, PortError> {
+        if self.no_layout {
+            return Err(PortError::Io(std::io::Error::other("no layout")));
+        }
+        Ok(WorkspaceLayout {
+            parents: BTreeMap::from([(
+                "default".to_string(),
+                WorkspaceParent {
+                    name: "below".to_string(),
+                    tip: CommitId::new("below-tip"),
+                },
+            )]),
+            ..WorkspaceLayout::default()
+        })
+    }
+
+    fn diff(&self, _repo: &Repo, _ws: &Workspace, _snapshot: Snapshot) -> Result<Diff, PortError> {
+        Ok(diff(
+            "trunk",
+            "head",
+            vec![
+                file("src/below.ts", None, 4, 0),
+                file("src/a.ts", None, 1, 1),
+            ],
+        ))
+    }
+
+    fn compare(
+        &self,
+        _repo: &Repo,
+        _ws: &Workspace,
+        base: &CommitId,
+        head: Option<&CommitId>,
+        _snapshot: Snapshot,
+    ) -> Result<Diff, PortError> {
+        assert_eq!(head, None);
+        Ok(diff(
+            base.as_str(),
+            "head",
+            vec![file("src/a.ts", None, 1, 1)],
+        ))
+    }
+}
+
+#[test]
+fn a_stacked_workspace_is_explained_from_the_workspace_below_it() {
+    let ws = workspace("default", "/ws");
+    let change =
+        guide_change(&StackedVcs::default(), &repo(), &ws, Snapshot::Refresh).expect("change");
+    assert_eq!(change.stacked_on.as_deref(), Some("below"));
+    assert_eq!(change.diff.range.base, CommitId::new("below-tip"));
+    let paths: Vec<&str> = change
+        .diff
+        .files
+        .iter()
+        .map(|file| file.path.as_str())
+        .collect();
+    assert_eq!(paths, ["src/a.ts"]);
+
+    let below = guide_change(
+        &StackedVcs::default(),
+        &repo(),
+        &workspace("below", "/below"),
+        Snapshot::Refresh,
+    )
+    .expect("change");
+    assert_eq!(below.stacked_on, None);
+    assert_eq!(below.diff.range.base, CommitId::new("trunk"));
+
+    // The app opens the whole task when it cannot read the layout.
+    let unread = guide_change(
+        &StackedVcs { no_layout: true },
+        &repo(),
+        &ws,
+        Snapshot::Refresh,
+    )
+    .expect("change");
+    assert_eq!(unread.stacked_on, None);
+    assert_eq!(unread.diff.range.base, CommitId::new("trunk"));
+
+    let images = FakeImages::accepting(&[]);
+    let mut draft = draft_with_code(Vec::new());
+    draft.set_aside = vec![SetAside {
+        path: RepoPath::new("src/below.ts"),
+        note: "De la otra tarea".to_string(),
+    }];
+    let problems = prepare(
+        &StackedVcs::default(),
+        &FakeGuides::with_current(None),
+        &repo(),
+        &ws,
+        draft,
+        PrepareContext {
+            draft_dir: Path::new("/drafts"),
+            thread_id: None,
+            generated_at: "2026-12-21T10:00:00Z".to_string(),
+            images: &images,
+        },
+    )
+    .expect_err("a file of the workspace below is not part of this change");
+    assert_eq!(problems.len(), 1);
+    assert_eq!(problems[0].place, "set_aside[0].path");
+
+    let guide = prepare(
+        &StackedVcs::default(),
+        &FakeGuides::with_current(None),
+        &repo(),
+        &ws,
+        draft_with_code(Vec::new()),
+        PrepareContext {
+            draft_dir: Path::new("/drafts"),
+            thread_id: None,
+            generated_at: "2026-12-21T10:00:00Z".to_string(),
+            images: &images,
+        },
+    )
+    .expect("valid guide");
+    assert_eq!(guide.source.base, CommitId::new("below-tip"));
+}
+
+#[test]
+fn the_brief_names_the_workspace_the_change_is_stacked_on() {
+    let ws = workspace("default", "/ws");
+    let change =
+        guide_change(&StackedVcs::default(), &repo(), &ws, Snapshot::Refresh).expect("change");
+    let output = brief(&BriefInput {
+        command: "reviu guide",
+        workspace: &ws,
+        diff: &change.diff,
+        stacked_on: change.stacked_on.as_deref(),
+        settings: &Settings::default(),
+        general_rules: "",
+        repository_rules: "",
+        guide: Ok(None),
+    });
+    assert!(output.contains("Base: below-tip"));
+    assert!(output.contains("Stacked on the workspace `below`"));
+    assert!(!output.contains("src/below.ts"));
 }

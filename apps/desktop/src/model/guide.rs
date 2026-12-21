@@ -417,6 +417,16 @@ fn stop_value(stop: &view::StopView, images_dir: Option<&Path>) -> Value {
         .collect();
     let tests: Vec<Value> = stop.tests.iter().map(code_ref_value).collect();
     let more: Vec<Value> = stop.more.iter().map(code_ref_value).collect();
+    let files: Vec<Value> = stop
+        .files
+        .iter()
+        .map(|file| {
+            Value::record([
+                ("path", Value::from(file.path.as_str())),
+                ("file", file.file.map_or(Value::Nil, count)),
+            ])
+        })
+        .collect();
     Value::record([
         ("type", Value::from("stop")),
         ("id", Value::from(stop.id.as_str())),
@@ -425,6 +435,7 @@ fn stop_value(stop: &view::StopView, images_dir: Option<&Path>) -> Value {
         ("area", Value::from(stop.area.as_str())),
         ("title", Value::from(stop.title.as_str())),
         ("lead", Value::from(stop.lead.as_str())),
+        ("files", Value::List(files.into())),
         (
             "before",
             stop.before.as_deref().map_or(Value::Nil, Value::from),
@@ -512,6 +523,10 @@ pub(super) fn guide_value(state: &AppState, images_dir: Option<&Path>) -> Value 
                 })
                 .collect();
             fields.push(("rail", Value::List(rail.into())));
+            fields.push((
+                "coverage",
+                guide.coverage.as_deref().map_or(Value::Nil, Value::from),
+            ));
             let position = match &guide.position {
                 GuidePosition::Overview {
                     title,
@@ -524,6 +539,7 @@ pub(super) fn guide_value(state: &AppState, images_dir: Option<&Path>) -> Value 
                         .map(|card| {
                             Value::record([
                                 ("id", Value::from(card.id.as_str())),
+                                ("area", Value::from(card.area.as_str())),
                                 ("title", Value::from(card.title.as_str())),
                                 (
                                     "before",

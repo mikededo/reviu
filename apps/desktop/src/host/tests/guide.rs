@@ -1,7 +1,7 @@
 use std::rc::Rc;
 use std::sync::{Arc, Mutex};
 
-use reviu_core::app::state::Msg;
+use reviu_core::app::state::{Msg, Route, Tab};
 use reviu_core::app::view::{GuideScreen, RailItem};
 use reviu_core::domain::guide::{
     Change, CodeRef, Context, Decision, FlowGraph, FlowNode, FlowVisual, GUIDE_SCHEMA, Guide,
@@ -937,6 +937,39 @@ fn unfinished_text_survives_changing_stop_and_tab() {
 }
 
 #[test]
+fn a_stop_names_its_area_and_opens_the_files_it_shows() {
+    let harness = harness(Some(sample_guide()));
+    let (desktop, app) = open_workspace(&harness, (1100., 720.));
+    let (desktop, mut app) = open_guide(desktop, app);
+    app.click("guide-rail-uno");
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.find("guide-stop-files").is_some()),
+        "the stop did not list its files: {:?}",
+        app.error()
+    );
+    assert_eq!(super::painted_texts(&app, "guide-stop-area"), ["Área uno"]);
+    assert_eq!(super::painted_texts(&app, "guide-stop-files"), ["a.rs"]);
+    desktop.apply(Msg::ClickFile {
+        file: 1,
+        shift: false,
+        toggle: false,
+    });
+    app.click("guide-stop-file-src/a.rs");
+    assert!(
+        app.wait_until(|_| {
+            let state = desktop.state.borrow();
+            matches!(state.route, Route::Workspace { tab: Tab::Code, .. })
+                && state
+                    .open
+                    .as_ref()
+                    .is_some_and(|open| open.selected.iter().eq([&0]))
+        }),
+        "the file did not open in Cambios"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn folded_code_opens_below_its_row() {
     let harness = harness(Some(sample_guide()));
     let (desktop, app) = open_workspace(&harness, (1100., 720.));
@@ -1332,6 +1365,41 @@ fn unified_code_shows_what_was_there_before_what_replaces_it() {
     app.frames(2);
     let tops = lines.map(|id| app.bounds(&id).y);
     assert!(tops.is_sorted(), "{tops:?}");
+}
+
+#[test]
+fn code_sits_side_by_side_only_where_its_lines_fit_each_half() {
+    let (old, new) = ("o".repeat(100), "n".repeat(100));
+    let mut harness = harness(Some(sample_guide()));
+    Arc::get_mut(&mut harness.vcs).expect("unique vcs").diff = Box::new(move |_, _| {
+        let mut diff = super::code_diff();
+        diff.files = reviu_core::domain::diff::parse_git_patch(&format!(
+            "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n\
+             @@ -1,3 +1,3 @@\n ctx\n-{old}\n+{new}\n end\n"
+        ))
+        .expect("patch parses");
+        Ok(diff)
+    });
+    let (desktop, app) = open_workspace(&harness, (1300., 900.));
+    let (_desktop, mut app) = open_guide(desktop, app);
+    app.click("guide-rail-uno");
+    let [before, after] =
+        ["old:2", "new:2"].map(|line| format!("guide-line:change|uno|0|0:{line}"));
+    assert!(app.wait_until(|app| app.find(&after).is_some()));
+    app.frames(2);
+    let line = app.bounds("guide-line:change|uno|0|0:new:1").height;
+    let block = app.bounds("guide-code-change|uno|0|0").width;
+    assert!(block >= 760., "wide enough for the old rule: {block}");
+    assert_eq!(app.bounds(&after).y, app.bounds(&before).y + line);
+
+    app.ui.scene.borrow_mut().resize(2400., 900.);
+    assert!(app.wait_until(|app| {
+        app.find(&after).is_some() && app.bounds(&after).y == app.bounds(&before).y
+    }));
+    for id in [&before, &after] {
+        assert_eq!(app.bounds(id).height, line, "{id} wrapped");
+    }
+    assert_eq!(app.error(), None);
 }
 
 #[test]

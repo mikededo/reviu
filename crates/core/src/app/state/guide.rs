@@ -74,7 +74,10 @@ pub struct ResolvedGuide {
     pub guide: Guide,
     pub code: BTreeMap<CodeKey, ResolvedCode>,
     pub fingerprints: BTreeMap<String, u64>,
+    /// The changed files no stop shows code from.
     pub files: Vec<OtherFile>,
+    /// How many changed files the stops show code from.
+    pub explained: usize,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -860,6 +863,7 @@ fn resolve_guide(
         .map(|reference| &reference.path)
         .collect();
     let mut files = Vec::new();
+    let mut explained = 0;
     if let Some(diff) = diff_ref {
         for file in &diff.files {
             let named = referenced.contains(&file.path)
@@ -868,6 +872,7 @@ fn resolve_guide(
                     .as_ref()
                     .is_some_and(|old| referenced.contains(old));
             if named {
+                explained += 1;
                 continue;
             }
             let note = guide
@@ -898,6 +903,7 @@ fn resolve_guide(
         code,
         fingerprints,
         files,
+        explained,
     }
 }
 

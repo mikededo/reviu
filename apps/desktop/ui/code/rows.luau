@@ -658,6 +658,9 @@ return {
 	code_start = code_start,
 	render_code = render_code,
 	columns_of = columns_of,
+	char_w = function(): number
+		return char_w:get()
+	end,
 	LINE_H = LINE_H,
 	GUTTER_W = GUTTER_W,
 	CODE_SIZE = CODE_SIZE,

@@ -3,8 +3,10 @@
 -- all built from the published position.
 
 local Button = require("../ds/button")
+local FileIcon = require("../code/file_icon")
 local Icon = require("../ds/icon")
 local StatusCircle = require("../ds/status_circle")
+local Tooltip = require("../ds/tooltip")
 require("../ds/theme")
 local Prose = require("./prose")
 local Code = require("./code")
@@ -23,9 +25,12 @@ export type Props = {
 	block_gap: () -> number,
 }
 
--- Past this the boxes of a diagram drift apart and images lose their detail. A table is
--- text, and text takes the whole page.
+-- Past this the boxes of a diagram drift apart, images lose their detail and the cells
+-- of a table lose their row.
 local FIGURE_MAX_W = 1120
+
+-- A stop's title is large: it gets a wider measure than its prose.
+local TITLE_MAX_W = ui.raw(960, "measure of a stop or overview title")
 
 -- Decisions and questions are short notes: past these widths they sit side by side.
 local NOTES_GAP_X = 64
@@ -46,12 +51,6 @@ local BODY = {
 	text_size = ui.raw(15, "guide body size"),
 	line_height = ui.raw(24, "guide body line height 1.6"),
 	color = "$text.primary",
-}
-
-local BODY_SECONDARY = {
-	text_size = ui.raw(15, "guide body size"),
-	line_height = ui.raw(24, "guide body line height 1.6"),
-	color = "$text.secondary",
 }
 
 local LEAD = {
@@ -101,15 +100,14 @@ local function open_images(visual: any, index: number)
 end
 
 local function visual_block(visual: any, props: Props, point: string?, title: string?): Node
-	local limit = if type(visual) == "table" and visual.type == "table" then math.huge else FIGURE_MAX_W
 	local node = ui.column {
 		w_full = true,
-		max_w = if limit < math.huge then limit else nil,
+		max_w = FIGURE_MAX_W,
 		items = "stretch",
 		Visual.view {
 			visual = visual,
 			width = function(): number
-				return math.min(props.inner(), limit)
+				return math.min(props.inner(), FIGURE_MAX_W)
 			end,
 			on_open_image = function(index: number)
 				open_images(visual, index)
@@ -140,7 +138,7 @@ local FoldedCode = ui.component(function(props: {
 	local start = tonumber(reference.start) or 0
 	local finish = tonumber(reference["end"]) or start
 	local range = if finish ~= start then `L{math.floor(start)}–L{math.floor(finish)}` else `L{math.floor(start)}`
-	local meta = `{string.match(path, "[^/]+$") or path} · {range}`
+	local name = string.match(path, "[^/]+$") or path
 	local duration = (ui.theme.get("motion.duration.fast") :: number?) or 120
 	local ease = (ui.theme.get("motion.ease.standard") :: string?) or "out(3)"
 	return ui.column {
@@ -153,12 +151,14 @@ local FoldedCode = ui.component(function(props: {
 			-- The hover surface reaches past the text so the row's chevron stays
 			-- on the same left edge as the headings above it.
 			mx = -8,
-			h = ui.raw(34, "folded code row height"),
+			-- On a wide page the lines stay within reach of the label they belong to.
+			max_w = ui.raw(976, "folded code row measure: a title's, plus its hover inset"),
+			min_h = ui.raw(34, "folded code row height"),
 			px = "$space.4",
-			py = 0,
+			py = ui.raw(7, "folded code row padding: one line makes the row height"),
 			gap = "$space.4",
 			shrink = 0,
-			items = "center",
+			items = "start",
 			justify = "start",
 			rounded = "$radius.md",
 			bg = "transparent",
@@ -174,7 +174,7 @@ local FoldedCode = ui.component(function(props: {
 			end,
 			ui.row {
 				w = 12,
-				h = 12,
+				h = ui.raw(20, "folded code label line height"),
 				shrink = 0,
 				items = "center",
 				justify = "center",
@@ -190,25 +190,44 @@ local FoldedCode = ui.component(function(props: {
 				tostring(reference.label or ""),
 				literal = true,
 				grow = 1,
+				shrink = 1,
+				basis = 0,
 				min_w = 0,
-				truncate = true,
+				wrap = true,
 				text_size = ui.raw(14, "folded code label size"),
 				line_height = ui.raw(20, "folded code label line height"),
 				color = "$text.primary",
 			},
-			ui.text {
-				meta,
-				literal = true,
+			ui.row {
 				shrink = 1,
 				min_w = 0,
 				max_w = ui.raw(420, "folded row metadata measure"),
-				truncate = true,
-				align = "right",
-				font = "$font.mono",
-				weight = "$font.weight.light",
-				text_size = "$reviu.font.size.12",
-				line_height = "$font.line.sm",
-				color = "$text.tertiary",
+				items = "start",
+				gap = 0,
+				ui.text {
+					name,
+					literal = true,
+					shrink = 1,
+					min_w = 0,
+					truncate = true,
+					font = "$font.mono",
+					weight = "$font.weight.light",
+					text_size = "$reviu.font.size.12",
+					line_height = ui.raw(20, "folded code label line height"),
+					color = "$text.tertiary",
+				},
+				-- The lines are what tells two excerpts of a file apart: they never give way.
+				ui.text {
+					` · {range}`,
+					literal = true,
+					shrink = 0,
+					wrap = false,
+					font = "$font.mono",
+					weight = "$font.weight.light",
+					text_size = "$reviu.font.size.12",
+					line_height = ui.raw(20, "folded code label line height"),
+					color = "$text.tertiary",
+				},
 			},
 		},
 		ui.show(open, function(): Node
@@ -241,27 +260,113 @@ local function with_figure(props: Props, text: Node, visual: any, point: string?
 	}
 end
 
+-- The files a stop shows code from, each a way into Cambios: what the stop touches,
+-- before reading it.
+local function files_row(stop: any, props: Props): Node?
+	local files: { any } = if type(stop.files) == "table" then stop.files else {}
+	if #files == 0 then
+		return nil
+	end
+	local row: { [any]: any } = {
+		id = "guide-stop-files",
+		flex_wrap = true,
+		items = "center",
+		gap = "$space.2",
+		-- The hover surface reaches past the first name, which keeps the page's left edge.
+		mx = ui.raw(-8, "file link hover inset"),
+	}
+	for _, file in files do
+		local path = tostring(file.path or "")
+		local index = if type(file.file) == "number" then file.file else nil
+		local link: { [any]: any } = {
+			id = `guide-stop-file-{path}`,
+			h = 24,
+			px = "$space.4",
+			py = 0,
+			gap = "$space.3",
+			shrink = 0,
+			max_w = "100%",
+			items = "center",
+			justify = "start",
+			rounded = "$radius.md",
+			color = "$text.secondary",
+			tooltip = Tooltip.view(path),
+			FileIcon.view(path, 12),
+			ui.text {
+				string.match(path, "[^/]+$") or path,
+				literal = true,
+				shrink = 1,
+				min_w = 0,
+				truncate = true,
+				font = "$font.mono",
+				weight = "$font.weight.light",
+				text_size = "$reviu.font.size.12",
+				line_height = "$font.line.sm",
+			},
+		}
+		-- A file outside the diff on screen has nowhere to open.
+		if index == nil then
+			table.insert(row, ui.row(link))
+			continue
+		end
+		link.bg = "transparent"
+		link.hover = { bg = "$hover", color = "$text.primary" }
+		link.active = { bg = "$pressed", color = "$text.primary" }
+		link.focus = { outline = 2, outline_offset = -2, outline_color = "$focus.ring", border = 0 }
+		link.label = `Abrir {path} en Cambios`
+		link.on_click = function()
+			Code.open_file(props.read, props.dispatch, path, index)
+		end
+		table.insert(row, Button(link))
+	end
+	return ui.row(row)
+end
+
 local function header(stop: any, props: Props): Node
 	local title = tostring(stop.title or "")
 	local lead = tostring(stop.lead or "")
+	local area = tostring(stop.area or "")
+	local heading: { [any]: any } = {
+		w_full = true,
+		items = "start",
+		gap = "$space.6",
+	}
+	if area ~= "" then
+		table.insert(heading, ui.text {
+			id = "guide-stop-area",
+			area,
+			literal = true,
+			wrap = true,
+			-- Closer to its title than the title is to the lead.
+			mb = ui.raw(-6, "eyebrow sits 10 above the title"),
+			text_size = "$font.size.md",
+			line_height = "$font.line.md",
+			weight = "$font.weight.medium",
+			color = "$text.secondary",
+		})
+	end
+	table.insert(heading, ui.column {
+		w_full = true,
+		max_w = TITLE_MAX_W,
+		Prose.rich(title, {
+			text_size = ui.raw(32, "stop and overview title size"),
+			line_height = ui.raw(36.8, "stop title line height 1.15"),
+			color = "$text.primary",
+			weight = "$font.weight.semibold",
+		}),
+	})
+	table.insert(heading, Prose.measured(Prose.rich(lead, LEAD)))
+	local files = files_row(stop, props)
+	if files ~= nil then
+		table.insert(heading, files)
+	end
 	local text = Prose.commentable {
 		read = props.read,
 		dispatch = props.dispatch,
 		point = tostring(stop.point or stop.id or ""),
 		title = tostring(stop.point_title or stop.title or ""),
-		button_top = 6,
-		content = ui.column {
-			w_full = true,
-			items = "start",
-			gap = "$space.6",
-			Prose.rich(title, {
-				text_size = ui.raw(32, "stop and overview title size"),
-				line_height = ui.raw(36.8, "stop title line height 1.15"),
-				color = "$text.primary",
-				weight = "$font.weight.semibold",
-			}),
-			Prose.rich(lead, LEAD),
-		},
+		button_top = if area ~= "" then 34 else 6,
+		content = ui.column(heading),
 	}
 	if stop.visual == nil then
 		return text
@@ -309,7 +414,7 @@ local function context_section(stop: any, props: Props): Node?
 		dispatch = props.dispatch,
 		point = tostring(context.point or ""),
 		title = tostring(context.title or stop.point_title or stop.title or ""),
-		content = ui.column(text_props),
+		content = Prose.measured(ui.column(text_props)),
 	}
 	if context.visual == nil then
 		return text
@@ -323,13 +428,13 @@ local function change_section(change: any, props: Props): Node
 		dispatch = props.dispatch,
 		point = tostring(change.id or ""),
 		title = tostring(change.title or ""),
-		content = ui.column {
+		content = Prose.measured(ui.column {
 			w_full = true,
 			items = "start",
 			gap = "$space.4",
 			Prose.rich(tostring(change.title or ""), BLOCK_TITLE),
-			Prose.prose(tostring(change.body or ""), BODY_SECONDARY, 10),
-		},
+			Prose.prose(tostring(change.body or ""), BODY, 10),
+		}),
 	}
 	local children: { Node } = { text }
 	if type(change.code) == "table" then
@@ -369,7 +474,7 @@ local function decision_block(decision: any, props: Props): Node
 		table.insert(children, ui.column {
 			w_full = true,
 			mt = "$space.1",
-			Prose.rich(reason, REASON),
+			Prose.rich(`**Motivo.** {reason}`, REASON),
 		})
 	else
 		table.insert(children, ui.text {
@@ -394,7 +499,7 @@ local function decision_block(decision: any, props: Props): Node
 		dispatch = props.dispatch,
 		point = tostring(decision.id or ""),
 		title = tostring(decision.title or ""),
-		content = ui.column(props_table),
+		content = Prose.measured(ui.column(props_table)),
 	}
 end
 
@@ -404,7 +509,7 @@ local function question_block(question: any, props: Props): Node
 		dispatch = props.dispatch,
 		point = tostring(question.id or ""),
 		title = tostring(question.title or ""),
-		content = ui.column {
+		content = Prose.measured(ui.column {
 			w_full = true,
 			items = "start",
 			gap = 0,
@@ -414,7 +519,7 @@ local function question_block(question: any, props: Props): Node
 				mt = "$space.1",
 				Prose.prose(tostring(question.body or ""), DECISION_BODY, 10),
 			},
-		},
+		}),
 	}
 end
 
