@@ -154,6 +154,10 @@ impl FakeImages {
 }
 
 impl ImageSource for FakeImages {
+    fn canonical_path(&self, path: &Path) -> Result<PathBuf, String> {
+        Ok(path.to_path_buf())
+    }
+
     fn validate_image(&self, path: &Path) -> Result<(), String> {
         self.checked
             .lock()

@@ -102,6 +102,11 @@ enum ParseError {
 struct FsImages;
 
 impl ImageSource for FsImages {
+    fn canonical_path(&self, path: &Path) -> Result<PathBuf, String> {
+        path.canonicalize()
+            .map_err(|error| format!("{}: {error}", path.display()))
+    }
+
     fn validate_image(&self, path: &Path) -> Result<(), String> {
         reviu_store::validate_guide_image(path).map_err(|error| error.to_string())
     }
@@ -1136,7 +1141,11 @@ mod tests {
             .unwrap()
             .set_len(8 * 1024 * 1024 + 1)
             .unwrap();
-        symlink("big.png", drafts.join("link.png")).unwrap();
+        let outside = temp.path().join("drafts-outside");
+        fs::create_dir(&outside).unwrap();
+        let image = outside.join("outside.png");
+        fs::write(&image, b"outside image").unwrap();
+        symlink(&outside, drafts.join("link")).unwrap();
         let draft = write_draft(
             &drafts,
             "draft.json",
@@ -1144,17 +1153,25 @@ mod tests {
           "title": "Title", "lead": "Lead",
           "stops": [{ "id": "stop", "area": "Area", "title": "Stop", "lead": "Lead",
             "visual": { "type": "images", "items": [
-              { "label": "Link", "file": "link.png" },
-              { "label": "Extension", "file": "bad.bmp" },
-              { "label": "Size", "file": "big.png" },
-              { "label": "Missing", "file": "missing.png" }
+              { "label": "Link", "file": "link/outside.png" },
+              { "label": "Parent", "file": "../drafts-outside/outside.png" },
+              { "label": "Absolute", "file": "__OUTSIDE__" }
             ] },
+            "context": { "title": "Context", "body": "Background",
+              "visual": { "type": "images", "items": [
+                { "label": "Extension", "file": "bad.bmp" },
+                { "label": "Size", "file": "big.png" },
+                { "label": "Missing", "file": "missing.png" }
+              ] }
+            },
             "changes": [{ "id": "change", "title": "Change", "body": "Body",
               "code": [{ "label": "Line", "path": "src/card.ts", "start": 2, "end": 2,
                 "excerpt": "const b = 3;" }]
             }]
           }]
-        }"#,
+        }"#
+            .replace("__OUTSIDE__", image.to_str().unwrap())
+            .as_str(),
         );
         let run = |cmd| {
             run_cli(
@@ -1173,7 +1190,23 @@ mod tests {
         let check = run("check");
         assert_eq!(check, run("save"));
         assert_ne!(check.0, ExitCode::SUCCESS);
-        for file in ["link.png", "bad.bmp", "big.png", "missing.png"] {
+        assert_eq!(
+            check
+                .1
+                .matches("outside the draft directory and workspace")
+                .count(),
+            3,
+            "{}",
+            check.1
+        );
+        for file in [
+            "link/outside.png",
+            "../drafts-outside/outside.png",
+            image.to_str().unwrap(),
+            "bad.bmp",
+            "big.png",
+            "missing.png",
+        ] {
             assert!(check.1.contains(file), "{} omits {file}", check.1);
         }
     }

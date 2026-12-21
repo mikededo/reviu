@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use crate::domain::diff::Diff;
 use crate::domain::guide::{
@@ -15,6 +15,7 @@ const FILE_LIST_LIMIT: usize = 200;
 const CHANGE_LINES_LIMIT: u32 = 40;
 
 pub trait ImageSource {
+    fn canonical_path(&self, path: &Path) -> Result<PathBuf, String>;
     fn validate_image(&self, path: &Path) -> Result<(), String>;
 }
 
@@ -153,6 +154,10 @@ pub fn prepare(
         .map(|guide| image_names(&guide.guide))
         .unwrap_or_default();
     let images_dir = guides.images_dir(repo, &workspace.name);
+    let roots = [context.draft_dir, workspace.path.as_path()]
+        .into_iter()
+        .filter_map(|dir| context.images.canonical_path(dir).ok())
+        .collect::<Vec<_>>();
     for (stop_index, stop) in draft.stops.iter_mut().enumerate() {
         let stop_place = format!("stops[{stop_index}] \"{}\"", stop.id);
         if let Some(visual) = &mut stop.visual {
@@ -160,6 +165,7 @@ pub fn prepare(
                 visual,
                 &format!("{stop_place} · visual"),
                 &context,
+                &roots,
                 &stored_images,
                 &images_dir,
                 &mut problems,
@@ -172,6 +178,7 @@ pub fn prepare(
                 visual,
                 &format!("{stop_place} · context.visual"),
                 &context,
+                &roots,
                 &stored_images,
                 &images_dir,
                 &mut problems,
@@ -401,6 +408,7 @@ fn prepare_visual(
     visual: &mut Visual,
     place: &str,
     context: &PrepareContext<'_>,
+    roots: &[PathBuf],
     stored_images: &BTreeSet<String>,
     images_dir: &Path,
     problems: &mut Vec<GuideProblem>,
@@ -417,15 +425,17 @@ fn prepare_visual(
         let stored =
             stored_images.contains(&image.file) && source.file_name() == Some(source.as_os_str());
         let resolved = if stored {
-            images_dir.join(source)
-        } else if source.is_absolute() {
-            source.to_path_buf()
+            Ok(images_dir.join(source))
         } else {
-            context.draft_dir.join(source)
+            resolve_image(context.images, &context.draft_dir.join(source), roots)
         };
-        match context.images.validate_image(&resolved) {
-            Ok(()) if stored => {}
-            Ok(()) => match resolved.to_str() {
+        let validated = resolved.and_then(|path| {
+            context.images.validate_image(&path)?;
+            Ok(path)
+        });
+        match validated {
+            Ok(_) if stored => {}
+            Ok(resolved) => match resolved.to_str() {
                 Some(text) => image.file = text.to_string(),
                 None => problems.push(GuideProblem {
                     place: format!("{image_place}.file"),
@@ -438,6 +448,21 @@ fn prepare_visual(
             }),
         }
     }
+}
+
+fn resolve_image(
+    images: &dyn ImageSource,
+    source: &Path,
+    roots: &[PathBuf],
+) -> Result<PathBuf, String> {
+    let resolved = images.canonical_path(source)?;
+    if !roots.iter().any(|root| resolved.starts_with(root)) {
+        return Err(format!(
+            "{}: image is outside the draft directory and workspace",
+            source.display()
+        ));
+    }
+    Ok(resolved)
 }
 
 fn kind_label(kind: FileKind) -> &'static str {
