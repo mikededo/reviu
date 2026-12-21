@@ -563,6 +563,24 @@ fn delivery_outcome_survives_review_reads_and_only_a_saved_receipt_closes() {
                     assert!(view.notice.unwrap().url.is_some(), "{case}");
                 }
                 assert_eq!(threads.messages.lock().unwrap().len(), 1, "{case}");
+                if sent && unreadable && !repaired {
+                    assert!(!desktop.close_requested(), "{case}");
+                    let notice = desktop
+                        .state
+                        .borrow()
+                        .notice
+                        .as_ref()
+                        .map(|notice| notice.text.clone());
+                    assert!(
+                        desktop.close_requested(),
+                        "{case}: second close was refused"
+                    );
+                    assert_eq!(
+                        notice.as_deref(),
+                        Some("No se pudo guardar el recibo del feedback enviado."),
+                        "{case}"
+                    );
+                }
                 desktop.shutdown();
             }
         }

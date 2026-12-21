@@ -966,10 +966,12 @@ impl AppState {
     }
 
     pub fn cancel_reload_for_pending_feedback(&mut self) {
-        self.set_notice(
-            NoticeKind::SaveFailure,
-            "Hay cambios de la revisión pendientes de guardar",
-        );
+        let notice = if self.has_deferred_deliveries() {
+            "No se pudo guardar el recibo del feedback enviado."
+        } else {
+            "Hay cambios de la revisión pendientes de guardar"
+        };
+        self.set_notice(NoticeKind::SaveFailure, notice);
         self.abandon_repo_reload();
     }
 

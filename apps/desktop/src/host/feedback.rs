@@ -113,11 +113,10 @@ impl Desktop {
         }
         // Refuse once so the reader learns what is at risk; a disk that keeps
         // failing must not trap them in the window.
-        if self.state.borrow().has_deferred_deliveries() {
-            self.cancel_reload_for_failed_feedback();
-            return false;
-        }
-        if !self.feedback_write_state().1 || self.close_refused.replace(true) {
+        let deferred = self.state.borrow().has_deferred_deliveries();
+        if !(deferred || self.feedback_write_state().1)
+            || (!(deferred && self.restarting()) && self.close_refused.replace(true))
+        {
             return true;
         }
         self.cancel_reload_for_failed_feedback();
