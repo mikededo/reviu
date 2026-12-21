@@ -10,7 +10,9 @@ use std::io::Read;
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
+use std::thread;
 use std::time::{Duration, Instant};
 
 /// Set on the second run, so it does not ask the shell again.
@@ -51,19 +53,36 @@ fn login_shell_path() -> Option<OsString> {
     let shell = std::env::var_os("SHELL").unwrap_or_else(|| OsString::from("/bin/zsh"));
     // `env` prints the exported PATH joined by colons whatever the shell, fish
     // included; `-l` reads the files where Homebrew and installers set it.
-    let mut child = Command::new(shell)
+    let child = Command::new(shell)
         .args(["-l", "-c", "/usr/bin/env"])
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
         .spawn()
         .ok()?;
+    path_from_child(child, SHELL_TIMEOUT)
+}
+
+fn path_from_child(mut child: Child, timeout: Duration) -> Option<OsString> {
     let started = Instant::now();
+    let mut stdout = child.stdout.take()?;
+    let (send, receive) = mpsc::channel();
+    thread::spawn(move || {
+        let mut output = Vec::new();
+        let path = stdout
+            .read_to_end(&mut output)
+            .ok()
+            .and_then(|_| path_in_env(&output));
+        let _ = send.send(path);
+    });
     loop {
+        let remaining = timeout.saturating_sub(started.elapsed());
         match child.try_wait() {
-            Ok(Some(status)) if status.success() => break,
-            Ok(None) if started.elapsed() < SHELL_TIMEOUT => {
-                std::thread::sleep(Duration::from_millis(10));
+            Ok(Some(status)) if status.success() => {
+                return receive.recv_timeout(remaining).ok().flatten();
+            }
+            Ok(None) if !remaining.is_zero() => {
+                thread::sleep(remaining.min(Duration::from_millis(10)))
             }
             _ => {
                 let _ = child.kill();
@@ -72,9 +91,6 @@ fn login_shell_path() -> Option<OsString> {
             }
         }
     }
-    let mut output = Vec::new();
-    child.stdout.take()?.read_to_end(&mut output).ok()?;
-    path_in_env(&output)
 }
 
 /// The PATH in `env` output. A startup file may print lines of its own before
@@ -131,6 +147,27 @@ mod tests {
         );
         assert_eq!(path_in_env(b"HOME=/Users/me\nMANPATH=/x\n"), None);
         assert_eq!(path_in_env(b"PATH=\n"), None);
+    }
+
+    #[test]
+    fn a_successful_shell_cannot_keep_startup_waiting_on_an_inherited_pipe() {
+        let mut child = Command::new("/bin/sh")
+            .args(["-c", "exec 3<&0; (read done <&3) & printf 'PATH=/test\\n'"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let inherited_stdin = child.stdin.take().unwrap();
+        assert!(child.wait().unwrap().success());
+        let (done, finished) = mpsc::channel::<()>();
+        let release = thread::spawn(move || {
+            let _ = finished.recv_timeout(Duration::from_secs(1));
+            drop(inherited_stdin);
+        });
+        let path = path_from_child(child, Duration::from_millis(20));
+        drop(done);
+        release.join().unwrap();
+        assert_eq!(path, None);
     }
 
     #[test]
