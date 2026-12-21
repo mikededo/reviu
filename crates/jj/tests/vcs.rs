@@ -415,6 +415,71 @@ fn diff_refresh_snapshots_unrecorded_changes() {
     );
 }
 
+fn operation_heads(root: &Path) -> Vec<String> {
+    let mut heads: Vec<_> = fs::read_dir(root.join(".jj/repo/op_heads/heads"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .collect();
+    heads.sort();
+    heads
+}
+
+#[test]
+fn refresh_snapshots_on_top_of_the_agents_operation() {
+    if !jj_available() {
+        return;
+    }
+    let fixture = setup();
+    let root = &fixture.root;
+    let cli = JjCli::new();
+    let repo = cli.repo(root).unwrap();
+    let workspaces = cli.workspaces(&repo).unwrap();
+    let default = find_workspace(&workspaces, "default");
+
+    run_jj(root, &["describe", "-m", "agent"]);
+    let agent = operation_heads(root).pop().unwrap();
+    fs::write(root.join("later.txt"), "later\n").unwrap();
+    let diff = cli.diff(&repo, default, Snapshot::Refresh).unwrap();
+
+    assert!(paths(&diff).contains(&"later.txt"));
+    assert_eq!(operation_heads(root).len(), 1);
+    let parents = run_jj(
+        root,
+        &[
+            "op",
+            "log",
+            "-n1",
+            "--no-graph",
+            "-T",
+            r#"parents.map(|op| op.id()).join(" ")"#,
+        ],
+    );
+    assert_eq!(parents, agent);
+}
+
+#[test]
+fn refresh_does_not_snapshot_a_stale_working_copy() {
+    if !jj_available() {
+        return;
+    }
+    let fixture = setup();
+    let cli = JjCli::new();
+    let repo = cli.repo(&fixture.root).unwrap();
+    let workspaces = cli.workspaces(&repo).unwrap();
+    let default = find_workspace(&workspaces, "default");
+    run_jj(&fixture.root, &["--ignore-working-copy", "new", "main"]);
+    let heads = operation_heads(&fixture.root);
+    fs::write(fixture.root.join("task.txt"), "later\n").unwrap();
+
+    let result = cli.diff(&repo, default, Snapshot::Refresh);
+    assert!(matches!(result, Err(PortError::JjStaleWorkingCopy)));
+    assert_eq!(operation_heads(&fixture.root), heads);
+    assert_eq!(
+        fs::read_to_string(fixture.root.join("task.txt")).unwrap(),
+        "later\n"
+    );
+}
+
 #[test]
 fn diff_shows_a_moved_file_as_one_rename() {
     if !jj_available() {

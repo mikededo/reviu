@@ -4,7 +4,7 @@ use std::process::Command;
 
 use reviu_core::domain::files::{FileContent, FileText, MAX_FILE_BYTES};
 use reviu_core::domain::workspace::{RepoPath, Workspace};
-use reviu_core::ports::{Snapshot, Vcs};
+use reviu_core::ports::{PortError, Snapshot, Vcs};
 use reviu_jj::JjCli;
 use tempfile::TempDir;
 
@@ -316,7 +316,7 @@ fn blame_marks_every_line_uncommitted_in_a_repository_without_commits() {
 }
 
 #[test]
-fn blame_with_concurrent_operation_heads_does_not_resolve_them() {
+fn opening_blame_and_refresh_leave_divergent_operations_for_jj() {
     if !jj_available() {
         return;
     }
@@ -344,9 +344,24 @@ fn blame_with_concurrent_operation_heads_does_not_resolve_them() {
     let err = cli
         .blame(&ws, &RepoPath::new("base.txt"), "base\n")
         .unwrap_err();
-    assert!(err.to_string().contains("more than one operation"), "{err}");
+    assert!(matches!(err, PortError::JjDivergentOperations));
+
+    write_file(&root, "later.txt", b"later\n");
+    let repo = cli.repo(&root).unwrap();
+    assert!(matches!(
+        JjCli::new().workspaces(&repo),
+        Err(PortError::JjDivergentOperations)
+    ));
+    assert!(matches!(
+        cli.list_files(&ws, Snapshot::Refresh),
+        Err(PortError::JjDivergentOperations)
+    ));
     assert_eq!(heads, entries("op_heads/heads"));
     assert_eq!(operations, entries("op_store/operations"));
+
+    run_jj(&root, &["status"]);
+    let files = cli.list_files(&ws, Snapshot::Refresh).unwrap();
+    assert!(files.contains(&RepoPath::new("later.txt")));
 }
 
 #[test]

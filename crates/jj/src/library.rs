@@ -39,9 +39,11 @@ use jj_lib::fileset::FilesetDiagnostics;
 use jj_lib::fileset::FilesetParseContext;
 use jj_lib::git::get_git_backend;
 use jj_lib::git::get_git_repo;
+use jj_lib::git_backend::GitRepoAtWorkdirError;
 use jj_lib::gitignore::GitIgnoreError;
 use jj_lib::gitignore::GitIgnoreFile;
 use jj_lib::id_prefix::IdPrefixContext;
+use jj_lib::lock::FileLock;
 use jj_lib::matchers::EverythingMatcher;
 use jj_lib::matchers::FilesMatcher;
 use jj_lib::matchers::Matcher;
@@ -54,6 +56,7 @@ use jj_lib::op_store::OperationId;
 use jj_lib::ref_name::WorkspaceName;
 use jj_lib::repo::ReadonlyRepo;
 use jj_lib::repo::Repo as _;
+use jj_lib::repo::RepoLoader;
 use jj_lib::repo_path::RepoPath;
 use jj_lib::repo_path::RepoPathBuf;
 use jj_lib::revset::RevsetDiagnostics;
@@ -66,6 +69,7 @@ use jj_lib::signing::Signer;
 use jj_lib::store::Store;
 use jj_lib::ui_path::RepoPathUiConverter;
 use jj_lib::working_copy::SnapshotOptions;
+use jj_lib::working_copy::WorkingCopyFreshness;
 use jj_lib::workspace::Workspace;
 use jj_lib::workspace::WorkspaceLoadError;
 use pollster::FutureExt as _;
@@ -373,7 +377,9 @@ impl Library {
         let session = session
             .lock()
             .unwrap_or_else(std::sync::PoisonError::into_inner);
-        Ok(RefsVersion::new(session.single_operation_head()?.hex()))
+        Ok(RefsVersion::new(
+            single_operation_head(session.workspace.repo_loader())?.hex(),
+        ))
     }
 
     pub(super) fn stack(
@@ -426,6 +432,24 @@ impl Library {
     }
 }
 
+fn single_operation_head(loader: &RepoLoader) -> Result<OperationId, PortError> {
+    let mut heads = loader
+        .op_heads_store()
+        .get_op_heads()
+        .block_on()
+        .map_err(repo_error)?;
+    match heads.pop() {
+        Some(head) if heads.is_empty() => Ok(head),
+        Some(_) => Err(PortError::JjDivergentOperations),
+        None => Err(invalid("jj has no operation head".into())),
+    }
+}
+
+fn load_head(loader: &RepoLoader, head: &OperationId) -> Result<Arc<ReadonlyRepo>, PortError> {
+    let operation = loader.load_operation(head).block_on().map_err(repo_error)?;
+    loader.load_at(&operation).block_on().map_err(repo_error)
+}
+
 impl Session {
     fn open(root: &Path) -> Result<Self, PortError> {
         let settings = settings_for(root)?;
@@ -434,78 +458,93 @@ impl Session {
         let loader = default_workspace_loader_factory()
             .create(root)
             .map_err(load_error)?;
-        let mut workspace = loader
+        let workspace = loader
             .load(settings.as_ref(), &store_factories, &working_copy_factories)
             .map_err(load_error)?;
-        let repo = workspace.load_at_head().block_on().map_err(repo_error)?;
-        let extensions = Arc::new(RevsetExtensions::default());
-        let id_prefix = IdPrefixContext::default();
-        id_prefix
-            .populate(repo.as_ref())
-            .map_err(|error| invalid(error.to_string()))?;
-        let _ = &mut workspace;
+        let loader = workspace.repo_loader();
+        let repo = load_head(loader, &single_operation_head(loader)?)?;
         Ok(Self {
             workspace,
             repo,
             settings,
-            extensions,
-            id_prefix,
+            extensions: Arc::new(RevsetExtensions::default()),
+            id_prefix: IdPrefixContext::default(),
             shared: SharedDiffs::default(),
             loose: None,
         })
     }
 
     fn refresh(&mut self, snapshot: Snapshot) -> Result<(), PortError> {
-        let operation = self.single_operation_head()?;
-        if snapshot == Snapshot::Refresh {
-            // The snapshot's operation is loaded below, with any it diverged from.
-            self.snapshot()?;
-        } else if operation == *self.repo.op_id() {
-            // Loading the head reads its view and index, which only a new
-            // operation changes.
-            return Ok(());
+        let loader = self.workspace.repo_loader();
+        let head = single_operation_head(loader)?;
+        let _git_lock = if snapshot == Snapshot::Refresh {
+            self.lock_git_import_export()?
+        } else {
+            None
+        };
+        if &head != self.repo.op_id() {
+            self.repo = load_head(loader, &head)?;
         }
-        let head = self
-            .workspace
-            .load_at_head()
-            .block_on()
-            .map_err(repo_error)?;
-        if head.op_id() != self.repo.op_id() {
-            self.id_prefix
-                .populate(head.as_ref())
-                .map_err(|error| invalid(error.to_string()))?;
-            self.repo = head;
+        if snapshot == Snapshot::Refresh {
+            self.snapshot()?;
         }
         Ok(())
     }
 
-    /// `@` is one operation. Divergent heads are left for the user to resolve.
-    fn single_operation_head(&self) -> Result<OperationId, PortError> {
-        let mut heads = self
-            .repo
-            .loader()
-            .op_heads_store()
-            .get_op_heads()
-            .block_on()
-            .map_err(|error| invalid(error.to_string()))?;
-        if let (Some(head), true) = (heads.pop(), heads.is_empty()) {
-            Ok(head)
-        } else {
-            Err(invalid(
-                "The \"@\" expression resolved to more than one operation".into(),
-            ))
+    fn lock_git_import_export(&self) -> Result<Option<FileLock>, PortError> {
+        let Ok(backend) = get_git_backend(self.repo.store()) else {
+            return Ok(None);
+        };
+        match backend.open_git_repo_at_workdir(self.workspace.workspace_root()) {
+            Ok(_) => {}
+            Err(
+                GitRepoAtWorkdirError::NotFound { .. } | GitRepoAtWorkdirError::Unrelated { .. },
+            ) => return Ok(None),
+            Err(error) => return Err(repo_error(error)),
         }
+        let path = self.workspace.repo_path().join("git_import_export.lock");
+        let lock = FileLock::try_lock(path)
+            .map_err(repo_error)?
+            .ok_or_else(|| invalid("jj is importing or exporting Git refs".into()))?;
+        Ok(Some(lock))
     }
 
     fn snapshot(&mut self) -> Result<(), PortError> {
         let workspace_name = self.workspace.workspace_name().to_owned();
         let workspace_root = self.workspace.workspace_root().to_path_buf();
-        let wc_commit = self.single("@")?;
         let mut locked = self
             .workspace
             .start_working_copy_mutation()
             .block_on()
-            .map_err(|error| invalid(error.to_string()))?;
+            .map_err(repo_error)?;
+        let working_copy = |repo: &ReadonlyRepo| {
+            let id = repo
+                .view()
+                .get_wc_commit_id(&workspace_name)
+                .ok_or_else(|| invalid("missing jj working-copy commit".into()))?;
+            repo.store().get_commit(id).map_err(repo_error)
+        };
+        let mut wc_commit = working_copy(&self.repo)?;
+        match WorkingCopyFreshness::check_stale(locked.locked_wc(), &wc_commit, &self.repo)
+            .block_on()
+            .map_err(repo_error)?
+        {
+            WorkingCopyFreshness::Fresh => {}
+            WorkingCopyFreshness::Updated(operation) => {
+                self.repo = self
+                    .repo
+                    .reload_at(&operation)
+                    .block_on()
+                    .map_err(repo_error)?;
+                wc_commit = working_copy(&self.repo)?;
+            }
+            WorkingCopyFreshness::WorkingCopyStale | WorkingCopyFreshness::SiblingOperation => {
+                return Err(PortError::JjStaleWorkingCopy);
+            }
+        }
+        if &single_operation_head(self.repo.loader())? != self.repo.op_id() {
+            return Err(PortError::JjStaleWorkingCopy);
+        }
         let (new_tree, _) = {
             let matcher = auto_track_matcher(&self.settings, &workspace_root)?;
             let ignores = base_ignores(self.repo.store())?;

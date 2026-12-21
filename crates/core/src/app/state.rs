@@ -43,7 +43,7 @@ use crate::domain::workspace::{
     CommitId, RefsVersion, Repo, RepoPath, Revision, Workspace, WorkspaceBookmarks, WorkspaceKey,
     WorkspaceKind, WorkspaceLayout, WorkspaceParent,
 };
-use crate::ports::{DiffTarget, ReviewStore, Snapshot, ThreadInfo, Threads, Vcs};
+use crate::ports::{DiffTarget, PortError, ReviewStore, Snapshot, ThreadInfo, Threads, Vcs};
 
 pub use crate::domain::settings::{
     DiffLayout, FileKind, FileRule, Settings, TestBody, ThemeChoice,
@@ -1686,7 +1686,7 @@ pub fn run_effect_with_preview(
                 ),
                 None => ports.vcs.diff(&repo, &workspace, snapshot),
             }
-            .map_err(|error| error.to_string());
+            .map_err(vcs_error);
             Msg::DiffLoaded { request, result }
         }
         Effect::LoadStack {
@@ -1733,7 +1733,7 @@ pub fn run_effect_with_preview(
                     .vcs
                     .compare(&repo, &workspace, &base, head.as_ref(), snapshot),
             }
-            .map_err(|error| error.to_string());
+            .map_err(vcs_error);
             Msg::DiffLoaded { request, result }
         }
         Effect::SaveReview {
@@ -1772,6 +1772,14 @@ pub fn run_effect_with_preview(
     }
 }
 
+fn vcs_error(error: PortError) -> String {
+    match error {
+        PortError::JjDivergentOperations => "jj tiene operaciones divergentes en este repositorio. Ejecuta `jj status` en él y vuelve a intentarlo.".into(),
+        PortError::JjStaleWorkingCopy => "La copia de trabajo de jj está desactualizada. Ejecuta `jj workspace update-stale` y vuelve a intentarlo.".into(),
+        other => other.to_string(),
+    }
+}
+
 fn load_repo(
     ports: &Ports,
     vcs: &dyn Vcs,
@@ -1779,7 +1787,7 @@ fn load_repo(
     threads: impl Fn(&Workspace) -> Vec<ThreadInfo>,
 ) -> Result<(Repo, Vec<WorkspaceEntry>), String> {
     let repo = vcs.repo(cwd).map_err(|error| error.to_string())?;
-    let workspaces = vcs.workspaces(&repo).map_err(|error| error.to_string())?;
+    let workspaces = vcs.workspaces(&repo).map_err(vcs_error)?;
     let entries = workspaces
         .into_iter()
         .map(|workspace| {

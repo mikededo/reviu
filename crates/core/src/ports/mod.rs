@@ -29,6 +29,10 @@ pub enum PortError {
     Io(#[from] std::io::Error),
     #[error("invalid data: {0}")]
     InvalidData(String),
+    #[error("jj has divergent operation heads")]
+    JjDivergentOperations,
+    #[error("the jj working copy is stale")]
+    JjStaleWorkingCopy,
     #[error("the thread is waiting for user input")]
     ThreadAwaitingUser,
     #[error("the message was used as an answer to a thread question")]

@@ -378,7 +378,7 @@ impl Ports {
                     .vcs
                     .diff_if_changed(&repo, &workspace, snapshot, previous)
                     .transpose()?
-                    .map_err(|error| error.to_string());
+                    .map_err(super::vcs_error);
                 Some(Msg::DiffLoaded { request, result })
             }
             Effect::LoadStats {
@@ -390,7 +390,7 @@ impl Ports {
                     .vcs
                     .diff_if_changed(&repo, &workspace, Snapshot::Skip, previous)
                     .transpose()?
-                    .map_err(|error| error.to_string());
+                    .map_err(super::vcs_error);
                 Some(Msg::StatsLoaded {
                     workspace: workspace.name,
                     request,

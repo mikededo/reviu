@@ -661,7 +661,7 @@ pub(super) fn run_effect(ports: &Ports, effect: Effect) -> Msg {
                 .vcs
                 .list_files(&workspace, snapshot)
                 .map(|paths| Arc::new(RepoFiles::new(paths)))
-                .map_err(|error| error.to_string());
+                .map_err(super::vcs_error);
             Msg::Files(FilesMsg::Listed { request, result })
         }
         Effect::ReadFile {
@@ -672,7 +672,7 @@ pub(super) fn run_effect(ports: &Ports, effect: Effect) -> Msg {
             let result = ports
                 .vcs
                 .read_file(&workspace, &path)
-                .map_err(|error| error.to_string());
+                .map_err(super::vcs_error);
             Msg::Files(FilesMsg::Read {
                 request,
                 path,
@@ -688,7 +688,7 @@ pub(super) fn run_effect(ports: &Ports, effect: Effect) -> Msg {
             let result = ports
                 .vcs
                 .blame(&workspace, &path, &text)
-                .map_err(|error| error.to_string());
+                .map_err(super::vcs_error);
             Msg::Files(FilesMsg::Blamed {
                 request,
                 path,
