@@ -627,6 +627,11 @@ fn wrapped_and_unwrapped_lines_follow_the_wrap_setting() {
     assert!(app.wait_until(|app| app.find(r#"role:treeitem "a.rs""#).is_some()));
     app.click(r#"role:treeitem "a.rs""#);
     assert!(app.wait_until(|app| app.find("files-viewer-list").is_some()));
+    let key = FileKey::from_text("src/a.rs", FileText::new(content).fingerprint());
+    assert!(
+        app.wait_until(|_| desktop.file_syntax.borrow_mut().get(&key).is_some()),
+        "syntax highlighting did not finish for src/a.rs"
+    );
     assert!(
         app.wait_until(|app| app.bounds("files-line-1").height > 25.),
         "a long line did not wrap: {}",
