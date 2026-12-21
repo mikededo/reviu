@@ -88,6 +88,25 @@ fn show(app: &mut TestApp, cards: usize, settled: bool) {
 }
 
 #[test]
+fn the_launcher_rows_show_hover_as_fill_and_keep_their_ink() {
+    let mut app = mount(720.);
+    show(&mut app, 5, true);
+
+    super::assert_hover_changes_fill_not_ink(
+        &mut app,
+        "home-search",
+        "Abrir un workspace…",
+        "home-open-project",
+    );
+    super::assert_hover_changes_fill_not_ink(
+        &mut app,
+        "home-open-project",
+        "Abrir proyecto…",
+        "home-search",
+    );
+}
+
+#[test]
 fn home_island_keeps_its_top_while_recents_load_arrive_or_run_out() {
     let mut app = mount(720.);
     show(&mut app, 5, true);

@@ -18,7 +18,7 @@ return function(text: string, id: string?): Node
 			font = "$font.mono",
 			weight = "$font.weight.light",
 			text_size = "$font.size.xs",
-			color = "$text.tertiary",
+			color = "$text.secondary",
 		},
 	}
 end
