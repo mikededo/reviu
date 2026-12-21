@@ -233,6 +233,10 @@ end
 
 return {
 	Appearance = ui.component(function(props: Props): Node
+		local function strip_test_indent(): boolean
+			local code = Model.snapshot(props.read).code
+			return type(code) == "table" and code.strip_test_indent == true
+		end
 		return ui.column {
 			id = "settings-appearance",
 			w_full = true,
@@ -255,6 +259,17 @@ return {
 					end,
 				}),
 			},
+			Layout.section("Código", Layout.rows {
+				Layout.switch_row {
+					id = "settings-strip-test-indent",
+					label = "Quitar la sangría de los tests",
+					description = "Cada test abierto empieza en el margen, aunque esté dentro de un describe.",
+					on = strip_test_indent,
+					on_toggle = function()
+						props.dispatch("set_strip_test_indent", not strip_test_indent())
+					end,
+				},
+			}),
 			theme_group("Temas oscuros", "dark", props),
 			theme_group("Temas claros", "light", props),
 		}

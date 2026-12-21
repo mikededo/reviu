@@ -6484,6 +6484,113 @@ fn a_shared_blank_uses_the_new_test_owner_for_drafts_on_either_side() {
 }
 
 #[test]
+fn a_renamed_test_dedents_shared_context_using_its_own_declaration() {
+    use reviu_core::app::view::{RowView, row_view};
+
+    let mut state = state_with_workspaces(&["a"]);
+    load_modified_test(
+        &mut state,
+        "@@ -2,3 +2,3 @@\n-  it('old', () => {\n+  it('new', () => {\n     check();\n   })\n",
+        "describe('suite', () => {\n  it('old', () => {\n    check();\n  })\n})\n",
+    );
+    update(&mut state, Msg::SetStripTestIndent(true));
+    for title in ["new", "old"] {
+        let header = (2..open(&state).rows.rows.len())
+            .find(|&row| matches!(row_view(&state, row), Some(RowView::Test { title: name, .. }) if name == title))
+            .unwrap();
+        update(&mut state, Msg::ToggleTest(header));
+        for (row, number, expected) in [(header + 2, 3, "  check();"), (header + 3, 4, "})")] {
+            update(&mut state, Msg::SetLayout(DiffLayout::Unified));
+            assert!(
+                matches!(row_view(&state, row), Some(RowView::Line {text, old_no: Some(old), new_no: Some(new), ..})
+                if text == expected && old == number && new == number),
+                "{title}: {:?}",
+                row_view(&state, row)
+            );
+            update(&mut state, Msg::SetLayout(DiffLayout::Split));
+            assert!(
+                matches!(row_view(&state, row), Some(RowView::SplitLine {left: Some(left), right: Some(right), ..})
+                if left.text == expected && right.text == expected && left.no == number && right.no == number),
+                "{title}: {:?}",
+                row_view(&state, row)
+            );
+        }
+        update(&mut state, Msg::ToggleTest(header));
+    }
+}
+
+#[test]
+fn test_indent_only_removes_the_common_whitespace_prefix() {
+    use reviu_core::app::view::{RowView, row_view};
+
+    let mut state = state_with_workspaces(&["a"]);
+    load_modified_test(
+        &mut state,
+        "@@ -2,2 +2,4 @@\n   it('nested', () => {\n+\t  check(1);\n+ \t  check(2);\n   })\n",
+        "describe('suite', () => {\n  it('nested', () => {\n  })\n})\n",
+    );
+    update(&mut state, Msg::ToggleTest(2));
+    update(&mut state, Msg::SetStripTestIndent(true));
+    for (row, expected, span) in [(4, "\t  check(1);", (4, 9)), (5, "   check(2);", (3, 8))] {
+        let Some(RowView::Line {
+            text,
+            display_offset,
+            ..
+        }) = row_view(&state, row)
+        else {
+            panic!("expected a test body line at {row}");
+        };
+        assert_eq!(text, expected);
+        assert_eq!(display_offset.span(4, 9), Some(span));
+    }
+}
+
+#[test]
+fn removing_test_indent_projects_text_and_spans_without_moving_targets() {
+    use reviu_core::app::view::{RowView, diff_target, row_view};
+
+    let mut state = state_with_workspaces(&["a"]);
+    load_modified_test(
+        &mut state,
+        "@@ -2,3 +2,3 @@\n  it('nested', () => {\n- \treturn 1;\n+ \treturn 2;\n  })\n",
+        "describe('suite', () => {\n it('nested', () => {\n \treturn 1;\n })\n})\n",
+    );
+    update(&mut state, Msg::ToggleTest(2));
+    let before = diff_target(&state, 5, Side::New).unwrap();
+    assert_eq!(before.line, 3);
+    assert!(
+        matches!(row_view(&state, 5), Some(RowView::Line {text, ..}) if text == " \treturn 2;")
+    );
+
+    update(&mut state, Msg::SetStripTestIndent(true));
+    let Some(RowView::Line {
+        text,
+        display_offset,
+        new_no,
+        ..
+    }) = row_view(&state, 5)
+    else {
+        panic!("no added line in the open test");
+    };
+    assert_eq!(text, " return 2;");
+    let (start, end) = display_offset.span(2, 8).unwrap();
+    assert_eq!(&text[start..end], "return");
+    assert_eq!(display_offset.span(0, 1), None);
+    assert_eq!(new_no, Some(3));
+    assert_eq!(diff_target(&state, 5, Side::New), Some(before));
+
+    update(&mut state, Msg::SetLayout(DiffLayout::Split));
+    assert!(
+        matches!(row_view(&state, 4), Some(RowView::SplitLine {left: Some(left), right: Some(right), ..})
+        if left.no == 3 && left.text == " return 1;" && right.no == 3 && right.text == " return 2;")
+    );
+
+    update(&mut state, Msg::SetSimplifiedTests(false));
+    assert!((0..open(&state).rows.rows.len()).any(|row| matches!(row_view(&state, row),
+        Some(RowView::SplitLine {right: Some(right), ..}) if right.no == 3 && right.text == " \treturn 2;")));
+}
+
+#[test]
 fn unchanged_sibling_draft_is_valid_and_reveal_reopens_its_test() {
     use reviu_core::app::view::{diff_target, drafts};
     use reviu_core::domain::review::Anchor;

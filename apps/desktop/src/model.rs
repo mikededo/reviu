@@ -12,7 +12,7 @@ use reviu_core::app::state::{
 };
 use reviu_core::app::updates::{self, UpdateDetails, UpdateIntent, UpdateStage};
 use reviu_core::app::view::{
-    self, HomeCard, ProjectItem, ProjectState, RowView, SideLine, SidebarConnector,
+    self, DisplayOffset, HomeCard, ProjectItem, ProjectState, RowView, SideLine, SidebarConnector,
     SidebarConnectorStart, SidebarConnectors, SidebarItem, SidebarLevel, SidebarProject,
     TreeRowView,
 };
@@ -541,6 +541,10 @@ fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
             Value::Bool(state.settings.compact_headers),
         ),
         ("wrap", Value::Bool(state.settings.wrap_code)),
+        (
+            "strip_test_indent",
+            Value::Bool(state.settings.strip_test_indent),
+        ),
         ("count", count(view::row_count(state))),
         ("sticky", Value::List(sticky.into())),
         ("version", Value::Num(version as f64)),
@@ -752,6 +756,7 @@ pub(crate) fn row_view_value(
             old_no,
             new_no,
             text,
+            display_offset,
             one_sided,
         } => Value::record([
             ("type", Value::from("line")),
@@ -762,7 +767,10 @@ pub(crate) fn row_view_value(
             ("new_no", new_no.map_or(Value::Nil, number)),
             ("text", Value::from(text.as_str())),
             ("one_sided", Value::Bool(*one_sided)),
-            ("spans", spans_value(syntax.map(|s| s.line.as_slice()))),
+            (
+                "spans",
+                display_spans(syntax.map(|s| s.line.as_slice()), *display_offset),
+            ),
         ]),
         RowView::SplitLine {
             left,
@@ -807,22 +815,27 @@ fn side_line_value(line: &SideLine, spans: Option<&[crate::syntax::SyntaxSpan]>)
         ("kind", Value::from(line_kind_name(line.kind))),
         ("no", number(line.no)),
         ("text", Value::from(line.text.as_str())),
-        ("spans", spans_value(spans)),
+        ("spans", display_spans(spans, line.display_offset)),
     ])
 }
 
 pub(crate) fn spans_value(spans: Option<&[crate::syntax::SyntaxSpan]>) -> Value {
+    display_spans(spans, DisplayOffset::default())
+}
+
+fn display_spans(spans: Option<&[crate::syntax::SyntaxSpan]>, offset: DisplayOffset) -> Value {
     let Some(spans) = spans else {
         return Value::Nil;
     };
     let items: Vec<Value> = spans
         .iter()
-        .map(|span| {
-            Value::record([
-                ("start", count(span.start)),
-                ("finish", count(span.end)),
+        .filter_map(|span| {
+            let (start, end) = offset.span(span.start, span.end)?;
+            Some(Value::record([
+                ("start", count(start)),
+                ("finish", count(end)),
                 ("token", Value::from(span.token.as_str())),
-            ])
+            ]))
         })
         .collect();
     Value::List(items.into())

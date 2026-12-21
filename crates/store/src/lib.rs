@@ -324,6 +324,7 @@ fn remove_preferences(state: &mut serde_json::Value) {
             "set_apart",
             "simplified_tests",
             "test_body",
+            "strip_test_indent",
             "guide_rules",
             "guide_days",
             "wrap_code",

@@ -146,6 +146,8 @@ pub struct Settings {
     pub simplified_tests: bool,
     #[serde(skip_serializing_if = "TestBody::is_default")]
     pub test_body: TestBody,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub strip_test_indent: bool,
     pub guide_rules: String,
     pub guide_days: u32,
     // Written only when they differ from the default: an older Reviu refuses settings it
@@ -188,6 +190,7 @@ impl Default for Settings {
             set_apart: true,
             simplified_tests: true,
             test_body: TestBody::default(),
+            strip_test_indent: false,
             guide_rules: String::new(),
             guide_days: 14,
             guide_rail_open: false,
@@ -215,6 +218,7 @@ struct SettingsJson {
     set_apart: bool,
     simplified_tests: bool,
     test_body: TestBody,
+    strip_test_indent: bool,
     guide_rules: String,
     guide_days: u32,
     guide_rail_open: bool,
@@ -236,6 +240,7 @@ impl Default for SettingsJson {
             set_apart: defaults.set_apart,
             simplified_tests: defaults.simplified_tests,
             test_body: defaults.test_body,
+            strip_test_indent: defaults.strip_test_indent,
             hide_empty: defaults.hide_empty,
             themes: defaults.themes,
             dark_theme: defaults.dark_theme,
@@ -270,6 +275,7 @@ impl<'de> Deserialize<'de> for Settings {
             set_apart: json.set_apart,
             simplified_tests: json.simplified_tests,
             test_body: json.test_body,
+            strip_test_indent: json.strip_test_indent,
             guide_rules: json.guide_rules,
             guide_days: json.guide_days.min(365),
             guide_rail_open: json.guide_rail_open,

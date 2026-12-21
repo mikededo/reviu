@@ -1152,6 +1152,7 @@ struct CodeInput {
     comments_panel_width: Option<u32>,
     compact_headers: bool,
     wrap_code: bool,
+    strip_test_indent: bool,
     set_apart: bool,
     simplified_tests: bool,
     files: FileRules,
@@ -1182,6 +1183,7 @@ impl CodeInput {
             comments_panel_width: state.settings.comments_panel_width,
             compact_headers: state.settings.compact_headers,
             wrap_code: state.settings.wrap_code,
+            strip_test_indent: state.settings.strip_test_indent,
             set_apart: state.settings.set_apart,
             simplified_tests: state.settings.simplified_tests,
             files: state.settings.files,
@@ -1200,6 +1202,7 @@ impl CodeInput {
         self.comments_panel_width = state.settings.comments_panel_width;
         self.compact_headers = state.settings.compact_headers;
         self.wrap_code = state.settings.wrap_code;
+        self.strip_test_indent = state.settings.strip_test_indent;
         self.set_apart = state.settings.set_apart;
         self.simplified_tests = state.settings.simplified_tests;
         self.files = state.settings.files;
@@ -1225,6 +1228,7 @@ impl CodeInput {
             || self.comments_panel_width != state.settings.comments_panel_width
             || self.compact_headers != state.settings.compact_headers
             || self.wrap_code != state.settings.wrap_code
+            || self.strip_test_indent != state.settings.strip_test_indent
             || self.set_apart != state.settings.set_apart
             || self.simplified_tests != state.settings.simplified_tests
             || self.files != state.settings.files

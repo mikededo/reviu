@@ -1156,6 +1156,7 @@ pub enum Msg {
     SetApart(bool),
     SetSimplifiedTests(bool),
     SetTestBody(TestBody),
+    SetStripTestIndent(bool),
     SortTests(TestSort),
     ToggleTest(usize),
     SetHideEmpty(bool),
@@ -2180,6 +2181,10 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 state.settings.test_body = body;
                 rebuild_rows(state);
             }
+            save_settings_if_loaded(state)
+        }
+        Msg::SetStripTestIndent(strip) => {
+            state.settings.strip_test_indent = strip;
             save_settings_if_loaded(state)
         }
         Msg::SetHideEmpty(hide) => set_hide_empty(state, hide),

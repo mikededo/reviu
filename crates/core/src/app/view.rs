@@ -1282,6 +1282,8 @@ pub enum RowView {
         old_no: Option<u32>,
         new_no: Option<u32>,
         text: String,
+        #[serde(skip)]
+        display_offset: DisplayOffset,
         one_sided: bool,
     },
     SplitLine {
@@ -1300,6 +1302,8 @@ pub struct SideLine {
     pub kind: LineKind,
     pub no: u32,
     pub text: String,
+    #[serde(skip)]
+    pub display_offset: DisplayOffset,
 }
 
 pub fn row_count(state: &AppState) -> usize {
@@ -1742,11 +1746,18 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
                 .get(hunk)?
                 .lines
                 .get(line)?;
+            let side = if line.kind == LineKind::Removed {
+                Side::Old
+            } else {
+                Side::New
+            };
+            let (text, display_offset) = display_line(line, test_indent(state, file, hunk, side));
             Some(RowView::Line {
                 kind: line.kind,
                 old_no: line.old_no,
                 new_no: line.new_no,
-                text: line.text.as_str().to_string(),
+                text,
+                display_offset,
                 one_sided,
             })
         }
@@ -1757,8 +1768,12 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
             right,
         } => {
             let lines = &open.rows.file(diff, file)?.hunks.get(hunk)?.lines;
-            let left = left.and_then(|index| lines.get(index).map(|line| side_line(line, true)));
-            let right = right.and_then(|index| lines.get(index).map(|line| side_line(line, false)));
+            let side = |index: Option<usize>, side| {
+                let line = lines.get(index?)?;
+                Some(side_line(line, side, test_indent(state, file, hunk, side)))
+            };
+            let left = side(left, Side::Old);
+            let right = side(right, Side::New);
             Some(RowView::SplitLine {
                 left,
                 right,
@@ -1918,17 +1933,81 @@ fn one_sided(file: &FileDiff) -> bool {
     matches!(file.status, FileStatus::Added | FileStatus::Deleted)
 }
 
-fn side_line(line: &Line, old_side: bool) -> SideLine {
-    let no = if old_side {
+fn test_indent(state: &AppState, file: usize, hunk: usize, side: Side) -> &str {
+    if !state.settings.strip_test_indent {
+        return "";
+    }
+    state
+        .open
+        .as_ref()
+        .and_then(|open| open.rows.outlines.get(&file))
+        .and_then(|outline| outline.tests.get(hunk))
+        .map_or("", |test| match side {
+            Side::Old => test.old_indent.as_ref(),
+            Side::New => test.new_indent.as_ref(),
+        })
+}
+
+pub const CODE_TAB_WIDTH: usize = 2;
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DisplayOffset(usize);
+
+impl DisplayOffset {
+    pub fn span(self, start: usize, end: usize) -> Option<(usize, usize)> {
+        let start = start.saturating_sub(self.0);
+        let end = end.saturating_sub(self.0);
+        (start < end).then_some((start, end))
+    }
+}
+
+fn display_line(line: &Line, indent: &str) -> (String, DisplayOffset) {
+    let text = line.text.as_str();
+    let prefix = text.chars().zip(indent.chars()).take_while(|(a, b)| a == b);
+    let mut column = 0;
+    let mut bytes = 0;
+    let mut shown = 0;
+    for (ch, _) in prefix {
+        let width = if ch == '\t' {
+            CODE_TAB_WIDTH - column % CODE_TAB_WIDTH
+        } else {
+            1
+        };
+        column += width;
+        bytes += ch.len_utf8();
+        shown += if ch == '\t' { width } else { ch.len_utf8() };
+    }
+    let rest = &text[bytes..];
+    if bytes == 0 || !rest.contains('\t') {
+        return (rest.to_owned(), DisplayOffset(shown));
+    }
+    let mut display = String::with_capacity(rest.len());
+    for ch in rest.chars() {
+        if ch == '\t' {
+            let width = CODE_TAB_WIDTH - column % CODE_TAB_WIDTH;
+            display.extend(std::iter::repeat_n(' ', width));
+            column += width;
+        } else {
+            display.push(ch);
+            column += 1;
+        }
+    }
+    (display, DisplayOffset(shown))
+}
+
+fn side_line(line: &Line, side: Side, indent: &str) -> SideLine {
+    let no = if side == Side::Old {
         line.old_no.or(line.new_no)
     } else {
         line.new_no.or(line.old_no)
     }
     .unwrap_or(0);
+    let (text, display_offset) = display_line(line, indent);
     SideLine {
         kind: line.kind,
         no,
-        text: line.text.as_str().to_string(),
+        text,
+        display_offset,
     }
 }
 

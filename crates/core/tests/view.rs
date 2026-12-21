@@ -710,6 +710,7 @@ fn row_view_maps_every_unified_variant_and_handles_missing_states() {
             old_no: Some(10),
             new_no: Some(10),
             text: "ctx".to_string(),
+            display_offset: Default::default(),
             one_sided: false,
         })
     );
@@ -720,6 +721,7 @@ fn row_view_maps_every_unified_variant_and_handles_missing_states() {
             old_no: Some(11),
             new_no: None,
             text: "old".to_string(),
+            display_offset: Default::default(),
             one_sided: false,
         })
     );
@@ -730,6 +732,7 @@ fn row_view_maps_every_unified_variant_and_handles_missing_states() {
             old_no: None,
             new_no: Some(11),
             text: "new".to_string(),
+            display_offset: Default::default(),
             one_sided: false,
         })
     );
@@ -740,6 +743,7 @@ fn row_view_maps_every_unified_variant_and_handles_missing_states() {
             old_no: None,
             new_no: Some(12),
             text: "added".to_string(),
+            display_offset: Default::default(),
             one_sided: false,
         })
     );
@@ -878,11 +882,13 @@ fn row_view_maps_split_lines_with_old_and_new_numbers() {
                 kind: LineKind::Context,
                 no: 10,
                 text: "ctx".to_string(),
+                display_offset: Default::default(),
             }),
             right: Some(SideLine {
                 kind: LineKind::Context,
                 no: 10,
                 text: "ctx".to_string(),
+                display_offset: Default::default(),
             }),
             one_sided: false,
         })
@@ -894,11 +900,13 @@ fn row_view_maps_split_lines_with_old_and_new_numbers() {
                 kind: LineKind::Removed,
                 no: 11,
                 text: "old".to_string(),
+                display_offset: Default::default(),
             }),
             right: Some(SideLine {
                 kind: LineKind::Added,
                 no: 11,
                 text: "new".to_string(),
+                display_offset: Default::default(),
             }),
             one_sided: false,
         })
@@ -911,6 +919,7 @@ fn row_view_maps_split_lines_with_old_and_new_numbers() {
                 kind: LineKind::Added,
                 no: 12,
                 text: "added".to_string(),
+                display_offset: Default::default(),
             }),
             one_sided: false,
         })

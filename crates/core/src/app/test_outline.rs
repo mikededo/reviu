@@ -37,6 +37,8 @@ pub(crate) struct Test {
     pub extra: usize,
     pub additions: usize,
     pub deletions: usize,
+    pub old_indent: Box<str>,
+    pub new_indent: Box<str>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -450,17 +452,18 @@ fn declaration(lines: &[&str], i: usize) -> Option<Declaration> {
     Some(result)
 }
 
-struct Span {
+struct Span<'a> {
     title: String,
     extra: usize,
     range: std::ops::Range<usize>,
+    indent: &'a str,
 }
 
 fn indent(line: &str) -> usize {
     line.len() - line.trim_start().len()
 }
 
-fn declarations(lines: &[&str]) -> BTreeMap<Key, Span> {
+fn declarations<'a>(lines: &[&'a str]) -> BTreeMap<Key, Span<'a>> {
     // Find each declaration once. Even a malformed body ends before the next
     // declaration; only Go's nested subtests turn a test into a suite.
     let mut headers = Vec::new();
@@ -546,12 +549,18 @@ fn declarations(lines: &[&str]) -> BTreeMap<Key, Span> {
             occurrence: *occurrence,
         };
         *occurrence += 1;
+        let declaration_line = lines[if line.starts_with("#[") {
+            decl.last
+        } else {
+            start
+        }];
         found.insert(
             key,
             Span {
                 title: decl.title,
                 extra: decl.extra,
                 range: first..end,
+                indent: &declaration_line[..indent(declaration_line)],
             },
         );
     }
@@ -578,6 +587,8 @@ fn outside_test(runs: &[Hunk]) -> Test {
         extra: 0,
         additions: lines.clone().filter(|l| l.kind == LineKind::Added).count(),
         deletions: lines.filter(|l| l.kind == LineKind::Removed).count(),
+        old_indent: Box::default(),
+        new_indent: Box::default(),
     }
 }
 
@@ -691,6 +702,8 @@ impl Outline {
                 extra: span.extra,
                 additions: body.iter().filter(|l| l.kind == LineKind::Added).count(),
                 deletions: body.iter().filter(|l| l.kind == LineKind::Removed).count(),
+                old_indent: before.as_ref().unwrap_or(span).indent.into(),
+                new_indent: after.as_ref().unwrap_or(span).indent.into(),
             });
             hunks.push(hunk(body));
         }

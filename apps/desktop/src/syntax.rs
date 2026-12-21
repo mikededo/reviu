@@ -1,6 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::sync::Arc;
 
+use reviu_core::app::view::CODE_TAB_WIDTH as TAB_WIDTH;
 use reviu_core::domain::diff::{FileDiff, LineKind};
 use zeron_syntax::{
     HighlightKind, HighlightLimits, HighlightRequest, LanguageId, highlight_with_limits,
@@ -10,7 +11,6 @@ use zeron_syntax::{
 pub(crate) const VERSION_KEY: &str = "app.syntax.version";
 
 const CACHE_CAPACITY: usize = 64;
-const TAB_WIDTH: usize = 2;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SyntaxToken {

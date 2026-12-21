@@ -296,6 +296,10 @@ fn open_modified_test(settings: Settings) -> (super::Harness, TestApp) {
     let patch = format!(
         "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -8,2 +8,4 @@\n   before();\n+  first();\n+  second();\n   after();\n"
     );
+    open_test(settings, patch, source)
+}
+
+fn open_test(settings: Settings, patch: String, source: String) -> (super::Harness, TestApp) {
     let mut harness = base_harness(settings, move |_, _| {
         Ok(Diff {
             range: DiffRange {
@@ -380,6 +384,38 @@ fn choose_test_body(app: &mut TestApp, choice: &str) {
     app.click(&format!(r#"#settings-test-body >> role:radio "{choice}""#));
     app.keys("Escape");
     assert!(app.wait_until(|app| !app.shown("settings-modal")));
+}
+
+#[test]
+fn appearance_switch_removes_indentation_from_an_already_open_test() {
+    let patch = "diff --git a/a.test.ts b/a.test.ts\n--- a/a.test.ts\n+++ b/a.test.ts\n@@ -2,3 +2,3 @@\n   it('focused', () => {\n-    old();\n+    new();\n   })\n";
+    let source = "describe('suite', () => {\n  it('focused', () => {\n    old();\n  })\n})\n";
+    let (harness, mut app) = open_test(Settings::default(), patch.into(), source.into());
+    let indented = r#"#diff-list >> "    new();""#;
+    let stripped = r#"#diff-list >> "  new();""#;
+    assert!(app.wait_until(|app| app.shown(indented)), "{}", app.tree());
+    app.click("settings-btn");
+    assert!(app.wait_until(|app| app.shown("settings-modal")));
+    settle_motion(&mut app);
+    app.click("settings-nav-appearance");
+    assert!(app.wait_until(|app| app.shown("settings-strip-test-indent")));
+    app.click("settings-strip-test-indent");
+    app.keys("Escape");
+    assert!(
+        app.wait_until(|app| {
+            !app.shown("settings-modal") && app.shown(stripped) && !app.shown(indented)
+        }),
+        "{}",
+        app.tree()
+    );
+    app.click("line-gutter-new-6");
+    wait_composer(&mut app, "Nuevo comentario · a.test.ts · L3");
+    app.fill("comment-composer-input", "Revisar");
+    app.click("comment-composer-save");
+    wait_saved(&harness, &mut app, |review| {
+        matches!(&review.drafts[..], [Comment { target: Target::Lines(anchor), .. }]
+            if anchor.side == Side::New && anchor.start == 3 && anchor.excerpt == "    new();")
+    });
 }
 
 #[test]

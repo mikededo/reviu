@@ -54,6 +54,11 @@ impl FileConfigStore {
             _ => return Err(self.invalid("code.layout must be unified or split")),
         };
         settings.wrap_code = flag(code.get("wrap"), "code.wrap", defaults.wrap_code)?;
+        settings.strip_test_indent = flag(
+            code.get("strip_test_indent"),
+            "code.strip_test_indent",
+            defaults.strip_test_indent,
+        )?;
         settings.compact_headers = flag(
             code.get("compact_actions"),
             "code.compact_actions",
@@ -143,6 +148,11 @@ impl FileConfigStore {
             },
         );
         set(code, "wrap", settings.wrap_code);
+        if settings.strip_test_indent {
+            set(code, "strip_test_indent", true);
+        } else {
+            code.remove("strip_test_indent");
+        }
         set(code, "compact_actions", settings.compact_headers);
         let visibility = section(root, "visibility")?;
         set(visibility, "set_apart", settings.set_apart);

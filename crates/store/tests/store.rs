@@ -1151,6 +1151,32 @@ fn test_body_round_trips_without_writing_the_default() {
 }
 
 #[test]
+fn strip_test_indent_round_trips_without_writing_the_default() {
+    let dir = tempdir().unwrap();
+    let store = FsStore::new(dir.path().to_owned());
+    let toml = dir.path().join("config.toml");
+    let mut settings = load_settings(&store);
+    assert!(!settings.strip_test_indent);
+    settings.strip_test_indent = true;
+    save_settings(&store, &settings);
+    assert!(
+        fs::read_to_string(&toml)
+            .unwrap()
+            .contains("strip_test_indent = true")
+    );
+    assert!(load_settings(&store).strip_test_indent);
+
+    settings.strip_test_indent = false;
+    save_settings(&store, &settings);
+    assert!(
+        !fs::read_to_string(toml)
+            .unwrap()
+            .contains("strip_test_indent")
+    );
+    assert!(!load_settings(&store).strip_test_indent);
+}
+
+#[test]
 fn all_config_writers_reject_invalid_recognised_keys() {
     let dir = tempdir().unwrap();
     let store = FsStore::new(dir.path().to_owned());

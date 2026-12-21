@@ -2628,6 +2628,7 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "set_tab" => Some(Msg::SetTab(parse_tab(as_text(value?)?)?)),
         "set_compact_headers" => Some(Msg::SetCompactHeaders(as_bool(value?)?)),
         "set_wrap_code" => Some(Msg::SetWrapCode(as_bool(value?)?)),
+        "set_strip_test_indent" => Some(Msg::SetStripTestIndent(as_bool(value?)?)),
         "set_guide_rail_open" => Some(Msg::SetGuideRailOpen(as_bool(value?)?)),
         "set_comments_panel_width" => {
             let width = u32::try_from(as_index(value?)?).ok()?;

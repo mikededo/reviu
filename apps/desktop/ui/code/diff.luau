@@ -32,6 +32,7 @@ export type Model = {
 	layout: Layout,
 	compact_headers: boolean?,
 	wrap: boolean?,
+	strip_test_indent: boolean?,
 	count: number,
 	sticky: { number },
 	version: number,
@@ -776,7 +777,7 @@ local function view(
 			ref = entry.ref,
 			on_visible = set_visible,
 			ui.presence(function(): string
-				return `{row_now()}|{if read().wrap == false then "across" else "wrap"}`
+				return `{row_now()}|{if read().wrap == false then "across" else "wrap"}|{read().strip_test_indent == true}`
 			end, function(_key: string): Node
 				local current_at = row_now_peek()
 				local current_payload = fetch_row(current_at) or payload
