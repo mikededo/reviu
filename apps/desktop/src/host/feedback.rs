@@ -113,14 +113,64 @@ impl Desktop {
         }
         // Refuse once so the reader learns what is at risk; a disk that keeps
         // failing must not trap them in the window.
-        let deferred = self.state.borrow().has_deferred_deliveries();
-        if !(deferred || self.feedback_write_state().1)
-            || (!(deferred && self.restarting()) && self.close_refused.replace(true))
-        {
+        let at_risk = CloseWarnings {
+            failed_save: self.feedback_write_state().1,
+            unsaved_receipt: self.state.borrow().has_deferred_deliveries(),
+        };
+        if at_risk == CloseWarnings::default() {
             return true;
+        }
+        if !(at_risk.unsaved_receipt && self.restarting()) {
+            let warned = self.close_refused.get();
+            self.close_refused.set(warned.with(at_risk));
+            if warned.covers(at_risk) {
+                return true;
+            }
         }
         self.cancel_reload_for_failed_feedback();
         self.resume_delivery_waiters();
         false
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(super) struct CloseWarnings {
+    failed_save: bool,
+    unsaved_receipt: bool,
+}
+
+impl CloseWarnings {
+    fn with(self, other: Self) -> Self {
+        Self {
+            failed_save: self.failed_save || other.failed_save,
+            unsaved_receipt: self.unsaved_receipt || other.unsaved_receipt,
+        }
+    }
+
+    fn covers(self, at_risk: Self) -> bool {
+        (self.failed_save || !at_risk.failed_save)
+            && (self.unsaved_receipt || !at_risk.unsaved_receipt)
+    }
+}
+
+#[cfg(test)]
+mod close_warning_tests {
+    use super::CloseWarnings;
+
+    #[test]
+    fn a_warning_about_a_failed_save_does_not_cover_a_later_unsaved_receipt() {
+        let failed_save = CloseWarnings {
+            failed_save: true,
+            unsaved_receipt: false,
+        };
+        let unsaved_receipt = CloseWarnings {
+            failed_save: false,
+            unsaved_receipt: true,
+        };
+        let warned = CloseWarnings::default().with(failed_save);
+
+        assert!(warned.covers(failed_save));
+        assert!(!warned.covers(unsaved_receipt));
+        assert!(warned.with(unsaved_receipt).covers(unsaved_receipt));
     }
 }

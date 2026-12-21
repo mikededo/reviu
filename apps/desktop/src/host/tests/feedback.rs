@@ -115,7 +115,9 @@ fn opening_a_workspace_publishes_feedback_loading_before_candidates_reply() {
     assert!(app.wait_until(|app| app.shown("workspace-a")));
 
     desktop.apply(Msg::OpenWorkspace("a".into()));
-    waiting.recv().unwrap();
+    waiting
+        .recv_timeout(Duration::from_secs(30))
+        .expect("the candidate lookup never started");
     let label = desktop.model.with_untracked(|model| {
         model
             .field("code")?

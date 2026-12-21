@@ -11,6 +11,7 @@ What is still unchecked and what Reviu knowingly does not do. How a check was do
 - **Real threads.** Neither feedback nor a guide request has been sent to a real T3 thread; tests use a fake `t3`.
 - **Large repositories.** The cost of the background pass has not been measured.
 - **Installed app.** The Dock icon with the app running.
+- **Intermittent host test.** A file-viewer wrap and scroll test failed once in a full `./check.sh` and passed in the next two. The cause is not found.
 
 ## Next
 

@@ -7,6 +7,8 @@ use zgx::task::LocalExecutor;
 
 use super::*;
 
+const REFRESH_WAKE_LIMIT: Duration = Duration::from_secs(60);
+
 fn run(root: &Path, tool: &str, args: &[&str]) {
     let output = Command::new(tool)
         .current_dir(root)
@@ -36,7 +38,9 @@ fn run_until(
     complete: impl Fn(&LocalExecutor) -> bool,
 ) {
     while !complete(executor) {
-        ready.recv().expect("refresh task wake");
+        ready
+            .recv_timeout(REFRESH_WAKE_LIMIT)
+            .expect("the refresh task never woke its executor");
         executor.tick();
     }
 }
