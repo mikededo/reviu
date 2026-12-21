@@ -859,7 +859,11 @@ fn edit_buttons_keep_unsaved_inline_and_panel_compositions() {
     wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2");
     app.fill("comment-composer-input", "Nuevo sin guardar");
     app.click("comment-edit-draft-first");
-    app.frames(2);
+    wait_composer(&mut app, "Editar comentario · src/a.rs · L2");
+    app.click("comment-composer-cancel");
+    wait_composer_closed(&mut app);
+    app.click("line-gutter-new-5");
+    wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2");
     assert_eq!(
         composer_target(&mut app),
         "Nuevo comentario · src/a.rs · L2"
@@ -877,7 +881,9 @@ fn edit_buttons_keep_unsaved_inline_and_panel_compositions() {
     assert_eq!(composer_value(&mut app).as_deref(), Some("Primero"));
     app.fill("comment-composer-input", "Primero editado sin guardar");
     app.click("comment-edit-draft-second");
-    app.frames(2);
+    wait_composer(&mut app, "Editar comentario · src/a.rs · L3");
+    app.click("comment-edit-draft-first");
+    wait_composer(&mut app, "Editar comentario · src/a.rs · L2");
     assert_eq!(
         composer_target(&mut app),
         "Editar comentario · src/a.rs · L2"
@@ -907,7 +913,11 @@ fn edit_buttons_keep_unsaved_inline_and_panel_compositions() {
     wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2");
     app.fill("comment-composer-input", "Nuevo desde panel");
     app.click("comment-list-edit-draft-second");
-    app.frames(2);
+    wait_composer(&mut app, "Editar comentario · src/a.rs · L3");
+    app.click("comment-composer-cancel");
+    wait_composer_closed(&mut app);
+    app.click("line-gutter-new-5");
+    wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2");
     assert_eq!(
         composer_target(&mut app),
         "Nuevo comentario · src/a.rs · L2"
@@ -940,7 +950,9 @@ fn edit_buttons_keep_unsaved_inline_and_panel_compositions() {
     );
     app.fill("comment-composer-input", "Primero desde panel sin guardar");
     app.click("comment-list-edit-draft-second");
-    app.frames(2);
+    wait_composer(&mut app, "Editar comentario · src/a.rs · L3");
+    app.click("comment-list-edit-draft-first");
+    wait_composer(&mut app, "Editar comentario · src/a.rs · L2");
     assert_eq!(
         composer_target(&mut app),
         "Editar comentario · src/a.rs · L2"

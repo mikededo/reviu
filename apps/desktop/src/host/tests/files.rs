@@ -919,6 +919,17 @@ fn loading_skeletons_wait_for_the_loading_delay() {
 }
 
 #[test]
+fn an_empty_checkout_explains_why_the_files_tree_is_blank() {
+    let mut fixture = harness();
+    set_files(&mut fixture, &[]);
+    let (desktop, mut app) = mount(&fixture, 1000., 600.);
+    open_files_tab(&desktop, &mut app);
+    assert!(app.wait_until(|app| app.shown("files-empty-tree")));
+    assert_eq!(app.text("files-empty-tree"), "Sin archivos");
+    assert!(!app.shown("files-no-results"));
+}
+
+#[test]
 fn a_search_without_matches_says_sin_resultados() {
     let mut fixture = harness();
     set_files(&mut fixture, &[("a.rs", "a\n"), ("b.rs", "b\n")]);

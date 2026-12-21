@@ -169,18 +169,32 @@ local function view(model: any, dispatch: Dispatch, open: State<boolean>, preset
 					endpoint("Desde", "base", base),
 					endpoint("Hasta", "head", head),
 				}
-			end, ui.text {
-				function(): string
+			end, ui.row {
+				items = "center",
+				gap = "$space.4",
+				ui.text {
+					function(): string
+						local data = comparison()
+						if data and data.revisions_state == "failed" then
+							return "No se pudieron cargar las revisiones"
+						end
+						if data and data.revisions_state == "ready" then
+							return "Sin revisiones"
+						end
+						return "Cargando revisiones…"
+					end,
+					color = "$text.secondary",
+				},
+				ui.show(function(): boolean
 					local data = comparison()
-					if data and data.revisions_state == "failed" then
-						return "No se pudieron cargar las revisiones"
-					end
-					if data and data.revisions_state == "ready" then
-						return "Sin revisiones"
-					end
-					return "Cargando revisiones…"
-				end,
-				color = "$text.secondary",
+					return data ~= nil and data.revisions_state == "failed"
+				end, Action {
+					id = "comparison-retry",
+					text = "Reintentar",
+					on_click = function()
+						dispatch("list_revisions", preset())
+					end,
+				}),
 			}),
 			ui.row {
 				justify = "end",

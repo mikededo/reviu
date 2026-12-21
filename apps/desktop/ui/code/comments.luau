@@ -623,12 +623,16 @@ local function begin_edit(draft: any, snapshot: any, workspace_key: string)
 		return
 	end
 	activate_scope(workspace_key)
-	if type(target_state:peek()) == "table" then
-		return
-	end
 	local current = find_draft(snapshot, draft.id)
 	if not current then
 		return
+	end
+	local active = target_state:peek()
+	if type(active) == "table" then
+		if active.mode == "edit" and active.id == draft.id then
+			return
+		end
+		park_composer()
 	end
 	selection:set(nil)
 	anchor:set(nil)
@@ -767,10 +771,6 @@ local function edit_draft_in_place(draft: any, read: () -> any): any?
 	local snapshot = read()
 	local key = snapshot_key(snapshot)
 	if type(draft) ~= "table" or type(draft.id) ~= "string" or workspace_of(snapshot) == "" or key == "" then
-		return nil
-	end
-	activate_scope(key)
-	if type(target_state:peek()) == "table" then
 		return nil
 	end
 	local current = find_draft(snapshot, draft.id)

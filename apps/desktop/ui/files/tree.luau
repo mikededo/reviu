@@ -698,9 +698,8 @@ local Tree = ui.component(function(props: { read: () -> any, dispatch: Dispatch,
 							row = build_row,
 						}),
 						ui.show(function(): boolean
-							return #rows:get() == 0 and flat:get()
+							return #rows:get() == 0
 						end, ui.column {
-							id = "files-no-results",
 							absolute = true,
 							left = 0,
 							right = 0,
@@ -709,13 +708,25 @@ local Tree = ui.component(function(props: { read: () -> any, dispatch: Dispatch,
 							items = "start",
 							gap = "$space.4",
 							px = "$reviu.size.contentInset",
-							Empty { icon = "search" },
-							ui.text {
-								id = "files-no-results-label",
-								"Sin resultados",
+							ui.show(function(): boolean
+								return flat:get()
+							end, ui.column {
+								id = "files-no-results",
+								items = "start",
+								gap = "$space.4",
+								Empty { icon = "search" },
+								ui.text {
+									id = "files-no-results-label",
+									"Sin resultados",
+									text_size = "$font.size.md",
+									color = "$text.secondary",
+								},
+							}, ui.text {
+								id = "files-empty-tree",
+								"Sin archivos",
 								text_size = "$font.size.md",
 								color = "$text.secondary",
-							},
+							}),
 						}),
 					},
 				}

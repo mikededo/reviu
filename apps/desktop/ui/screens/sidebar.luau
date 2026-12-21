@@ -92,7 +92,7 @@ type Snapshot = {
 	route: string,
 	sidebar: { SidebarProject }?,
 	launch: { editor: boolean?, terminal: boolean? }?,
-	home: { reviewed: number, total: number },
+	home: { reviewed: number, total: number, settled: boolean }?,
 	palette: any?,
 	update: UpdateDetails.Details?,
 }
@@ -1414,13 +1414,12 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 			color = "$text.secondary",
 		},
 		ui.text {
+			id = "inicio-count",
 			function(): string
-				local m = read()
-				if m.home == nil then
-					return "0/0"
-				end
-				return `{m.home.reviewed}/{m.home.total}`
+				local home = read().home
+				return if home and home.settled then `{home.reviewed}/{home.total}` else ""
 			end,
+			min_w = "$space.5",
 			font = "$font.mono",
 			weight = "$font.weight.light",
 			text_size = "$font.size.sm",

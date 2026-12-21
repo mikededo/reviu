@@ -218,6 +218,24 @@ return ui.overlay {
 
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
+#[test]
+fn home_count_is_blank_until_home_is_settled() {
+    let mut pending = mount(
+        "{ sidebar = {}, home = { settled = false, reviewed = 0, total = 0 } }",
+        "dark",
+        false,
+    );
+    let mut ready = mount(
+        "{ sidebar = {}, home = { settled = true, reviewed = 1, total = 2 } }",
+        "dark",
+        false,
+    );
+    assert!(pending.shown("inicio"));
+    assert_eq!(pending.text("inicio-count"), "");
+    assert_eq!(ready.text("inicio-count"), "1/2");
+    assert_eq!(pending.bounds("inicio"), ready.bounds("inicio"));
+}
+
 fn mount(snapshot: &str, mode: &str, desktop: bool) -> TestApp {
     mount_with(snapshot, mode, desktop, 0)
 }

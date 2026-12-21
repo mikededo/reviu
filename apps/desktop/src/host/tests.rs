@@ -440,6 +440,7 @@ struct FakeVcs {
     base_file: Option<String>,
     files: Vec<RepoPath>,
     list_error: Mutex<Option<String>>,
+    revisions_error: Mutex<Option<String>>,
     contents: Mutex<HashMap<String, FileContent>>,
     read_error: Mutex<Option<String>>,
     list_gate: Option<Arc<Gate>>,
@@ -503,6 +504,14 @@ impl Vcs for FakeVcs {
     }
 
     fn list_revisions(&self, _: &Workspace) -> Result<Vec<Revision>, PortError> {
+        if let Some(error) = self
+            .revisions_error
+            .lock()
+            .expect("revisions error")
+            .as_deref()
+        {
+            return Err(PortError::InvalidData(error.to_owned()));
+        }
         Ok(vec![
             workspace("second", "2222222222222222").head,
             workspace("first", "1111111111111111").head,
@@ -865,6 +874,7 @@ fn harness() -> Harness {
             base_file: None,
             files: Vec::new(),
             list_error: Mutex::new(None),
+            revisions_error: Mutex::new(None),
             contents: Mutex::new(HashMap::new()),
             read_error: Mutex::new(None),
             list_gate: None,
@@ -5077,6 +5087,27 @@ fn launching_outside_a_repository_keeps_home_and_the_project_picker() {
         "the palette still reaches the listed projects' workspaces"
     );
     assert_eq!(app.error(), None);
+}
+
+#[test]
+fn the_revision_picker_retries_a_failed_history_read() {
+    let harness = harness();
+    *harness.vcs.revisions_error.lock().unwrap() = Some("historial no disponible".into());
+    let (_desktop, mut app) = mount_shell_at(&harness, Some((760., 500.)));
+    app.ui.scene.borrow_mut().resize(760., 500.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.shown("workspace-range")));
+    app.click("workspace-range");
+    assert!(
+        app.wait_until(|app| app.shown("comparison-retry")),
+        "{}",
+        app.tree()
+    );
+    *harness.vcs.revisions_error.lock().unwrap() = None;
+    app.click("comparison-retry");
+    assert!(app.wait_until(|app| app.shown("comparison-base-1111111111111111")));
+    assert!(!app.shown("comparison-retry"));
 }
 
 #[test]
