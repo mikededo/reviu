@@ -2,7 +2,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-use reviu_core::domain::diff::{Diff, FileStatus, LineKind};
+use reviu_core::domain::diff::{Diff, FileStatus, LineKind, fnv1a_64};
 use reviu_core::domain::workspace::{BookmarkLevel, CommitId, Workspace, WorkspaceBookmarks};
 use reviu_core::ports::{DiffTarget, PortError, Snapshot, Vcs};
 use reviu_jj::JjCli;
@@ -1282,6 +1282,14 @@ fn a_cached_patch_reads_back_as_the_rendered_diff_after_a_restart_and_follows_ed
         .map(|file| (file.path.as_str(), file.additions, file.deletions))
         .collect();
     assert_eq!(counts, vec![("big.txt", 5_000, 5_000)]);
+    // Review state keeps these, so a cached section must carry the same value.
+    let fingerprinted = |diff: &Diff| {
+        diff.files.iter().all(|file| {
+            file.source_patch()
+                .is_some_and(|section| file.fingerprint == fnv1a_64(section.as_bytes()))
+        })
+    };
+    assert!(fingerprinted(&rendered));
     assert_eq!(
         compare(&JjCli::with_patch_cache(cache.clone()), &head),
         rendered
@@ -1290,8 +1298,7 @@ fn a_cached_patch_reads_back_as_the_rendered_diff_after_a_restart_and_follows_ed
 
     let restarted = JjCli::with_patch_cache(cache);
     assert_eq!(compare(&restarted, &head), rendered);
-    assert_eq!(
-        compare(&restarted, &edited),
-        compare(&JjCli::new(), &edited)
-    );
+    let edited_diff = compare(&restarted, &edited);
+    assert!(fingerprinted(&edited_diff));
+    assert_eq!(edited_diff, compare(&JjCli::new(), &edited));
 }

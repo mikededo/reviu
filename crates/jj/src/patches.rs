@@ -1,9 +1,10 @@
 //! Rendered Git patch sections kept on disk by what they render: their paths
 //! and file versions. A later range that shares a file pair, or the same range
-//! after a restart, skips its line diff.
+//! after a restart, skips its line diff. Each keeps its fingerprint, which
+//! takes as long to compute as the rest of the parse.
 
 use std::fs;
-use std::io::{ErrorKind, Write as _};
+use std::io::{ErrorKind, Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::SystemTime;
@@ -11,13 +12,15 @@ use std::time::SystemTime;
 use jj_lib::content_hash::blake2b_hash;
 use jj_lib::copies::CopiesTreeDiffEntry;
 
-// Bump when the rendering options or jj change what a section holds.
-const FORMAT: &str = "jj-0.47.1 git context=3 markers=diff";
+// Bump when the rendering options or jj change what a section holds, or the
+// file stops being a fingerprint line followed by the section.
+const FORMAT: &str = "jj-0.47.1 git context=3 markers=diff fingerprinted";
 // Smaller sections render about as fast as they read back.
 const MIN_SECTION_BYTES: usize = 32 * 1024;
 const MAX_TOTAL_BYTES: u64 = 512 * 1024 * 1024;
 const KEPT_AFTER_TRIM_BYTES: u64 = MAX_TOTAL_BYTES / 4 * 3;
 const SECTION_START: &str = "diff --git ";
+const FINGERPRINT_LINE_BYTES: usize = 17;
 // Two reads can store the same section at once; each writes its own file.
 static NEXT_PARTIAL: AtomicU64 = AtomicU64::new(0);
 
@@ -28,6 +31,13 @@ pub(crate) struct PatchCache {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct SectionKey(String);
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct CachedSection {
+    pub(crate) text: String,
+    /// `fnv1a_64` of `text`.
+    pub(crate) fingerprint: u64,
+}
 
 impl SectionKey {
     /// Conflicted sides render with labels that the values do not hold.
@@ -60,9 +70,19 @@ impl PatchCache {
     }
 
     /// A section that cannot be read is rendered again.
-    pub(crate) fn get(&self, key: &SectionKey) -> Option<String> {
+    pub(crate) fn get(&self, key: &SectionKey) -> Option<CachedSection> {
         let path = self.path(key);
-        let text = fs::read_to_string(&path).ok()?;
+        let mut file = fs::File::open(&path).ok()?;
+        let mut line = [0u8; FINGERPRINT_LINE_BYTES];
+        file.read_exact(&mut line).ok()?;
+        let (hex, newline) = line.split_at(FINGERPRINT_LINE_BYTES - 1);
+        if newline != b"\n" {
+            return None;
+        }
+        let fingerprint = u64::from_str_radix(std::str::from_utf8(hex).ok()?, 16).ok()?;
+        let length = file.metadata().ok()?.len() as usize;
+        let mut text = String::with_capacity(length.saturating_sub(FINGERPRINT_LINE_BYTES));
+        file.read_to_string(&mut text).ok()?;
         if !text.starts_with(SECTION_START) {
             return None;
         }
@@ -70,15 +90,15 @@ impl PatchCache {
             .write(true)
             .open(&path)
             .and_then(|file| file.set_modified(SystemTime::now()));
-        Some(text)
+        Some(CachedSection { text, fingerprint })
     }
 
     /// Losing a section only costs its next render, so failures are dropped.
-    pub(crate) fn put(&self, key: &SectionKey, section: &str) {
+    pub(crate) fn put(&self, key: &SectionKey, section: &str, fingerprint: u64) {
         if section.len() < MIN_SECTION_BYTES || !section.starts_with(SECTION_START) {
             return;
         }
-        if self.write(key, section).is_err() {
+        if self.write(key, section, fingerprint).is_err() {
             return;
         }
         let written = self
@@ -91,7 +111,7 @@ impl PatchCache {
         }
     }
 
-    fn write(&self, key: &SectionKey, section: &str) -> std::io::Result<()> {
+    fn write(&self, key: &SectionKey, section: &str, fingerprint: u64) -> std::io::Result<()> {
         fs::create_dir_all(&self.dir)?;
         let target = self.path(key);
         let partial = self.dir.join(format!(
@@ -101,6 +121,7 @@ impl PatchCache {
             NEXT_PARTIAL.fetch_add(1, Ordering::Relaxed)
         ));
         let mut file = fs::File::create(&partial)?;
+        writeln!(file, "{fingerprint:016x}")?;
         file.write_all(section.as_bytes())?;
         drop(file);
         fs::rename(&partial, &target).inspect_err(|_| {
@@ -190,11 +211,17 @@ mod tests {
         let cache = PatchCache::new(temp.path().join("patches"));
         let key = SectionKey("a".repeat(128));
         let section = format!("{SECTION_START}a/x b/x\n{}", "+line\n".repeat(10_000));
-        cache.put(&key, &section);
-        assert_eq!(cache.get(&key).as_deref(), Some(section.as_str()));
+        cache.put(&key, &section, u64::MAX - 1);
+        assert_eq!(
+            cache.get(&key),
+            Some(CachedSection {
+                text: section,
+                fingerprint: u64::MAX - 1
+            })
+        );
 
         let small = SectionKey("b".repeat(128));
-        cache.put(&small, "diff --git a/y b/y\n");
+        cache.put(&small, "diff --git a/y b/y\n", 1);
         assert_eq!(cache.get(&small), None);
     }
 

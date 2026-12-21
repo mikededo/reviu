@@ -2,6 +2,7 @@ use std::mem::size_of;
 
 use reviu_core::domain::diff::{
     FileDiff, FileStatus, Line, LineKind, LineText, PatchError, fnv1a_64, parse_git_patch,
+    parse_git_patch_with_fingerprints,
 };
 
 #[test]
@@ -481,6 +482,26 @@ fn lines_share_one_patch_backing_per_file_and_expose_its_source() {
     )
     .unwrap();
     assert_eq!(no_lines[0].source_patch(), None);
+}
+
+#[test]
+fn known_fingerprints_stand_for_the_first_sections_and_the_rest_are_computed() {
+    let first =
+        "diff --git a/one.txt b/one.txt\n--- a/one.txt\n+++ b/one.txt\n@@ -1 +1 @@\n-old\n+new\n\n";
+    let second =
+        "diff --git a/two.txt b/two.txt\n--- a/two.txt\n+++ b/two.txt\n@@ -1 +1 @@\n-two\n+2\n";
+    let patch = format!("{first}{second}");
+    let fingerprints = |known: &[u64]| -> Vec<u64> {
+        parse_git_patch_with_fingerprints(&patch, known)
+            .unwrap()
+            .iter()
+            .map(|file| file.fingerprint)
+            .collect()
+    };
+    let computed = vec![fnv1a_64(first.as_bytes()), fnv1a_64(second.as_bytes())];
+    assert_eq!(fingerprints(&[]), computed);
+    assert_eq!(fingerprints(&[7]), vec![7, computed[1]]);
+    assert_eq!(fingerprints(&[7, 8]), vec![7, 8]);
 }
 
 #[test]

@@ -236,6 +236,16 @@ struct SourceLine<'a> {
 }
 
 pub fn parse_git_patch(patch: &str) -> Result<Vec<FileDiff>, PatchError> {
+    parse_git_patch_with_fingerprints(patch, &[])
+}
+
+/// [`parse_git_patch`] for a caller that already holds the first sections'
+/// fingerprints: `known[i]` is the [`fnv1a_64`] of the `i`th file's section,
+/// from its `diff --git` line to the next one.
+pub fn parse_git_patch_with_fingerprints(
+    patch: &str,
+    known: &[u64],
+) -> Result<Vec<FileDiff>, PatchError> {
     let mut lines = source_lines(patch).peekable();
     let mut files = Vec::new();
 
@@ -494,7 +504,10 @@ pub fn parse_git_patch(patch: &str) -> Result<Vec<FileDiff>, PatchError> {
             FileStatus::Modified => (header_new.unwrap_or(git_new), None),
         };
 
-        let fingerprint = fnv1a_64(section.as_bytes());
+        let fingerprint = known
+            .get(files.len())
+            .copied()
+            .unwrap_or_else(|| fnv1a_64(section.as_bytes()));
 
         files.push(FileDiff {
             path: RepoPath::new(path),

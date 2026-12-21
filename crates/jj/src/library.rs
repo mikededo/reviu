@@ -67,7 +67,7 @@ use jj_lib::workspace::Workspace;
 use jj_lib::workspace::WorkspaceLoadError;
 use pollster::FutureExt as _;
 use reviu_core::domain::diff::Diff as ReviewDiff;
-use reviu_core::domain::diff::parse_git_patch;
+use reviu_core::domain::diff::{fnv1a_64, parse_git_patch_with_fingerprints};
 use reviu_core::domain::files::BlameLine;
 use reviu_core::domain::files::FileBlame;
 use reviu_core::domain::workspace::ChangeId;
@@ -85,7 +85,7 @@ use reviu_core::ports::DiffTarget;
 use reviu_core::ports::PortError;
 use reviu_core::ports::Snapshot;
 
-use super::patches::{PatchCache, SectionKey, split_sections};
+use super::patches::{CachedSection, PatchCache, SectionKey, split_sections};
 
 const REVISION_LIMIT: usize = 100;
 const STACK_LIMIT: usize = 4096;
@@ -841,8 +841,17 @@ fn compute_diff_between(
     if !base_commit.has_conflict() && !head_commit.has_conflict() {
         copies.add_records(super::copies::copy_records(repo, base_commit, head_commit)?);
     }
-    let patch = cached_git_diff(repo, store_path, &before, &after, &copies, patches)?;
-    diff_from_patch(range, &patch)
+    let (patch, fingerprints) =
+        cached_git_diff(repo, store_path, &before, &after, &copies, patches)?;
+    let diff = diff_from_patch(range, &patch, &fingerprints)?;
+    if diff.files.len() != fingerprints.len() {
+        return Err(invalid(format!(
+            "jj rendered {} files for {} sections",
+            diff.files.len(),
+            fingerprints.len()
+        )));
+    }
+    Ok(diff)
 }
 
 fn preview_diff(
@@ -892,7 +901,7 @@ fn preview_diff(
     let matcher = FilesMatcher::new(&small_paths);
     let copies = CopyRecords::default();
     let patch = git_diff(repo, &before, &after, &matcher, &copies)?;
-    let diff = diff_from_patch(range, &patch)?;
+    let diff = diff_from_patch(range, &patch, &[])?;
     if diff.files.is_empty() {
         return Ok(None);
     }
@@ -916,9 +925,13 @@ fn regular_file_size(
     Ok(header.size())
 }
 
-fn diff_from_patch(range: &DiffRange, patch: &str) -> Result<ReviewDiff, PortError> {
-    let files =
-        parse_git_patch(patch).map_err(|error| invalid(format!("invalid git patch: {error}")))?;
+fn diff_from_patch(
+    range: &DiffRange,
+    patch: &str,
+    fingerprints: &[u64],
+) -> Result<ReviewDiff, PortError> {
+    let files = parse_git_patch_with_fingerprints(patch, fingerprints)
+        .map_err(|error| invalid(format!("invalid git patch: {error}")))?;
     Ok(ReviewDiff {
         range: range.clone(),
         files,
@@ -976,7 +989,7 @@ fn reads_large_file(
 }
 
 /// The same patch as [`git_diff`] over every path, with only the sections
-/// the cache lacks rendered.
+/// the cache lacks rendered, and each section's fingerprint.
 fn cached_git_diff(
     repo: &ReadonlyRepo,
     store_path: &Path,
@@ -984,13 +997,13 @@ fn cached_git_diff(
     after: &MergedTree,
     copies: &CopyRecords,
     patches: Option<&PatchCache>,
-) -> Result<String, PortError> {
+) -> Result<(String, Vec<u64>), PortError> {
     let entries: Vec<CopiesTreeDiffEntry> = before
         .diff_with_copies(after, &EverythingMatcher, copies)
         .collect()
         .block_on();
     let keys: Vec<Option<SectionKey>> = entries.iter().map(SectionKey::of).collect();
-    let cached: Vec<Option<String>> = keys
+    let cached: Vec<Option<CachedSection>> = keys
         .iter()
         .map(|key| {
             key.as_ref()
@@ -1015,18 +1028,22 @@ fn cached_git_diff(
     }
     let mut fresh = fresh.into_iter();
     let mut patch = String::new();
+    let mut fingerprints = Vec::with_capacity(keys.len());
     for (key, section) in keys.iter().zip(cached) {
         if let Some(section) = section {
-            patch.push_str(&section);
+            patch.push_str(&section.text);
+            fingerprints.push(section.fingerprint);
             continue;
         }
         let section = fresh.next().expect("one section per missing path");
+        let fingerprint = fnv1a_64(section.as_bytes());
         if let (Some(key), Some(patches)) = (key, patches) {
-            patches.put(key, section);
+            patches.put(key, section, fingerprint);
         }
         patch.push_str(section);
+        fingerprints.push(fingerprint);
     }
-    Ok(patch)
+    Ok((patch, fingerprints))
 }
 
 fn git_diff_entries(
