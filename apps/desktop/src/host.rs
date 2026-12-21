@@ -41,6 +41,7 @@ mod drafts;
 mod feedback;
 mod images;
 mod refresh;
+mod update;
 mod watch;
 
 #[cfg(test)]
@@ -133,9 +134,12 @@ pub(crate) fn install(
         next_checkout: Cell::new(0),
         saver: RefCell::new(None),
         review_writes: Arc::new(Mutex::new(HashMap::new())),
+        settings_writes: RefCell::default(),
         deliveries: RefCell::new(HashMap::new()),
         delivery_waiters: RefCell::new(Vec::new()),
         close_refused: Cell::new(false),
+        unsaved_editors: host.shared("app.update.unsaved", Value::Bool(false)),
+        request_close: RefCell::new(None),
         feedback_seq: Arc::new(AtomicU64::new(0)),
         shutting_down: Cell::new(false),
         touched: Arc::new(AtomicBool::new(false)),
@@ -235,9 +239,12 @@ pub(crate) struct Desktop {
     next_checkout: Cell<u64>,
     saver: RefCell<Option<SaveWorker>>,
     review_writes: Arc<ReviewWrites>,
+    settings_writes: RefCell<SettingsWrites>,
     deliveries: RefCell<HashMap<u64, JoinHandle<Msg>>>,
     delivery_waiters: RefCell<Vec<Reply>>,
     close_refused: Cell<bool>,
+    unsaved_editors: Shared,
+    request_close: RefCell<Option<Box<dyn Fn()>>>,
     feedback_seq: Arc<AtomicU64>,
     shutting_down: Cell<bool>,
     touched: Arc<AtomicBool>,
@@ -364,21 +371,22 @@ impl RowKeys {
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum ReviewWrite {
+enum WriteStatus {
     Pending,
     Saved,
     Failed,
 }
 
 type ReviewWrites = Mutex<HashMap<(PathBuf, String), TrackedReviewWrite>>;
+type SettingsWrites = HashMap<Option<PathBuf>, (Effect, Arc<Mutex<WriteStatus>>)>;
 
 struct TrackedReviewWrite {
-    status: Arc<Mutex<ReviewWrite>>,
+    status: Arc<Mutex<WriteStatus>>,
     retry: Option<Effect>,
 }
 
 enum WorkerJob {
-    Effect(Arc<Ports>, Box<Effect>, Option<Arc<Mutex<ReviewWrite>>>),
+    Effect(Arc<Ports>, Box<Effect>, Option<Arc<Mutex<WriteStatus>>>),
     Barrier(mpsc::Sender<()>),
 }
 
@@ -869,9 +877,13 @@ impl Desktop {
     }
 
     fn dispatch(&self, arg: Value) {
-        if arg.field("kind").and_then(as_text) == Some("palette_click") {
-            self.click_palette_item(&arg);
-            return;
+        match arg.field("kind").and_then(as_text) {
+            Some("palette_click") => return self.click_palette_item(&arg),
+            Some("restart_for_update") => {
+                let discard = matches!(arg.field("value"), Some(Value::Bool(true)));
+                return self.request_update_restart(discard);
+            }
+            _ => {}
         }
         let msg = {
             let state = self.state.borrow();
@@ -2201,7 +2213,7 @@ impl Desktop {
             let mut failed = BTreeSet::new();
             let mut retries = Vec::new();
             for ((root, name), write) in writes.iter() {
-                if *lock(&write.status) != ReviewWrite::Failed {
+                if *lock(&write.status) != WriteStatus::Failed {
                     continue;
                 }
                 if let Some(retry) = &write.retry {
@@ -2235,7 +2247,7 @@ impl Desktop {
         self.composing.get().field(&key).and_then(as_bool) == Some(true)
             || lock(&self.review_writes)
                 .get(&(root.to_path_buf(), name.to_string()))
-                .is_some_and(|write| *lock(&write.status) != ReviewWrite::Saved)
+                .is_some_and(|write| *lock(&write.status) != WriteStatus::Saved)
     }
 
     fn enqueue_save(&self, effect: Effect, feedback_edit: bool) -> bool {
@@ -2261,11 +2273,11 @@ impl Desktop {
             let key = (repo.root.clone(), workspace.clone());
             let tracked = writes
                 .get(&key)
-                .is_some_and(|write| *lock(&write.status) != ReviewWrite::Saved);
+                .is_some_and(|write| *lock(&write.status) != WriteStatus::Saved);
             if !(feedback_edit || retry.is_some() || tracked) {
                 return None;
             }
-            let status = Arc::new(Mutex::new(ReviewWrite::Pending));
+            let status = Arc::new(Mutex::new(WriteStatus::Pending));
             writes.insert(
                 key,
                 TrackedReviewWrite {
@@ -2275,6 +2287,7 @@ impl Desktop {
             );
             Some(status)
         });
+        let write_status = write_status.or_else(|| self.track_settings_write(&effect));
         let sent = worker
             .sender
             .send(WorkerJob::Effect(
@@ -2284,7 +2297,7 @@ impl Desktop {
             ))
             .is_ok();
         if !sent && let Some(status) = write_status {
-            *lock(&status) = ReviewWrite::Failed;
+            *lock(&status) = WriteStatus::Failed;
         } else if sent && review_write {
             self.feedback_seq.fetch_add(1, Ordering::SeqCst);
         }
@@ -2375,9 +2388,9 @@ impl Desktop {
                         let saved = matches!(msg, Msg::Saved(Ok(())) | Msg::ConfigWritten(Ok(())));
                         for status in statuses.into_iter().flatten() {
                             *lock(&status) = if saved {
-                                ReviewWrite::Saved
+                                WriteStatus::Saved
                             } else {
-                                ReviewWrite::Failed
+                                WriteStatus::Failed
                             };
                         }
                         if !saved {
@@ -2971,14 +2984,14 @@ fn one_based_index(value: &Value) -> Option<usize> {
 
 fn feedback_write_state_of(writes: &ReviewWrites) -> (bool, bool) {
     let mut writes = lock(writes);
-    writes.retain(|_, write| *lock(&write.status) != ReviewWrite::Saved);
+    writes.retain(|_, write| *lock(&write.status) != WriteStatus::Saved);
     let mut pending = false;
     let mut failed = false;
     for write in writes.values() {
         match *lock(&write.status) {
-            ReviewWrite::Pending => pending = true,
-            ReviewWrite::Failed => failed = true,
-            ReviewWrite::Saved => {}
+            WriteStatus::Pending => pending = true,
+            WriteStatus::Failed => failed = true,
+            WriteStatus::Saved => {}
         }
     }
     (pending, failed)

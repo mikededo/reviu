@@ -12,6 +12,7 @@ type Dispatch = (string, any?) -> ()
 local sessions = ui.state("guide.comments.sessions", {} :: { [string]: any })
 local active = ui.state("guide.comments.active", {} :: { [string]: string })
 local return_focus: any = nil
+local available_slots: { [string]: { [string]: boolean } } = {}
 
 local M = {}
 
@@ -196,6 +197,35 @@ end
 -- opening another comment there.
 local function unfinished(session: any): boolean
 	return type(session) == "table" and (session.body or "") ~= (session.saved or "")
+end
+
+function M.has_unsaved_text(read: () -> any): boolean
+	local all = sessions:get()
+	if next(all) == nil then
+		table.clear(available_slots)
+		return false
+	end
+	local snapshot = read()
+	local guide = if type(snapshot) == "table" then snapshot.guide else nil
+	if type(guide) == "table" and type(guide.workspace_key) == "string" then
+		if guide.state == "ready" or guide.state == "empty" then
+			local slots: { [string]: boolean } = {}
+			for _, point in guide.comment_points or {} do
+				slots[M.text_slot(point)] = true
+			end
+			for _, line in guide.comment_lines or {} do
+				slots[M.line_slot(line.key, line.side, line.number)] = true
+			end
+			available_slots[guide.workspace_key] = slots
+		end
+	end
+	for _, session in pairs(all) do
+		local slots = available_slots[session.ws_key]
+		if unfinished(session) and (slots == nil or slots[session.slot]) then
+			return true
+		end
+	end
+	return false
 end
 
 function M.open_text(read: () -> any, point: string, title: string)

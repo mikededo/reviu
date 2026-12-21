@@ -184,6 +184,90 @@ fn an_added_file_drops_the_empty_old_number_column_in_unified() {
 }
 
 #[test]
+fn a_notification_cannot_restart_over_unsaved_comment_text_and_close_flushes_the_saved_draft() {
+    let harness = code_harness(Settings::default());
+    let (desktop, mut app) = open_shell(&harness);
+    assert!(app.wait_until(|app| app.shown("line-gutter-new-5")));
+    app.click("line-gutter-new-5");
+    wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2");
+    app.fill("comment-composer-input", "Conservar este comentario");
+    desktop.apply(Msg::BuildInstalled {
+        build: "build-one".into(),
+        bundle: "/Applications/Reviu.app".into(),
+    });
+    let system = app.desktop.clone().expect("desktop notifications");
+    assert!(app.wait_until(|_| system.notifications().len() == 1));
+    assert!(app.wait_until(|app| app.shown("update-restart")));
+    let restart = app.bounds("update-restart");
+    app.click("sidebar-collapse");
+    assert!(app.wait_until(|app| app.shown("rail-update-restart") && !app.shown("update-restart")));
+    system.click_notification("reviu-update");
+    assert!(app.wait_until(|app| {
+        let rail = app.find("rail-update-restart").unwrap();
+        app.ui
+            .semantics
+            .borrow()
+            .get(rail)
+            .and_then(|node| node.description.as_deref())
+            == Some("Hay texto sin guardar. Guárdalo o reinicia igualmente y se perderá.")
+    }));
+    app.click("sidebar-reopen");
+    assert!(app.wait_until(|app| app.shown("update-restart") && !app.shown("rail-update-restart")));
+    assert!(app.wait_until(|app| {
+        app.texts()
+            .iter()
+            .any(|text| text.starts_with("Hay texto sin guardar"))
+    }));
+    assert!(!desktop.restarting());
+    let input = app.find("comment-composer-input").unwrap();
+    assert_eq!(
+        first_value(&app.ui, input).as_deref(),
+        Some("Conservar este comentario")
+    );
+    // Refused, the reason grows the notice upwards: «Reiniciar» stays put.
+    app.click("update-restart");
+    app.frames(2);
+    assert_eq!(app.bounds("update-restart"), restart);
+    // The reason is announced from the status before the button.
+    let status = app.find("update-status").unwrap();
+    assert!(
+        app.ui
+            .semantics
+            .borrow()
+            .get(status)
+            .is_some_and(|node| node.live.is_some())
+    );
+    assert!(
+        app.find(r#"#update-status >> "Hay texto sin guardar. Guárdalo o reinicia igualmente y se perderá.""#)
+            .is_some()
+    );
+    app.click("update-restart-anyway");
+    assert!(desktop.restarting());
+    desktop.apply(Msg::UpdateRestartCancelled);
+
+    app.click("comment-composer-save");
+    wait_draft_count(&desktop, &mut app, 1);
+    app.click("update-restart");
+    assert!(desktop.restarting());
+    assert!(desktop.close_requested());
+    desktop.shutdown();
+    assert!(
+        harness
+            .reviews
+            .saved
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(_, review)| {
+                review
+                    .drafts
+                    .iter()
+                    .any(|draft| draft.body == "Conservar este comentario")
+            })
+    );
+}
+
+#[test]
 fn gutter_clicks_save_single_and_range_drafts_across_unified_and_split() {
     let harness = code_harness(Settings::default());
     let (desktop, mut app) = open_shell(&harness);

@@ -527,6 +527,24 @@ pub(super) fn guide_value(state: &AppState, images_dir: Option<&Path>) -> Value 
                 "coverage",
                 guide.coverage.as_deref().map_or(Value::Nil, Value::from),
             ));
+            let points: Vec<_> = guide
+                .comment_points
+                .iter()
+                .map(|point| Value::from(point.as_str()))
+                .collect();
+            let lines: Vec<_> = guide
+                .comment_lines
+                .iter()
+                .map(|(key, side, line)| {
+                    Value::record([
+                        ("key", code_key_value(key)),
+                        ("side", Value::from(side_name(*side))),
+                        ("number", number(*line)),
+                    ])
+                })
+                .collect();
+            fields.push(("comment_points", Value::List(points.into())));
+            fields.push(("comment_lines", Value::List(lines.into())));
             let position = match &guide.position {
                 GuidePosition::Overview {
                     title,

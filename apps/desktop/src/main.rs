@@ -26,6 +26,7 @@ mod model;
 mod project;
 mod repository;
 mod syntax;
+mod update;
 
 use host::install;
 
@@ -38,6 +39,17 @@ fn entry() -> std::path::PathBuf {
 }
 
 fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
+    let args: Vec<OsString> = std::env::args_os().collect();
+    if args.get(1).is_some_and(|arg| arg == "installed") {
+        let store = FsStore::default_location()?;
+        let outcome = match args.get(2).and_then(|build| build.to_str()) {
+            Some(build) if args.len() == 3 => {
+                instance::notify_installed(store.base(), build, &std::env::current_exe()?)
+            }
+            _ => Err("usage: reviu installed BUILD_ID".into()),
+        };
+        return Ok(report(outcome));
+    }
     let launched_at_ms = u64::try_from(
         SystemTime::now()
             .duration_since(UNIX_EPOCH)
@@ -48,7 +60,6 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     #[cfg(target_os = "macos")]
     login_path::adopt();
     let cwd = std::env::current_dir()?;
-    let args: Vec<OsString> = std::env::args_os().collect();
     let vcs_dir = cli::workspace_directory(&args, &cwd);
     let home = std::env::var_os("HOME").ok_or("HOME is not set")?;
     let config = FileConfigStore::new(PathBuf::from(home).join(".reviu/config.toml"));
@@ -118,18 +129,34 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 matches!(themes.system_appearance(), Appearance::Dark)
             });
             project::install(&host, cx.dialogs.clone(), &desktop);
+            let window = cx.window.clone();
+            desktop.on_update_restart(move || window.request_close());
             let closing = desktop.clone();
-            cx.on_close_requested(move || closing.prepare_to_close());
+            cx.on_close_requested(move || closing.close_requested());
             let shutdown = desktop.clone();
-            cx.on_closed(move || shutdown.shutdown());
+            cx.on_closed(move || {
+                shutdown.shutdown();
+                if let Some(bundle) = shutdown.restart_bundle()
+                    && let Err(error) = update::relaunch_after_exit(&bundle)
+                {
+                    eprintln!("reviu: cannot restart Reviu: {error}");
+                }
+            });
             cx.tasks.spawn(desktop.clone().run());
             cx.tasks.spawn(desktop.clone().watch_project());
             cx.tasks.spawn(desktop.clone().watch_guide());
             if let Some(listener) = listener {
                 let (sender, mut receiver) = zgx::task::latest::<Incoming>();
+                let (installed, installs) = zgx::task::latest();
+                let updating = desktop.clone();
+                cx.tasks
+                    .spawn(async move { updating.receive_installs(installs).await });
                 let recorded = desktop.handoff_reporter();
-                instance::serve(listener, sender, move |checkout, thread, launched_at_ms| {
-                    match store.save_handoff(
+                instance::serve(
+                    listener,
+                    sender,
+                    installed,
+                    move |checkout, thread, launched_at_ms| match store.save_handoff(
                         &checkout.repo_root,
                         &checkout.checkout_path,
                         thread,
@@ -138,8 +165,8 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                         Ok(true) => recorded(Ok(checkout.repo_root.clone())),
                         Ok(false) => {}
                         Err(error) => recorded(Err(error)),
-                    }
-                });
+                    },
+                );
                 let opening = desktop.clone();
                 let window = cx.window.clone();
                 cx.tasks.spawn(async move {

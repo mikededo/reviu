@@ -14,16 +14,43 @@
 # the terminal's directory, so `reviu` still opens the repository it runs in.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
-app_dir=${REVIU_APP_DIR:-/Applications}
-bin_dir=${REVIU_BIN_DIR:-$HOME/.cargo/bin}
 cd "$root"
+. "$root/scripts/install-paths.sh"
+
+mkdir -p "$app_dir" "$bin_dir" "$state"
+app_dir=$(cd "$app_dir" && pwd -P)
+app="$app_dir/Reviu.app"
+launcher="$bin_dir/reviu"
+exec 8>"$state/install.lock"
+lockf 8
+
+recover_install
+
+replace() (
+  destination=$2
+  trap 'restore_previous "$destination"' EXIT
+  trap 'exit 129' HUP
+  trap 'exit 130' INT
+  trap 'exit 143' TERM
+  rm -rf "$destination.previous"
+  if exists "$destination"; then
+    mv "$destination" "$destination.previous"
+  fi
+  mv "$1" "$destination"
+  rm -rf "$destination.previous"
+)
 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 cargo build --release --locked -p reviu-desktop
 target_dir=$(cargo metadata --format-version 1 --no-deps | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p')
 
-app="$app_dir/Reviu.app"
-staging_root=$(mktemp -d)
+staging_root=$(mktemp -d "$app_dir/.reviu-app.XXXXXX")
+launcher_root=
+trap 'rm -rf "$staging_root"; [ -z "$launcher_root" ] || rm -rf "$launcher_root"' EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+launcher_root=$(mktemp -d "$bin_dir/.reviu-launcher.XXXXXX")
 staging="$staging_root/Reviu.app"
 mkdir -p "$staging/Contents/MacOS" "$staging/Contents/Resources"
 cp "$target_dir/release/reviu" "$staging/Contents/MacOS/reviu"
@@ -59,19 +86,15 @@ else
   echo "signed ad hoc: macOS may ask again for its permissions after each install"
 fi
 
-rm -rf "$app"
-mv "$staging" "$app"
-rm -rf "$staging_root"
+printf '#!/bin/sh\nexec "%s/Contents/MacOS/reviu" "$@"\n' "$app" > "$launcher_root/reviu"
+chmod +x "$launcher_root/reviu"
+replace "$staging" "$app"
+replace "$launcher_root/reviu" "$launcher"
 # Finder and the Dock cache icons by bundle; tell them this one changed, and
 # register it so Spotlight finds it at once.
 touch "$app"
 /System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$app" || true
 
-mkdir -p "$bin_dir"
-launcher="$bin_dir/reviu"
-rm -f "$launcher"
-printf '#!/bin/sh\nexec "%s/Contents/MacOS/reviu" "$@"\n' "$app" > "$launcher"
-chmod +x "$launcher"
-
 echo "installed $app"
 echo "installed $launcher"
+"$app/Contents/MacOS/reviu" installed "$(uuidgen)" || true

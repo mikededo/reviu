@@ -153,13 +153,34 @@ local function snapshot_key(snapshot: any): string
 	return ""
 end
 
-local parked: any = nil
+local parked = ui.state("comments.parked", nil :: any)
+local note_pending = ui.state("comments.note_pending", false)
+
+local function edited(target: any, body: string): boolean
+	return type(target) == "table" and body ~= (target.original_body or "")
+end
+
+local function session_edited(session: any): boolean
+	return type(session) == "table" and edited(session.target, session.body or "")
+end
+
+function M.has_unsaved_text(): boolean
+	if note_pending:get() or edited(target_state:get(), body_state:get()) or session_edited(parked:get()) then
+		return true
+	end
+	for _, session in pairs(sessions:get()) do
+		if session_edited(session) or session_edited(session.parked) then
+			return true
+		end
+	end
+	return false
+end
 -- Keep a removed workspace reachable until its editor closes. Text stays in Luau.
 local composing = ui.shared("comments.composing", {} :: { [string]: boolean })
 ui.effect(function()
 	local key = scope_key:get()
 	if key ~= "" then
-		composing:set_key(key, target_state:get() ~= nil or parked ~= nil)
+		composing:set_key(key, target_state:get() ~= nil or parked:get() ~= nil)
 	end
 end)
 
@@ -198,12 +219,13 @@ local function activate_scope(key: string)
 	end
 	if previous ~= "" then
 		local session = capture_composer()
-		session.parked = parked
+		session.parked = parked:peek()
 		sessions:set_key(previous, session)
 	end
 	local session = sessions:peek()[key] or {}
+	sessions:set_key(key, nil)
 	scope_key:set(key)
-	parked = session.parked
+	parked:set(session.parked)
 	restore_composer(session)
 end
 
@@ -661,8 +683,12 @@ local NoteField = ui.component(function(props: {
 		if draft:get() == props.review().note then
 			draft:set(nil)
 		end
+		note_pending:set(draft:peek() ~= nil)
 	end)
-	ui.on_cleanup(flush)
+	ui.on_cleanup(function()
+		flush()
+		note_pending:set(false)
+	end)
 	return ui.textarea {
 		id = "review-note",
 		value = function(): string
@@ -1518,13 +1544,13 @@ function M.composer(read: any, dispatch: Dispatch, in_code: () -> boolean): Node
 		-- Guide can edit saved drafts while a new line comment waits in Code.
 		local target = target_state:get()
 		if in_code() then
-			if not target and parked then
-				local saved = parked
-				parked = nil
+			local saved = parked:peek()
+			if not target and saved then
+				parked:set(nil)
 				restore_composer(saved)
 			end
 		elseif target and target.mode == "create" then
-			parked = capture_composer()
+			parked:set(capture_composer())
 			restore_composer({})
 		end
 	end)

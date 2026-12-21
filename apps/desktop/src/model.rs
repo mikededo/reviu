@@ -8,7 +8,8 @@ pub(crate) use publisher::Section;
 use reviu_core::app::diff_rows::FileNote;
 use reviu_core::app::palette::{Command, PaletteGroup, PaletteItem};
 use reviu_core::app::state::{
-    AppState, DiffLayout, DiffStats, Load, RepoGuideRulesView, Route, ScrollAlign, Tab, ThemeChoice,
+    AppState, DiffLayout, DiffStats, Load, RepoGuideRulesView, RestartState, Route, ScrollAlign,
+    Tab, ThemeChoice, UpdateNotice,
 };
 use reviu_core::app::view::{
     self, HomeCard, ProjectItem, ProjectState, RowView, SideLine, SidebarConnector,
@@ -26,6 +27,22 @@ use std::path::{Path, PathBuf};
 use zgx_script::Value;
 
 pub(crate) const MODEL_KEY: &str = "app.model";
+
+fn update_value(update: Option<&UpdateNotice>) -> Value {
+    update.map_or(Value::Nil, |notice| {
+        Value::record([
+            ("build", Value::from(notice.build.as_str())),
+            (
+                "blocked",
+                match notice.restart {
+                    RestartState::UnsavedWork => Value::from("editor"),
+                    RestartState::SettingsNotSaved => Value::from("settings"),
+                    _ => Value::Nil,
+                },
+            ),
+        ])
+    })
+}
 
 #[cfg(test)]
 pub(crate) fn full_value(
@@ -64,6 +81,7 @@ pub(crate) fn full_value_with_images(
         ("needs_project", Value::Bool(needs_project)),
         ("error", optional_text(error)),
         ("notice", optional_text(notice)),
+        ("update", update_value(view::update_notice(state))),
         ("show_hidden", Value::Bool(state.show_hidden)),
         ("set_apart", Value::Bool(state.settings.set_apart)),
         (

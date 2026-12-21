@@ -16,6 +16,7 @@ use zgx::task::LatestSender;
 const LOCK: &str = "instance.lock";
 const SOCKET: &str = "instance.sock";
 const HANDOFF_FRAME: &str = "handoff\t";
+const INSTALLED_FRAME: &str = "installed\t";
 const UNREADABLE_REQUEST: &str = "unreadable request";
 // A project switch first waits for pending review writes, and those can wait
 // for a T3 delivery to time out.
@@ -46,8 +47,13 @@ pub struct Request {
     pub launched_at_ms: Option<u64>,
 }
 
-pub struct Incoming {
-    pub request: Request,
+pub struct Installed {
+    pub build: String,
+    pub bundle: PathBuf,
+}
+
+pub struct Incoming<T = Request> {
+    pub request: T,
     pub reply: mpsc::Sender<Result<String, String>>,
 }
 
@@ -94,14 +100,16 @@ pub fn running(dir: &Path) -> bool {
 pub fn serve(
     listener: UnixListener,
     incoming: LatestSender<Incoming>,
+    installed: LatestSender<Incoming<Installed>>,
     record: impl FnMut(&CheckoutLocation, &str, Option<u64>) + Send + 'static,
 ) {
     let record = Arc::new(Mutex::new(record));
     std::thread::spawn(move || {
         for stream in listener.incoming().flatten() {
             let incoming = incoming.clone();
+            let installed = installed.clone();
             let record = record.clone();
-            std::thread::spawn(move || answer(stream, &incoming, &record));
+            std::thread::spawn(move || answer(stream, &incoming, &installed, &record));
         }
     });
 }
@@ -109,6 +117,7 @@ pub fn serve(
 fn answer(
     stream: UnixStream,
     incoming: &LatestSender<Incoming>,
+    installed: &LatestSender<Incoming<Installed>>,
     record: &Mutex<impl FnMut(&CheckoutLocation, &str, Option<u64>)>,
 ) {
     let _ = stream.set_read_timeout(Some(REPLY_TIMEOUT));
@@ -117,6 +126,30 @@ fn answer(
         return;
     };
     if BufReader::new(stream).read_line(&mut line).is_err() {
+        return;
+    }
+    if let Some(frame) = line
+        .strip_prefix(INSTALLED_FRAME)
+        .and_then(|line| line.strip_suffix('\n'))
+    {
+        let reply = match frame.split_once('\t') {
+            Some((build, path)) if valid_build(build) => {
+                crate::update::installed_bundle(Path::new(path))
+                    .ok_or_else(|| "invalid installed bundle".into())
+                    .and_then(|bundle| {
+                        deliver(
+                            Installed {
+                                build: build.to_owned(),
+                                bundle,
+                            },
+                            installed,
+                        )
+                    })
+            }
+            None if valid_build(frame) => Ok(String::new()),
+            _ => Err(UNREADABLE_REQUEST.into()),
+        };
+        let _ = writer.write_all(encode_reply(&reply).as_bytes());
         return;
     }
     let reply = match decode_request(&line) {
@@ -139,7 +172,7 @@ fn answer(
     let _ = writer.write_all(reply.as_bytes());
 }
 
-fn deliver(request: Request, incoming: &LatestSender<Incoming>) -> Result<String, String> {
+fn deliver<T>(request: T, incoming: &LatestSender<Incoming<T>>) -> Result<String, String> {
     let (reply, outcome) = mpsc::channel();
     if !incoming.send(Incoming { request, reply }) {
         return Err("Reviu is closing".to_string());
@@ -169,6 +202,30 @@ pub fn forward(dir: &Path, request: &Request, started: bool) -> Result<String, S
         return decode_reply(&exchange(&socket, &encode_open(request)?, false)?);
     }
     decode_reply(reply.strip_prefix(HANDOFF_FRAME).unwrap_or(&reply))
+}
+
+fn valid_build(build: &str) -> bool {
+    !build.is_empty()
+        && build.len() <= 64
+        && build
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
+}
+
+pub fn notify_installed(dir: &Path, build: &str, executable: &Path) -> Result<String, String> {
+    if !running(dir) {
+        return Ok(String::new());
+    }
+    if !valid_build(build) {
+        return Err("invalid installed build ID".into());
+    }
+    let path =
+        wire_path(executable).ok_or_else(|| "unsupported installed bundle path".to_string())?;
+    decode_reply(&exchange(
+        &socket_path(dir),
+        &format!("{INSTALLED_FRAME}{build}\t{path}\n"),
+        false,
+    )?)
 }
 
 fn exchange(socket: &Path, line: &str, started: bool) -> Result<String, String> {
@@ -345,11 +402,16 @@ mod tests {
 
         let (sender, mut receiver) = zgx::task::latest::<Incoming>();
         let (recorded, record) = mpsc::channel();
-        serve(listener, sender, move |checkout, thread, launched_at_ms| {
-            recorded
-                .send((checkout.clone(), thread.to_string(), launched_at_ms))
-                .unwrap();
-        });
+        serve(
+            listener,
+            sender,
+            zgx::task::latest().0,
+            move |checkout, thread, launched_at_ms| {
+                recorded
+                    .send((checkout.clone(), thread.to_string(), launched_at_ms))
+                    .unwrap();
+            },
+        );
         let handler = std::thread::spawn(move || {
             let incoming = block_on(receiver.recv()).expect("a request arrives");
             assert_eq!(
@@ -381,6 +443,59 @@ mod tests {
 
         drop(lock);
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_pathless_install_from_an_old_cli_is_acknowledged_without_a_restart_target() {
+        let (mut client, server) = UnixStream::pair().unwrap();
+        client.write_all(b"installed\told-build\n").unwrap();
+        answer(
+            server,
+            &zgx::task::latest().0,
+            &zgx::task::latest().0,
+            &Mutex::new(|_: &CheckoutLocation, _: &str, _: Option<u64>| panic!("not a handoff")),
+        );
+        let mut reply = String::new();
+        BufReader::new(client).read_line(&mut reply).unwrap();
+        assert_eq!(decode_reply(&reply), Ok(String::new()));
+    }
+
+    #[test]
+    fn an_install_never_claims_an_instance_or_falls_back_to_an_open_frame() {
+        let dir = std::env::temp_dir().join(format!("reviu-legacy-install-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let executable = Path::new("/tmp/Reviu.app/Contents/MacOS/reviu");
+        assert_eq!(
+            notify_installed(&dir, "new-build", executable),
+            Ok(String::new())
+        );
+        assert!(!dir.exists());
+
+        let Ok(Claim::Primary {
+            lock: _lock,
+            listener: Ok(listener),
+        }) = claim(&dir)
+        else {
+            panic!("the old window listens");
+        };
+        let old_window = std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            drop(listener);
+            let mut line = String::new();
+            BufReader::new(&stream).read_line(&mut line).unwrap();
+            assert_eq!(
+                line,
+                "installed\tnew-build\t/tmp/Reviu.app/Contents/MacOS/reviu\n"
+            );
+            assert!(decode_request(&line).is_none());
+            stream.write_all(b"error\tunreadable request\n").unwrap();
+        });
+        assert_eq!(
+            notify_installed(&dir, "new-build", executable),
+            Err(UNREADABLE_REQUEST.into())
+        );
+        old_window.join().unwrap();
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -443,11 +558,16 @@ mod tests {
         let (sender, mut receiver) = zgx::task::latest::<Incoming>();
         let store = FsStore::new(dir.clone());
         let writer = store.clone();
-        serve(listener, sender, move |checkout, thread, stamp| {
-            writer
-                .save_handoff(&checkout.repo_root, &checkout.checkout_path, thread, stamp)
-                .unwrap();
-        });
+        serve(
+            listener,
+            sender,
+            zgx::task::latest().0,
+            move |checkout, thread, stamp| {
+                writer
+                    .save_handoff(&checkout.repo_root, &checkout.checkout_path, thread, stamp)
+                    .unwrap();
+            },
+        );
         let handler = std::thread::spawn(move || {
             for _ in 0..2 {
                 let incoming = block_on(receiver.recv()).unwrap();

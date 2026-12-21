@@ -1,6 +1,7 @@
 --!strict
 local Metrics = require("../ds/metrics")
 local Button = require("../ds/button")
+local Action = require("../ds/action")
 local Elbow = require("../ds/elbow")
 local Icon = require("../ds/icon")
 local IconAction = require("../ds/icon_action")
@@ -90,6 +91,7 @@ type Snapshot = {
 	launch: { editor: boolean?, terminal: boolean? }?,
 	home: { reviewed: number, total: number },
 	palette: any?,
+	update: { build: string, unsaved: boolean }?,
 }
 
 local TRANSPARENT = "transparent"
@@ -1379,6 +1381,69 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 		end,
 	}
 
+	local function restart()
+		dispatch("restart_for_update")
+	end
+	-- What can't be saved, or wasn't, must not keep the update out for good.
+	local function restart_anyway()
+		dispatch("restart_for_update", true)
+	end
+	local function update_available(): boolean
+		return read().update ~= nil
+	end
+	local function restart_problem(): string?
+		local update = read().update
+		if update == nil then
+			return nil
+		elseif update.blocked == "editor" then
+			return "Hay texto sin guardar. Guárdalo o reinicia igualmente y se perderá."
+		elseif update.blocked == "settings" then
+			return "Los ajustes aún no se han guardado. Si reinicias igualmente, se perderán."
+		end
+		return nil
+	end
+	local function restart_blocked(): boolean
+		return restart_problem() ~= nil
+	end
+	local function restart_description(): string
+		return restart_problem() or "Reiniciar para actualizar Reviu"
+	end
+	local update_notice = ui.show(update_available, function(): Node
+		-- Refused, the reason and the way past it grow the notice upwards, so
+		-- «Reiniciar» stays under the pointer that just clicked it. They sit
+		-- before it, so the status announces the reason to whoever moves on
+		-- from the button.
+		return ui.column {
+			px = "$space.4",
+			shrink = 0,
+			ui.column {
+				id = "update-status",
+				role = "status",
+				live = "polite",
+				ui.show(restart_blocked, function(): Node
+					return ui.column {
+						gap = "$space.2",
+						pb = "$space.2",
+						items = "start",
+						ui.text { function(): string return restart_problem() or "" end, wrap = true, color = "$text.secondary", text_size = "$font.size.sm" },
+						Action {
+							id = "update-restart-anyway",
+							text = "Reiniciar igualmente",
+							label = "Reiniciar igualmente y perder lo que no se ha guardado",
+							on_click = restart_anyway,
+						},
+					}
+				end),
+			},
+			ui.row {
+				items = "center",
+				gap = "$space.2",
+				ui.text { "Nueva versión", grow = 1, color = "$text.secondary", text_size = "$font.size.sm" },
+				Action { id = "update-restart", text = "Reiniciar", label = "Reiniciar para actualizar Reviu", on_click = restart },
+			},
+		}
+	end)
+
 	local footer = ui.row {
 		id = "sidebar-footer",
 		w_full = true,
@@ -1454,6 +1519,16 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 				gap = "$space.4",
 			}),
 		},
+		ui.show(update_available, function(): Node
+			return IconAction {
+				id = "rail-update-restart",
+				label = "Reiniciar para actualizar Reviu",
+				description = restart_description,
+				tooltip = Tooltip.view(restart_description),
+				icon = ui.show(restart_blocked, Icon.view("warning", 14, "$warning"), Icon.view("refresh", 14)),
+				on_click = restart,
+			}
+		end),
 		IconAction {
 			id = "rail-settings",
 			label = "Ajustes",
@@ -1492,6 +1567,7 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 			top,
 			search,
 			list,
+			update_notice,
 			footer,
 		},
 		ui.show(function(): boolean

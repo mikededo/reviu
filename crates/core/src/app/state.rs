@@ -628,8 +628,27 @@ struct NoticePart {
     text: String,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum RestartState {
+    Available,
+    UnsavedWork,
+    SettingsNotSaved,
+    Requested,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UpdateNotice {
+    pub build: String,
+    pub bundle: PathBuf,
+    pub restart: RestartState,
+    /// The reader chose to restart even though unsaved text or settings are
+    /// lost: what can no longer be saved must not keep the update out.
+    pub discard_unsaved: bool,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct AppState {
+    pub(super) installed_update: Option<UpdateNotice>,
     pub repo: Load<Repo>,
     pub workspaces: Vec<WorkspaceEntry>,
     pub show_hidden: bool,
@@ -701,6 +720,7 @@ pub struct AppState {
 impl AppState {
     pub fn new() -> Self {
         Self {
+            installed_update: None,
             repo: Load::Idle,
             workspaces: Vec::new(),
             show_hidden: false,
@@ -950,6 +970,16 @@ impl Default for AppState {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Msg {
+    BuildInstalled {
+        build: String,
+        bundle: PathBuf,
+    },
+    RestartForUpdate {
+        unsaved_editor: bool,
+        unsaved_settings: bool,
+        discard_unsaved: bool,
+    },
+    UpdateRestartCancelled,
     Started {
         cwd: PathBuf,
     },
@@ -1741,6 +1771,56 @@ fn list_repo(ports: &Ports, cwd: &Path) -> Result<(Repo, Vec<WorkspaceEntry>), S
 
 fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     match msg {
+        Msg::BuildInstalled { build, bundle } => {
+            if state
+                .installed_update
+                .as_ref()
+                .is_none_or(|notice| notice.build != build || notice.bundle != bundle)
+            {
+                let restart = state
+                    .installed_update
+                    .as_ref()
+                    .map_or(RestartState::Available, |notice| notice.restart);
+                state.installed_update = Some(UpdateNotice {
+                    build,
+                    bundle,
+                    restart,
+                    discard_unsaved: false,
+                });
+            }
+            Vec::new()
+        }
+        Msg::RestartForUpdate {
+            unsaved_editor,
+            unsaved_settings,
+            discard_unsaved,
+        } => {
+            if let Some(notice) = &mut state.installed_update {
+                notice.discard_unsaved |= discard_unsaved;
+                let rules = &state.guide_rules;
+                let unsaved = unsaved_editor
+                    || rules.general != rules.general_saved
+                    || rules.repo_text != rules.repo_saved
+                    || state.theme_draft.as_ref().is_some_and(ThemeDraft::dirty);
+                notice.restart = if notice.discard_unsaved {
+                    RestartState::Requested
+                } else if unsaved {
+                    RestartState::UnsavedWork
+                } else if unsaved_settings {
+                    RestartState::SettingsNotSaved
+                } else {
+                    RestartState::Requested
+                };
+            }
+            Vec::new()
+        }
+        Msg::UpdateRestartCancelled => {
+            if let Some(notice) = &mut state.installed_update {
+                notice.restart = RestartState::Available;
+                notice.discard_unsaved = false;
+            }
+            Vec::new()
+        }
         Msg::SetReviewed { ref workspace, .. }
         | Msg::AddFileDraft { ref workspace, .. }
         | Msg::AddDraft { ref workspace, .. }

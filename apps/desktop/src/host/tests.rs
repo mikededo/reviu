@@ -1528,6 +1528,119 @@ fn mount_real_shell(harness: &Harness) -> TestApp {
 }
 
 #[test]
+fn an_update_cannot_restart_after_a_guide_rules_write_fails() {
+    let dir = std::env::temp_dir().join(format!("reviu-rules-{}", std::process::id()));
+    let _cleanup = RemoveDir(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = Arc::new(reviu_store::FsStore::new(dir.clone()));
+    let mut ports = harness().ports();
+    ports.settings = store.clone();
+    let (desktop, mut app) = mount_shell_with_ports(ports, None);
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .guide_rules
+            .repo_load
+            .ready()
+            .is_some()
+    }));
+    let repo = desktop.state.borrow().repo.ready().unwrap().clone();
+    let blocked = dir.join("repos");
+    std::fs::write(&blocked, "Not a directory").unwrap();
+    desktop.apply(Msg::SetRepoGuideRules("Conservar estas reglas".into()));
+    desktop.apply(Msg::SaveRepoGuideRules);
+    desktop.save_barrier().unwrap().recv().unwrap();
+    assert!(store.guide_rules(&repo).is_err());
+
+    desktop.apply(Msg::BuildInstalled {
+        build: "build-one".into(),
+        bundle: "/Applications/Reviu.app".into(),
+    });
+    desktop.request_update_restart(false);
+    assert!(!desktop.restarting());
+    desktop.save_barrier().unwrap().recv().unwrap();
+    // A disk that keeps failing doesn't keep the update out: restarting
+    // anyway goes on, and a refused close puts the choice back.
+    desktop.request_update_restart(true);
+    assert!(desktop.restarting());
+    desktop.apply(Msg::UpdateRestartCancelled);
+    assert!(!desktop.restarting());
+    desktop.save_barrier().unwrap().recv().unwrap();
+    std::fs::remove_file(blocked).unwrap();
+    desktop.request_update_restart(false);
+    desktop.save_barrier().unwrap().recv().unwrap();
+    assert_eq!(store.guide_rules(&repo).unwrap(), "Conservar estas reglas");
+    desktop.request_update_restart(false);
+    assert!(desktop.close_requested());
+    desktop.shutdown();
+}
+
+#[test]
+fn install_frames_show_an_update_without_using_the_open_or_focus_path() {
+    use crate::instance::{self, Claim};
+
+    let (desktop, mut app) = mount_real_shell_with_desktop(&harness());
+    app.ui.scene.borrow_mut().resize(1100., 720.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.shown("code-ready") && app.shown("filter")));
+    app.click("filter");
+    let focus = app.ui.input.focused();
+    assert!(focus.is_some());
+    let panel = app.bounds("main-panel");
+    let route = desktop.state.borrow().route.clone();
+    assert!(!app.shown("update-restart"));
+
+    use std::os::unix::fs::PermissionsExt;
+
+    let dir = std::env::temp_dir().join(format!("reviu-install-{}", std::process::id()));
+    let _cleanup = RemoveDir(&dir);
+    let bundle = dir.join("Reviu Test.app");
+    let executable = bundle.join("Contents/MacOS/reviu");
+    std::fs::create_dir_all(executable.parent().unwrap()).unwrap();
+    std::fs::write(&executable, "").unwrap();
+    std::fs::set_permissions(&executable, std::fs::Permissions::from_mode(0o755)).unwrap();
+    std::fs::write(bundle.join("Contents/Info.plist"), "").unwrap();
+    let Claim::Primary {
+        lock: _lock,
+        listener: Ok(listener),
+    } = instance::claim(&dir).unwrap()
+    else {
+        panic!("a fresh instance listens");
+    };
+    let (opens, _open_requests) = zgx::task::latest();
+    let (installs, installed) = zgx::task::latest();
+    instance::serve(listener, opens, installs, |_, _, _| panic!("not a handoff"));
+    let updates = desktop.clone();
+    app.executor
+        .borrow_mut()
+        .spawn(async move { updates.receive_installs(installed).await });
+    let system = app.desktop.clone().expect("desktop notifications");
+    for (build, notifications) in [("one", 1), ("one", 1), ("two", 2)] {
+        let dir = dir.clone();
+        let executable = executable.clone();
+        let side = thread::spawn(move || instance::notify_installed(&dir, build, &executable));
+        assert!(app.wait_until(|_| side.is_finished()));
+        assert_eq!(side.join().unwrap(), Ok(String::new()));
+        assert!(app.wait_until(
+            |app| app.shown("update-restart") && system.notifications().len() == notifications
+        ));
+        assert_eq!(app.ui.input.focused(), focus);
+        assert_eq!(desktop.state.borrow().route, route);
+        assert_eq!(app.bounds("main-panel"), panel);
+    }
+    let notice = &system.notifications()[1];
+    assert_eq!(notice.title, "Hay una versión nueva de Reviu");
+    assert_eq!(notice.tag.as_deref(), Some("reviu-update"));
+    app.click("update-restart");
+    assert_eq!(
+        desktop.restart_bundle(),
+        Some(bundle.canonicalize().unwrap())
+    );
+}
+
+#[test]
 fn home_outside_a_repository_lists_known_projects_and_reports_one_that_is_gone() {
     let gone = "/reviu-test-missing/lim";
     let mut fixture = harness();

@@ -60,6 +60,8 @@ pub struct GuideView {
     pub rail: Vec<RailItem>,
     /// How many of the changed files the stops explain, while the guide is current.
     pub coverage: Option<String>,
+    pub comment_points: Vec<String>,
+    pub comment_lines: Vec<(CodeKey, Side, u32)>,
     pub position: GuidePosition,
     pub can_review: bool,
     pub reviewed: bool,
@@ -441,6 +443,41 @@ fn build_stop(
     }
 }
 
+fn comment_points(resolved: &ResolvedGuide) -> Vec<String> {
+    let mut points = vec!["overview".to_string()];
+    for stop in &resolved.guide.guide.stops {
+        points.push(stop.id.clone());
+        if stop.context.is_some() {
+            points.push(format!("{}/context", stop.id));
+        }
+        if stop.visual.is_some() {
+            points.push(format!("{}/visual", stop.id));
+        }
+        points.extend(stop.changes.iter().map(|change| change.id.clone()));
+        points.extend(stop.decisions.iter().map(|decision| decision.id.clone()));
+        points.extend(stop.questions.iter().map(|question| question.id.clone()));
+    }
+    points
+}
+
+fn comment_lines(resolved: &ResolvedGuide) -> Vec<(CodeKey, Side, u32)> {
+    let mut lines = Vec::new();
+    for (key, code) in &resolved.code {
+        for row in &code.rows {
+            if let CodeRow::Line { left, right } = row {
+                lines.extend(
+                    [(Side::Old, left), (Side::New, right)]
+                        .into_iter()
+                        .filter_map(|(side, cell)| {
+                            Some((key.clone(), side, cell.as_ref()?.number))
+                        }),
+                );
+            }
+        }
+    }
+    lines
+}
+
 fn build_ready(
     state: &AppState,
     resolved: &ResolvedGuide,
@@ -568,6 +605,8 @@ fn build_ready(
         request,
         rail,
         coverage,
+        comment_points: comment_points(resolved),
+        comment_lines: comment_lines(resolved),
         position,
         can_review,
         reviewed,

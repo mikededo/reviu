@@ -22,6 +22,68 @@ use reviu_core::domain::workspace::{
 };
 use reviu_core::ports::{Snapshot, ThreadInfo};
 
+#[test]
+fn a_build_stays_available_until_the_reader_can_restart() {
+    use reviu_core::app::{state::RestartState, view::update_notice};
+
+    let mut state = AppState::new();
+    let restart = Msg::RestartForUpdate {
+        unsaved_editor: false,
+        unsaved_settings: false,
+        discard_unsaved: false,
+    };
+    update(&mut state, restart.clone());
+    assert!(update_notice(&state).is_none());
+
+    update(
+        &mut state,
+        Msg::BuildInstalled {
+            build: "build-one".into(),
+            bundle: "/Applications/Reviu.app".into(),
+        },
+    );
+    update(&mut state, Msg::SetGuideRules("unsaved rules".into()));
+    update(&mut state, restart.clone());
+    update(&mut state, Msg::GoHome);
+    let notice = update_notice(&state).unwrap();
+    assert_eq!(notice.build, "build-one");
+    assert_eq!(notice.restart, RestartState::UnsavedWork);
+
+    // Restarting anyway discards them, and keeps discarding them through the
+    // checks the close makes after the click.
+    update(
+        &mut state,
+        Msg::RestartForUpdate {
+            unsaved_editor: true,
+            unsaved_settings: true,
+            discard_unsaved: true,
+        },
+    );
+    update(&mut state, restart.clone());
+    assert_eq!(
+        update_notice(&state).unwrap().restart,
+        RestartState::Requested
+    );
+    update(&mut state, Msg::UpdateRestartCancelled);
+    update(&mut state, restart.clone());
+    assert_eq!(
+        update_notice(&state).unwrap().restart,
+        RestartState::UnsavedWork
+    );
+
+    update(&mut state, Msg::SetGuideRules(String::new()));
+    update(&mut state, restart);
+    assert_eq!(
+        update_notice(&state).unwrap().restart,
+        RestartState::Requested
+    );
+    update(&mut state, Msg::UpdateRestartCancelled);
+    assert_eq!(
+        update_notice(&state).unwrap().restart,
+        RestartState::Available
+    );
+}
+
 fn added_patch(path: &str) -> String {
     format!(
         "diff --git a/{path} b/{path}\n\

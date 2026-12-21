@@ -885,6 +885,80 @@ fn replacing_a_line_keeps_unsaved_composer_text_and_refuses_the_draft() {
     wait_drafts(&desktop, &mut app, 1);
 }
 
+enum RemovedGuideAnchor {
+    Stop,
+    Block,
+    Line,
+}
+
+#[test]
+fn removing_a_guide_stop_unblocks_restart() {
+    assert_removed_guide_comment_unblocks_restart(RemovedGuideAnchor::Stop);
+}
+
+#[test]
+fn removing_a_guide_block_unblocks_restart_even_if_its_stop_survives() {
+    assert_removed_guide_comment_unblocks_restart(RemovedGuideAnchor::Block);
+}
+
+#[test]
+fn removing_guide_code_unblocks_restart_even_if_its_block_survives() {
+    assert_removed_guide_comment_unblocks_restart(RemovedGuideAnchor::Line);
+}
+
+fn assert_removed_guide_comment_unblocks_restart(removed: RemovedGuideAnchor) {
+    use reviu_core::app::state::Tab;
+    let mut guide = sample_guide();
+    let mut fixture = harness(None);
+    let guides = Arc::new(FakeGuides {
+        guide: Mutex::new(Some(guide.clone())),
+        ..FakeGuides::default()
+    });
+    fixture.guides = Some(guides.clone());
+    let (desktop, app) = open_workspace(&fixture, (1100., 720.));
+    let (desktop, mut app) = open_guide(desktop, app);
+    app.click("guide-rail-uno");
+    let line = "guide-line:change|uno|0|0:new:1";
+    let block = "guide-block-cambio-uno";
+    let (anchor, button) = match removed {
+        RemovedGuideAnchor::Line => (line, line),
+        _ => (block, "guide-comment-cambio-uno"),
+    };
+    assert!(app.wait_until(|app| app.find(anchor).is_some()));
+    bring_into_view(&mut app, anchor);
+    app.hover(anchor);
+    app.click(button);
+    assert!(app.wait_until(|app| app.shown("guide-comment-composer")));
+    app.fill("guide-comment-input", "Borrador a medias");
+
+    desktop.apply(Msg::BuildInstalled {
+        build: "build-one".into(),
+        bundle: "/Applications/Reviu.app".into(),
+    });
+    assert!(app.wait_until(|app| app.shown("update-restart")));
+    app.click("update-restart");
+    assert!(!desktop.restarting());
+
+    guide.source.generated_at = "2026-01-01T00:00:00.001Z".into();
+    match removed {
+        RemovedGuideAnchor::Stop => {
+            guide.guide.stops.remove(0);
+        }
+        RemovedGuideAnchor::Block => guide.guide.stops[0].changes.clear(),
+        RemovedGuideAnchor::Line => guide.guide.stops[0].changes[0].code.clear(),
+    }
+    *guides.guide.lock().unwrap() = Some(guide);
+    desktop.apply(Msg::SetTab(Tab::Guide));
+    assert!(app.wait_until(|app| {
+        app.shown("guide-rail-dos")
+            && app.shown("guide-rail-uno") != matches!(removed, RemovedGuideAnchor::Stop)
+            && app.find(block).is_some() == matches!(removed, RemovedGuideAnchor::Line)
+            && app.find(anchor).is_none()
+    }));
+    app.click("update-restart");
+    assert!(desktop.restarting());
+}
+
 #[test]
 fn unfinished_text_survives_changing_stop_and_tab() {
     let harness = harness(Some(sample_guide()));
