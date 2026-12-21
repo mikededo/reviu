@@ -471,6 +471,17 @@ fn palette_exposes_only_shortcuts_that_can_run_in_the_active_tab() {
             assert_eq!(shown(&state, Surface::Guide, "next_stop"), None);
         }
         if tab == Tab::Files {
+            let filter = list
+                .iter()
+                .find(|item| {
+                    item.command
+                        == Command::Shortcut {
+                            surface: Surface::FileTree,
+                            action: "focus_file_search",
+                        }
+                })
+                .expect("file filter shortcut");
+            assert_eq!(filter.title, "Filtrar archivos");
             assert_eq!(shown(&state, Surface::FileViewer, "next_line"), None);
             assert!(!list.iter().any(|item| matches!(
                 item.command,

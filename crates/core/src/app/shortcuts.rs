@@ -172,7 +172,7 @@ const BINDINGS: &[Binding] = &[
         Surface::FileTree,
         "/",
         "focus_file_search",
-        "Buscar en el árbol de archivos",
+        "Filtrar archivos",
     ),
     bare(
         Surface::FileViewer,
