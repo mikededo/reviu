@@ -7,6 +7,7 @@ local Button = require("../../ds/button")
 local Color = require("../../ds/color")
 local ColorPicker = require("../../ds/color_picker")
 local Icon = require("../../ds/icon")
+local Layout = require("./layout")
 local Slider = require("../../ds/slider")
 local Model = require("./model")
 local Fields = require("./fields")
@@ -31,8 +32,6 @@ local RESET_FOCUS: Styles = {
 	outline_offset = 1,
 	border = 0,
 }
-
-local HEIGHT = 40
 
 local view = ui.component(function(props: Props): Node
 	local function current_text(): string
@@ -189,7 +188,7 @@ local view = ui.component(function(props: Props): Node
 	return ui.row {
 		id = props.id,
 		w_full = true,
-		h = HEIGHT,
+		h = Layout.ROW_H,
 		pl = "$space.5",
 		pr = "$space.5",
 		gap = "$space.3",
@@ -239,4 +238,4 @@ local view = ui.component(function(props: Props): Node
 	}
 end)
 
-return { HEIGHT = HEIGHT, view = view }
+return { view = view }

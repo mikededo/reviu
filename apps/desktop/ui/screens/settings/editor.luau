@@ -12,7 +12,7 @@ export type Props = {
 	group: () -> string,
 }
 
-local ROW_H = TokenRow.HEIGHT
+local ROW_H = Layout.ROW_H
 
 local GroupSection = ui.component(function(props: {
 	group_id: string,

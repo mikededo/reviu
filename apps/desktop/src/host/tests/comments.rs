@@ -2809,7 +2809,7 @@ fn guide_leaves_the_pending_line_comment_in_code() {
     app.fill("comment-composer-input", "Conservar el comentario");
     assert_eq!(
         super::border_sides(&mut app, "comment-composer"),
-        Default::default()
+        zgx::scene::Insets::all(1.)
     );
     app.click("tab-guide");
     assert!(app.wait_until(|app| app.shown("guide") && !app.shown("comment-composer")));

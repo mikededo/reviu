@@ -1468,9 +1468,9 @@ local function composer_body(
 			return if visible:get() and target_state:get() ~= nil then "auto" else "none"
 		end,
 		bg = "$surface.raised",
-		border = 0,
+		border = 1,
+		border_color = "$border.strong",
 		rounded = "$radius.lg",
-		shadow = "$shadow.md",
 		p = "$space.4",
 		gap = "$space.3",
 		ui.row {

@@ -6,9 +6,10 @@ require("../../ds/theme")
 local Button = require("../../ds/button")
 local Switch = require("../../ds/switch")
 
-local ROW_H = 44
-
 local M = {}
+
+M.ROW_H = 44
+local DESCRIBED_ROW_H = 52
 
 -- Where a row's label starts, from the card's outer edge: its 1 pt border and
 -- the rows' 12 pt inset. Titles and help text around a card start here too.
@@ -99,7 +100,7 @@ end
 function M.row(label: string, control: Node): Node
 	return ui.row {
 		w_full = true,
-		min_h = ROW_H,
+		min_h = M.ROW_H,
 		px = "$space.5",
 		py = "$space.2",
 		gap = "$space.4",
@@ -126,7 +127,7 @@ function M.switch_row(props: SwitchRowProps): Node
 		label = props.label,
 		checked = props.on,
 		w_full = true,
-		min_h = ROW_H,
+		min_h = if props.description then DESCRIBED_ROW_H else M.ROW_H,
 		px = "$space.5",
 		-- With the line's leading, 8 pt reads as the 12 pt inset at the sides.
 		py = if props.description then "$space.4" else "$space.2",

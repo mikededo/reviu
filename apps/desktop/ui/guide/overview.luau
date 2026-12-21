@@ -16,8 +16,8 @@ export type Props = {
 }
 
 local LEAD_STYLE = {
-	text_size = ui.raw(17, "lead size"),
-	line_height = ui.raw(26.35, "lead line height 1.55"),
+	text_size = "$guide.font.size.lead",
+	line_height = "$guide.font.line.lead",
 	color = "$text.primary",
 }
 
@@ -43,8 +43,8 @@ local StopCard = ui.component(function(props: { card: any, read: () -> any, disp
 		literal = true,
 		wrap = true,
 		w_full = true,
-		text_size = ui.raw(20, "overview card title size"),
-		line_height = ui.raw(25, "overview card title line height"),
+		text_size = "$font.size.xxl",
+		line_height = "$guide.font.line.heading",
 		weight = "$font.weight.semibold",
 	}))
 	if has_before or has_after then
@@ -63,8 +63,8 @@ local StopCard = ui.component(function(props: { card: any, read: () -> any, disp
 				wrap = true,
 				w_full = true,
 				mt = "$space.1",
-				text_size = ui.raw(15, "overview card body size"),
-				line_height = ui.raw(22.5, "overview card body line height"),
+				text_size = "$font.size.xl",
+				line_height = "$reviu.font.line.doc",
 				color = "$text.primary",
 			}))
 		end
@@ -83,8 +83,8 @@ local StopCard = ui.component(function(props: { card: any, read: () -> any, disp
 				wrap = true,
 				w_full = true,
 				mt = "$space.1",
-				text_size = ui.raw(15, "overview card body size"),
-				line_height = ui.raw(22.5, "overview card body line height"),
+				text_size = "$font.size.xl",
+				line_height = "$reviu.font.line.doc",
 				color = "$text.primary",
 			}))
 		end
@@ -94,8 +94,8 @@ local StopCard = ui.component(function(props: { card: any, read: () -> any, disp
 			wrap = true,
 			w_full = true,
 			mt = "$space.4",
-			text_size = ui.raw(15, "overview card body size"),
-			line_height = ui.raw(22.5, "overview card body line height"),
+			text_size = "$font.size.xl",
+			line_height = "$reviu.font.line.doc",
 			color = "$text.primary",
 		}))
 	end
@@ -223,8 +223,8 @@ local function view(props: Props): Node
 				w_full = true,
 				max_w = ui.raw(960, "measure of a stop or overview title"),
 				Prose.rich(title, {
-					text_size = ui.raw(32, "stop and overview title size"),
-					line_height = ui.raw(36.8, "stop title line height 1.15"),
+					text_size = "$guide.font.size.title",
+					line_height = "$guide.font.line.title",
 					color = "$text.primary",
 					weight = "$font.weight.semibold",
 				}),

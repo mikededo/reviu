@@ -22,7 +22,8 @@ local SV_H = 144
 local PICKER_W = 232
 
 -- The thumbs sit on arbitrary colours, so they keep a white ring in every theme.
-local RING = Color.white(1)
+local RING_LIGHT = Color.white(1)
+local RING_DARK = Color.black(1)
 
 local function clamped_read(read: () -> string): string
 	local ok, value = pcall(read)
@@ -311,9 +312,11 @@ return ui.component(function(props: Props): Node
 				h = THUMB,
 				rounded = "$radius.full",
 				bg = thumb_bg,
-				border = 2,
-				border_color = RING,
-				shadow = "$shadow.md",
+				border = 1,
+				border_color = RING_LIGHT,
+				outline = 1,
+				outline_color = RING_DARK,
+				outline_offset = 0,
 				x = thumb_x,
 				pointer_events = "none",
 				aria_hidden = true,
@@ -433,9 +436,11 @@ return ui.component(function(props: Props): Node
 				bg = function(): string
 					return local_hex:get()
 				end,
-				border = 2,
-				border_color = RING,
-				shadow = "$shadow.md",
+				border = 1,
+				border_color = RING_LIGHT,
+				outline = 1,
+				outline_color = RING_DARK,
+				outline_offset = 0,
 				pointer_events = "none",
 				aria_hidden = true,
 				x = function(): number
@@ -543,9 +548,11 @@ return ui.component(function(props: Props): Node
 				h = THUMB,
 				rounded = "$radius.full",
 				bg = "$surface.raised",
-				border = 2,
-				border_color = RING,
-				shadow = "$shadow.md",
+				border = 1,
+				border_color = RING_LIGHT,
+				outline = 1,
+				outline_color = RING_DARK,
+				outline_offset = 0,
 				pointer_events = "none",
 				aria_hidden = true,
 				x = function(): number

@@ -388,6 +388,18 @@ ui.theme.tokens {
 		},
 	},
 	reviu = DARK_REVIU,
+	guide = {
+		["font.size.lead"] = 17,
+		["font.size.title"] = 32,
+		["font.line.body"] = 24,
+		["font.line.heading"] = 25,
+		["font.line.lead"] = 26.35,
+		["font.line.title"] = 36.8,
+		["motion.sheet.step"] = 2600,
+		["motion.sheet.glide"] = 720,
+		["motion.sheet.enter"] = 420,
+		["motion.status.enter"] = 320,
+	},
 }
 
 local function register_mode(mode: Mode)

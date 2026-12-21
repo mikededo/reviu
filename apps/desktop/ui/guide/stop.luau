@@ -48,48 +48,48 @@ local function columns(inner: number): number
 end
 
 local BODY = {
-	text_size = ui.raw(15, "guide body size"),
-	line_height = ui.raw(24, "guide body line height 1.6"),
+	text_size = "$font.size.xl",
+	line_height = "$guide.font.line.body",
 	color = "$text.primary",
 }
 
 local LEAD = {
-	text_size = ui.raw(17, "lead size"),
-	line_height = ui.raw(26.35, "lead line height 1.55"),
+	text_size = "$guide.font.size.lead",
+	line_height = "$guide.font.line.lead",
 	color = "$text.primary",
 }
 
 local BLOCK_TITLE = {
-	text_size = ui.raw(20, "guide block title size"),
-	line_height = ui.raw(25, "guide block title line height"),
+	text_size = "$font.size.xxl",
+	line_height = "$guide.font.line.heading",
 	color = "$text.primary",
 	weight = "$font.weight.semibold",
 	wrap = true,
 }
 
 local DECISION_TITLE = {
-	text_size = ui.raw(15, "decision and question title size"),
-	line_height = ui.raw(21.75, "decision title line height 1.45"),
+	text_size = "$font.size.xl",
+	line_height = "$reviu.font.line.doc",
 	color = "$text.primary",
 	weight = "$font.weight.semibold",
 	wrap = true,
 }
 
 local DECISION_BODY = {
-	text_size = ui.raw(14, "decision body size"),
-	line_height = ui.raw(22.4, "decision body line height 1.6"),
+	text_size = "$font.size.lg",
+	line_height = "$reviu.font.line.doc",
 	color = "$text.secondary",
 }
 
 local REASON = {
 	text_size = "$font.size.md",
-	line_height = ui.raw(19, "reason line height"),
+	line_height = "$font.line.md",
 	color = "$text.tertiary",
 }
 
 local SOURCE = {
 	text_size = "$font.size.md",
-	line_height = ui.raw(19, "source line height"),
+	line_height = "$font.line.md",
 	color = "$text.tertiary",
 }
 
@@ -139,7 +139,7 @@ local FoldedCode = ui.component(function(props: {
 	local finish = tonumber(reference["end"]) or start
 	local range = if finish ~= start then `L{math.floor(start)}–L{math.floor(finish)}` else `L{math.floor(start)}`
 	local name = string.match(path, "[^/]+$") or path
-	local duration = (ui.theme.get("motion.duration.fast") :: number?) or 120
+	local duration = ui.theme.get("motion.duration.fast") :: number
 	local ease = (ui.theme.get("motion.ease.standard") :: string?) or "out(3)"
 	return ui.column {
 		id = props.row_id,
@@ -174,7 +174,7 @@ local FoldedCode = ui.component(function(props: {
 			end,
 			ui.row {
 				w = 12,
-				h = ui.raw(20, "folded code label line height"),
+				h = "$font.line.lg",
 				shrink = 0,
 				items = "center",
 				justify = "center",
@@ -194,8 +194,8 @@ local FoldedCode = ui.component(function(props: {
 				basis = 0,
 				min_w = 0,
 				wrap = true,
-				text_size = ui.raw(14, "folded code label size"),
-				line_height = ui.raw(20, "folded code label line height"),
+				text_size = "$font.size.lg",
+				line_height = "$font.line.lg",
 				color = "$text.primary",
 			},
 			ui.row {
@@ -213,7 +213,7 @@ local FoldedCode = ui.component(function(props: {
 					font = "$font.mono",
 					weight = "$font.weight.light",
 					text_size = "$reviu.font.size.12",
-					line_height = ui.raw(20, "folded code label line height"),
+					line_height = "$font.line.lg",
 					color = "$text.tertiary",
 				},
 				-- The lines are what tells two excerpts of a file apart: they never give way.
@@ -225,7 +225,7 @@ local FoldedCode = ui.component(function(props: {
 					font = "$font.mono",
 					weight = "$font.weight.light",
 					text_size = "$reviu.font.size.12",
-					line_height = ui.raw(20, "folded code label line height"),
+					line_height = "$font.line.lg",
 					color = "$text.tertiary",
 				},
 			},
@@ -349,8 +349,8 @@ local function header(stop: any, props: Props): Node
 		w_full = true,
 		max_w = TITLE_MAX_W,
 		Prose.rich(title, {
-			text_size = ui.raw(32, "stop and overview title size"),
-			line_height = ui.raw(36.8, "stop title line height 1.15"),
+			text_size = "$guide.font.size.title",
+			line_height = "$guide.font.line.title",
 			color = "$text.primary",
 			weight = "$font.weight.semibold",
 		}),
@@ -482,7 +482,7 @@ local function decision_block(decision: any, props: Props): Node
 			literal = true,
 			mt = "$space.1",
 			text_size = "$font.size.md",
-			line_height = ui.raw(19, "reason line height"),
+			line_height = "$font.line.md",
 			color = "$text.tertiary",
 		})
 	end
@@ -528,8 +528,8 @@ local function group_heading(text: string, color: string?): Node
 		text,
 		literal = true,
 		wrap = true,
-		text_size = ui.raw(20, "guide block title size"),
-		line_height = ui.raw(25, "guide block title line height"),
+		text_size = "$font.size.xxl",
+		line_height = "$guide.font.line.heading",
 		weight = "$font.weight.semibold",
 		color = color or "$text.primary",
 	}

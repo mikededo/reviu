@@ -26,7 +26,6 @@ type RowProps = {
 	dispatch: (string, any?) -> (),
 }
 
-local ROW_H = 52
 local ACTIONS_W = 88
 local INCLUDED = "included"
 
@@ -111,7 +110,7 @@ local ThemeRow = ui.component(function(props: RowProps): Node
 	return ui.row {
 		id = `settings-theme-row-{props.row_id}`,
 		w_full = true,
-		h = ROW_H,
+		h = Layout.ROW_H,
 		relative = true,
 		items = "center",
 		pr = "$space.4",

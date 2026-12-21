@@ -806,7 +806,6 @@ local Shell = ui.component(function(props: ShellProps): Node
 			border_color = "$border.strong",
 			rounded = "$radius.lg",
 			bg = "$surface.raised",
-			shadow = "$shadow.lg",
 			live = "polite",
 			role = "status",
 			ui.text {

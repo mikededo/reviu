@@ -34,9 +34,6 @@ local SHEET_PAD = 10
 local LIT_Y = SHEET_PAD + ROW_H * (LIT - 0.5)
 local LIT_X = 0.4
 
-local STEP_MS = 2600
-local GLIDE_MS = 720
-
 local M = {}
 
 -- The reader was watching the guide being written: its arrival deserves an entrance.
@@ -65,7 +62,7 @@ local function planned(read: () -> any): { string }
 	return if type(stops) == "table" then stops else {}
 end
 
-local function section_row(section: Section, index: number, lit: () -> boolean): Node
+local function section_row(section: Section, index: number, lit: () -> boolean, glide_ms: number): Node
 	return ui.row {
 		w_full = true,
 		h = ROW_H,
@@ -77,14 +74,14 @@ local function section_row(section: Section, index: number, lit: () -> boolean):
 			ui.computed(function(): number
 				return if lit() then 1 else 0.5
 			end),
-			{ duration = GLIDE_MS, ease = "inOut(3)" }
+			{ duration = glide_ms, ease = "inOut(3)" }
 		),
 		ui.text {
 			tostring(index),
 			w = "$space.7",
 			shrink = 0,
 			text_size = "$font.size.md",
-			line_height = 24,
+			line_height = "$guide.font.line.body",
 			mb = if section.answers ~= "" then "$space.7" else 0,
 			color = "$text.tertiary",
 		},
@@ -97,8 +94,8 @@ local function section_row(section: Section, index: number, lit: () -> boolean):
 				section.title,
 				literal = true,
 				truncate = true,
-				text_size = ui.raw(17, "the tilt shrinks the sheet's titles to about body size"),
-				line_height = 24,
+				text_size = "$guide.font.size.lead",
+				line_height = "$guide.font.line.body",
 				weight = "$font.weight.semibold",
 				color = function(): string
 					return if lit() then "$text.primary" else "$text.tertiary"
@@ -109,7 +106,7 @@ local function section_row(section: Section, index: number, lit: () -> boolean):
 					section.answers,
 					literal = true,
 					text_size = "$font.size.lg",
-					line_height = 20,
+					line_height = "$font.line.lg",
 					color = function(): string
 						return if lit() then "$text.secondary" else "$text.tertiary"
 					end,
@@ -124,6 +121,7 @@ local Sheet = ui.component(function(props: { sections: { Section }, read: () -> 
 	local sections = props.sections
 	local read = props.read
 	local lit = ui.use_state(if #sections < LIT then 1 else LIT)
+	local glide_ms = ui.theme.get("guide.motion.sheet.glide") :: number
 	local step = 1
 
 	local stepping = ui.computed(function(): boolean
@@ -133,7 +131,7 @@ local Sheet = ui.component(function(props: { sections: { Section }, read: () -> 
 		if not stepping:get() then
 			return
 		end
-		local stop = ui.every(STEP_MS, function()
+		local stop = ui.every(ui.theme.get("guide.motion.sheet.step") :: number, function()
 			local at = lit:peek()
 			if at + step > #sections or at + step < 1 then
 				step = -step
@@ -149,7 +147,7 @@ local Sheet = ui.component(function(props: { sections: { Section }, read: () -> 
 			rows,
 			section_row(section, index, function(): boolean
 				return lit:get() == index
-			end)
+			end, glide_ms)
 		)
 	end
 	local height = ROW_H * #sections + SHEET_PAD * 2
@@ -170,12 +168,11 @@ local Sheet = ui.component(function(props: { sections: { Section }, read: () -> 
 			h = height,
 			py = SHEET_PAD,
 			gap = 0,
-			y = ui.tween(offset, { duration = GLIDE_MS, ease = "inOut(3)" }),
+			y = ui.tween(offset, { duration = glide_ms, ease = "inOut(3)" }),
 			border = 1,
 			border_color = "$border.strong",
 			rounded = "$radius.xl",
 			bg = "$surface.raised",
-			shadow = "$shadow.md",
 			table.unpack(rows),
 		},
 		ui.div {
@@ -225,8 +222,8 @@ local function art(read: () -> any): Node
 				end
 				return Sheet { sections = sections, read = read }
 			end, {
-				enter = { opacity = { 0, 1 }, duration = 420, ease = "out(3)" },
-				exit = { opacity = 0, duration = 240, ease = "out(3)" },
+				enter = { opacity = { 0, 1 }, duration = ui.theme.get("guide.motion.sheet.enter") :: number, ease = "out(3)" },
+				exit = { opacity = 0, duration = ui.theme.get("motion.duration.fold") :: number, ease = "out(3)" },
 				initial = false,
 			}),
 		},
@@ -255,8 +252,8 @@ local function said(read: () -> any): Node
 			color = "$text.primary",
 		}
 	end, {
-		enter = { opacity = { 0, 1 }, y = { 6, 0 }, duration = 320, ease = "out(3)" },
-		exit = { opacity = 0, y = -6, duration = 180, ease = "out(3)" },
+		enter = { opacity = { 0, 1 }, y = { 6, 0 }, duration = ui.theme.get("guide.motion.status.enter") :: number, ease = "out(3)" },
+		exit = { opacity = 0, y = -6, duration = ui.theme.get("motion.duration.normal") :: number, ease = "out(3)" },
 		mode = "wait",
 		initial = false,
 	})
