@@ -2193,30 +2193,27 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_stuck_git_is_killed_and_the_read_times_out() {
-        use std::os::unix::fs::PermissionsExt as _;
+        use std::{os::fd::OwnedFd, os::unix::net::UnixStream};
 
-        let temp = tempfile::tempdir().unwrap();
-        let binary = temp.path().join("git");
-        fs::write(&binary, "#!/bin/sh\necho $$ > \"$0.pid\"\nexec sleep 3\n").unwrap();
-        fs::set_permissions(&binary, fs::Permissions::from_mode(0o755)).unwrap();
-        let cli = GitCli {
-            binary,
-            timeout: Duration::from_millis(500),
-            ..GitCli::new()
-        };
-
-        let error = cli.repo(temp.path()).unwrap_err();
-        assert!(
-            matches!(error, PortError::Io(ref err) if err.kind() == ErrorKind::TimedOut),
-            "{error}"
+        let (mut ready, child_end) = UnixStream::pair().unwrap();
+        let mut command = Command::new("/bin/sh");
+        command
+            .args(["-c", "printf ready >&0; read release"])
+            .stdin(OwnedFd::from(child_end));
+        let mut pid = None;
+        let error = run_until(&mut command, |child| {
+            let mut message = [0; 5];
+            ready.read_exact(&mut message).unwrap();
+            assert_eq!(&message, b"ready");
+            pid = Some(rustix::process::Pid::from_child(child));
+            true
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::TimedOut);
+        assert_eq!(
+            rustix::process::test_kill_process(pid.unwrap()),
+            Err(rustix::io::Errno::SRCH)
         );
-        let pid = fs::read_to_string(temp.path().join("git.pid")).unwrap();
-        let alive = Command::new("/bin/kill")
-            .args(["-0", pid.trim()])
-            .stderr(Stdio::null())
-            .status()
-            .unwrap();
-        assert!(!alive.success());
     }
 
     #[cfg(unix)]

@@ -1751,7 +1751,7 @@ fn a_project_switch_waits_for_a_pending_review_mark_and_keeps_it_on_failure() {
     wait_text(&mut app, "repo_state", "ready");
     app.click("review-on");
     started_rx
-        .recv_timeout(Duration::from_secs(2))
+        .recv()
         .expect("pending failing review save starts");
 
     let new_vcs = Arc::new(RecordingVcs::new(
@@ -1764,6 +1764,19 @@ fn a_project_switch_waits_for_a_pending_review_mark_and_keeps_it_on_failure() {
         events.clone(),
     ));
     let done = start_switch_with(&app, &desktop, PathBuf::from("/work/other"), new_vcs);
+    app.frames(1);
+    assert!(
+        done.borrow().is_none(),
+        "switch finished while the save was blocked"
+    );
+    assert!(
+        events
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|event| !event.starts_with("new:repo")),
+        "project load started while the save was blocked"
+    );
     release_tx.send(()).expect("release failing save");
 
     let result = wait_switch(&mut app, &done);
@@ -1773,6 +1786,16 @@ fn a_project_switch_waits_for_a_pending_review_mark_and_keeps_it_on_failure() {
     wait_text(&mut app, "notice", "No se pudo guardar");
     wait_contains(&mut app, "home", "a:reviewed");
     assert!(reviews.saved.lock().expect("saved lock").is_empty());
+    let events = events.lock().unwrap();
+    let failed = events
+        .iter()
+        .position(|event| event == "review.save.failed:a")
+        .unwrap();
+    let read = events
+        .iter()
+        .position(|event| event == "new:repo:/work/other")
+        .unwrap();
+    assert!(failed < read, "{events:?}");
 }
 
 #[test]

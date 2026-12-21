@@ -159,14 +159,8 @@ mod tests {
             .unwrap();
         let inherited_stdin = child.stdin.take().unwrap();
         assert!(child.wait().unwrap().success());
-        let (done, finished) = mpsc::channel::<()>();
-        let release = thread::spawn(move || {
-            let _ = finished.recv_timeout(Duration::from_secs(1));
-            drop(inherited_stdin);
-        });
-        let path = path_from_child(child, Duration::from_millis(20));
-        drop(done);
-        release.join().unwrap();
+        let path = path_from_child(child, Duration::ZERO);
+        drop(inherited_stdin);
         assert_eq!(path, None);
     }
 

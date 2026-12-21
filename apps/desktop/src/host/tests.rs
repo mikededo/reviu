@@ -625,12 +625,16 @@ impl Vcs for FakeVcs {
     }
 }
 
+struct FirstReviewSave {
+    started: mpsc::Sender<()>,
+    release: mpsc::Receiver<()>,
+}
+
 struct FakeReviewStore {
     load: Result<WorkspaceReview, String>,
     save: Result<(), String>,
     saved: Arc<Mutex<Vec<(String, WorkspaceReview)>>>,
-    delay_first_save: bool,
-    save_calls: AtomicUsize,
+    first_save: Mutex<Option<FirstReviewSave>>,
     log: Log,
 }
 
@@ -646,10 +650,10 @@ impl ReviewStore for FakeReviewStore {
         workspace: &str,
         review: &WorkspaceReview,
     ) -> Result<(), PortError> {
-        let call = self.save_calls.fetch_add(1, Ordering::SeqCst);
         self.log.push(format!("review.save:{workspace}"));
-        if self.delay_first_save && call == 0 {
-            thread::sleep(Duration::from_millis(80));
+        if let Some(first) = self.first_save.lock().unwrap().take() {
+            first.started.send(()).unwrap();
+            first.release.recv().unwrap();
         }
         match &self.save {
             Ok(()) => {
@@ -895,8 +899,7 @@ fn harness() -> Harness {
             load: Ok(WorkspaceReview::default()),
             save: Ok(()),
             saved: Arc::default(),
-            delay_first_save: false,
-            save_calls: AtomicUsize::new(0),
+            first_save: Mutex::new(None),
             log: log.clone(),
         }),
         settings: Arc::new(FakeSettingsStore {
@@ -1148,9 +1151,9 @@ fn saves_are_ordered_and_run_off_the_ui_thread() {
     Arc::get_mut(&mut harness.vcs)
         .expect("unique vcs")
         .workspaces = Ok(vec![workspace("a", "bbbbbbbbbbbb2222")]);
-    Arc::get_mut(&mut harness.reviews)
-        .expect("unique reviews")
-        .delay_first_save = true;
+    let (started, entered) = mpsc::channel();
+    let (unblock, release) = mpsc::channel();
+    *harness.reviews.first_save.lock().unwrap() = Some(FirstReviewSave { started, release });
     let saved = harness.reviews.saved.clone();
     let main_thread = thread::current().id();
     let mut app = mount(harness.ports(), true);
@@ -1159,11 +1162,10 @@ fn saves_are_ordered_and_run_off_the_ui_thread() {
     wait_contains(&mut app, "home", "a:unreviewed:");
 
     app.click("review-on");
-    // The worker folds saves still queued for one workspace into the latest,
-    // so the second click waits until the first save is under way.
-    let log = harness.log.clone();
-    assert!(app.wait_until(|_| log.contains("review.save:a")));
+    entered.recv().unwrap();
     app.click("review-off");
+    assert!(saved.lock().unwrap().is_empty());
+    unblock.send(()).unwrap();
     let done = app.wait_until(|_| saved.lock().expect("saved lock").len() == 2);
     assert!(done, "both saves should finish");
     let saved = saved.lock().expect("saved lock").clone();
