@@ -73,7 +73,15 @@ fn quoted(text: &str) -> Option<&str> {
     None
 }
 
-fn cases(text: &str) -> Option<(Vec<&str>, &str)> {
+/// An array's entries with its holes, `[1,,3]`, as empty ones; a trailing comma
+/// adds none.
+fn slots(text: &str) -> Option<(Vec<&str>, &str)> {
+    let (entries, rest) = items(text)?;
+    Some((entries, rest.trim_start().strip_prefix(')')?))
+}
+
+/// An array literal's entries, as `slots`, and what follows its `]`.
+fn items(text: &str) -> Option<(Vec<&str>, &str)> {
     let text = text.trim_start().strip_prefix('[')?;
     let mut depth = 0usize;
     let mut quote = None;
@@ -93,11 +101,11 @@ fn cases(text: &str) -> Option<(Vec<&str>, &str)> {
             '{' | '[' | '(' => depth += 1,
             ',' | ']' if depth == 0 => {
                 let entry = text[start..i].trim();
-                if !entry.is_empty() {
+                if c == ',' || !entry.is_empty() {
                     entries.push(entry);
                 }
                 if c == ']' {
-                    return Some((entries, text[i + 1..].trim_start().strip_prefix(')')?));
+                    return Some((entries, &text[i + 1..]));
                 }
                 start = i + 1;
             }
@@ -112,74 +120,101 @@ fn cases(text: &str) -> Option<(Vec<&str>, &str)> {
 const MAX_HEADER_BYTES: usize = 64 * 1024;
 const MAX_HEADER_LINES: usize = 512;
 
-fn literal(text: &str) -> Option<&str> {
-    let text = text.trim();
-    let text = text
-        .strip_prefix("${")
-        .and_then(|v| v.strip_suffix('}'))
-        .unwrap_or(text)
-        .trim();
-    quoted(text).or_else(|| {
-        (!text.is_empty()
-            && text
-                .chars()
-                .all(|c| c.is_alphanumeric() || matches!(c, '_' | '.' | '-' | '+')))
-        .then_some(text)
-    })
-}
-
-fn substitute<'a>(template: &str, fields: impl Iterator<Item = (&'a str, &'a str)>) -> String {
-    let fields: std::collections::HashMap<_, _> = fields
-        .filter_map(|(name, value)| Some((name.trim(), literal(value)?)))
-        .collect();
-    let mut title = String::new();
-    let mut rest = template;
-    while let Some((before, after)) = rest.split_once('$') {
-        title.push_str(before);
-        let end = after
-            .find(|c: char| !c.is_alphanumeric() && c != '_')
-            .unwrap_or(after.len());
-        let field = &after[..end];
-        if let Some(value) = fields.get(field) {
-            if title.len() + value.len() > MAX_HEADER_BYTES {
-                return template.to_owned();
-            }
-            title.push_str(value);
-        } else {
-            title.push('$');
-            title.push_str(field);
-        }
-        rest = &after[end..];
+/// The first case's title, where certain. `$field` names in object tables
+/// stay: Jest prints a string bare and Vitest quotes it, Vitest prints zero as
+/// `+0`, and braces do not prove a case is an object.
+fn example(template: &str, first: &str, table: &[&str]) -> String {
+    if first.starts_with('{') {
+        return template.to_owned();
     }
-    title.push_str(rest);
-    title
+    fill(template, table).unwrap_or_else(|| template.to_owned())
 }
 
-fn example(template: &str, first: &str) -> String {
-    if let Some(fields) = first.strip_prefix('{').and_then(|s| s.strip_suffix('}')) {
-        let wrapped = format!("[{fields}])");
-        if let Some((entries, _)) = cases(&wrapped) {
-            return substitute(
-                template,
-                entries
-                    .into_iter()
-                    .filter_map(|field| field.split_once(':')),
-            );
-        }
+/// A case value both Jest and Vitest print the same with `%s`: a plain string,
+/// a decimal number, `true`, `false` or `null`. A variable or an expression
+/// has a value only the runner knows.
+fn shown_value(entry: &str) -> Option<&str> {
+    let entry = entry.trim();
+    if let Some(text) = quoted(entry) {
+        let whole = text.len() + 2 == entry.len();
+        let plain = !text.contains(['\\', '$', '"', '\'', '`', '@', '%'])
+            && !text.chars().any(char::is_control);
+        return (whole && plain).then_some(text);
     }
-    let first = first.strip_prefix('[').unwrap_or(first);
-    let value = quoted(first).or_else(|| literal(first.split([',', ']']).next()?));
-    value.map_or_else(
-        || template.to_owned(),
-        |value| template.replacen("%s", value, 1),
-    )
+    (matches!(entry, "true" | "false" | "null") || plain_number(entry)).then_some(entry)
 }
 
-fn tagged(template: &str, table: &str) -> Option<(String, usize)> {
+/// A decimal written as JavaScript prints it back: no exponent, no leading or
+/// trailing zeros, no negative zero, few enough digits that every reading agrees.
+fn plain_number(text: &str) -> bool {
+    let digits = text.strip_prefix('-').unwrap_or(text);
+    let (whole, fraction) = digits.split_once('.').unwrap_or((digits, ""));
+    !whole.is_empty()
+        && whole.bytes().all(|b| b.is_ascii_digit())
+        && fraction.bytes().all(|b| b.is_ascii_digit())
+        && (whole == "0" || !whole.starts_with('0'))
+        && !fraction.ends_with('0')
+        && digits.contains('.') == !fraction.is_empty()
+        && whole.len() + fraction.len() <= 15
+        // Past six places JavaScript turns to an exponent: 1e-7.
+        && fraction.len() <= 6
+        && (digits != "0" || text == "0")
+}
+
+/// The first case's title, where the runners agree on it: a template with
+/// only `%s` placeholders, a table of literal rows of one kind (arrays of
+/// literals, or single literals), a value for each placeholder (both runners
+/// drop the extras). Anything
+/// else (other placeholders, `%%`, escapes, holes, spreads, comments,
+/// expressions, a mixed table) reads differently in Jest and Vitest, or only
+/// the runner knows its value, and a guess would pass for the real title. So
+/// do a template with `$` (Vitest reads `$1` from the case), `@` (Jest's
+/// escape marker) or a control character (JavaScript reads a raw `\r` as `\n`).
+fn fill(template: &str, table: &[&str]) -> Option<String> {
+    if template.contains(['\\', '$', '@']) || template.chars().any(char::is_control) {
+        return None;
+    }
+    let mut pieces = template.split('%');
+    let head = pieces.next()?;
+    let tails: Vec<&str> = pieces
+        .map(|piece| piece.strip_prefix('s'))
+        .collect::<Option<_>>()?;
+    let rows: Vec<(bool, Vec<&str>)> = table.iter().map(|case| row(case)).collect::<Option<_>>()?;
+    let (spread, values) = rows.first()?;
+    if rows.iter().any(|(kind, _)| kind != spread) || values.len() < tails.len() {
+        return None;
+    }
+    let mut title = head.to_owned();
+    for (value, tail) in values.iter().zip(tails) {
+        title.push_str(value);
+        title.push_str(tail);
+    }
+    (title.len() <= MAX_HEADER_BYTES).then_some(title)
+}
+
+/// A case's printed values, and whether it spreads them: an array that is
+/// nothing but literals, or one literal on its own.
+fn row(case: &str) -> Option<(bool, Vec<&str>)> {
+    if !case.starts_with('[') {
+        return Some((false, vec![shown_value(case)?]));
+    }
+    let (entries, rest) = items(case)?;
+    if !rest.trim().is_empty() {
+        return None;
+    }
+    let values = entries
+        .into_iter()
+        .map(shown_value)
+        .collect::<Option<_>>()?;
+    Some((true, values))
+}
+
+/// A tagged table's case count. Its `$field` names stay, as in object tables.
+fn tagged(table: &str) -> Option<usize> {
     let mut rows = table.lines().map(str::trim).filter(|line| !line.is_empty());
-    let names = rows.next()?.split('|');
-    let values = rows.next()?.split('|');
-    Some((substitute(template, names.zip(values)), rows.count()))
+    rows.next()?;
+    rows.next()?;
+    Some(rows.count())
 }
 
 fn rust_attribute<'a>(
@@ -339,6 +374,8 @@ fn declaration(lines: &[&str], i: usize) -> Option<Declaration> {
     let mut last = i;
     let mut rest = &line[at..];
     let mut entries = vec![];
+    // Jest runs a hole in the table as a case and Vitest skips it.
+    let mut holes = false;
     let mut table = None;
     let joined;
     if let Some((_, tail)) = rest.split_once(".each")
@@ -373,7 +410,10 @@ fn declaration(lines: &[&str], i: usize) -> Option<Declaration> {
         }
         if let Some(args) = chain.strip_prefix("each(") {
             if args.trim_start().starts_with('[') {
-                (entries, rest) = cases(args)?;
+                let all;
+                (all, rest) = slots(args)?;
+                holes = all.iter().any(|entry| entry.is_empty());
+                entries = all.into_iter().filter(|entry| !entry.is_empty()).collect();
             } else {
                 rest = args.split_once(')')?.1;
             }
@@ -391,12 +431,21 @@ fn declaration(lines: &[&str], i: usize) -> Option<Declaration> {
         args = lines.get(last)?;
     }
     let template = quoted(args)?;
+    // `'%s' + ' ms'` is more than the string: what the runner fills is unknown.
+    let after = args.trim_start().get(template.len() + 2..).unwrap_or("");
+    let after = match after.trim_start() {
+        "" => lines.get(last + 1).map_or("", |line| line.trim_start()),
+        after => after,
+    };
+    let whole = after.starts_with([',', ')']);
     let mut result = named(template, suite, last);
     if let Some(table) = table {
-        (result.title, result.extra) = tagged(template, table)?;
+        result.extra = tagged(table)?;
     } else if let Some(first) = entries.first() {
         result.extra = entries.len() - 1;
-        result.title = example(template, first);
+        if whole && !holes {
+            result.title = example(template, first, &entries);
+        }
     }
     Some(result)
 }
@@ -877,7 +926,7 @@ mod tests {
             ("test(\n  'next line', fn\n)", "next line", "", 0),
             (
                 "test.each([\n  { name: 'no conversion target', id: 1 },\n  {name:'B'},\n  {name:'C'},\n  {name:'D'},\n  {name:'E'},\n])('$name stays inert', fn)",
-                "no conversion target stays inert",
+                "$name stays inert",
                 "",
                 4,
             ),
@@ -961,17 +1010,72 @@ mod tests {
             ),
             ("test.each([['A', 1], ['B', 2]])('%s', fn)", "A", "", 1),
             (
-                "test.each([{count: 42, mode: FAST}])('$mode $count', fn)",
-                "FAST 42",
-                "",
-                0,
-            ),
-            (
-                "test.each`\n name | age\n ${'A'} | ${1}\n ${'B'} | ${2}\n`('$name $age', fn)",
-                "A 1",
+                "test.each([\n  [600.02, true],\n  [600, false]\n])('a signed €%s net base (warns: %s)', fn)",
+                "a signed €600.02 net base (warns: true)",
                 "",
                 1,
             ),
+            (
+                "test.each([[true, 'a b', null, -1.5, 0.000001]])('%s|%s|%s|%s|%s', fn)",
+                "true|a b|null|-1.5|0.000001",
+                "",
+                0,
+            ),
+            ("test.each(['a', 'b'])('is %s', fn)", "is a", "", 1),
+            ("test.each([[0, -2]])('%s and %s', fn)", "0 and -2", "", 0),
+            ("test.each([[1, 2,]])('%s %s', fn)", "1 2", "", 0),
+            // Where runners differ, or only they know a value, the template
+            // stays whole rather than half filled.
+            ("test.each([[1, 2]])('%s %s %s', fn)", "%s %s %s", "", 0),
+            (
+                "test.each([['a', 'b']])('%% then %s', fn)",
+                "%% then %s",
+                "",
+                0,
+            ),
+            ("test.each([[1.5, 2]])('%i %s', fn)", "%i %s", "", 0),
+            ("test.each([[1, 9]])('\\x25s %s', fn)", "\\x25s %s", "", 0),
+            ("test.each([[amount, 'ok']])('%s %s', fn)", "%s %s", "", 0),
+            ("test.each([['x' + y, 'ok']])('%s %s', fn)", "%s %s", "", 0),
+            ("test.each([[undefined, 1]])('%s %s', fn)", "%s %s", "", 0),
+            ("test.each([[-0, 1.5]])('%s %s', fn)", "%s %s", "", 0),
+            ("test.each([[1e3, 1e-7]])('%s %s', fn)", "%s %s", "", 0),
+            ("test.each([[0.0000001]])('%s', fn)", "%s", "", 0),
+            ("test.each([['50%', 1]])('%s %s', fn)", "%s %s", "", 0),
+            ("test.each([['@@x@@']])('%s', fn)", "%s", "", 0),
+            ("test.each([[/a, 42, b/, 9]])('%s %s', fn)", "%s %s", "", 0),
+            ("test.each([[1, 2], [3][0]])('%s %s', fn)", "%s %s", "", 1),
+            ("test.each([[1,,3]])('%s %s %s', fn)", "%s %s %s", "", 0),
+            ("test.each([[1, ...xs]])('%s %s', fn)", "%s %s", "", 0),
+            ("test.each([[1, /* a */ 2]])('%s %s', fn)", "%s %s", "", 0),
+            ("test.each([[1, 2], 3])('%s %s', fn)", "%s %s", "", 1),
+            ("test.each([[`${a}`]])('%s', fn)", "%s", "", 0),
+            ("test.each([[42, 9]])('$1 / %s', fn)", "$1 / %s", "", 0),
+            ("test.each([[42]])('@@x@@ / %s', fn)", "@@x@@ / %s", "", 0),
+            ("test.each([[42]])('%s' + ' ms', fn)", "%s", "", 0),
+            ("test.each([, [42]])('%s', fn)", "%s", "", 0),
+            (
+                "test.each`\n count\n ${42}\n`('$count' + ' ms', fn)",
+                "$count",
+                "",
+                0,
+            ),
+            ("test.each([[42]])(`a\r%s`, fn)", "a\r%s", "", 0),
+            // `$field` names stay: Jest prints a string bare and Vitest quotes
+            // it, and Vitest prints zero as `+0`.
+            (
+                "test.each([{count: 0, on: true}, {count: 1}])('$count is $on', fn)",
+                "$count is $on",
+                "",
+                1,
+            ),
+            (
+                "test.each`\n name | age\n ${'A'} | ${1}\n ${'B'} | ${2}\n`('$name $age', fn)",
+                "$name $age",
+                "",
+                1,
+            ),
+            ("test.each([[42]])(\n  '%s'\n  , fn)", "42", "", 0),
             (
                 "func TestRead(t *testing.T) {\n  t.Run(\"outer\", func(t *testing.T) {\n    t.Run(\"inner\", fn)\n  })\n}",
                 "inner",
