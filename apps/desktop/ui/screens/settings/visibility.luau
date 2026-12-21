@@ -135,6 +135,23 @@ local Visibility = ui.component(function(props: Props): Node
 		Layout.section("Tests", Layout.rows {
 			switch("settings-simplified-tests", "Tests simplificados", "simplified_tests",
 				"Cada test se lee como su título. Ábrelo para ver su código."),
+			Layout.row("Al abrir un test", Segmented.view {
+				id = "settings-test-body",
+				label = "Al abrir un test",
+				value = function(): string
+					return snapshot(props.read).test_body or "changes"
+				end,
+				disabled = function(): boolean
+					return not flag(props.read, "simplified_tests")
+				end,
+				options = {
+					{ label = "Solo los cambios", value = "changes" },
+					{ label = "Test completo", value = "full" },
+				},
+				on_change = function(value: string)
+					props.dispatch("set_test_body", value)
+				end,
+			}),
 		}),
 		Layout.section("Workspaces", Layout.rows {
 			switch("settings-hide-empty", "Ocultar los que no tienen cambios", "hide_empty"),

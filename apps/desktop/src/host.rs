@@ -21,7 +21,7 @@ use reviu_core::app::view;
 use reviu_core::domain::config::LaunchApp;
 use reviu_core::domain::diff::{Diff, LineKind};
 use reviu_core::domain::files::{FileContent, relative_time};
-use reviu_core::domain::settings::FileKind;
+use reviu_core::domain::settings::{FileKind, TestBody};
 use reviu_core::domain::theme::{Appearance, ThemeId};
 use reviu_core::domain::workspace::{CommitId, RepoPath};
 use reviu_core::ports::{PortError, Vcs, VcsFor};
@@ -1128,6 +1128,7 @@ impl Desktop {
             | Row::Test { .. }
             | Row::TestHeader { .. }
             | Row::HunkHeader { .. }
+            | Row::TestGap { .. }
             | Row::Note { .. } => None,
         }
     }
@@ -2515,6 +2516,7 @@ fn row_file(row: &Row) -> usize {
         | Row::Test { file, .. }
         | Row::TestHeader { file, .. }
         | Row::HunkHeader { file, .. }
+        | Row::TestGap { file, .. }
         | Row::Line { file, .. }
         | Row::SplitLine { file, .. }
         | Row::Note { file, .. } => *file,
@@ -2613,6 +2615,7 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         }
         "set_apart" => Some(Msg::SetApart(as_bool(value?)?)),
         "set_simplified_tests" => Some(Msg::SetSimplifiedTests(as_bool(value?)?)),
+        "set_test_body" => Some(Msg::SetTestBody(TestBody::parse(as_text(value?)?)?)),
         "set_file_hidden" => {
             let value = value?;
             let kind = match as_text(value.field("kind")?)? {
@@ -2747,6 +2750,7 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "scroll_to_draft" => drafts::parse_scroll_to_draft(state, value?),
         "reveal_draft" => drafts::parse_reveal_draft(state, value?),
         "scroll_to_composer" => drafts::parse_scroll_to_composer(state, value?),
+        "set_line_composer_session" => drafts::parse_line_composer_session(state, value?),
         "set_composer_session" => {
             let session = match value {
                 None | Some(Value::Nil) => None,

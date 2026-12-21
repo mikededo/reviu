@@ -1127,6 +1127,30 @@ fn the_large_diff_limit_lives_in_the_config_and_rejects_negatives() {
 }
 
 #[test]
+fn test_body_round_trips_without_writing_the_default() {
+    use reviu_core::domain::settings::TestBody;
+
+    let dir = tempdir().unwrap();
+    let store = FsStore::new(dir.path().to_owned());
+    let toml = dir.path().join("config.toml");
+    let mut settings = load_settings(&store);
+    assert_eq!(settings.test_body, TestBody::Changes);
+    settings.test_body = TestBody::Full;
+    save_settings(&store, &settings);
+    assert!(
+        fs::read_to_string(&toml)
+            .unwrap()
+            .contains(r#"test_body = "full""#)
+    );
+    assert_eq!(load_settings(&store).test_body, TestBody::Full);
+
+    settings.test_body = TestBody::Changes;
+    save_settings(&store, &settings);
+    assert!(!fs::read_to_string(toml).unwrap().contains("test_body"));
+    assert_eq!(load_settings(&store).test_body, TestBody::Changes);
+}
+
+#[test]
 fn all_config_writers_reject_invalid_recognised_keys() {
     let dir = tempdir().unwrap();
     let store = FsStore::new(dir.path().to_owned());

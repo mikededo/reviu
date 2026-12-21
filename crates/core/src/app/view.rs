@@ -1179,12 +1179,16 @@ pub struct DiffTarget {
 
 /// A drag can only extend over lines present in the same patch hunk.
 pub fn range_target(state: &AppState, start: usize, end: usize, side: Side) -> Option<DiffTarget> {
-    let rows = &state.open.as_ref()?.rows.rows;
+    let projection = &state.open.as_ref()?.rows;
+    let rows = &projection.rows;
     let location = |index: usize| match rows.get(index)? {
         Row::Line { file, hunk, .. } | Row::SplitLine { file, hunk, .. } => Some((file, hunk)),
         _ => None,
     };
-    if location(start)? != location(end)? {
+    let origin = location(start)?;
+    if origin != location(end)?
+        || (projection.outlines.contains_key(&origin.0) && rows.crosses_test_gap(start, end))
+    {
         return None;
     }
     diff_target(state, start, side)?;
@@ -1216,6 +1220,7 @@ pub fn diff_target(state: &AppState, row: usize, side: Side) -> Option<DiffTarge
         | Row::Tail { .. }
         | Row::FileHeader { .. }
         | Row::HunkHeader { .. }
+        | Row::TestGap { .. }
         | Row::Note { .. } => {
             return None;
         }
@@ -1712,6 +1717,10 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
         }
         Row::Tail { file } => Some(RowView::Tail {
             omitted: open.rows.expanded.get(&file).and_then(context::tail_count),
+        }),
+        Row::TestGap { start, end, .. } => Some(RowView::HunkHeader {
+            omitted: Some((end - start) as u32),
+            text: String::new(),
         }),
         Row::HunkHeader { file, hunk } => {
             let original = diff.files.get(file)?.hunks.get(hunk)?;

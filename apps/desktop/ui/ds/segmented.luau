@@ -11,6 +11,7 @@ type Props = {
 	value: () -> string,
 	options: { Option },
 	on_change: (string) -> (),
+	disabled: (() -> boolean)?,
 	-- Shares the track after the options, outside their radio group: `divider` and `toggle`.
 	extra: Node?,
 }
@@ -47,7 +48,7 @@ local function view(props: Props): Node
 			return props.value() == option.value
 		end
 		local function choose()
-			if not selected() then
+			if not selected() and not (props.disabled and props.disabled()) then
 				props.on_change(option.value)
 			end
 		end
@@ -58,6 +59,7 @@ local function view(props: Props): Node
 			label = option.label,
 			tooltip = if icon then option.label else nil,
 			checked = selected,
+			disabled = props.disabled,
 			selected = selected,
 			w = if icon then OPTION_H else nil,
 			px = if icon then 0 else "$space.5",

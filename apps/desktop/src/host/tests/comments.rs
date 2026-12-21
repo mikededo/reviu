@@ -267,6 +267,100 @@ fn a_notification_cannot_restart_over_unsaved_comment_text_and_close_flushes_the
     );
 }
 
+fn open_modified_test(settings: Settings) -> (super::Harness, TestApp) {
+    let path = "a.test.ts";
+    let before = "  before();\n".repeat(7);
+    let after = "  after();\n".repeat(7);
+    let source = format!("it('focused', () => {{\n{before}{after}}})\n");
+    let patch = format!(
+        "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -8,2 +8,4 @@\n   before();\n+  first();\n+  second();\n   after();\n"
+    );
+    let mut harness = base_harness(settings, move |_, _| {
+        Ok(Diff {
+            range: DiffRange {
+                base: CommitId::new("base"),
+                head: CommitId::new("bbbbbbbbbbbb2222"),
+            },
+            files: parse_git_patch(&patch).unwrap(),
+        })
+    });
+    Arc::get_mut(&mut harness.vcs).unwrap().base_file = Some(source);
+    let (_, mut app) = open_mounted(super::mount_shell_at(&harness, Some((1100., 720.))));
+    let title = r#"role:button "focused""#;
+    assert!(app.wait_until(|app| app.shown(title)), "{}", app.tree());
+    app.click(title);
+    (harness, app)
+}
+
+#[test]
+fn an_open_test_shows_changes_saves_on_the_right_line_and_can_show_its_full_body() {
+    let (harness, mut app) = open_modified_test(Settings::default());
+    assert!(
+        app.wait_until(|app| app.shown("line-gutter-new-8")),
+        "{}",
+        app.tree()
+    );
+    assert!(app.shown("expand-context-4"));
+    let opener = r#"#diff-list >> "it('focused', () => {""#;
+    assert!(app.find(opener).is_none());
+    app.click("line-gutter-new-8");
+    wait_composer(&mut app, "Nuevo comentario · a.test.ts · L9");
+    app.fill("comment-composer-input", "Revisar");
+    app.click("comment-composer-save");
+    wait_saved(&harness, &mut app, |review| {
+        matches!(&review.drafts[..], [Comment { target: Target::Lines(anchor), .. }]
+            if anchor.path.as_str() == "a.test.ts" && anchor.side == Side::New
+                && anchor.start == 9 && anchor.end == 9 && anchor.excerpt == "  first();")
+    });
+    wait_composer_closed(&mut app);
+    choose_test_body(&mut app, "Test completo");
+    assert!(app.wait_until(|app| app.shown(opener)), "{}", app.tree());
+    assert!(app.find("expand-context-4").is_none());
+}
+
+fn choose_test_body(app: &mut TestApp, choice: &str) {
+    app.click("settings-btn");
+    assert!(app.wait_until(|app| app.shown("settings-modal")));
+    settle_motion(app);
+    app.click("settings-nav-visibility");
+    assert!(
+        app.wait_until(|app| app.find("settings-test-body").is_some()),
+        "{:?}",
+        app.error()
+    );
+    app.scroll("settings-content", 600.);
+    app.frames(2);
+    app.click(&format!(r#"#settings-test-body >> role:radio "{choice}""#));
+    app.keys("Escape");
+    assert!(app.wait_until(|app| !app.shown("settings-modal")));
+}
+
+#[test]
+fn compact_test_keeps_an_unsaved_comment_inline_on_its_unchanged_line() {
+    use reviu_core::domain::settings::TestBody;
+
+    let (_, mut app) = open_modified_test(Settings {
+        test_body: TestBody::Full,
+        ..Settings::default()
+    });
+    let gutter = "line-gutter-new-4";
+    let inline = "#diff-list row 4 >> #comment-composer";
+    assert!(app.wait_until(|app| app.shown(gutter)));
+    app.click(gutter);
+    wait_composer(&mut app, "Nuevo comentario · a.test.ts · L1");
+    assert!(app.shown(inline));
+    app.fill("comment-composer-input", "Todavía no guardado");
+
+    choose_test_body(&mut app, "Solo los cambios");
+    assert!(app.wait_until(|app| app.shown(inline)), "{}", app.tree());
+    assert_eq!(
+        composer_value(&mut app).as_deref(),
+        Some("Todavía no guardado")
+    );
+    app.click("comment-composer-cancel");
+    assert!(app.wait_until(|app| app.shown("expand-context-4") && !app.shown(gutter)));
+}
+
 #[test]
 fn gutter_clicks_save_single_and_range_drafts_across_unified_and_split() {
     let harness = code_harness(Settings::default());

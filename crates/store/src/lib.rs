@@ -323,6 +323,7 @@ fn remove_preferences(state: &mut serde_json::Value) {
             "files",
             "set_apart",
             "simplified_tests",
+            "test_body",
             "guide_rules",
             "guide_days",
             "wrap_code",

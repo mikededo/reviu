@@ -79,8 +79,15 @@ local session_dispatch: Dispatch? = nil
 local M = {}
 
 local function send_composer_session()
-	if session_dispatch then
-		session_dispatch("set_composer_session", composer_session:peek())
+	if not session_dispatch then
+		return
+	end
+	local session = composer_session:peek()
+	local target = target_state:peek()
+	if session ~= 0 and type(target) == "table" and target.mode == "create" and target.side ~= nil then
+		session_dispatch("set_line_composer_session", { session = session, target = target })
+	else
+		session_dispatch("set_composer_session", session)
 	end
 end
 

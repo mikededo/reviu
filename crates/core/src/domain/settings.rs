@@ -13,6 +13,35 @@ pub enum DiffLayout {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
+pub enum TestBody {
+    #[default]
+    Changes,
+    Full,
+}
+
+impl TestBody {
+    pub fn parse(value: &str) -> Option<Self> {
+        match value {
+            "changes" => Some(Self::Changes),
+            "full" => Some(Self::Full),
+            _ => None,
+        }
+    }
+
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Changes => "changes",
+            Self::Full => "full",
+        }
+    }
+
+    fn is_default(&self) -> bool {
+        *self == Self::default()
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
 pub enum ThemeChoice {
     #[default]
     System,
@@ -115,6 +144,8 @@ pub struct Settings {
     pub files: FileRules,
     pub set_apart: bool,
     pub simplified_tests: bool,
+    #[serde(skip_serializing_if = "TestBody::is_default")]
+    pub test_body: TestBody,
     pub guide_rules: String,
     pub guide_days: u32,
     // Written only when they differ from the default: an older Reviu refuses settings it
@@ -156,6 +187,7 @@ impl Default for Settings {
             files: FileRules::default(),
             set_apart: true,
             simplified_tests: true,
+            test_body: TestBody::default(),
             guide_rules: String::new(),
             guide_days: 14,
             guide_rail_open: false,
@@ -182,6 +214,7 @@ struct SettingsJson {
     files: Option<FileRules>,
     set_apart: bool,
     simplified_tests: bool,
+    test_body: TestBody,
     guide_rules: String,
     guide_days: u32,
     guide_rail_open: bool,
@@ -202,6 +235,7 @@ impl Default for SettingsJson {
             hide_lockfiles: None,
             set_apart: defaults.set_apart,
             simplified_tests: defaults.simplified_tests,
+            test_body: defaults.test_body,
             hide_empty: defaults.hide_empty,
             themes: defaults.themes,
             dark_theme: defaults.dark_theme,
@@ -235,6 +269,7 @@ impl<'de> Deserialize<'de> for Settings {
             files: json.files.unwrap_or_default(),
             set_apart: json.set_apart,
             simplified_tests: json.simplified_tests,
+            test_body: json.test_body,
             guide_rules: json.guide_rules,
             guide_days: json.guide_days.min(365),
             guide_rail_open: json.guide_rail_open,

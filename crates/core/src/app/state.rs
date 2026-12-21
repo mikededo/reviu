@@ -27,12 +27,12 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use crate::app::context::{self, ExpandedFile};
-use crate::app::diff_rows::{DiffRows, OutlineView, Row, held_back};
+use crate::app::diff_rows::{ComposerLines, DiffRows, OutlineView, Row, held_back};
 use crate::app::file_tree::{TreeKind, TreeRow, file_tree_filtered};
 use crate::app::palette::{self, Command, PaletteMsg, PaletteState};
 use crate::app::projects::ProjectSlot;
 use crate::app::stack::Stack;
-use crate::app::test_outline::{Outline, Outlines, Session, TestSort};
+use crate::app::test_outline::{Outline, Outlines, RevealedTestGaps, Session, TestSort};
 use crate::domain::config::{Config, LaunchApp};
 use crate::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
 use crate::domain::review::{
@@ -44,7 +44,9 @@ use crate::domain::workspace::{
 };
 use crate::ports::{DiffTarget, ReviewStore, Snapshot, ThreadInfo, Threads, Vcs};
 
-pub use crate::domain::settings::{DiffLayout, FileKind, FileRule, Settings, ThemeChoice};
+pub use crate::domain::settings::{
+    DiffLayout, FileKind, FileRule, Settings, TestBody, ThemeChoice,
+};
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize)]
 pub enum Load<T> {
@@ -158,6 +160,7 @@ struct PendingReviewEdit {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct CachedView {
     expanded: BTreeMap<usize, ExpandedFile>,
+    revealed_test_gaps: RevealedTestGaps,
     filter: String,
     collapsed: BTreeSet<RepoPath>,
     collapsed_dirs: BTreeSet<RepoPath>,
@@ -170,6 +173,7 @@ impl Default for CachedView {
     fn default() -> Self {
         Self {
             expanded: BTreeMap::new(),
+            revealed_test_gaps: RevealedTestGaps::new(),
             filter: String::new(),
             collapsed: BTreeSet::new(),
             collapsed_dirs: BTreeSet::new(),
@@ -308,6 +312,15 @@ fn view_overhead_bytes(view: &CachedView) -> usize {
     let mut bytes = size_of::<CachedView>().saturating_add(view.filter.capacity());
     for path in view.collapsed.iter().chain(&view.collapsed_dirs) {
         bytes = bytes.saturating_add(size_of::<RepoPath>().saturating_add(path.as_str().len()));
+    }
+    for spans in view.revealed_test_gaps.values() {
+        bytes = bytes
+            .saturating_add(size_of::<((usize, usize), Vec<std::ops::Range<usize>>)>())
+            .saturating_add(
+                spans
+                    .capacity()
+                    .saturating_mul(size_of::<std::ops::Range<usize>>()),
+            );
     }
     bytes
         .saturating_add(view.guide_stop.capacity())
@@ -469,6 +482,7 @@ pub struct OpenWorkspace {
     expanded_bytes: usize,
     pub scroll_to: Option<ScrollRequest>,
     composer_session: Option<u64>,
+    composer_lines: Option<ComposerLines>,
     composer_scroll: Option<ComposerScroll>,
     rows_generation: u64,
     pub guide_stop: String,
@@ -529,6 +543,7 @@ impl OpenWorkspace {
             expanded_bytes: 0,
             scroll_to: None,
             composer_session: None,
+            composer_lines: None,
             composer_scroll: None,
             rows_generation: 0,
             guide_stop: "overview".to_string(),
@@ -1112,6 +1127,7 @@ pub enum Msg {
     },
     SetApart(bool),
     SetSimplifiedTests(bool),
+    SetTestBody(TestBody),
     SortTests(TestSort),
     ToggleTest(usize),
     SetHideEmpty(bool),
@@ -1222,6 +1238,10 @@ pub enum Msg {
     },
     SetComposerSession {
         session: Option<u64>,
+    },
+    SetLineComposerSession {
+        session: u64,
+        lines: ComposerLines,
     },
     SetReviewNote {
         workspace: String,
@@ -1871,6 +1891,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                     } else {
                         if previous.layout != state.settings.layout
                             || previous.simplified_tests != state.settings.simplified_tests
+                            || previous.test_body != state.settings.test_body
                         {
                             rebuild_rows(state);
                         }
@@ -2071,6 +2092,13 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         Msg::SetSimplifiedTests(enabled) => {
             if enabled != state.settings.simplified_tests {
                 state.settings.simplified_tests = enabled;
+                rebuild_rows(state);
+            }
+            save_settings_if_loaded(state)
+        }
+        Msg::SetTestBody(body) => {
+            if body != state.settings.test_body {
+                state.settings.test_body = body;
                 rebuild_rows(state);
             }
             save_settings_if_loaded(state)
@@ -2321,10 +2349,11 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             Vec::new()
         }
         Msg::SetComposerSession { session } => {
-            if let Some(open) = state.open.as_mut() {
-                open.composer_session = session;
-                open.expire_composer_scroll();
-            }
+            set_composer_session(state, session, None);
+            Vec::new()
+        }
+        Msg::SetLineComposerSession { session, lines } => {
+            set_composer_session(state, Some(session), Some(lines));
             Vec::new()
         }
         Msg::SetReviewNote { workspace, note } => set_review_note(state, workspace, note),
@@ -4035,7 +4064,8 @@ fn leave_open(state: &mut AppState) {
         open.scroll_to = None;
         open.composer_scroll = None;
         open.composer_session = None;
-        revealed = !open.shown_large.is_empty();
+        let composing = open.composer_lines.take().is_some();
+        revealed = !open.shown_large.is_empty() || composing;
         open.shown_large.clear();
     }
     // Home keeps the workspace open behind it: its rows must hold the files back too.
@@ -4059,6 +4089,7 @@ fn remember_open(state: &mut AppState) {
                 Arc::clone(diff),
                 CachedView {
                     expanded: open.rows.expanded.clone(),
+                    revealed_test_gaps: open.outlines.revealed.clone(),
                     filter: open.filter.clone(),
                     collapsed: open.collapsed.clone(),
                     collapsed_dirs: open.collapsed_dirs.clone(),
@@ -4117,6 +4148,7 @@ fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64
             diff.as_ref(),
             CachedView {
                 expanded: open.rows.expanded.clone(),
+                revealed_test_gaps: RevealedTestGaps::new(),
                 filter: open.filter.clone(),
                 collapsed: open.collapsed.clone(),
                 collapsed_dirs: open.collapsed_dirs.clone(),
@@ -4184,6 +4216,7 @@ fn restore_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u
         .collect();
     open.select_anchor = view.select_anchor.filter(|&index| index < file_count);
     open.guide_stop = view.guide_stop;
+    open.outlines.revealed = view.revealed_test_gaps;
     state.open = Some(open);
     prune_hidden_selection(state);
     rebuild_with_context(state, view.expanded);
@@ -4202,6 +4235,7 @@ fn prune_shown_large(shown: &mut BTreeMap<RepoPath, u64>, diff: &Diff) {
 
 fn remap_view(old: &Diff, new: &Diff, mut view: CachedView) -> CachedView {
     view.expanded.clear();
+    view.revealed_test_gaps.clear();
     let new_indices: BTreeMap<&str, usize> = new
         .files
         .iter()
@@ -4357,6 +4391,20 @@ fn expand_context(state: &mut AppState, row: usize) -> Option<Effect> {
             (file, hunk)
         }
         Row::Tail { file } => (file, diff.files.get(file)?.hunks.len()),
+        Row::TestGap {
+            file,
+            hunk,
+            start,
+            end,
+        } => {
+            open.outlines
+                .revealed
+                .entry((file, hunk))
+                .or_default()
+                .push(start..end);
+            rebuild_rows(state);
+            return None;
+        }
         _ => return None,
     };
     if open.pending_context.contains_key(&file) {
@@ -4722,6 +4770,32 @@ fn scroll_to_draft(state: &mut AppState, workspace: &str, id: &str) {
         return;
     };
     scroll_composer(state, row, session, None);
+}
+
+fn set_composer_session(state: &mut AppState, session: Option<u64>, lines: Option<ComposerLines>) {
+    let Some(open) = state.open.as_mut() else {
+        return;
+    };
+    open.composer_session = session;
+    open.expire_composer_scroll();
+    if open.composer_lines == lines {
+        return;
+    }
+    let previous = std::mem::replace(&mut open.composer_lines, lines);
+    if state.settings.test_body == TestBody::Changes
+        && previous.iter().chain(&open.composer_lines).any(|target| {
+            open.diff
+                .ready()
+                .is_some_and(|diff| diff.range == target.range)
+                && open
+                    .rows
+                    .outlines
+                    .values()
+                    .any(|outline| outline.source.path == target.path)
+        })
+    {
+        rebuild_rows(state);
+    }
 }
 
 fn scroll_to_composer(state: &mut AppState, row: usize, session: u64, delta: f64) {
@@ -5392,6 +5466,12 @@ fn rebuild_draft_rows<'a>(
         outlines: &mut open.outlines,
         session: &state.tests,
         drafts: &entry.review.drafts,
+        test_body: state.settings.test_body,
+        composer: open.composer_lines.as_ref().filter(|target| {
+            open.diff
+                .ready()
+                .is_some_and(|diff| diff.range == target.range)
+        }),
     };
     let mut rows = open.rows.as_ref().clone();
     for file in files {
@@ -5440,6 +5520,11 @@ fn rebuild_with_context(state: &mut AppState, expanded: BTreeMap<usize, Expanded
                     outlines: &mut open.outlines,
                     session: tests,
                     drafts: &entry.review.drafts,
+                    test_body: settings.test_body,
+                    composer: open
+                        .composer_lines
+                        .as_ref()
+                        .filter(|target| diff.range == target.range),
                 }),
         ));
         open.replace_rows(rows);

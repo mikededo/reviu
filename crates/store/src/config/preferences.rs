@@ -1,4 +1,4 @@
-use reviu_core::domain::settings::{DiffLayout, Settings, ThemeChoice};
+use reviu_core::domain::settings::{DiffLayout, Settings, TestBody, ThemeChoice};
 use reviu_core::ports::PortError;
 use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
 
@@ -81,6 +81,13 @@ impl FileConfigStore {
         settings.files.generated = hidden("generated", defaults.files.generated)?;
         settings.files.vendored = hidden("vendored", defaults.files.vendored)?;
         settings.files.agent_config = hidden("agent_config", defaults.files.agent_config)?;
+        if let Some(item) = visibility.get("test_body") {
+            owns = true;
+            settings.test_body = item
+                .as_str()
+                .and_then(TestBody::parse)
+                .ok_or_else(|| self.invalid("visibility.test_body must be changes or full"))?;
+        }
         settings.large_diff_lines = match visibility.get("large_diff_lines") {
             None => defaults.large_diff_lines,
             Some(item) => item
@@ -140,6 +147,11 @@ impl FileConfigStore {
         let visibility = section(root, "visibility")?;
         set(visibility, "set_apart", settings.set_apart);
         set(visibility, "simplified_tests", settings.simplified_tests);
+        if settings.test_body == TestBody::default() {
+            visibility.remove("test_body");
+        } else {
+            set(visibility, "test_body", settings.test_body.as_str());
+        }
         set(visibility, "hide_empty_workspaces", settings.hide_empty);
         set(
             visibility,

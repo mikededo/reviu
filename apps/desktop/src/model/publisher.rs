@@ -483,6 +483,7 @@ impl CachedModel {
             ("show_hidden", Value::Bool(input.show_hidden)),
             ("set_apart", Value::Bool(input.set_apart)),
             ("simplified_tests", Value::Bool(input.simplified_tests)),
+            ("test_body", Value::from(input.test_body)),
             ("file_rules", file_rules_value(&input.files)),
             ("hide_empty", Value::Bool(input.hide_empty)),
             ("guide_days", Value::Num(input.guide_days as f64)),
@@ -524,6 +525,7 @@ struct ScalarInput {
     show_hidden: bool,
     set_apart: bool,
     simplified_tests: bool,
+    test_body: &'static str,
     files: FileRules,
     hide_empty: bool,
     guide_days: u32,
@@ -550,6 +552,7 @@ impl ScalarInput {
             show_hidden: state.show_hidden,
             set_apart: state.settings.set_apart,
             simplified_tests: state.settings.simplified_tests,
+            test_body: state.settings.test_body.as_str(),
             files: state.settings.files,
             hide_empty: state.settings.hide_empty,
             guide_days: state.settings.guide_days,
@@ -575,6 +578,7 @@ impl ScalarInput {
             && self.show_hidden == state.show_hidden
             && self.set_apart == state.settings.set_apart
             && self.simplified_tests == state.settings.simplified_tests
+            && self.test_body == state.settings.test_body.as_str()
             && self.files == state.settings.files
             && self.hide_empty == state.settings.hide_empty
             && self.guide_days == state.settings.guide_days

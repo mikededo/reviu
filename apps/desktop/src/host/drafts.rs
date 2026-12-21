@@ -1,10 +1,11 @@
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use reviu_core::app::diff_rows::ComposerLines;
 use reviu_core::app::state::{AppState, CodeKey, Msg, Route};
 use reviu_core::app::view::{self, DiffTarget};
 use reviu_core::domain::review::Side;
-use reviu_core::domain::workspace::{CommitId, RepoPath};
+use reviu_core::domain::workspace::{CommitId, DiffRange, RepoPath};
 use zgx_script::Value;
 
 use super::Desktop;
@@ -167,6 +168,35 @@ fn target_value(target: DiffTarget, workspace_key: &str) -> Value {
 fn matches_active_workspace(state: &AppState, workspace: &str, workspace_key: &str) -> bool {
     workspace_key == model::workspace_key(state)
         && matches!(&state.route, Route::Workspace { name, .. } if name == workspace)
+}
+
+pub(super) fn parse_line_composer_session(state: &AppState, value: &Value) -> Option<Msg> {
+    let target = value.field("target")?;
+    if !matches_active_workspace(
+        state,
+        field_text(target, "workspace")?,
+        field_text(target, "workspace_key")?,
+    ) {
+        return None;
+    }
+    let session = super::as_u64(value.field("session")?)?;
+    let start = as_u32(target.field("start")?)?;
+    let end = as_u32(target.field("end")?)?;
+    if session == 0 || start == 0 || start > end {
+        return None;
+    }
+    Some(Msg::SetLineComposerSession {
+        session,
+        lines: ComposerLines {
+            range: DiffRange {
+                base: CommitId::new(field_text(target, "base")?),
+                head: CommitId::new(field_text(target, "head")?),
+            },
+            path: RepoPath::new(field_text(target, "path")?),
+            side: parse_side(field_text(target, "side")?)?,
+            lines: start..=end,
+        },
+    })
 }
 
 struct AddDraftPayload {

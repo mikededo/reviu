@@ -88,6 +88,7 @@ pub(crate) fn full_value_with_images(
             "simplified_tests",
             Value::Bool(state.settings.simplified_tests),
         ),
+        ("test_body", Value::from(state.settings.test_body.as_str())),
         ("file_rules", file_rules_value(&state.settings.files)),
         ("hide_empty", Value::Bool(state.settings.hide_empty)),
         ("guide_days", Value::Num(state.settings.guide_days as f64)),

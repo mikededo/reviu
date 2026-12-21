@@ -376,7 +376,7 @@ local function hunk(row: HunkHeader | rv.Tail, env: Env): Node
 		}
 		table.insert(props, if env.preview then ui.row(control) else Button(control))
 	end
-	if row.type == "tail" then
+	if row.type == "tail" or row.text == "" then
 		return ui.row(props)
 	end
 	local ranges, heading = rv.hunk_parts(row.text)

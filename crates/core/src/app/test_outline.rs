@@ -745,7 +745,10 @@ impl Outline {
         }
     }
 
-    pub(crate) fn with_drafts(self: &Arc<Self>, drafts: &[Comment]) -> (Arc<Self>, Vec<bool>) {
+    pub(crate) fn with_drafts(
+        self: &Arc<Self>,
+        drafts: &[Comment],
+    ) -> (Arc<Self>, Vec<bool>, Vec<bool>) {
         let file = self.verified.file.as_ref();
         let mut anchors = drafts
             .iter()
@@ -755,7 +758,7 @@ impl Outline {
             })
             .peekable();
         if anchors.peek().is_none() {
-            return (self.clone(), vec![false; self.tests.len()]);
+            return (self.clone(), vec![false; self.tests.len()], Vec::new());
         }
         let lines = &file.hunks[0].lines;
         let mut context = vec![false; lines.len()];
@@ -783,7 +786,7 @@ impl Outline {
                 })
             })
             .collect();
-        (outline, drafts)
+        (outline, drafts, targeted)
     }
 
     pub(crate) fn order(&self, sort: TestSort, drafts: &[bool]) -> Vec<usize> {
@@ -850,12 +853,15 @@ pub(crate) struct Session {
     pub open: BTreeMap<(PathBuf, RepoPath, Option<Key>), bool>,
 }
 
+pub(crate) type RevealedTestGaps = BTreeMap<(usize, usize), Vec<std::ops::Range<usize>>>;
+
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Outlines {
     pub pending_reveal: Option<(usize, String, u64)>,
     pub pending: BTreeMap<usize, u64>,
     pub needed: Vec<usize>,
     pub loaded: BTreeMap<usize, Option<Arc<Outline>>>,
+    pub revealed: RevealedTestGaps,
 }
 
 pub(crate) enum Body {
@@ -872,6 +878,7 @@ impl Outlines {
         // An identical patch on a different base doesn't verify the same context.
         if previous.range.base != current.range.base {
             self.loaded.clear();
+            self.revealed.clear();
             return;
         }
         let indices: BTreeMap<_, _> = current
@@ -880,15 +887,17 @@ impl Outlines {
             .enumerate()
             .map(|(index, file)| ((&file.path, file.fingerprint), index))
             .collect();
+        let same_file = |index: usize| {
+            let file = previous.files.get(index)?;
+            indices.get(&(&file.path, file.fingerprint)).copied()
+        };
+        self.revealed = std::mem::take(&mut self.revealed)
+            .into_iter()
+            .filter_map(|((index, hunk), spans)| Some(((same_file(index)?, hunk), spans)))
+            .collect();
         self.loaded = std::mem::take(&mut self.loaded)
             .into_iter()
-            .filter_map(|(index, outline)| {
-                let file = previous.files.get(index)?;
-                Some((
-                    *indices.get(&(&file.path, file.fingerprint))?,
-                    Some(outline?),
-                ))
-            })
+            .filter_map(|(index, outline)| Some((same_file(index)?, Some(outline?))))
             .collect();
     }
 

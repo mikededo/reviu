@@ -1,7 +1,7 @@
 use crate::app::context::{self, ExpandedFile};
 use crate::app::file_tree::file_display_order;
 use crate::app::test_outline::{Body, Key, Outline, Outlines, Session, TestSort};
-use crate::domain::review::Comment;
+use crate::domain::review::{Comment, Side};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -9,8 +9,8 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use serde::Serialize;
 
 use crate::domain::diff::{Diff, FileDiff, FileStatus, Line, LineKind};
-use crate::domain::settings::DiffLayout;
-use crate::domain::workspace::RepoPath;
+use crate::domain::settings::{DiffLayout, TestBody};
+use crate::domain::workspace::{DiffRange, RepoPath};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Row {
@@ -32,6 +32,12 @@ pub enum Row {
     HunkHeader {
         file: usize,
         hunk: usize,
+    },
+    TestGap {
+        file: usize,
+        hunk: usize,
+        start: usize,
+        end: usize,
     },
     Line {
         file: usize,
@@ -95,9 +101,16 @@ enum RowKind {
         file: usize,
         hunk: usize,
     },
+    TestGap {
+        file: usize,
+        hunk: usize,
+        start: usize,
+        end: usize,
+    },
     Unified {
         file: usize,
         hunk: usize,
+        start: usize,
     },
     Paired {
         file: usize,
@@ -126,10 +139,21 @@ impl RowChunk {
             RowKind::Note { file, note } => Row::Note { file, note },
             RowKind::Tail { file } => Row::Tail { file },
             RowKind::HunkHeader { file, hunk } => Row::HunkHeader { file, hunk },
-            RowKind::Unified { file, hunk } => Row::Line {
+            RowKind::TestGap {
                 file,
                 hunk,
-                line: offset,
+                start,
+                end,
+            } => Row::TestGap {
+                file,
+                hunk,
+                start,
+                end,
+            },
+            RowKind::Unified { file, hunk, start } => Row::Line {
+                file,
+                hunk,
+                line: start + offset,
             },
             RowKind::Paired {
                 file,
@@ -235,6 +259,16 @@ impl RowIndex {
             .get(position + 1)
             .map_or(self.len, |next| next.start);
         (row >= chunk.start && row < end).then_some(chunk)
+    }
+
+    pub(crate) fn crosses_test_gap(&self, start: usize, end: usize) -> bool {
+        let first = self.chunk_at(start.min(end));
+        let last = self.chunk_at(start.max(end));
+        first.zip(last).is_some_and(|(first, last)| {
+            self.chunks[first..last]
+                .iter()
+                .any(|chunk| matches!(chunk.kind, RowKind::TestGap { .. }))
+        })
     }
 
     pub fn iter(&self) -> RowIndexIter<'_> {
@@ -373,11 +407,31 @@ pub struct DiffRows {
     pub expanded: BTreeMap<usize, ExpandedFile>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComposerLines {
+    pub range: DiffRange,
+    pub path: RepoPath,
+    pub side: Side,
+    pub lines: std::ops::RangeInclusive<u32>,
+}
+
+impl ComposerLines {
+    fn contains(&self, line: &Line) -> bool {
+        let number = match self.side {
+            Side::Old => line.old_no,
+            Side::New => line.new_no,
+        };
+        number.is_some_and(|number| self.lines.contains(&number))
+    }
+}
+
 pub(crate) struct OutlineView<'a> {
     pub checkout: &'a std::path::Path,
     pub outlines: &'a mut Outlines,
     pub session: &'a Session,
     pub drafts: &'a [Comment],
+    pub test_body: TestBody,
+    pub composer: Option<&'a ComposerLines>,
 }
 
 impl OutlineView<'_> {
@@ -388,7 +442,7 @@ impl OutlineView<'_> {
         file_index: usize,
         parsed: &Arc<Outline>,
     ) -> Arc<Outline> {
-        let (outline, drafts) = parsed.with_drafts(self.drafts);
+        let (outline, drafts, targeted) = parsed.with_drafts(self.drafts);
         let sort = self.session.sort;
         rows.push(
             1,
@@ -411,18 +465,71 @@ impl OutlineView<'_> {
             );
             if open {
                 for hunk in outline.hunks(index) {
-                    push_lines(
-                        rows,
-                        layout,
-                        file_index,
-                        hunk,
-                        &outline.source.hunks[hunk].lines,
-                    );
+                    if self.test_body == TestBody::Changes && outline.tests[index].key.is_some() {
+                        self.push_test_changes(rows, layout, file_index, hunk, &outline, &targeted);
+                    } else {
+                        push_lines(
+                            rows,
+                            layout,
+                            file_index,
+                            hunk,
+                            &outline.source.hunks[hunk].lines,
+                            0,
+                        );
+                    }
                 }
             }
         }
 
         outline
+    }
+
+    fn push_test_changes(
+        &self,
+        rows: &mut RowIndex,
+        layout: DiffLayout,
+        file: usize,
+        hunk: usize,
+        outline: &Outline,
+        targeted: &[bool],
+    ) {
+        const CONTEXT: usize = 3;
+        let lines = &outline.source.hunks[hunk].lines;
+        let composer = self
+            .composer
+            .filter(|target| target.path == outline.source.path);
+        let mut visible = vec![false; lines.len()];
+        for (index, line) in lines.iter().enumerate() {
+            if is_changed(line) || targeted.get(outline.source_index(hunk, index)) == Some(&true) {
+                visible[index.saturating_sub(CONTEXT)..(index + CONTEXT + 1).min(lines.len())]
+                    .fill(true);
+            } else if composer.is_some_and(|target| target.contains(line)) {
+                visible[index] = true;
+            }
+        }
+        if let Some(spans) = self.outlines.revealed.get(&(file, hunk)) {
+            for span in spans {
+                visible[span.clone()].fill(true);
+            }
+        }
+        let mut start = 0;
+        for run in visible.chunk_by(|a, b| a == b) {
+            let end = start + run.len();
+            if run[0] {
+                push_lines(rows, layout, file, hunk, &lines[start..end], start);
+            } else {
+                rows.push(
+                    1,
+                    RowKind::TestGap {
+                        file,
+                        hunk,
+                        start,
+                        end,
+                    },
+                );
+            }
+            start = end;
+        }
     }
 }
 
@@ -623,7 +730,7 @@ impl DiffRows {
                         hunk: hunk_index,
                     },
                 );
-                push_lines(&mut rows, layout, file_index, hunk_index, &hunk.lines);
+                push_lines(&mut rows, layout, file_index, hunk_index, &hunk.lines, 0);
             }
             if context::tail(file, projection.map(|entry| entry.total)) {
                 rows.push(1, RowKind::Tail { file: file_index });
@@ -685,7 +792,8 @@ impl DiffRows {
             {
                 return Some(RowRestore {
                     row: mapped,
-                    keep_inset: true,
+                    keep_inset: matches!(old, Row::TestGap { .. })
+                        == matches!(self.rows.get(mapped), Some(Row::TestGap { .. })),
                 });
             }
             if let Row::Line { hunk, .. } | Row::SplitLine { hunk, .. } = old
@@ -829,6 +937,7 @@ impl DiffRows {
             Row::Tail { .. } => (old.hunks.len().checked_sub(1)?, true),
             Row::Test { .. }
             | Row::TestHeader { .. }
+            | Row::TestGap { .. }
             | Row::Note { .. }
             | Row::FileHeader { .. } => return Some(start + local),
         };
@@ -936,14 +1045,18 @@ impl DiffRows {
             section: None,
         };
         let row = self.rows.get(row)?;
-        if let Row::Line { hunk, .. } | Row::SplitLine { hunk, .. } = row
+        if let Row::Line { hunk, .. } | Row::SplitLine { hunk, .. } | Row::TestGap { hunk, .. } =
+            row
             && let Some(outline) = self.outlines.get(&file)
             && let Some(last) = outline.tests.len().checked_sub(1)
         {
             anchor.section = Some(outline.tests[hunk.min(last)].key.clone());
         }
         let line = match row {
-            Row::Line { hunk, line, .. } => &source.hunks[hunk].lines[line],
+            Row::Line { hunk, line, .. }
+            | Row::TestGap {
+                hunk, start: line, ..
+            } => &source.hunks[hunk].lines[line],
             Row::SplitLine {
                 hunk, left, right, ..
             } => {
@@ -996,6 +1109,15 @@ impl DiffRows {
                     (
                         anchor.new.is_some() && lines.clone().any(|l| l.new_no == anchor.new),
                         anchor.old.is_some() && lines.any(|l| l.old_no == anchor.old),
+                    )
+                }
+                Row::TestGap {
+                    hunk, start, end, ..
+                } => {
+                    let lines = &source.hunks[hunk].lines[start..end];
+                    (
+                        anchor.new.is_some() && lines.iter().any(|l| l.new_no == anchor.new),
+                        anchor.old.is_some() && lines.iter().any(|l| l.old_no == anchor.old),
                     )
                 }
                 Row::Line { hunk, line, .. } => {
@@ -1128,14 +1250,28 @@ fn shares_line(a: Row, b: Row) -> bool {
     file_a == file_b && hunk_a == hunk_b && a.iter().flatten().any(|line| b.contains(&Some(*line)))
 }
 
-fn push_lines(rows: &mut RowIndex, layout: DiffLayout, file: usize, hunk: usize, lines: &[Line]) {
+fn push_lines(
+    rows: &mut RowIndex,
+    layout: DiffLayout,
+    file: usize,
+    hunk: usize,
+    lines: &[Line],
+    offset: usize,
+) {
     match layout {
-        DiffLayout::Unified => rows.push(lines.len(), RowKind::Unified { file, hunk }),
-        DiffLayout::Split => push_split_rows(rows, file, hunk, lines),
+        DiffLayout::Unified => rows.push(
+            lines.len(),
+            RowKind::Unified {
+                file,
+                hunk,
+                start: offset,
+            },
+        ),
+        DiffLayout::Split => push_split_rows(rows, file, hunk, lines, offset),
     }
 }
 
-fn push_split_rows(rows: &mut RowIndex, file: usize, hunk: usize, lines: &[Line]) {
+fn push_split_rows(rows: &mut RowIndex, file: usize, hunk: usize, lines: &[Line], offset: usize) {
     let mut index = 0;
     while index < lines.len() {
         match lines[index].kind {
@@ -1150,8 +1286,8 @@ fn push_split_rows(rows: &mut RowIndex, file: usize, hunk: usize, lines: &[Line]
                     RowKind::Paired {
                         file,
                         hunk,
-                        left: start,
-                        right: start,
+                        left: start + offset,
+                        right: start + offset,
                     },
                 );
             }
@@ -1172,8 +1308,8 @@ fn push_split_rows(rows: &mut RowIndex, file: usize, hunk: usize, lines: &[Line]
                     RowKind::Paired {
                         file,
                         hunk,
-                        left: removed_start,
-                        right: added_start,
+                        left: removed_start + offset,
+                        right: added_start + offset,
                     },
                 );
                 rows.push(
@@ -1181,7 +1317,7 @@ fn push_split_rows(rows: &mut RowIndex, file: usize, hunk: usize, lines: &[Line]
                     RowKind::Removed {
                         file,
                         hunk,
-                        start: removed_start + paired,
+                        start: removed_start + paired + offset,
                     },
                 );
                 rows.push(
@@ -1189,7 +1325,7 @@ fn push_split_rows(rows: &mut RowIndex, file: usize, hunk: usize, lines: &[Line]
                     RowKind::Added {
                         file,
                         hunk,
-                        start: added_start + paired,
+                        start: added_start + paired + offset,
                     },
                 );
             }
@@ -1199,7 +1335,14 @@ fn push_split_rows(rows: &mut RowIndex, file: usize, hunk: usize, lines: &[Line]
                     index += 1;
                 }
                 let len = index - start;
-                rows.push(len, RowKind::Added { file, hunk, start });
+                rows.push(
+                    len,
+                    RowKind::Added {
+                        file,
+                        hunk,
+                        start: start + offset,
+                    },
+                );
             }
         }
     }
@@ -1237,6 +1380,7 @@ fn row_is_change(rows: &DiffRows, diff: &Diff, row: Row) -> bool {
             ..
         } => true,
         Row::TestHeader { .. }
+        | Row::TestGap { .. }
         | Row::Tail { .. }
         | Row::FileHeader { .. }
         | Row::HunkHeader { .. }

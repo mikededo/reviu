@@ -6103,13 +6103,11 @@ fn settings_applied_before_started_are_not_read_again_and_hide_unread_rows_from_
 }
 
 fn load_modified_test(state: &mut AppState, patch: &str, source: &str) {
-    use reviu_core::app::{context::expand, test_outline::Outline};
     let mut diff = diff_of(&[], "a-head");
     diff.files = parse_git_patch(&format!(
         "diff --git a/a.test.ts b/a.test.ts\n--- a/a.test.ts\n+++ b/a.test.ts\n{patch}"
     ))
     .unwrap();
-    let context = expand(&diff.files[0], 0, source).unwrap();
     update(state, Msg::OpenWorkspace("a".into()));
     let request = open(state).request;
     let effects = update(
@@ -6119,25 +6117,165 @@ fn load_modified_test(state: &mut AppState, patch: &str, source: &str) {
             result: Ok(diff),
         },
     );
-    let request = effects
-        .iter()
-        .find_map(|e| match e {
-            Effect::LoadContext {
-                request,
-                whole: true,
-                ..
-            } => Some(*request),
-            _ => None,
-        })
-        .unwrap();
-    update(
-        state,
-        Msg::OutlineLoaded {
+    finish_modified_outline(state, source, effects);
+}
+
+fn finish_modified_outline(state: &mut AppState, source: &str, effects: Vec<Effect>) {
+    use reviu_core::app::{context::expand, test_outline::Outline};
+
+    for effect in effects {
+        if let Effect::LoadContext {
             request,
-            file: 0,
-            outline: Outline::from_context(context),
+            file,
+            diff,
+            whole: true,
+            ..
+        } = effect
+        {
+            update(
+                state,
+                Msg::OutlineLoaded {
+                    request,
+                    file,
+                    outline: Outline::from_context(expand(&diff.files[file], 0, source).unwrap()),
+                },
+            );
+        }
+    }
+}
+
+fn long_test_patch(distance: usize) -> (String, String) {
+    let before = "   before();\n".repeat(7);
+    let between = "   between();\n".repeat(distance);
+    let after = "   after();\n".repeat(7);
+    let patch = format!(
+        "@@ -2,{} +2,{} @@\n{before}+  first();\n{between}+  second();\n{after} }})\n",
+        15 + distance,
+        17 + distance
+    );
+    let source =
+        format!("it('focused', () => {{\n{before}{between}{after}}})\n").replace("\n ", "\n");
+    (patch, source)
+}
+
+#[test]
+fn compact_test_gap_expansion_survives_a_workspace_switch() {
+    use reviu_core::app::view::diff_target;
+
+    let mut state = state_with_workspaces(&["a", "b"]);
+    let (patch, source) = long_test_patch(5);
+    load_modified_test(&mut state, &patch, &source);
+    update(&mut state, Msg::ToggleTest(2));
+    assert!(matches!(
+        open(&state).rows.rows.get(3),
+        Some(Row::TestGap { .. })
+    ));
+    update(&mut state, Msg::ExpandContext { row: 3 });
+    assert_eq!(diff_target(&state, 3, Side::New).unwrap().line, 1);
+
+    open_diff(&mut state, "b", diff_of(&["b.rs"], "b-head"));
+    let effects = update(&mut state, Msg::OpenWorkspace("a".into()));
+    finish_modified_outline(&mut state, &source, effects);
+    assert_eq!(
+        diff_target(&state, 3, Side::New).map(|target| target.line),
+        Some(1)
+    );
+}
+
+#[test]
+fn compact_test_drag_cannot_cross_a_hidden_gap() {
+    use reviu_core::app::view::{diff_target, range_target};
+
+    let mut state = state_with_workspaces(&["a"]);
+    let (patch, source) = long_test_patch(9);
+    load_modified_test(&mut state, &patch, &source);
+    update(&mut state, Msg::ToggleTest(2));
+    let line_row = |state: &AppState, number| {
+        (0..open(state).rows.rows.len())
+            .find(|&row| {
+                diff_target(state, row, Side::New).is_some_and(|target| target.line == number)
+            })
+            .unwrap()
+    };
+    let before = line_row(&state, 12);
+    let after = line_row(&state, 16);
+    assert!(range_target(&state, before, after, Side::New).is_none());
+    assert!(range_target(&state, after, before, Side::New).is_none());
+    update(&mut state, Msg::ExpandContext { row: before + 1 });
+    assert_eq!(
+        range_target(&state, before, line_row(&state, 16), Side::New)
+            .unwrap()
+            .line,
+        16
+    );
+}
+
+#[test]
+fn an_open_test_can_show_just_its_changes_and_keep_draft_lines_visible() {
+    use reviu_core::app::state::TestBody;
+    use reviu_core::app::view::{RowView, diff_target, row_view};
+
+    let (patch, source) = long_test_patch(5);
+    let mut state = state_with_workspaces(&["a"]);
+    load_modified_test(&mut state, &patch, &source);
+    update(&mut state, Msg::ToggleTest(2));
+
+    let visible_lines = |state: &AppState| {
+        (3..open(state).rows.rows.len())
+            .filter_map(|row| diff_target(state, row, Side::New).map(|target| target.line))
+            .collect::<Vec<_>>()
+    };
+    let is_five_line_gap = |state: &AppState, row| {
+        matches!(
+            row_view(state, row),
+            Some(RowView::HunkHeader {
+                omitted: Some(5),
+                ..
+            })
+        )
+    };
+    assert_eq!(visible_lines(&state), (6..=18).collect::<Vec<_>>());
+    assert!(is_five_line_gap(&state, 3));
+    let tail = open(&state).rows.rows.len() - 1;
+    assert!(is_five_line_gap(&state, tail));
+    assert_eq!(tail, 17, "the changes share one visible run");
+    assert!(update(&mut state, Msg::ExpandContext { row: tail }).is_empty());
+    assert_eq!(visible_lines(&state), (6..=23).collect::<Vec<_>>());
+
+    let focused = open(&state).rows.clone();
+    update(&mut state, Msg::SetTestBody(TestBody::Full));
+    assert_eq!(visible_lines(&state), (1..=23).collect::<Vec<_>>());
+    let diff = open(&state).diff.ready().unwrap();
+    assert_eq!(
+        open(&state)
+            .rows
+            .restore_after_rebuild(&focused, diff, 7)
+            .unwrap()
+            .row,
+        11
+    );
+    update(
+        &mut state,
+        Msg::AddDraft {
+            workspace: "a".into(),
+            id: "untouched".into(),
+            base: CommitId::new("base"),
+            head: CommitId::new("a-head"),
+            path: RepoPath::new("a.test.ts"),
+            side: Side::Old,
+            start: 1,
+            end: 1,
+            body: "Check".into(),
         },
     );
+    assert_eq!(state.workspaces[0].review.drafts.len(), 1);
+    update(&mut state, Msg::SetTestBody(TestBody::Changes));
+    update(&mut state, Msg::SetLayout(DiffLayout::Split));
+    assert_eq!(
+        visible_lines(&state),
+        (1..=4).chain(6..=23).collect::<Vec<_>>()
+    );
+    assert_eq!(diff_target(&state, 3, Side::Old).unwrap().line, 1);
 }
 
 #[test]
@@ -6650,6 +6788,16 @@ fn test_rows_keep_draft_targets_open_and_user_choices_across_refreshes() {
         Some(RowView::Test { open: true, .. })
     ));
     assert_eq!(diff_target(&state, 5, Side::New).unwrap().line, 1);
+    let compact = open(&state).rows.clone();
+    update(
+        &mut state,
+        Msg::SetTestBody(reviu_core::app::state::TestBody::Full),
+    );
+    assert_eq!(open(&state).rows, compact);
+    update(
+        &mut state,
+        Msg::SetTestBody(reviu_core::app::state::TestBody::Changes),
+    );
     let rows = &open(&state).rows;
     assert_eq!(rows.next_change(&diff, 2), Some(3));
     assert_eq!(rows.prev_change(&diff, 4), Some(3));
