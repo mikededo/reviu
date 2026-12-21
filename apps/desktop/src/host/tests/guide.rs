@@ -1132,6 +1132,105 @@ fn generating_a_guide_sends_once_and_shows_status_in_place() {
     assert_eq!(app.error(), None);
 }
 
+fn wait_for_a_guide(size: (f32, f32)) -> (Arc<FakeThreads>, Rc<Desktop>, TestApp) {
+    let mut harness = harness(None);
+    let fake = Arc::new(FakeThreads {
+        candidates: vec![ThreadInfo {
+            id: "t1".into(),
+            title: "Hilo ocupado".into(),
+            working: true,
+            awaiting_user: false,
+            url: "https://t3.example/t1".into(),
+            updated_at: String::new(),
+            here: true,
+        }],
+        sent: Mutex::new(Vec::new()),
+        ..FakeThreads::default()
+    });
+    harness.threads = Some(fake.clone() as Arc<dyn Threads>);
+    harness.guides = Some(Arc::new(FakeGuides::default()));
+    let (desktop, mut app) = open_workspace(&harness, size);
+    app.click("tab-guide");
+    assert!(app.wait_until(|app| app.shown("guide-generate")));
+    app.click("guide-generate");
+    assert!(app.wait_until(|app| {
+        app.texts()
+            .iter()
+            .any(|text| text == "Pedida a «Hilo ocupado»")
+    }));
+    (fake, desktop, app)
+}
+
+#[test]
+fn the_waiting_sheet_keeps_stepping_while_the_thread_talks() {
+    let (fake, desktop, mut app) = wait_for_a_guide((1100., 720.));
+    let lit = |app: &mut TestApp, title: &str| {
+        let node = app.target(&format!("\"{title}\"")).expect("section");
+        let scene = app.ui.scene.borrow();
+        scene
+            .ancestors(node)
+            .all(|holder| scene.effects(holder).opacity == 1.)
+    };
+    assert!(lit(&mut app, "El código"));
+
+    for line in 0..4 {
+        let said = format!("Leo el archivo {line}");
+        *fake.said.lock().unwrap() = Some(said.clone());
+        let watching = desktop.clone();
+        app.executor
+            .borrow_mut()
+            .spawn(async move { watching.watch_guide_once(1).await });
+        assert!(app.wait_until(|app| app.texts().contains(&said)));
+        app.frames(60);
+    }
+    assert!(
+        !lit(&mut app, "El código"),
+        "each line the thread said started the wait for the next section again"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn the_waiting_sheet_repaints_whole_far_from_the_windows_corner() {
+    use zgx::scene::Rect;
+
+    // As wide as a window filling a 27-inch display: docs/ZGX-PATTERNS.md.
+    let (w, h) = (2560., 1410.);
+    let Ok(mut gpu) = zgx_gpu::GpuRenderer::new(w as u32, h as u32) else {
+        eprintln!("skipped: no GPU adapter");
+        return;
+    };
+    let (_fake, _desktop, mut app) = wait_for_a_guide((w, h));
+    let sheet = app.bounds("guide-art");
+    gpu.install_text(&mut app.ui.scene.borrow_mut());
+    app.ui.refresh_text_geometry();
+    let whole = [Rect::new(0., 0., w, h)];
+    {
+        let mut scene = app.ui.scene.borrow_mut();
+        let _ = scene.flush();
+        gpu.render(&scene, &whole).expect("render");
+    }
+
+    let mut stepped = false;
+    for frame in 0..240 {
+        app.frame();
+        let mut scene = app.ui.scene.borrow_mut();
+        let damage = scene.flush().damage;
+        if damage.is_empty() {
+            continue;
+        }
+        gpu.render(&scene, &damage).expect("render");
+        let partial = gpu.readback().expect("readback");
+        gpu.render(&scene, &whole).expect("render");
+        assert!(
+            partial == gpu.readback().expect("readback"),
+            "frame {frame} repainted {damage:?} unlike a full repaint"
+        );
+        stepped |= damage.iter().any(|rect| rect.intersection(sheet).is_some());
+    }
+    assert!(stepped, "the sheet never stepped");
+}
+
 #[test]
 fn guide_feedback_write_failures_recover_without_sending_the_request_again() {
     use reviu_core::app::state::{Msg, Ports};
