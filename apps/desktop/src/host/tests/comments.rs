@@ -318,7 +318,7 @@ fn open_test(settings: Settings, patch: String, source: String) -> (super::Harne
 }
 
 #[test]
-fn test_sort_headers_brighten_without_painting_a_hover_or_press_fill() {
+fn test_sort_headers_use_fill_without_changing_text_ink() {
     let (_, mut app) = open_modified_test(Settings::default());
     for target in [
         r#"role:button "Ordenar por estado""#,
@@ -329,14 +329,13 @@ fn test_sort_headers_brighten_without_painting_a_hover_or_press_fill() {
         let rest = first_text_color(&mut app, target);
         assert_eq!(fill(&mut app), 0);
         app.hover(target);
-        let hovered = first_text_color(&mut app, target);
-        assert_ne!(hovered, rest);
-        assert_eq!(fill(&mut app), 0);
+        assert_eq!(first_text_color(&mut app, target), rest);
+        assert!(fill(&mut app) > 0);
         let (x, y) = button_center(&mut app, target);
         let button = PointerButton::Primary;
         app.ui.dispatch(InputEvent::PointerDown { x, y, button });
         app.settle();
-        assert_eq!(fill(&mut app), 0);
+        assert!(fill(&mut app) > 0);
         app.ui.dispatch(InputEvent::PointerUp { x, y, button });
         app.hover("settings-btn");
         assert_eq!(first_text_color(&mut app, target), rest);
