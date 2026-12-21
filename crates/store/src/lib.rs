@@ -868,6 +868,7 @@ fn write_atomic_bytes(path: &Path, bytes: &[u8]) -> Result<(), PortError> {
     fs::create_dir_all(parent)?;
     let mut temp = NamedTempFile::new_in(parent)?;
     temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
     temp.persist(path)
         .map_err(|error| PortError::Io(error.error))?;
     Ok(())
