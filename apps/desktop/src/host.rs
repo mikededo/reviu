@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, Weak};
 use std::task::{Poll, Waker};
@@ -85,6 +85,7 @@ pub(crate) fn install(
     cwd: PathBuf,
     system_dark: impl Fn() -> bool + 'static,
 ) -> Rc<Desktop> {
+    let (touched, touches) = zgx::task::latest();
     let desktop = Rc::new(Desktop {
         runtime: runtime.clone(),
         state: RefCell::new(AppState::new()),
@@ -143,7 +144,8 @@ pub(crate) fn install(
         update_checks: Default::default(),
         feedback_seq: Arc::new(AtomicU64::new(0)),
         shutting_down: Cell::new(false),
-        touched: Arc::new(AtomicBool::new(false)),
+        touched,
+        touches: Cell::new(Some(touches)),
         workspace_watch: RefCell::new(None),
         defer_publish: Cell::new(false),
         publish_pending: Cell::new(false),
@@ -249,7 +251,8 @@ pub(crate) struct Desktop {
     update_checks: crate::update::CheckSchedule,
     feedback_seq: Arc<AtomicU64>,
     shutting_down: Cell<bool>,
-    touched: Arc<AtomicBool>,
+    touched: LatestSender<()>,
+    touches: Cell<Option<LatestReceiver<()>>>,
     workspace_watch: RefCell<Option<watch::WorkspaceWatch>>,
     defer_publish: Cell<bool>,
     publish_pending: Cell<bool>,

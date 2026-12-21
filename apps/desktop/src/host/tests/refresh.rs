@@ -163,6 +163,35 @@ fn refresh_jj_discovers_workspaces_and_uncommitted_edits() {
 }
 
 #[test]
+fn workspace_events_follow_current_ignores_without_hiding_tracked_files() {
+    for tool in ["git", "jj"] {
+        let temp = TempDir::new();
+        let root = temp.path.canonicalize().unwrap();
+        if tool == "git" {
+            run(&root, tool, &["init"]);
+        } else {
+            run(&root, tool, &["git", "init", "--no-colocate"]);
+        }
+        fs::create_dir(root.join("target")).unwrap();
+        fs::write(root.join("target/tracked.rs"), "tracked").unwrap();
+        if tool == "git" {
+            run(&root, tool, &["add", "target/tracked.rs"]);
+        } else {
+            run(&root, tool, &["status"]);
+        }
+        fs::write(root.join(".gitignore"), "/target/\n").unwrap();
+        let mut filter = crate::host::watch::WatchFilter::new(root.clone());
+        let event = |name| notify::Event::new(notify::EventKind::Any).add_path(root.join(name));
+        assert!(!filter.wakes(&event("target/build.log")), "{tool}");
+        assert!(filter.wakes(&event("target/tracked.rs")), "{tool}");
+        assert!(filter.wakes(&event("new.rs")), "{tool}");
+        fs::write(root.join(".gitignore"), "").unwrap();
+        assert!(filter.wakes(&event(".gitignore")), "{tool}");
+        assert!(filter.wakes(&event("target/build.log")), "{tool}");
+    }
+}
+
+#[test]
 fn refresh_does_not_evict_a_workspace_with_a_failed_draft_write() {
     use reviu_core::domain::review::{Comment, Target};
     use reviu_core::domain::workspace::RepoPath;

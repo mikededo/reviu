@@ -5504,6 +5504,8 @@ dependencies = [
 name = "reviu-desktop"
 version = "0.1.0"
 dependencies = [
+ "gix",
+ "jj-lib",
  "nix 0.31.4",
  "notify",
  "reviu-core",

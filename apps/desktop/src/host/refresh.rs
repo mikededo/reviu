@@ -1,5 +1,10 @@
+use std::future::{Future, poll_fn};
+use std::pin::pin;
 use std::rc::Rc;
+use std::task::Poll;
 use std::time::{Duration, Instant};
+
+use zgx::task::LatestReceiver;
 
 use reviu_core::app::state::{AppState, Effect, Msg};
 use zgx_script::{PathKey, Value};
@@ -23,6 +28,29 @@ const MIN_PAUSE: Duration = Duration::from_secs(4);
 const MAX_PAUSE: Duration = Duration::from_secs(30);
 const EXPIRY_INTERVAL: Duration = Duration::from_secs(60 * 60);
 const EXPIRY_RETRY_INTERVAL: Duration = Duration::from_secs(60);
+
+async fn wait_for_refresh(touches: &mut LatestReceiver<()>, ended: Instant, pause: Duration) {
+    let early = {
+        let mut timer = pin!(zgx::timer::sleep_until(ended + pause));
+        let mut touched = pin!(touches.recv());
+        poll_fn(|cx| {
+            if matches!(touched.as_mut().poll(cx), Poll::Ready(Some(()))) {
+                return Poll::Ready(true);
+            }
+            timer.as_mut().poll(cx).map(|()| false)
+        })
+        .await
+    };
+    if early {
+        zgx::timer::sleep_until(ended + MIN_PAUSE).await;
+        let mut coalesced = pin!(touches.recv());
+        poll_fn(|cx| {
+            let _ = coalesced.as_mut().poll(cx);
+            Poll::Ready(())
+        })
+        .await;
+    }
+}
 
 impl Desktop {
     fn ensure_watch(&self) {
@@ -56,35 +84,25 @@ impl Desktop {
             return;
         }
         *self.workspace_watch.borrow_mut() =
-            super::watch::WorkspaceWatch::start(path, std::sync::Arc::clone(&self.touched));
+            super::watch::WorkspaceWatch::start(path, self.touched.clone());
     }
 
     pub(crate) async fn watch_project(self: Rc<Self>) {
         let mut turn = 0usize;
         let mut pause = MIN_PAUSE;
-        let mut last_expiry = Instant::now();
+        let Some(mut touches) = self.touches.take() else {
+            return;
+        };
+        let mut ended = zgx::clock::now();
+        let mut last_expiry = ended;
         let mut last_retry = last_expiry;
         loop {
             self.ensure_watch();
-            let mut left = pause;
-            while !left.is_zero() {
-                if self.shutting_down.get() {
-                    return;
-                }
-                let slice = left.min(Duration::from_millis(250));
-                zgx::timer::sleep(slice).await;
-                left = left.saturating_sub(slice);
-                if self
-                    .touched
-                    .swap(false, std::sync::atomic::Ordering::Relaxed)
-                {
-                    break;
-                }
-            }
+            wait_for_refresh(&mut touches, ended, pause).await;
             if self.shutting_down.get() {
                 return;
             }
-            let started = Instant::now();
+            let started = zgx::clock::now();
             let hourly = started.duration_since(last_expiry) >= EXPIRY_INTERVAL;
             if hourly {
                 last_expiry = started;
@@ -99,8 +117,8 @@ impl Desktop {
             self.refresh_once(turn).await;
             turn = turn.wrapping_add(1);
             // Slow repositories get a longer pause. Never queue another pass.
-            pause = started
-                .elapsed()
+            ended = zgx::clock::now();
+            pause = (ended - started)
                 .saturating_mul(4)
                 .clamp(MIN_PAUSE, MAX_PAUSE);
         }
@@ -351,5 +369,52 @@ impl Desktop {
         {
             self.reading_rows.set(updated);
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn touches_wait_at_least_the_minimum_between_passes_but_wake_a_quiet_watch() {
+        let clock = zgx::clock::VirtualClock::new();
+        let (send, mut receive) = zgx::task::latest();
+        let times = Rc::new(std::cell::RefCell::new(Vec::new()));
+        let record = times.clone();
+        let mut executor = zgx::task::LocalExecutor::default();
+        executor.spawn(async move {
+            let mut ended = zgx::clock::now();
+            for _ in 0..3 {
+                wait_for_refresh(&mut receive, ended, MAX_PAUSE).await;
+                record.borrow_mut().push(zgx::clock::now());
+                ended = zgx::clock::now();
+            }
+        });
+        executor.tick();
+        for millis in (250..=8000).step_by(250) {
+            let elapsed = Duration::from_millis(millis);
+            clock.advance(elapsed, || {
+                executor.tick();
+            });
+            if elapsed < 2 * MIN_PAUSE {
+                send.send(());
+                executor.tick();
+            }
+            assert_eq!(times.borrow().len(), (millis / 4000) as usize);
+        }
+        assert_eq!(
+            &*times.borrow(),
+            &[clock.start() + MIN_PAUSE, clock.start() + 2 * MIN_PAUSE]
+        );
+
+        let quiet_edit = 3 * MIN_PAUSE + Duration::from_secs(1);
+        clock.advance(quiet_edit, || {
+            executor.tick();
+        });
+        assert_eq!(times.borrow().len(), 2);
+        send.send(());
+        executor.tick();
+        assert_eq!(times.borrow()[2], clock.start() + quiet_edit);
     }
 }
