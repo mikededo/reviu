@@ -1,7 +1,9 @@
 use std::fs;
 use std::process::Command;
+use std::sync::mpsc;
 
 use reviu_core::app::state::{Msg, Route};
+use zgx::task::LocalExecutor;
 
 use super::*;
 
@@ -18,18 +20,32 @@ fn run(root: &Path, tool: &str, args: &[&str]) {
     );
 }
 
-fn refresh(desktop: &Rc<Desktop>, app: &mut TestApp) {
+fn refresh_executor() -> (LocalExecutor, mpsc::Receiver<()>) {
+    let (wake, ready) = mpsc::channel();
+    (
+        LocalExecutor::with_wake(move || {
+            let _ = wake.send(());
+        }),
+        ready,
+    )
+}
+
+fn run_until(
+    executor: &mut LocalExecutor,
+    ready: &mpsc::Receiver<()>,
+    complete: impl Fn(&LocalExecutor) -> bool,
+) {
+    while !complete(executor) {
+        ready.recv().expect("refresh task wake");
+        executor.tick();
+    }
+}
+
+fn refresh(desktop: &Rc<Desktop>) {
     let desktop = desktop.clone();
-    let done = Rc::new(std::cell::Cell::new(false));
-    let finished = done.clone();
-    app.executor.borrow_mut().spawn(async move {
-        desktop.refresh_once(0).await;
-        finished.set(true);
-    });
-    assert!(
-        app.wait_until(|_| done.get()),
-        "background pass did not finish"
-    );
+    let (mut executor, ready) = refresh_executor();
+    executor.spawn(async move { desktop.refresh_once(0).await });
+    run_until(&mut executor, &ready, LocalExecutor::is_empty);
 }
 
 fn check_refresh(tool: &str) {
@@ -81,28 +97,31 @@ fn check_refresh(tool: &str) {
     desktop.apply(Msg::OpenWorkspace(name));
     assert!(app.wait_until(|_| desktop.diff_started.get().is_none()));
     let initial = desktop.state.borrow().next_request;
-    let clock = zgx::clock::VirtualClock::new();
-    app.executor
-        .borrow_mut()
-        .spawn(desktop.clone().watch_project());
-    app.frames(1);
+    {
+        let clock = zgx::clock::VirtualClock::new();
+        let (mut executor, ready) = refresh_executor();
+        executor.spawn(desktop.clone().watch_project());
+        executor.tick();
 
-    if tool == "git" {
-        run(&root, tool, &["worktree", "add", "-b", "other", "../other"]);
-    } else {
-        run(
-            &root,
-            tool,
-            &["workspace", "add", "--name", "other", "../other"],
-        );
+        if tool == "git" {
+            run(&root, tool, &["worktree", "add", "-b", "other", "../other"]);
+        } else {
+            run(
+                &root,
+                tool,
+                &["workspace", "add", "--name", "other", "../other"],
+            );
+        }
+        fs::write(root.join("local.rs"), "fn local() {}\n").expect("uncommitted edit");
+        clock.advance(Duration::from_secs(3), || {
+            executor.tick();
+        });
+        assert_eq!(desktop.state.borrow().workspaces.len(), 1);
+        clock.advance(Duration::from_secs(4), || {
+            executor.tick();
+        });
+        run_until(&mut executor, &ready, |_| clock.next_deadline().is_some());
     }
-    fs::write(root.join("local.rs"), "fn local() {}\n").expect("uncommitted edit");
-    clock.advance(Duration::from_secs(3), || app.frames(1));
-    assert_eq!(desktop.state.borrow().workspaces.len(), 1);
-    clock.advance(Duration::from_secs(4), || app.frames(1));
-    assert!(app.wait_until(
-        |_| clock.next_deadline().is_some() && desktop.state.borrow().workspaces.len() == 2
-    ));
     {
         let state = desktop.state.borrow();
         assert_eq!(state.workspaces.len(), 2);
@@ -126,7 +145,7 @@ fn check_refresh(tool: &str) {
             .all(|e| e.stats.ready().is_some())
     }));
     let current = desktop.state.borrow().next_request;
-    refresh(&desktop, &mut app);
+    refresh(&desktop);
     assert_eq!(
         desktop.state.borrow().next_request,
         current,
@@ -140,7 +159,7 @@ fn check_refresh(tool: &str) {
     } else {
         run(&root, tool, &["workspace", "forget", "other"]);
     }
-    refresh(&desktop, &mut app);
+    refresh(&desktop);
     assert_eq!(desktop.state.borrow().route, Route::Home);
     assert_eq!(desktop.state.borrow().workspaces.len(), 1);
     assert!(reviews.saved.lock().expect("writes").is_empty());
@@ -237,7 +256,7 @@ fn refresh_does_not_evict_a_workspace_with_a_failed_draft_write() {
         vcs: vcs(vec![workspace("new", "new-head")]),
         ..ports.as_ref().clone()
     }));
-    refresh(&desktop, &mut app);
+    refresh(&desktop);
     let state = desktop.state.borrow();
     assert!(state.workspaces.iter().any(|e| e.workspace.name == "new"));
     let old = state
