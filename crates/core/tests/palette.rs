@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use reviu_core::app::palette::{Command, PaletteGroup, PaletteMsg, items};
+use reviu_core::app::palette::{Command, PaletteGroup, PaletteIcon, PaletteMsg, items};
 use reviu_core::app::state::{
     AppState, DiffLayout, DiffStats, FileKind, Load, Msg, Settings, Tab, ThemeChoice,
     WorkspaceEntry, update,
@@ -404,6 +404,43 @@ fn stats_arrival_refreshes_an_open_palette_for_hide_empty() {
     assert_eq!(
         palette.items[0].command,
         Command::OpenWorkspace("a".to_string())
+    );
+}
+
+#[test]
+fn palette_icons_describe_the_command_target() {
+    let mut state = workspace_state();
+    let icon_for = |state: &AppState, command| {
+        items(state, ">")
+            .into_iter()
+            .find(|item| item.command == command)
+            .expect("command in palette")
+            .icon
+    };
+    assert_eq!(
+        icon_for(&state, Command::SetLayout(DiffLayout::Split)),
+        PaletteIcon::Split
+    );
+    assert_eq!(
+        icon_for(&state, Command::SetTab(Tab::Guide)),
+        PaletteIcon::Guide
+    );
+    assert_eq!(
+        icon_for(&state, Command::SetTab(Tab::Files)),
+        PaletteIcon::Code
+    );
+    assert_eq!(
+        icon_for(&state, Command::SetTheme(ThemeChoice::Light)),
+        PaletteIcon::Sun
+    );
+    assert_eq!(
+        icon_for(&state, Command::SetTheme(ThemeChoice::Dark)),
+        PaletteIcon::Moon
+    );
+    update(&mut state, Msg::SetLayout(DiffLayout::Split));
+    assert_eq!(
+        icon_for(&state, Command::SetLayout(DiffLayout::Unified)),
+        PaletteIcon::Unified
     );
 }
 

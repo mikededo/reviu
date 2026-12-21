@@ -1110,10 +1110,9 @@ fn aliases_collapse_into_the_first_slot_without_overwriting_its_review() {
     assert!(
         matches!(effects.as_slice(), [Effect::LoadOverviewStats { path: key, .. }, Effect::LoadParents { path: parents, .. }] if key == &path("root") && parents == key)
     );
-    let mark = Msg::SetProjectReviewed {
+    let mark = Msg::ToggleProjectReviewed {
         project: path("root"),
         workspace: "task".into(),
-        reviewed: true,
     };
     assert!(
         matches!(update(&mut state, mark).as_slice(), [Effect::SaveReview { repo: target, .. }] if target == &repo("root"))
@@ -1127,10 +1126,9 @@ fn aliases_collapse_into_the_first_slot_without_overwriting_its_review() {
         assert!(
             update(
                 &mut state,
-                Msg::SetProjectHidden {
+                Msg::ToggleProjectHidden {
                     project: path(alias),
                     workspace: "task".into(),
-                    hidden: true,
                 }
             )
             .is_empty()
@@ -1727,15 +1725,13 @@ fn overview_review_writes_target_their_repo_and_unreadable_reviews_are_not_overw
         "other",
         vec![entry("other", "task"), unreadable.clone()],
     );
-    let review = |workspace: &str| Msg::SetProjectReviewed {
+    let review = |workspace: &str| Msg::ToggleProjectReviewed {
         project: path("other"),
         workspace: workspace.into(),
-        reviewed: true,
     };
-    let hide = |workspace: &str| Msg::SetProjectHidden {
+    let hide = |workspace: &str| Msg::ToggleProjectHidden {
         project: path("other"),
         workspace: workspace.into(),
-        hidden: true,
     };
     let reviewed = WorkspaceReview {
         reviewed_at: Some(CommitId::new("other-head")),
@@ -1758,6 +1754,15 @@ fn overview_review_writes_target_their_repo_and_unreadable_reviews_are_not_overw
                 hidden: true,
                 ..reviewed
             }
+        }]
+    );
+    update(&mut state, review("task"));
+    assert_eq!(
+        update(&mut state, hide("task")),
+        vec![Effect::SaveReview {
+            repo: repo("other"),
+            workspace: "task".into(),
+            review: WorkspaceReview::default()
         }]
     );
     assert!(update(&mut state, review("unreadable")).is_empty());

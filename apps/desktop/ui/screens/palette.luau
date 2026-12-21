@@ -17,7 +17,7 @@ export type Item = {
 	group: string,
 	title: string,
 	detail: string,
-	command: string?,
+	icon: string,
 	key: string?,
 }
 
@@ -192,52 +192,39 @@ local function build_rows(palette: PaletteState?): { Row }
 	return rows
 end
 
-local function detail_status_key(detail: string): StatusCircle.Status
-	-- Another project's workspace adds " · project" after its status.
-	detail = string.match(detail, "^(.-) · ") or detail
-	if detail == "Revisado" then
-		return "done"
-	elseif detail == "Nuevos cambios" then
-		return "changed"
-	elseif detail == "Feedback enviado" then
-		return "sent"
-	end
-	return "new"
-end
+local STATUS: { [string]: StatusCircle.Status } = {
+	workspace_new = "new",
+	workspace_changed = "changed",
+	workspace_sent = "sent",
+	workspace_done = "done",
+}
+
+local GLYPH: { [string]: Icon.Name } = {
+	guide = "guide",
+	folder = "folder",
+	refresh = "refresh",
+	code = "code",
+	split = "split",
+	unified = "unified",
+	wrap = "wrap",
+	sun = "sun",
+	moon = "moon",
+	check_circle = "checkCircle",
+	eye = "eye",
+	arrow = "arrow",
+}
 
 local function item_icon(item: Item): Node
-	if item.group == "files" then
+	if item.icon == "file" then
 		return FileIcon.view(item.title, 14)
 	end
-	if item.group == "workspaces" then
+	local status = STATUS[item.icon]
+	if status then
 		return StatusCircle.view(function(): StatusCircle.Status
-			return detail_status_key(item.detail)
+			return status
 		end)
 	end
-	if item.group == "guide" then
-		return Icon.view("guide", 16)
-	end
-	local command = item.command or ""
-	if command == "go_home" then
-		return Icon.view("folder", 16)
-	elseif command == "reload" then
-		return Icon.view("refresh", 16)
-	elseif command == "set_tab" then
-		return Icon.view(if string.find(item.title, "Guía", 1, true) then "guide" else "code", 16)
-	elseif command == "set_layout" then
-		return Icon.view(if string.find(item.title, "Dividido", 1, true) then "split" else "unified", 16)
-	elseif command == "update_guide" then
-		return Icon.view("guide", 16)
-	elseif command == "set_wrap_code" then
-		return Icon.view("wrap", 16)
-	elseif command == "set_theme" then
-		return Icon.view(if string.find(item.title, "Claro", 1, true) then "sun" else "moon", 16)
-	elseif command == "toggle_reviewed" then
-		return Icon.view("checkCircle", 16)
-	elseif command == "mark_selected_seen" or command == "show_hidden" then
-		return Icon.view("eye", 16)
-	end
-	return Icon.view("arrow", 16)
+	return Icon.view(GLYPH[item.icon] or "arrow", 16)
 end
 
 local function is_shortcut(e: KeyEvent): boolean

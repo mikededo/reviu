@@ -6,7 +6,7 @@ pub(crate) use publisher::Publisher;
 #[cfg(test)]
 pub(crate) use publisher::Section;
 use reviu_core::app::diff_rows::FileNote;
-use reviu_core::app::palette::{Command, PaletteGroup, PaletteItem};
+use reviu_core::app::palette::{PaletteGroup, PaletteItem};
 use reviu_core::app::state::{
     AppState, DiffLayout, DiffStats, Load, RepoGuideRulesView, Route, ScrollAlign, Tab, ThemeChoice,
 };
@@ -362,7 +362,7 @@ fn palette_item_value(item: &PaletteItem) -> Value {
         ("title", Value::from(item.title.as_str())),
         ("detail", Value::from(item.detail.as_str())),
         ("key", optional_text(item.key)),
-        ("command", Value::from(command_name(&item.command))),
+        ("icon", Value::from(item.icon.name())),
     ])
 }
 
@@ -372,27 +372,6 @@ fn palette_group_name(group: PaletteGroup) -> &'static str {
         PaletteGroup::Files => "files",
         PaletteGroup::Guide => "guide",
         PaletteGroup::Actions => "actions",
-    }
-}
-
-fn command_name(command: &Command) -> &'static str {
-    match command {
-        Command::OpenWorkspace(_) => "open_workspace",
-        Command::OpenProjectWorkspace { .. } => "open_project_workspace",
-        Command::JumpToFile(_) => "jump_to_file",
-        Command::GoHome => "go_home",
-        Command::Reload => "reload",
-        Command::SetTab(_) => "set_tab",
-        Command::SetLayout(_) => "set_layout",
-        Command::SetWrapCode(_) => "set_wrap_code",
-        Command::Shortcut { .. } => "shortcut",
-        Command::UpdateGuide => "update_guide",
-        Command::SetTheme(_) => "set_theme",
-        Command::ToggleReviewed => "toggle_reviewed",
-        Command::SendFeedback => "send_feedback",
-        Command::MarkSelectedSeen => "mark_selected_seen",
-        Command::ShowHidden(_) => "show_hidden",
-        Command::OpenGuideStop { .. } => "open_guide_stop",
     }
 }
 

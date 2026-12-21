@@ -404,32 +404,40 @@ pub(super) fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             toggle(&mut state.open_stacks, (project, workspace));
             Vec::new()
         }
-        Msg::SetProjectReviewed {
-            project,
-            workspace,
-            reviewed,
-        } => {
+        Msg::ToggleProjectReviewed { project, workspace } => {
             if is_live(state, &project) {
+                let Some(entry) = state
+                    .workspaces
+                    .iter()
+                    .find(|entry| entry.workspace.name == workspace)
+                else {
+                    return Vec::new();
+                };
+                let reviewed = !is_reviewed(entry);
                 return set_reviewed(state, workspace, reviewed, None);
             }
             edit_overview(state, &project, workspace, |entry| {
-                if reviewed {
-                    entry.review.mark_reviewed(&entry.workspace.head.commit);
-                } else {
+                if is_reviewed(entry) {
                     entry.review.unmark_reviewed();
+                } else {
+                    entry.review.mark_reviewed(&entry.workspace.head.commit);
                 }
             })
         }
-        Msg::SetProjectHidden {
-            project,
-            workspace,
-            hidden,
-        } => {
+        Msg::ToggleProjectHidden { project, workspace } => {
             if is_live(state, &project) {
+                let Some(entry) = state
+                    .workspaces
+                    .iter()
+                    .find(|entry| entry.workspace.name == workspace)
+                else {
+                    return Vec::new();
+                };
+                let hidden = !entry.review.hidden;
                 return set_hidden(state, workspace, hidden);
             }
             edit_overview(state, &project, workspace, |entry| {
-                entry.review.hidden = hidden
+                entry.review.hidden = !entry.review.hidden;
             })
         }
         Msg::OpenIn {
@@ -2040,6 +2048,11 @@ fn overview_mut<'a>(state: &'a mut AppState, path: &Path) -> Option<&'a mut Proj
         Load::Ready(overview) if overview.repo.root == path => Some(overview),
         _ => None,
     }
+}
+
+fn is_reviewed(entry: &WorkspaceEntry) -> bool {
+    entry.review.status(&entry.workspace.head.commit)
+        == crate::domain::review::ReviewStatus::Reviewed
 }
 
 fn edit_overview(

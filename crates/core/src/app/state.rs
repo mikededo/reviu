@@ -1144,15 +1144,13 @@ pub enum Msg {
         root: PathBuf,
         version: Option<RefsVersion>,
     },
-    SetProjectReviewed {
+    ToggleProjectReviewed {
         project: PathBuf,
         workspace: String,
-        reviewed: bool,
     },
-    SetProjectHidden {
+    ToggleProjectHidden {
         project: PathBuf,
         workspace: String,
-        hidden: bool,
     },
     OpenIn {
         project: PathBuf,
@@ -2086,8 +2084,8 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         | Msg::ToggleEmpty(_)
         | Msg::ToggleStack { .. }
         | Msg::ToggleLevels { .. }
-        | Msg::SetProjectReviewed { .. }
-        | Msg::SetProjectHidden { .. }
+        | Msg::ToggleProjectReviewed { .. }
+        | Msg::ToggleProjectHidden { .. }
         | Msg::OpenIn { .. }) => projects::update(state, msg),
         msg @ Msg::OpenProjectWorkspace { .. } => {
             checkout::cancel(state);

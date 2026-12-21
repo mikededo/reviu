@@ -60,12 +60,19 @@ pub struct GuideView {
     pub request: Option<RequestView>,
     pub rail: Vec<RailItem>,
     /// How many of the changed files the stops explain, while the guide is current.
-    pub coverage: Option<String>,
+    pub coverage: Option<Coverage>,
     pub comment_points: Vec<String>,
     pub comment_lines: Vec<(CodeKey, Side, u32)>,
     pub position: GuidePosition,
     pub can_review: bool,
     pub reviewed: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Coverage {
+    pub explained: usize,
+    pub changed: usize,
+    pub label: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -592,13 +599,16 @@ fn build_ready(
         ),
         _ => (false, false),
     };
-    let changed = resolved.explained + resolved.files.len();
-    let coverage = (!stale && changed > 0).then(|| {
-        format!(
-            "Explica {} de {}",
-            resolved.explained,
-            count_label(changed, "archivo", "archivos")
-        )
+    let explained = resolved.explained;
+    let changed = explained + resolved.files.len();
+    let coverage = (!stale && changed > 0).then(|| Coverage {
+        explained,
+        changed,
+        label: if changed == 1 {
+            format!("{explained} de 1 archivo explicado")
+        } else {
+            format!("Explica {explained} de {changed} archivos")
+        },
     });
     GuideView {
         stale,

@@ -2616,16 +2616,8 @@ fn parse_project_workspace(kind: &str, value: &Value) -> Option<Msg> {
             workspace,
             commit: CommitId::new(as_text(value.field("commit")?)?),
         }),
-        "set_project_reviewed" => Some(Msg::SetProjectReviewed {
-            project,
-            workspace,
-            reviewed: as_bool(value.field("reviewed")?)?,
-        }),
-        "set_project_hidden" => Some(Msg::SetProjectHidden {
-            project,
-            workspace,
-            hidden: as_bool(value.field("hidden")?)?,
-        }),
+        "toggle_project_reviewed" => Some(Msg::ToggleProjectReviewed { project, workspace }),
+        "toggle_project_hidden" => Some(Msg::ToggleProjectHidden { project, workspace }),
         "open_in" => {
             let app = match as_text(value.field("app")?)? {
                 "editor" => LaunchApp::Editor,
@@ -2677,8 +2669,8 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "toggle_project" => Some(Msg::ToggleProject(PathBuf::from(as_text(value?)?))),
         "toggle_empty" => Some(Msg::ToggleEmpty(PathBuf::from(as_text(value?)?))),
         "open_project_workspace"
-        | "set_project_reviewed"
-        | "set_project_hidden"
+        | "toggle_project_reviewed"
+        | "toggle_project_hidden"
         | "open_in"
         | "toggle_stack"
         | "toggle_levels"

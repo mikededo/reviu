@@ -142,7 +142,7 @@ local function context_items(
 	working: boolean,
 	hidden: boolean,
 	dispatch: (kind: string, value: any?) -> (),
-	project: string?
+	project: string
 ): { Node }
 	local reviewed = status == "reviewed"
 	return {
@@ -151,15 +151,13 @@ local function context_items(
 			label = if reviewed then "Marcar como sin revisar" else "Marcar como revisado",
 			disabled = working,
 			on_click = function()
-				local kind = if project then "set_project_reviewed" else "set_reviewed"
-				dispatch(kind, { project = project, workspace = name, reviewed = not reviewed })
+				dispatch("toggle_project_reviewed", { project = project, workspace = name })
 			end,
 		},
 		Menu.item {
 			label = if hidden then "Mostrar" else "Ocultar",
 			on_click = function()
-				local kind = if project then "set_project_hidden" else "set_hidden"
-				dispatch(kind, { project = project, workspace = name, hidden = not hidden })
+				dispatch("toggle_project_hidden", { project = project, workspace = name })
 			end,
 		},
 	}
@@ -213,16 +211,13 @@ local function workspace_context_items(
 			label = if reviewed then "Marcar como sin revisar" else "Marcar como revisado",
 			disabled = item.working,
 			on_click = function()
-				dispatch(
-					"set_project_reviewed",
-					{ project = project, workspace = item.name, reviewed = not reviewed }
-				)
+				dispatch("toggle_project_reviewed", { project = project, workspace = item.name })
 			end,
 		},
 		Menu.item {
 			label = if item.hidden then "Mostrar" else "Ocultar",
 			on_click = function()
-				dispatch("set_project_hidden", { project = project, workspace = item.name, hidden = not item.hidden })
+				dispatch("toggle_project_hidden", { project = project, workspace = item.name })
 			end,
 		},
 	}

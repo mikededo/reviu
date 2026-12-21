@@ -140,7 +140,7 @@ local function footer(read: () -> any, shown: State<number>, pin: Node): Node
 	local function text(): string
 		local snapshot = read()
 		local guide = if type(snapshot) == "table" then snapshot.guide else nil
-		return if type(guide) == "table" and type(guide.coverage) == "string" then guide.coverage else ""
+		return if guide and guide.coverage then guide.coverage.label else ""
 	end
 	return ui.row {
 		id = "guide-rail-footer",

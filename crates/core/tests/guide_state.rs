@@ -503,6 +503,25 @@ fn guide_request_message_is_exact_and_quotes_spaces() {
 }
 
 #[test]
+fn guide_coverage_uses_the_singular_for_one_changed_file() {
+    let mut harness = Harness::new();
+    Arc::get_mut(&mut harness.vcs)
+        .expect("unique vcs")
+        .diff
+        .files
+        .truncate(1);
+    let mut state = harness.state();
+    let loaded = harness.open_guide(&mut state);
+    update(&mut state, loaded);
+    let Some(GuideScreen::Ready(view)) = view::guide(&state) else {
+        panic!("ready guide");
+    };
+    let coverage = view.coverage.expect("coverage");
+    assert_eq!((coverage.explained, coverage.changed), (1, 1));
+    assert_eq!(coverage.label, "1 de 1 archivo explicado");
+}
+
+#[test]
 fn load_guide_resolves_code_pairs_and_other_files() {
     let harness = Harness::new();
     let mut state = harness.state();
@@ -519,7 +538,9 @@ fn load_guide_resolves_code_pairs_and_other_files() {
         panic!("ready guide");
     };
     assert_eq!(view.rail.len(), 3);
-    assert_eq!(view.coverage.as_deref(), Some("Explica 1 de 2 archivos"));
+    let coverage = view.coverage.as_ref().expect("coverage");
+    assert_eq!((coverage.explained, coverage.changed), (1, 2));
+    assert_eq!(coverage.label, "Explica 1 de 2 archivos");
     assert_eq!(view.rail[0].area, "1 parada");
     assert_eq!(view.rail[2].title, "Otros archivos");
     let GuidePosition::Overview { title, cards, .. } = &view.position else {

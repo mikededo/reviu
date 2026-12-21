@@ -83,8 +83,52 @@ pub enum Command {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PaletteIcon {
+    File,
+    Workspace(ReviewStatus),
+    Guide,
+    Folder,
+    Refresh,
+    Code,
+    Split,
+    Unified,
+    Wrap,
+    Sun,
+    Moon,
+    CheckCircle,
+    Eye,
+    Arrow,
+}
+
+impl PaletteIcon {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::File => "file",
+            Self::Workspace(ReviewStatus::Unreviewed) => "workspace_new",
+            Self::Workspace(ReviewStatus::NewChanges) => "workspace_changed",
+            Self::Workspace(ReviewStatus::FeedbackSent) => "workspace_sent",
+            Self::Workspace(ReviewStatus::Reviewed) => "workspace_done",
+            Self::Guide => "guide",
+            Self::Folder => "folder",
+            Self::Refresh => "refresh",
+            Self::Code => "code",
+            Self::Split => "split",
+            Self::Unified => "unified",
+            Self::Wrap => "wrap",
+            Self::Sun => "sun",
+            Self::Moon => "moon",
+            Self::CheckCircle => "check_circle",
+            Self::Eye => "eye",
+            Self::Arrow => "arrow",
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PaletteItem {
+    pub icon: PaletteIcon,
     pub group: PaletteGroup,
     pub title: String,
     pub detail: String,
@@ -224,6 +268,7 @@ fn file_items(state: &AppState) -> Vec<(String, PaletteItem)> {
                 file.folded.clone(),
                 PaletteItem {
                     group: PaletteGroup::Files,
+                    icon: PaletteIcon::File,
                     title: file.title.clone(),
                     detail: file.detail.clone(),
                     key: None,
@@ -258,7 +303,8 @@ fn candidates(state: &AppState) -> Vec<PaletteItem> {
             .filter(|entry| workspace_visible(state, project.root, entry))
         {
             let name = entry.workspace.name.clone();
-            let status = status_label(entry.review.status(&entry.workspace.head.commit));
+            let review_status = entry.review.status(&entry.workspace.head.commit);
+            let status = status_label(review_status);
             let (detail, command) = if project.live {
                 (status.to_string(), Command::OpenWorkspace(name.clone()))
             } else {
@@ -272,6 +318,7 @@ fn candidates(state: &AppState) -> Vec<PaletteItem> {
             };
             items.push(PaletteItem {
                 group: PaletteGroup::Workspaces,
+                icon: PaletteIcon::Workspace(review_status),
                 title: name,
                 detail,
                 key: None,
@@ -285,6 +332,7 @@ fn candidates(state: &AppState) -> Vec<PaletteItem> {
         for stop in &resolved.guide.guide.stops {
             items.push(PaletteItem {
                 group: PaletteGroup::Guide,
+                icon: PaletteIcon::Guide,
                 title: stop.title.clone(),
                 detail: stop.area.clone(),
                 key: None,
@@ -395,7 +443,22 @@ fn candidates(state: &AppState) -> Vec<PaletteItem> {
 }
 
 fn action(command: Command, title: impl Into<String>) -> PaletteItem {
+    let icon = match command {
+        Command::GoHome => PaletteIcon::Folder,
+        Command::Reload => PaletteIcon::Refresh,
+        Command::SetTab(Tab::Guide) | Command::UpdateGuide => PaletteIcon::Guide,
+        Command::SetTab(_) => PaletteIcon::Code,
+        Command::SetLayout(DiffLayout::Split) => PaletteIcon::Split,
+        Command::SetLayout(DiffLayout::Unified) => PaletteIcon::Unified,
+        Command::SetWrapCode(_) => PaletteIcon::Wrap,
+        Command::SetTheme(ThemeChoice::Light) => PaletteIcon::Sun,
+        Command::SetTheme(_) => PaletteIcon::Moon,
+        Command::ToggleReviewed => PaletteIcon::CheckCircle,
+        Command::MarkSelectedSeen | Command::ShowHidden(_) => PaletteIcon::Eye,
+        _ => PaletteIcon::Arrow,
+    };
     PaletteItem {
+        icon,
         group: PaletteGroup::Actions,
         title: title.into(),
         detail: String::new(),

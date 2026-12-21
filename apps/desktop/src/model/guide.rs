@@ -526,7 +526,13 @@ pub(super) fn guide_value(state: &AppState, images_dir: Option<&Path>) -> Value 
             fields.push(("rail", Value::List(rail.into())));
             fields.push((
                 "coverage",
-                guide.coverage.as_deref().map_or(Value::Nil, Value::from),
+                guide.coverage.as_ref().map_or(Value::Nil, |coverage| {
+                    Value::record([
+                        ("explained", Value::Num(coverage.explained as f64)),
+                        ("changed", Value::Num(coverage.changed as f64)),
+                        ("label", Value::from(coverage.label.as_str())),
+                    ])
+                }),
             ));
             let points: Vec<_> = guide
                 .comment_points
