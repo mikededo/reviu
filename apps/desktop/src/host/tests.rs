@@ -1438,6 +1438,35 @@ fn quad_style(app: &mut TestApp, id: &str) -> Option<zgx::scene::QuadStyle> {
     }
 }
 
+fn text_color(app: &mut TestApp, target: &str) -> zgx::scene::Color {
+    let node = app
+        .find(target)
+        .unwrap_or_else(|| panic!("no node `{target}`"));
+    app.ui.prepare_frame();
+    match app.ui.scene.borrow().kind(node) {
+        NodeKind::Text { color, .. } => *color,
+        other => panic!("`{target}` is not text: {other:?}"),
+    }
+}
+
+fn assert_hover_changes_fill_not_ink(app: &mut TestApp, id: &str, label: &str, away: &str) {
+    let target = format!(r#"#{id} >> "{label}""#);
+    let fill = |app: &mut TestApp| quad_style(app, id).map_or(0, |quad| quad.fill.3);
+    app.hover(away);
+    app.frames(20);
+    let ink = text_color(app, &target);
+    let bounds = app.bounds(id);
+    assert_eq!(fill(app), 0);
+    app.hover(id);
+    app.frames(20);
+    assert_eq!(text_color(app, &target), ink, "{label} ink on hover");
+    assert!(fill(app) > 0, "{label} has no hover fill");
+    assert_eq!(app.bounds(id), bounds);
+    app.hover(away);
+    app.frames(20);
+    assert_eq!(fill(app), 0, "{label} kept its hover fill");
+}
+
 fn border_sides(app: &mut TestApp, id: &str) -> Insets {
     quad_style(app, id).map_or(Insets::default(), |quad| quad.border_sides())
 }

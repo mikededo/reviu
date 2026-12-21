@@ -172,10 +172,7 @@ local TabButton = ui.component(function(props: TabProps): Node
 	local active = props.active
 	local hovered = ui.use_state(false)
 	local function ink(): string
-		if active() then
-			return "$reviu.primary.text"
-		end
-		return if hovered:get() then "$text.primary" else "$text.secondary"
+		return if active() then "$reviu.primary.text" else "$text.secondary"
 	end
 	-- A native button darkens under the pointer, which hides the filled pill.
 	return ui.row {

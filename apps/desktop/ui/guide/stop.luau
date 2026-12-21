@@ -310,8 +310,8 @@ local function files_row(stop: any, props: Props): Node?
 			continue
 		end
 		link.bg = "transparent"
-		link.hover = { bg = "$hover", color = "$text.primary" }
-		link.active = { bg = "$pressed", color = "$text.primary" }
+		link.hover = { bg = "$hover" }
+		link.active = { bg = "$pressed" }
 		link.focus = { outline = 2, outline_offset = -2, outline_color = "$focus.ring", border = 0 }
 		link.label = `Abrir {path} en Cambios`
 		link.on_click = function()

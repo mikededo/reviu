@@ -119,8 +119,8 @@ local StopCard = ui.component(function(props: { card: any, read: () -> any, disp
 		bg = "transparent",
 		color = "$text.primary",
 		cursor = "pointer",
-		hover = { color = "$reviu.accent.ink" },
-		active = { color = "$reviu.accent.ink" },
+		hover = { bg = "$hover" },
+		active = { bg = "$pressed" },
 		focus = { outline = 2, outline_offset = 2, outline_color = "$focus.ring", border = 0 },
 		label = tostring(card.title or ""),
 		on_click = function()

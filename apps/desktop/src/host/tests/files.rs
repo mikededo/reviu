@@ -1892,17 +1892,21 @@ fn blame_omits_wrapped_lines_and_cannot_scroll_into_the_gutter() {
 }
 
 #[test]
-fn the_selected_view_pill_keeps_the_primary_fill_under_the_pointer() {
+fn view_pills_use_fill_without_changing_label_ink_on_hover() {
     let fixture = harness();
     let (_desktop, mut app) = mount(&fixture, 1100., 720.);
     app.click("workspace-a");
     assert!(app.wait_until(|app| app.shown("tab-code")));
-    app.hover("tab-guide");
-    app.frames(20);
+    super::assert_hover_changes_fill_not_ink(&mut app, "tab-guide", "Guía", "settings-btn");
+    let label = r#"#tab-code >> "Cambios""#;
+    let ink = super::text_color(&mut app, label);
     let rest = super::quad_style(&mut app, "tab-code").expect("pill").fill;
     app.hover("tab-code");
     app.frames(20);
+    assert_eq!(super::text_color(&mut app, label), ink);
     let hovered = super::quad_style(&mut app, "tab-code").expect("pill").fill;
+    assert_ne!(hovered, rest);
+    assert_eq!(hovered.3, 255, "the selected pill lost its solid fill");
     let light = |fill: zgx::scene::Color| fill.0.min(fill.1).min(fill.2);
     assert!(
         hovered.3 >= rest.3 && light(hovered) >= light(rest),

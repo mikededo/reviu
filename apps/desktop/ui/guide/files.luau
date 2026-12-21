@@ -73,8 +73,8 @@ local function path_cell(file: any, props: Props): Node
 			bg = "transparent",
 			color = "$text.primary",
 			cursor = "pointer",
-			hover = { color = "$reviu.accent.ink" },
-			active = { color = "$reviu.accent.ink" },
+			hover = { bg = "$hover" },
+			active = { bg = "$pressed" },
 			focus = { outline = 2, outline_offset = 2, outline_color = "$focus.ring", border = 0 },
 			label = `Abrir {path} en Cambios`,
 			on_click = function()

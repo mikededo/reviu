@@ -35,8 +35,8 @@ return function(props: Props): Node
 		bg = if ghost then "transparent" else "$reviu.primary.bg",
 		color = if ghost then "$text.secondary" else "$reviu.primary.text",
 		cursor = "pointer",
-		hover = if ghost then { bg = "$hover", color = "$text.primary" } else { bg = "$reviu.primary.hover" },
-		active = if ghost then { bg = "$pressed", color = "$text.primary" } else { bg = "$reviu.primary.hover" },
+		hover = if ghost then { bg = "$hover" } else { bg = "$reviu.primary.hover" },
+		active = if ghost then { bg = "$pressed" } else { bg = "$reviu.primary.hover" },
 		focus = { outline = 2, outline_offset = 1, outline_color = "$focus.ring", border = 0 },
 		disabled = props.disabled,
 		-- Read as a hint after the name, not as part of it.

@@ -636,9 +636,9 @@ local function view(
 		bg = TRANSPARENT,
 		color = "$text.tertiary",
 		cursor = "pointer",
-		hover = { color = "$text.secondary" },
-		active = { color = "$text.secondary" },
-		focus = Sidebar.RING,
+		hover = { bg = "$hover" },
+		active = { bg = "$pressed" },
+		focus = { outline = 2, outline_offset = -2, outline_color = "$focus.ring", border = 0 },
 		label = "Abrir un workspace",
 		on_click = function()
 			dispatch("palette_open")
@@ -733,6 +733,7 @@ local function view(
 	local content = ui.column {
 		id = "home-copy",
 		relative = true,
+		overflow = "hidden",
 		w = `min({CONTENT_WIDTH}px, 100%)`,
 		mt = "auto",
 		items = "stretch",

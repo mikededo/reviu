@@ -463,6 +463,7 @@ fn the_actions_cross_the_panel_with_the_position_left_and_the_next_step_right() 
     );
     app.frames(2);
     assert!(app.find(r#"role:button "Anterior""#).is_some());
+    super::assert_hover_changes_fill_not_ink(&mut app, "guide-previous", "Anterior", "guide-read");
     // Anterior shows on the left: the next step keeps its place.
     let moved = app.bounds("guide-read");
     assert_eq!(moved.x + moved.width, next.x + next.width);
