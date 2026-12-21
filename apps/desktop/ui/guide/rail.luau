@@ -342,6 +342,8 @@ local View = ui.component(function(props: { read: () -> any, dispatch: Dispatch,
 end)
 
 return {
+	-- From the panel's edge to the rail's circles, for what lines up with them.
+	inset = EDGE * 2 + ROW_PAD,
 	-- The room the rail takes from `area`.
 	width = function(read: () -> any, area: number): number
 		return if pinned(read) and fits(area) then OPEN_W + EDGE else WIDTH

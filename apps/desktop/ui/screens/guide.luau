@@ -15,6 +15,8 @@ local Files = require("../guide/files")
 local RequestStatus = require("../guide/request_status")
 local InlineAction = require("../guide/inline_action")
 local ImageOverlay = require("../guide/image_overlay")
+local CodeComments = require("../code/comments")
+local Keys = require("../guide/keys")
 local Comments = require("../guide/comments")
 
 type Dispatch = (string, any?) -> ()
@@ -200,7 +202,8 @@ local Ready = ui.component(function(props: Props): Node
 		}
 	end)
 
-	return ui.row {
+	-- The actions run under the rail too: their line crosses the whole panel.
+	return ui.column {
 		id = "guide-ready",
 		opacity = arrival,
 		y = function(): number
@@ -216,38 +219,50 @@ local Ready = ui.component(function(props: Props): Node
 		on_resize = function(size: Size)
 			area:set(math.floor(size.w + 0.5))
 		end,
-		Rail.view(read, dispatch, function(): number
-			return area:get()
-		end),
-		ui.column {
-			id = "guide-main",
+		ui.row {
+			id = "guide-body",
 			w_full = true,
 			grow = 1,
-			shrink = 1,
 			basis = 0,
-			min_w = 0,
 			min_h = 0,
 			items = "stretch",
 			gap = 0,
-			bg = "$surface.base",
-			ui.scroll {
-				id = "guide-scroll",
+			Rail.view(read, dispatch, function(): number
+				return area:get()
+			end),
+			ui.column {
+				id = "guide-main",
 				w_full = true,
 				grow = 1,
+				shrink = 1,
 				basis = 0,
+				min_w = 0,
 				min_h = 0,
-				scrollbar = false,
-				offset = scroll_offset,
-				on_resize = function(size: Size)
-					local next_width = math.floor(size.w + 0.5)
-					if next_width ~= content_width:peek() then
-						content_width:set(next_width)
-					end
-				end,
-				content,
+				items = "stretch",
+				gap = 0,
+				bg = "$surface.base",
+				ui.scroll {
+					id = "guide-scroll",
+					w_full = true,
+					grow = 1,
+					basis = 0,
+					min_h = 0,
+					scrollbar = false,
+					offset = scroll_offset,
+					on_resize = function(size: Size)
+						local next_width = math.floor(size.w + 0.5)
+						if next_width ~= content_width:peek() then
+							content_width:set(next_width)
+						end
+					end,
+					content,
+				},
 			},
-			Stop.actions(read, dispatch, pad),
 		},
+		Stop.actions(read, dispatch, Rail.inset, pad, function(): number
+			local snapshot = read()
+			return CodeComments.covered(if type(snapshot) == "table" then snapshot.code else nil)
+		end),
 	}
 end)
 
@@ -331,27 +346,6 @@ local Guide = ui.component(function(props: Props): Node
 	local read = props.read
 	local dispatch = props.dispatch
 	Comments.sync(read)
-	local function on_key(e: KeyEvent): boolean
-		if e.editing or e.cmd or e.ctrl or e.meta or e.alt or e.shift or e["repeat"] then
-			return false
-		end
-		local guide = guide_of(read)
-		if type(guide) ~= "table" or guide.state ~= "ready" then
-			return false
-		end
-		local key = string.lower(e.key)
-		if key == "j" then
-			dispatch("next_stop")
-			return true
-		elseif key == "k" then
-			dispatch("prev_stop")
-			return true
-		elseif key == "n" then
-			dispatch("read_and_next")
-			return true
-		end
-		return false
-	end
 	return ui.column {
 		id = "guide",
 		w_full = true,
@@ -361,7 +355,6 @@ local Guide = ui.component(function(props: Props): Node
 		items = "stretch",
 		gap = 0,
 		bg = "$surface.base",
-		on_key = on_key,
 		ui.switch(function(): string
 			local guide = guide_of(read)
 			if type(guide) == "table" and type(guide.state) == "string" then
@@ -390,6 +383,29 @@ local function view(read: () -> any, dispatch: Dispatch): Node
 	return Guide { read = read, dispatch = dispatch }
 end
 
+-- The guide's keys, heard at the app's root: with nothing focused keys go
+-- there, so they answer from the moment the tab shows, as the bar advertises.
+-- The comments drawer keeps them from reaching it.
+local function on_key(read: () -> any, dispatch: Dispatch, e: KeyEvent): boolean
+	local action = Keys.action(e)
+	local snapshot = read()
+	local guide = guide_of(read)
+	if
+		action == nil
+		or type(snapshot) ~= "table"
+		or snapshot.route ~= "workspace"
+		or snapshot.tab ~= "guide"
+		or snapshot.palette ~= nil
+		or type(guide) ~= "table"
+		or guide.state ~= "ready"
+	then
+		return false
+	end
+	dispatch(action)
+	return true
+end
+
 return {
 	view = view,
+	on_key = on_key,
 }

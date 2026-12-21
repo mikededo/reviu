@@ -349,6 +349,7 @@ fn comments_panel_headers_navigate_without_replacing_or_refocusing_an_inline_edi
         "uno"
     );
     app.frames(20);
+    app.frames(20);
     assert_eq!(
         app.ui.input.focused(),
         app.find("comment-list-reveal-point")
@@ -402,6 +403,166 @@ fn the_installed_interface_shows_the_images_of_the_guide() {
             .is_none()
     );
     let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn the_actions_cross_the_panel_with_the_position_left_and_the_next_step_right() {
+    let harness = harness(Some(sample_guide()));
+    let (desktop, app) = open_workspace(&harness, (1400., 720.));
+    // The tab keeps the focus: the guide's keys answer from there.
+    let (desktop, mut app) = open_guide(desktop, app);
+    let total = match reviu_core::app::view::guide(&desktop.state.borrow()) {
+        Some(GuideScreen::Ready(guide)) => guide.rail.len(),
+        _ => 0,
+    };
+    assert!(total > 2);
+    let panel = app.bounds("guide-ready");
+    let bar = app.bounds("guide-actions");
+    let rail = app.bounds("guide-rail");
+    // One line under the rail and the page alike, not one that stops at the rail.
+    assert_eq!(
+        (bar.x, bar.width),
+        (panel.x, panel.width),
+        "{bar:?} in {panel:?}"
+    );
+    assert!(bar.y >= rail.y + rail.height, "{bar:?} beside {rail:?}");
+    assert_eq!(app.text("guide-position"), format!("1 de {total}"));
+    // The position lines up with the rail's circles above it.
+    // (A rail row's circle starts 8 pt into the row.)
+    let row = app.bounds("guide-rail-overview");
+    let position = app.bounds("guide-position");
+    assert!(
+        (position.x - (row.x + 8.)).abs() < 0.5,
+        "{position:?} under {row:?}"
+    );
+    // Anterior keeps its room on the first stop but is not there to use.
+    let previous = app.bounds("guide-previous");
+    zgx_script::driver::click_at(&mut app.ui, previous);
+    app.frames(2);
+    assert_eq!(app.text("guide-position"), format!("1 de {total}"));
+    let next = app.bounds("guide-read");
+    let right = bar.x + bar.width;
+    assert!(
+        next.x >= bar.x && right - (next.x + next.width) <= 40.5 && next.x + next.width <= right,
+        "{next:?} not at the right of {bar:?}"
+    );
+    let painted = super::painted_texts(&app, "guide-actions");
+    assert!(painted.iter().any(|text| text == "N"), "{painted:?}");
+    // The key is a hint, not part of the name.
+    assert!(
+        app.find(r#"role:button "Leída y siguiente""#).is_some(),
+        "{}",
+        app.tree()
+    );
+
+    app.keys("n");
+    assert!(
+        app.wait_until(|app| app.text("guide-position") == format!("2 de {total}")),
+        "N did not move on from the tab: {}",
+        app.text("guide-position")
+    );
+    app.frames(2);
+    assert!(app.find(r#"role:button "Anterior""#).is_some());
+    // Anterior shows on the left: the next step keeps its place.
+    let moved = app.bounds("guide-read");
+    assert_eq!(moved.x + moved.width, next.x + next.width);
+    let painted = super::painted_texts(&app, "guide-actions");
+    assert!(painted.iter().any(|text| text == "K"), "{painted:?}");
+    app.keys("k");
+    assert!(app.wait_until(|app| app.text("guide-position") == format!("1 de {total}")));
+    // With nothing focused, keys go to the app's root: the guide hears them there.
+    app.ui.input.focus(&app.ui.scene, None);
+    app.keys("n");
+    assert!(app.wait_until(|app| app.text("guide-position") == format!("2 de {total}")));
+    app.keys("k");
+    assert!(app.wait_until(|app| app.text("guide-position") == format!("1 de {total}")));
+
+    // The comments drawer covers the right edge; the next step stays clear of it.
+    app.click("comments-toggle");
+    assert!(app.wait_until(|app| app.shown("comments-panel")));
+    for _ in 0..30 {
+        if !app.clock.wants_frame() {
+            break;
+        }
+        app.frame();
+    }
+    let drawer = app.bounds("comments-panel-slot");
+    let next = app.bounds("guide-read");
+    assert!(
+        next.x >= bar.x && next.x + next.width <= drawer.x,
+        "{next:?} under the drawer {drawer:?}"
+    );
+    // Stepping on keeps them where they are: Anterior kept its room.
+    app.click("guide-read");
+    assert!(app.wait_until(|app| app.text("guide-position") == format!("2 de {total}")));
+    assert_eq!(app.bounds("guide-read"), next);
+    app.click("guide-previous");
+    assert!(app.wait_until(|app| app.text("guide-position") == format!("1 de {total}")));
+    // The drawer keeps its own keys: N there marks nothing read.
+    let edge = app.find("comments-resize").expect("drawer edge");
+    app.ui.input.focus(&app.ui.scene, Some(edge));
+    app.keys("n");
+    app.frames(2);
+    assert_eq!(app.text("guide-position"), format!("1 de {total}"));
+
+    // The last stop's Marcar leída keeps the bar where Leída y siguiente had it.
+    app.ui.input.focus(&app.ui.scene, None);
+    for _ in 1..total - 1 {
+        app.keys("j");
+    }
+    assert!(
+        app.wait_until(|app| app.text("guide-position") == format!("{} de {total}", total - 1))
+    );
+    let before = (app.bounds("guide-previous"), app.bounds("guide-read"));
+    app.keys("j");
+    assert!(app.wait_until(|app| app.text("guide-position") == format!("{total} de {total}")));
+    assert_eq!(app.text("guide-read"), "Marcar leída");
+    assert_eq!(
+        (app.bounds("guide-previous"), app.bounds("guide-read")),
+        before
+    );
+}
+
+#[test]
+fn where_the_actions_do_not_fit_beside_the_drawer_it_slides_over_them_without_a_jump() {
+    for width in [760., 1100.] {
+        let harness = harness(Some(sample_guide()));
+        let (desktop, app) = open_workspace(&harness, (width, 720.));
+        let (_desktop, mut app) = open_guide(desktop, app);
+        let position = app.bounds("guide-position");
+        let mut next = app.bounds("guide-read");
+        let panel = app.bounds("guide-ready");
+        let mut drawer = panel.x + panel.width;
+        app.click("comments-toggle");
+        for _ in 0..40 {
+            app.frame();
+            let edge = app
+                .find("comments-panel-slot")
+                .map_or(drawer, |_| app.bounds("comments-panel-slot").x);
+            let now = app.bounds("guide-read");
+            // The actions move no faster than the drawer's edge, and stop
+            // before they reach the position.
+            assert!(
+                (next.x - now.x).abs() <= (drawer - edge).abs() + 0.5,
+                "at {width}: {next:?} to {now:?}, drawer {drawer:?} to {edge:?}"
+            );
+            assert!(
+                app.bounds("guide-previous").x >= position.x + position.width,
+                "at {width}: the actions reached the position"
+            );
+            assert_eq!(app.bounds("guide-position"), position);
+            next = now;
+            drawer = edge;
+            if !app.clock.wants_frame() && app.shown("comments-panel") {
+                break;
+            }
+        }
+        assert!(app.shown("comments-panel"));
+        // Stepping on moves nothing either.
+        app.click("guide-read");
+        app.frames(2);
+        assert_eq!(app.bounds("guide-read"), next, "at {width}");
+    }
 }
 
 #[test]

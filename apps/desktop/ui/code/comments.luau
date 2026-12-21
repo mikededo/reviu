@@ -10,6 +10,7 @@ local Empty = require("../ds/empty")
 local Button = require("../ds/button")
 local Tooltip = require("../ds/tooltip")
 local Feedback = require("./feedback")
+local GuideKeys = require("../guide/keys")
 
 type Dispatch = (string, any?) -> ()
 type ComposerReveal = "pending" | "revealed" | "cancelled"
@@ -1285,6 +1286,12 @@ function M.panel(read: () -> any, dispatch: Dispatch): Node
 		w = function(): number return panel_width(read()) end,
 		max_w = "100%",
 		z = 8,
+		-- The guide's bare keys stay with what has focus in the drawer: they
+		-- would act on the guide behind it from the app's root. With nothing
+		-- focused (a press on its blank space) they are the app's, as 1-3 are.
+		on_key = function(e: KeyEvent): boolean
+			return GuideKeys.action(e) ~= nil
+		end,
 		x = function(): number
 			return (1 - panel_progress:get()) * panel_width(read())
 		end,
@@ -2042,6 +2049,15 @@ function M.selected_reader(
 	return function(): boolean
 		return selected:get()
 	end
+end
+
+-- How far the comments drawer reaches over the workspace's right edge now.
+function M.covered(code: any): number
+	if type(code) ~= "table" or code.state == "preview" then
+		return 0
+	end
+	local progress = panel_progress:get()
+	return if progress > 0 then panel_width(code) * progress else 0
 end
 
 function M.is_list_open(): boolean

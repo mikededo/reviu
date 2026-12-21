@@ -6,6 +6,7 @@ local settings = require("./screens/settings.luau")
 local Theme = require("./ds/theme")
 local FileTree = require("./files/tree")
 local Feedback = require("./code/feedback")
+local Guide = require("./screens/guide")
 
 local shared = ui.shared("app.model", nil :: any)
 local model = ui.computed(function(): any
@@ -222,6 +223,11 @@ local function on_key(e: KeyEvent): boolean
 		or e.shift
 	then
 		return false
+	end
+	if not dialog_open() and Guide.on_key(function(): any
+		return model:peek()
+	end, dispatch, e) then
+		return true
 	end
 	if e.key == "1" or e.key == "2" or e.key == "3" then
 		local snapshot = model:peek()

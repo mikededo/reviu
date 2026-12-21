@@ -598,8 +598,28 @@ local function view(props: Props): Node
 	return ui.column(props_table)
 end
 
--- Under the page rather than in it: the next step is always in the same place.
-local function actions(read: () -> any, dispatch: Dispatch, pad: () -> number): Node
+-- Under the page and the rail rather than in the page: the next step is always
+-- in the same place, at the right edge, with where the reader is on the left.
+-- `covered` is how far the comments drawer reaches over the right edge. The
+-- actions move clear of it as far as the room left beside the position goes;
+-- past that the drawer slides over them as it does over the page, so they
+-- never jump and never squeeze the bar. Anterior and the review keep their
+-- room while they don't show, so the actions are as wide on every stop.
+local POSITION_ROOM = 64
+
+local function actions(
+	read: () -> any,
+	dispatch: Dispatch,
+	left: number,
+	pad: () -> number,
+	covered: () -> number
+): Node
+	local bar_width = ui.use_state(0)
+	local buttons_width = ui.use_state(0)
+	local function right(): number
+		local room = bar_width:get() - left - pad() - POSITION_ROOM - buttons_width:get()
+		return pad() + math.min(covered(), math.max(0, room))
+	end
 	local function rail(): { any }
 		local snapshot = read()
 		local guide = if type(snapshot) == "table" then snapshot.guide else nil
@@ -634,26 +654,35 @@ local function actions(read: () -> any, dispatch: Dispatch, pad: () -> number): 
 		text = function(): string
 			return if is_last() then "Marcar leída" else "Leída y siguiente"
 		end,
+		key = "N",
+		-- As wide on the last stop as on the others.
+		room = "Leída y siguiente",
 		on_click = function()
 			dispatch("read_and_next")
 		end,
 	}
-	local previous = ui.show(function(): boolean
-		return current_index() > 1
-	end, function(): Node
-		return Pill {
+	local previous = ui.div {
+		shrink = 0,
+		invisible = function(): boolean
+			return current_index() <= 1
+		end,
+		Pill {
 			id = "guide-previous",
 			text = "Anterior",
 			tone = "ghost",
+			key = "K",
 			on_click = function()
 				dispatch("prev_stop")
 			end,
-		}
-	end)
-	local review = ui.show(function(): boolean
-		return is_last() and can_review()
-	end, function(): Node
-		return Pill {
+		},
+	}
+	local review = ui.show(can_review, function(): Node
+		return ui.div {
+			shrink = 0,
+			invisible = function(): boolean
+				return not is_last()
+			end,
+			Pill {
 			id = "guide-review",
 			text = function(): string
 				return if reviewed() then "Revisada" else "Marcar revisada"
@@ -667,23 +696,50 @@ local function actions(read: () -> any, dispatch: Dispatch, pad: () -> number): 
 			on_click = function()
 				dispatch("toggle_displayed_review")
 			end,
+			},
 		}
 	end)
+	local position = ui.text {
+		id = "guide-position",
+		function(): string
+			local total = #rail()
+			return if total > 0 then `{current_index()} de {total}` else ""
+		end,
+		literal = true,
+		text_size = "$font.size.sm",
+		color = "$text.tertiary",
+		tabular = true,
+		wrap = false,
+		shrink = 0,
+	}
 	return ui.row {
 		id = "guide-actions",
 		w_full = true,
 		shrink = 0,
-		px = pad,
+		pl = left,
+		pr = right,
+		on_resize = function(size: Size)
+			bar_width:set(math.floor(size.w + 0.5))
+		end,
 		py = "$reviu.space.compact",
 		border_sides = { 1, 0, 0, 0 },
 		border_color = "$border",
 		items = "center",
-		justify = "start",
+		justify = "between",
 		gap = "$space.3",
-		flex_wrap = true,
-		primary,
-		previous,
-		review,
+		position,
+		ui.row {
+			items = "center",
+			justify = "end",
+			gap = "$space.3",
+			shrink = 0,
+			on_resize = function(size: Size)
+				buttons_width:set(math.floor(size.w + 0.5))
+			end,
+			previous,
+			review,
+			primary,
+		},
 	}
 end
 
