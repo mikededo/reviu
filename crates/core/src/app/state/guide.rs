@@ -14,7 +14,10 @@ use crate::domain::settings::{FileKind, file_kind};
 use crate::domain::workspace::{DiffRange, Repo, RepoPath, Workspace};
 use crate::ports::{PortError, Snapshot, ThreadInfo, ThreadMessage, Vcs};
 
-use super::{AppState, Effect, Msg, NoticeKind, OpenWorkspace, Ports, Route, Tab};
+use super::{
+    AppState, DeferredDelivery, Effect, Msg, NoticeKind, OpenWorkspace, Ports, Route, Tab,
+    WorkspaceEntry, delivery_checkout as request_key,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize)]
 #[serde(tag = "list", rename_all = "snake_case")]
@@ -1176,17 +1179,6 @@ fn active_open(state: &AppState) -> Option<(String, &OpenWorkspace)> {
     Some((name.clone(), open))
 }
 
-fn request_key(
-    repo: &Repo,
-    workspace: &Workspace,
-) -> (std::path::PathBuf, String, std::path::PathBuf) {
-    (
-        repo.root.clone(),
-        workspace.name.clone(),
-        workspace.path.clone(),
-    )
-}
-
 fn seems_stopped(state: &AppState, workspace: &str) -> bool {
     state
         .guide_watches
@@ -1278,7 +1270,7 @@ pub fn guide_view_request(state: &AppState, workspace: &str) -> Option<RequestVi
     {
         return Some(RequestView::Failed(failed.failure.clone()));
     }
-    let request = entry.review.guide_request.as_ref()?;
+    let request = pending_request(state, repo, entry)?;
     let watch = state.guide_watches.get(workspace);
     let progress = watch
         .map(|watch| watch.progress.clone())
@@ -1290,6 +1282,26 @@ pub fn guide_view_request(state: &AppState, workspace: &str) -> Option<RequestVi
         thread_title: request.thread_title.clone(),
         thread_url: (!request.thread_url.is_empty()).then(|| request.thread_url.clone()),
     })
+}
+
+fn pending_request<'a>(
+    state: &'a AppState,
+    repo: &Repo,
+    entry: &'a WorkspaceEntry,
+) -> Option<&'a GuideRequest> {
+    if let Some(deferred) = state
+        .deferred_deliveries
+        .get(&request_key(repo, &entry.workspace))
+        .and_then(|receipts| {
+            receipts.iter().rev().find_map(|receipt| match receipt {
+                DeferredDelivery::Guide(request) => Some(request),
+                _ => None,
+            })
+        })
+    {
+        return deferred.as_ref();
+    }
+    entry.review.guide_request.as_ref()
 }
 
 pub(in crate::app) fn stop_for_point<'a>(
@@ -1440,6 +1452,18 @@ fn apply_guide_result(
                 if send.previous.as_deref() != Some(generated) {
                     send.published = true;
                 }
+            }
+            if let Some(deferred) = state.deferred_deliveries.get_mut(&key)
+                && let Some(request) = deferred.iter_mut().rev().find_map(|receipt| match receipt {
+                    DeferredDelivery::Guide(request) => Some(request),
+                    _ => None,
+                })
+                && request
+                    .as_ref()
+                    .is_some_and(|request| request.previous.as_deref() != Some(generated))
+            {
+                *request = None;
+                state.guide_watches.remove(workspace);
             }
             if let Some(request) = entry.review.guide_request.as_ref()
                 && request.previous.as_deref() != Some(generated)
@@ -1814,15 +1838,19 @@ fn guide_requested(
         thread_url: info.url,
         previous,
     };
-    let name = workspace.name;
+    let name = workspace.name.clone();
     if state.review_is_locked(&repo.root, &name) {
+        state.defer_delivery(&repo, &workspace, DeferredDelivery::Guide(Some(request)));
+        if state.retains_repo_root(&repo.root) {
+            watch_again(state, &name);
+        }
         return Vec::new();
     }
     if state.retains_repo_root(&repo.root)
         && let Some(entry) = state
             .workspaces
             .iter_mut()
-            .find(|entry| entry.workspace.name == name)
+            .find(|entry| super::same_checkout(&entry.workspace, &workspace))
         && entry.review_error.is_none()
     {
         entry.review.guide_request = Some(request.clone());
@@ -2040,7 +2068,7 @@ pub(super) fn guide_candidates(
         .workspaces
         .iter()
         .find(|entry| entry.workspace.name == workspace)?;
-    let request = entry.review.guide_request.clone()?;
+    let request = pending_request(state, state.repo.ready()?, entry)?.clone();
     let watch = state
         .guide_watches
         .entry(workspace.to_string())
@@ -2180,7 +2208,7 @@ pub(super) fn handle(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                             .any(|send| send.is_for(&repo, &workspace))
                             || state.workspaces.iter().any(|entry| {
                                 entry.workspace.name == workspace.name
-                                    && entry.review.guide_request.is_some()
+                                    && pending_request(state, &repo, entry).is_some()
                             })
                             || may_have_arrived(state, &repo, &workspace);
                         if let Some(open) = state
@@ -2303,10 +2331,11 @@ fn guide_progress(
     request: u64,
     mut progress: GuideProgress,
 ) -> bool {
-    let requested = state
-        .workspaces
-        .iter()
-        .any(|entry| entry.workspace.name == workspace && entry.review.guide_request.is_some());
+    let requested = state.repo.ready().is_some_and(|repo| {
+        state.workspaces.iter().any(|entry| {
+            entry.workspace.name == workspace && pending_request(state, repo, entry).is_some()
+        })
+    });
     if !requested {
         return false;
     }
@@ -2351,7 +2380,7 @@ impl AppState {
                     .guide_watches
                     .get(name)
                     .is_some_and(|watch| watch.stopped);
-                (entry.review.guide_request.is_some() && !stopped)
+                (pending_request(self, repo, entry).is_some() && !stopped)
                     || may_have_arrived(self, repo, &entry.workspace)
                     || self
                         .guide_sends
@@ -2385,10 +2414,12 @@ impl AppState {
         else {
             return Vec::new();
         };
-        let pending = entry
+        let requested_thread = entry
             .workspace
             .checkout_path()
-            .and(entry.review.guide_request.as_ref());
+            .and_then(|_| pending_request(self, &repo, entry))
+            .map(|request| request.thread_id.clone());
+        let pending = requested_thread.is_some();
         let sending = self
             .guide_sends
             .values()
@@ -2397,7 +2428,7 @@ impl AppState {
         let mut effects = Vec::new();
         let watch = self.guide_watches.get(name);
         let attempt = watch.map_or(0, |watch| watch.attempt);
-        if let Some(request) = pending
+        if let Some(thread_id) = requested_thread
             && !watch.is_some_and(|watch| watch.stopped)
         {
             self.next_guide_request += 1;
@@ -2409,18 +2440,18 @@ impl AppState {
             effects.push(Effect::LoadGuideProgress {
                 repo: repo.clone(),
                 workspace: entry.workspace.clone(),
-                thread_id: request.thread_id.clone(),
+                thread_id,
                 request: progress_request,
             });
         }
-        if pending.is_some() && turn.is_multiple_of(4) {
+        if pending && turn.is_multiple_of(4) {
             effects.push(Effect::LoadGuideCandidates {
                 repo: repo.clone(),
                 workspace: entry.workspace.clone(),
                 attempt,
             });
         }
-        if (matches!(tab, super::Tab::Guide) || pending.is_some() || sending || uncertain)
+        if (matches!(tab, super::Tab::Guide) || pending || sending || uncertain)
             && open.guide_load_request.is_none()
         {
             let known = known_guide(self);

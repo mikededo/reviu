@@ -58,13 +58,35 @@ impl Desktop {
         let worker = self.deliveries.borrow_mut().remove(&request);
         if let Some(worker) = worker {
             self.apply(worker.join().unwrap_or_else(|_| unknown(request)));
-            if self.state.borrow().ready_to_close_after_feedback()
-                && let Some(request_close) = self.request_close.borrow().as_ref()
-            {
-                request_close();
-            }
         }
         self.resume_delivery_waiters();
+    }
+
+    pub(super) fn await_feedback_close(&self) {
+        if self.state.borrow().ready_to_close_after_feedback()
+            && !self.feedback_close_waiting.replace(true)
+        {
+            self.wait_for_save_barrier(|| Reply::FeedbackCloseReady);
+        }
+    }
+
+    pub(super) fn close_after_feedback_save(&self) {
+        self.feedback_close_waiting.set(false);
+        if !self.state.borrow().ready_to_close_after_feedback() {
+            return;
+        }
+        let (pending, failed) = self.feedback_write_state();
+        if pending {
+            self.await_feedback_close();
+            return;
+        }
+        self.state.borrow_mut().cancel_close_after_feedback();
+        if failed {
+            self.cancel_reload_for_failed_feedback();
+        } else {
+            self.publish();
+            self.request_window_close();
+        }
     }
 
     fn resume_delivery_waiters(&self) {
@@ -91,6 +113,10 @@ impl Desktop {
         }
         // Refuse once so the reader learns what is at risk; a disk that keeps
         // failing must not trap them in the window.
+        if self.state.borrow().has_deferred_deliveries() {
+            self.cancel_reload_for_failed_feedback();
+            return false;
+        }
         if !self.feedback_write_state().1 || self.close_refused.replace(true) {
             return true;
         }

@@ -1094,6 +1094,56 @@ fn a_thread_that_starts_waiting_after_listing_is_skipped() {
 }
 
 #[test]
+fn a_delivered_guide_request_survives_an_unreadable_review() {
+    for published in [false, true] {
+        let harness = Harness::new();
+        let mut state = harness.state();
+        let loaded = harness.open_guide(&mut state);
+        update(&mut state, loaded);
+        let send = update(&mut state, Msg::RequestGuide).remove(0);
+        let repaired = state.workspaces.clone();
+        let mut unreadable = repaired.clone();
+        unreadable[0].review_error = Some("unreadable".into());
+        state.accept_background(Msg::RepoLoaded(Ok((repo(), unreadable))));
+        let completion = reviu_core::app::state::run_effect(&harness.ports(), send);
+        assert!(update(&mut state, completion).is_empty());
+        assert!(matches!(
+            guide_view_request(&state, "a"),
+            Some(view::RequestView::Pending { .. })
+        ));
+        assert!(state.awaits_guide());
+        assert!(update(&mut state, Msg::RequestGuide).is_empty());
+
+        if published {
+            let GuideLoad::Ready(current) = &state.open.as_ref().unwrap().guide_load else {
+                panic!("expected a guide");
+            };
+            let mut newer = (**current).clone();
+            newer.guide.source.generated_at = "2030-01-01T00:00:00Z".into();
+            let known = known_guide(&state);
+            let effects = state.accept_background(Msg::GuideLoaded {
+                request: 0,
+                workspace: "a".into(),
+                known,
+                result: Ok(GuideLoadResult::Loaded(Arc::new(newer))),
+            });
+            assert_eq!(effects, Some(Vec::new()));
+            assert!(guide_view_request(&state, "a").is_none());
+        }
+        let effects = state
+            .accept_background(Msg::RepoLoaded(Ok((repo(), repaired))))
+            .unwrap();
+        assert!(effects.iter().any(|effect| matches!(effect,
+            Effect::SaveReview { workspace, review, .. }
+                if workspace == "a" && review.guide_request.is_none() == published
+        )));
+        if !published {
+            assert!(update(&mut state, Msg::RequestGuide).is_empty());
+        }
+    }
+}
+
+#[test]
 fn a_request_that_may_have_arrived_is_not_sent_elsewhere_and_a_guide_settles_it() {
     let mut harness = Harness::new();
     let threads = Arc::get_mut(&mut harness.threads).unwrap();

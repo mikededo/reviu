@@ -295,7 +295,7 @@ impl Desktop {
         self.runtime.batch(|| self.apply_background(msg))
     }
 
-    fn apply_background(&self, mut msg: Msg) -> bool {
+    pub(super) fn apply_background(&self, mut msg: Msg) -> bool {
         let effects = {
             let mut state = self.state.borrow_mut();
             if let Msg::RepoLoaded(result)
@@ -320,6 +320,7 @@ impl Desktop {
         };
         self.publish();
         self.spawn_effects(effects);
+        self.await_feedback_close();
         true
     }
 

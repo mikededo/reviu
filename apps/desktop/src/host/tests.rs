@@ -1589,6 +1589,47 @@ fn an_update_cannot_restart_after_a_guide_rules_write_fails() {
 }
 
 #[test]
+fn close_flushes_guide_rules_and_waits_for_a_successful_acknowledgment() {
+    let dir = std::env::temp_dir().join(format!("reviu-close-rules-{}", std::process::id()));
+    let _cleanup = RemoveDir(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = Arc::new(reviu_store::FsStore::new(dir.clone()));
+    let mut ports = harness().ports();
+    ports.settings = store.clone();
+    let (desktop, mut app) = mount_shell_with_ports(ports, None);
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .guide_rules
+            .repo_load
+            .ready()
+            .is_some()
+    }));
+    let repo = desktop.state.borrow().repo.ready().unwrap().clone();
+    let blocked = dir.join("repos");
+    std::fs::write(&blocked, "Not a directory").unwrap();
+    let closes = Rc::new(std::cell::Cell::new(0));
+    let requested = closes.clone();
+    desktop.on_request_close(move || requested.set(requested.get() + 1));
+    desktop.apply(Msg::SetRepoGuideRules("Conservar estas reglas".into()));
+    assert!(!desktop.close_requested());
+    assert!(app.wait_until(|_| {
+        reviu_core::app::state::repo_guide_rules_view(&desktop.state.borrow())
+            .is_some_and(|view| view.retry_label.is_some())
+    }));
+    assert_eq!(closes.get(), 0);
+    assert!(store.guide_rules(&repo).is_err());
+
+    std::fs::remove_file(blocked).unwrap();
+    assert!(!desktop.close_requested());
+    assert!(app.wait_until(|_| closes.get() == 1));
+    assert!(desktop.close_requested());
+    assert_eq!(store.guide_rules(&repo).unwrap(), "Conservar estas reglas");
+    desktop.shutdown();
+}
+
+#[test]
 fn install_frames_show_an_update_without_using_the_open_or_focus_path() {
     use crate::instance::{self, Claim};
 

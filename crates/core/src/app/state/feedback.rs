@@ -319,15 +319,23 @@ impl AppState {
 
     pub fn defer_close_for_feedback(&mut self) -> bool {
         let sending = !self.feedback.deliveries.is_empty();
-        if self.feedback.close_after_delivery != sending {
-            self.feedback.close_after_delivery = sending;
+        if sending && !self.feedback.close_after_delivery {
+            self.feedback.close_after_delivery = true;
             self.feedback.changed();
         }
         sending
     }
 
     pub fn ready_to_close_after_feedback(&self) -> bool {
-        self.feedback.close_after_delivery && self.feedback.deliveries.is_empty()
+        self.feedback.close_after_delivery
+            && self.feedback.deliveries.is_empty()
+            && !self.has_deferred_deliveries()
+    }
+
+    pub fn cancel_close_after_feedback(&mut self) {
+        if std::mem::take(&mut self.feedback.close_after_delivery) {
+            self.feedback.changed();
+        }
     }
 
     pub(in crate::app) fn feedback_close_notice(&self) -> Option<&'static str> {
@@ -696,6 +704,7 @@ fn send(state: &mut AppState, ticket: u64) -> Vec<Effect> {
     );
     if let Some(session) = state.feedback.sessions.get_mut(&checkout) {
         session.failure = None;
+        session.sent = None;
     }
     state.feedback.changed();
     vec![Effect::Feedback(FeedbackEffect::Send {
@@ -727,6 +736,9 @@ fn delivered(
         );
     }
     state.feedback.changed();
+    if result.is_err() {
+        state.cancel_close_after_feedback();
+    }
     let repo = state
         .repo
         .ready()
@@ -783,9 +795,6 @@ fn delivered(
         workspace_path: checkout.path.clone(),
     };
     session.sent = Some(receipt.clone());
-    if entry.review_error.is_some() {
-        return Some(Vec::new());
-    }
     // An editor can still hold unsaved text for one of the drafts we clear.
     session.sent_drafts.extend(
         entry
@@ -801,6 +810,15 @@ fn delivered(
         thread: receipt,
         review,
     };
+    if entry.review_error.is_some() {
+        let workspace = entry.workspace.clone();
+        state.defer_delivery(
+            &repo,
+            &workspace,
+            super::DeferredDelivery::Feedback(Box::new(edit)),
+        );
+        return Some(Vec::new());
+    }
     edit.apply(&mut entry.review);
     let review = entry.review.clone();
     super::rebuild_draft_rows(
@@ -989,7 +1007,7 @@ pub fn panel(state: &AppState) -> Option<FeedbackPanel> {
     let sent = session
         .sent
         .as_ref()
-        .filter(|_| !can_copy)
+        .filter(|_| !can_copy || entry.review_error.is_some())
         .map(|thread| FeedbackNotice {
             text: format!("Enviado a «{}»", thread.title),
             url: web_link(&thread.url).map(str::to_owned),

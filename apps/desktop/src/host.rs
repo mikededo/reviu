@@ -141,6 +141,8 @@ pub(crate) fn install(
         deliveries: RefCell::new(HashMap::new()),
         delivery_waiters: RefCell::new(Vec::new()),
         close_refused: Cell::new(false),
+        feedback_close_waiting: Cell::new(false),
+        guide_rules_close_waiting: Cell::new(false),
         unsaved_editors: host.shared("app.update.unsaved", Value::Bool(false)),
         request_close: RefCell::new(None),
         update_checks: Default::default(),
@@ -274,6 +276,8 @@ pub(crate) struct Desktop {
     deliveries: RefCell<HashMap<u64, JoinHandle<Msg>>>,
     delivery_waiters: RefCell<Vec<Reply>>,
     close_refused: Cell<bool>,
+    feedback_close_waiting: Cell<bool>,
+    guide_rules_close_waiting: Cell<bool>,
     unsaved_editors: Shared,
     request_close: RefCell<Option<Box<dyn Fn()>>>,
     update_checks: crate::update::CheckSchedule,
@@ -787,6 +791,7 @@ impl Desktop {
                 reply,
             } => self.read_project(generation, ports, cwd, reply),
             Reply::FeedbackReady(request) => self.complete_delivery(request),
+            Reply::FeedbackCloseReady => self.close_after_feedback_save(),
             Reply::Project {
                 generation,
                 ports,
@@ -1711,6 +1716,7 @@ impl Desktop {
             self.publish();
             return;
         }
+        let guide_rules_saved = matches!(&msg, Msg::RepoGuideRulesSaved { .. });
         let blame_bumped = matches!(&msg, Msg::Files(FilesMsg::Blamed { .. }))
             || matches!(&msg, Msg::Files(FilesMsg::Read { request, .. }) if *request != 0);
         let forgotten = if let Msg::ForgetProject(root) = &msg {
@@ -1800,6 +1806,10 @@ impl Desktop {
             let _ = self.blame_signal.set(Value::Num(version as f64));
         }
         self.spawn_effects(effects);
+        self.await_feedback_close();
+        if guide_rules_saved {
+            self.close_after_guide_rules_save();
+        }
     }
 
     pub(crate) fn live_project_root(&self) -> Option<PathBuf> {
@@ -2605,6 +2615,7 @@ enum Reply {
         reply: ProjectReply,
     },
     FeedbackReady(u64),
+    FeedbackCloseReady,
     Syntax(SyntaxCompletion),
     FileSyntax(FileSyntaxCompletion),
 }

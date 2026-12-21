@@ -40,7 +40,7 @@ impl Threads for ThreadsFake {
             .push((id.into(), message.into()));
         if let Some(gate) = self.gate.lock().unwrap().take() {
             gate.started.send(()).unwrap();
-            gate.release.recv_timeout(Duration::from_secs(3)).unwrap();
+            gate.release.recv().unwrap();
         }
         self.results.lock().unwrap().pop_front().unwrap_or(Ok(()))
     }
@@ -464,6 +464,112 @@ fn requesting_close_keeps_the_window_responsive_until_delivery_and_saves_once() 
 }
 
 #[test]
+fn delivery_outcome_survives_review_reads_and_only_a_saved_receipt_closes() {
+    use reviu_core::app::state::feedback::{FeedbackMsg, panel};
+
+    for outcome in ["success", "unknown", "failed"] {
+        for (unreadable, repaired) in [(false, false), (true, false), (true, true)] {
+            for close in [false, true] {
+                let case = format!(
+                    "{outcome}, unreadable={unreadable}, repaired={repaired}, close={close}"
+                );
+                let mut harness = fixture();
+                Arc::get_mut(&mut harness.reviews)
+                    .unwrap()
+                    .load
+                    .as_mut()
+                    .unwrap()
+                    .drafts
+                    .push(Comment {
+                        id: "submitted".into(),
+                        target: Target::File(RepoPath::new("a.rs")),
+                        body: "Comentario enviado".into(),
+                        made_at: CommitId::new("bbbbbbbbbbbb2222"),
+                    });
+                let (threads, started, unblock) = gated();
+                let result = match outcome {
+                    "success" => Ok(()),
+                    "unknown" => Err(PortError::ThreadDeliveryUnknown),
+                    _ => Err(PortError::InvalidData("No se pudo enviar".into())),
+                };
+                threads.results.lock().unwrap().push_back(result);
+                let (desktop, mut app) = open(&harness, threads.clone(), (1100., 720.));
+                let closes = std::rc::Rc::new(std::cell::Cell::new(0));
+                let requested = closes.clone();
+                desktop.on_request_close(move || requested.set(requested.get() + 1));
+                let ticket = panel(&desktop.state.borrow()).unwrap().ticket;
+                desktop.apply(Msg::Feedback(FeedbackMsg::Send(ticket)));
+                started.recv().unwrap();
+                if close {
+                    assert!(!desktop.close_requested(), "{case}");
+                }
+                let (repo, original) = {
+                    let state = desktop.state.borrow();
+                    (
+                        state.repo.ready().unwrap().clone(),
+                        state.workspaces.clone(),
+                    )
+                };
+                let read = |entries| {
+                    assert!(desktop.apply_background(Msg::RepoLoaded(Ok((repo.clone(), entries)))));
+                };
+                if unreadable {
+                    let mut broken = original.clone();
+                    for entry in &mut broken {
+                        entry.review_error = Some("unreadable".into());
+                        entry.review = Default::default();
+                    }
+                    read(broken);
+                }
+                desktop.apply(Msg::Feedback(FeedbackMsg::Send(ticket)));
+                unblock.send(()).unwrap();
+                assert!(
+                    app.wait_until(|_| desktop.deliveries.borrow().is_empty()),
+                    "{case}"
+                );
+                if unreadable {
+                    assert_eq!(closes.get(), 0, "{case}");
+                    assert!(harness.reviews.saved.lock().unwrap().is_empty(), "{case}");
+                    if repaired {
+                        read(original);
+                    }
+                }
+                let sent = outcome == "success";
+                let saved = sent && (!unreadable || repaired);
+                if saved && close {
+                    assert!(app.wait_until(|_| closes.get() == 1), "{case}");
+                }
+                if let Some(done) = desktop.save_barrier() {
+                    done.recv().unwrap();
+                }
+                let view = panel(&desktop.state.borrow()).unwrap();
+                assert_eq!(view.sent.is_some(), sent, "{case}");
+                assert_eq!(view.notice.is_some(), !sent, "{case}");
+                assert_eq!(closes.get(), usize::from(saved && close), "{case}");
+                if saved {
+                    let reviews = harness.reviews.saved.lock().unwrap();
+                    assert_eq!(reviews.len(), 1, "{case}");
+                    assert!(reviews[0].1.feedback_thread.is_some(), "{case}");
+                    assert!(reviews[0].1.drafts.is_empty(), "{case}");
+                }
+                if sent || outcome == "unknown" || (unreadable && !repaired) {
+                    assert!(!view.can_send, "{case}");
+                    desktop.apply(Msg::Feedback(FeedbackMsg::Send(view.ticket)));
+                } else {
+                    assert!(view.can_send, "{case}");
+                }
+                if outcome == "unknown" {
+                    assert_eq!(view.send_label, "Reenviar", "{case}");
+                    assert!(view.notice.unwrap().url.is_some(), "{case}");
+                }
+                assert_eq!(threads.messages.lock().unwrap().len(), 1, "{case}");
+                desktop.shutdown();
+            }
+        }
+    }
+}
+
+#[test]
 fn shutting_down_during_delivery_persists_the_result_before_returning() {
     let harness = fixture();
     let (threads, started, unblock) = gated();
@@ -495,6 +601,28 @@ fn assert_saved(harness: &Harness) {
         Some(CommitId::new("bbbbbbbbbbbb2222"))
     );
     assert!(review.note.is_empty());
+}
+
+#[test]
+fn a_failed_receipt_save_cancels_the_automatic_close() {
+    let mut harness = fixture();
+    Arc::get_mut(&mut harness.reviews).unwrap().save = Err("disk full".into());
+    let (threads, started, unblock) = gated();
+    let (desktop, mut app) = open(&harness, threads, (1100., 720.));
+    desktop.on_request_close(|| panic!("a failed receipt save must not close"));
+    app.click("feedback-send");
+    started.recv().unwrap();
+    assert!(!desktop.close_requested());
+    unblock.send(()).unwrap();
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.text.contains("pendientes de guardar"))
+    }));
+    assert!(app.shown("feedback-sent"));
 }
 
 #[test]

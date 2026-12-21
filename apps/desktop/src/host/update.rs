@@ -93,6 +93,25 @@ impl Desktop {
         self.request_close.replace(Some(Box::new(request_close)));
     }
 
+    pub(super) fn request_window_close(&self) {
+        if let Some(request_close) = self.request_close.borrow().as_ref() {
+            request_close();
+        }
+    }
+
+    pub(super) fn close_after_guide_rules_save(&self) {
+        let state = self.state.borrow();
+        if !self.guide_rules_close_waiting.get() || state.repo_guide_rules_saving() {
+            return;
+        }
+        self.guide_rules_close_waiting.set(false);
+        let unsaved = state.has_unsaved_repo_guide_rules();
+        drop(state);
+        if !unsaved {
+            self.request_window_close();
+        }
+    }
+
     pub(super) fn track_settings_write(&self, effect: &Effect) -> Option<Arc<Mutex<WriteStatus>>> {
         let key = match effect {
             Effect::SaveSettings(_) => None,
@@ -161,6 +180,16 @@ impl Desktop {
             return false;
         }
         if !self.restarting() {
+            self.apply(Msg::SaveRepoGuideRules);
+            let state = self.state.borrow();
+            if state.repo_guide_rules_saving() {
+                self.guide_rules_close_waiting.set(true);
+                return false;
+            }
+            if state.has_unsaved_repo_guide_rules() {
+                return false;
+            }
+            drop(state);
             return self.prepare_to_close();
         }
         self.check_update_restart(false);

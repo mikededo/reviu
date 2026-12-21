@@ -159,6 +159,22 @@ enum ReviewEdit {
     StaleGuideIgnored(String),
 }
 
+type DeliveryCheckout = (PathBuf, String, PathBuf);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum DeferredDelivery {
+    Feedback(Box<SentEdit>),
+    Guide(Option<GuideRequest>),
+}
+
+fn delivery_checkout(repo: &Repo, workspace: &Workspace) -> DeliveryCheckout {
+    (
+        repo.root.clone(),
+        workspace.name.clone(),
+        workspace.path.clone(),
+    )
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PendingReviewEdit {
     seq: u64,
@@ -737,6 +753,7 @@ pub struct AppState {
     provisional_listing: Option<PathBuf>,
     next_review_edit: u64,
     review_edits: Vec<PendingReviewEdit>,
+    deferred_deliveries: BTreeMap<DeliveryCheckout, Vec<DeferredDelivery>>,
     review_load_mark: Option<u64>,
     feedback: Feedback,
     pub guide_command: String,
@@ -811,6 +828,7 @@ impl AppState {
             provisional_listing: None,
             next_review_edit: 0,
             review_edits: Vec::new(),
+            deferred_deliveries: BTreeMap::new(),
             review_load_mark: None,
             feedback: Feedback::default(),
             guide_command: "reviu guide".to_string(),
@@ -981,6 +999,17 @@ impl AppState {
 
     pub fn has_unsaved_repo_guide_rules(&self) -> bool {
         self.repo_guide_rules_saving() || self.guide_rules.repo_text != self.guide_rules.repo_saved
+    }
+
+    pub fn has_deferred_deliveries(&self) -> bool {
+        !self.deferred_deliveries.is_empty()
+    }
+
+    fn defer_delivery(&mut self, repo: &Repo, workspace: &Workspace, edit: DeferredDelivery) {
+        self.deferred_deliveries
+            .entry(delivery_checkout(repo, workspace))
+            .or_default()
+            .push(edit);
     }
 
     pub fn review_is_locked(&self, root: &Path, workspace: &str) -> bool {
@@ -2800,6 +2829,37 @@ fn reconcile_review_edits(
     effects
 }
 
+fn reconcile_deliveries(state: &mut AppState, repo: &Repo) -> Vec<Effect> {
+    let mut effects = Vec::new();
+    for entry in &mut state.workspaces {
+        if entry.review_error.is_some() {
+            continue;
+        }
+        let Some(edits) = state
+            .deferred_deliveries
+            .remove(&delivery_checkout(repo, &entry.workspace))
+        else {
+            continue;
+        };
+        for edit in edits {
+            match edit {
+                DeferredDelivery::Feedback(edit) => edit.apply(&mut entry.review),
+                DeferredDelivery::Guide(request) => entry.review.guide_request = request,
+            }
+        }
+        effects.push(Effect::SaveReview {
+            repo: repo.clone(),
+            workspace: entry.workspace.name.clone(),
+            review: entry.review.clone(),
+        });
+    }
+    if !effects.is_empty() {
+        rebuild_rows(state);
+        rebuild_tree(state);
+    }
+    effects
+}
+
 /// Makes a listed project live, the previous live project an overview.
 fn live_listing_loaded(
     state: &mut AppState,
@@ -3029,7 +3089,7 @@ fn repo_loaded(
     state.stats_requests.clear();
     let mark = state.review_load_mark.take();
     let pending_edits = std::mem::take(&mut state.review_edits);
-    let review_saves = if same_repo && let Some(mark) = mark {
+    let mut review_saves = if same_repo && let Some(mark) = mark {
         let edits: Vec<PendingReviewEdit> = pending_edits
             .into_iter()
             .filter(|edit| edit.seq > mark)
@@ -3049,6 +3109,7 @@ fn repo_loaded(
         state.guide_watches.clear();
     }
     state.workspaces = std::mem::take(workspaces);
+    review_saves.extend(reconcile_deliveries(state, &repo));
     state.recovery = retained_recovery;
     if same_repo {
         files::retain_browsers(state);
@@ -3259,16 +3320,23 @@ pub fn refresh_workspaces(
                 workspace.head.commit = displayed;
             }
         }
-        // A read can fail just before a recovered draft finishes saving.
-        // Unlock editing only once the store confirms the retained review.
+        let recovering_delivery = old.review_error.is_some()
+            && listed_entry.review_error.is_none()
+            && state
+                .deferred_deliveries
+                .contains_key(&delivery_checkout(repo, &workspace));
         let read_failed = listed_entry.review_error.is_some();
         let mut review_error = old.review_error.clone().or(listed_entry.review_error);
-        if review_error.is_some() && !read_failed && listed_entry.review == old.review {
+        if !read_failed && (recovering_delivery || listed_entry.review == old.review) {
             review_error = None;
         }
         let entry = WorkspaceEntry {
             workspace,
-            review: old.review.clone(),
+            review: if recovering_delivery {
+                listed_entry.review
+            } else {
+                old.review.clone()
+            },
             review_error,
             threads: old.threads.clone(),
             stats: old.stats.clone(),
@@ -3309,6 +3377,7 @@ pub fn refresh_workspaces(
         });
     }
     state.workspaces = merged;
+    effects.extend(reconcile_deliveries(state, repo));
     effects.extend(projects::refresh_live_parent_stats(
         state,
         repo,
