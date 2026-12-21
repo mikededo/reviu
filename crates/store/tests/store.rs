@@ -7,7 +7,9 @@ use reviu_core::domain::fnv1a_64;
 use reviu_core::domain::guide::{
     GUIDE_SCHEMA, Guide, GuideDraft, GuideImage, GuideSource, ImagesVisual, Stop, Visual,
 };
-use reviu_core::domain::review::{Anchor, Comment, FeedbackThread, Side, Target, WorkspaceReview};
+use reviu_core::domain::review::{
+    Anchor, Comment, FeedbackThread, Side, StopFingerprint, StopMark, Target, WorkspaceReview,
+};
 use reviu_core::domain::settings::{DiffLayout, FileRules, Settings, ThemeChoice};
 use reviu_core::domain::theme::{Appearance, CustomTheme, ThemeId};
 use reviu_core::domain::workspace::{CommitId, Repo, RepoPath};
@@ -145,7 +147,13 @@ fn review_round_trip_and_default() {
         note: "nota".to_string(),
         ..WorkspaceReview::default()
     };
-    review.mark_stop_read("parada", 9);
+    review.mark_stop_read(
+        "parada",
+        StopMark::Full(StopFingerprint {
+            code: 9,
+            content: 3,
+        }),
+    );
     save_review(&store, &repo, "ws", &review);
     let loaded = load_review(&store, &repo, "ws");
     assert_eq!(loaded, review);

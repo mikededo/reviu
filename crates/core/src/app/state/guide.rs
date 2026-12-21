@@ -9,7 +9,7 @@ use crate::app::guide_author::shell_quote;
 use crate::app::guide_view::RequestView;
 use crate::domain::diff::{Diff, FileDiff, FileStatus, LineKind};
 use crate::domain::guide::{CodeRef, Guide, GuideDraft, GuideSource, Stop};
-use crate::domain::review::{GuideRequest, ReviewStatus, Side, Target};
+use crate::domain::review::{GuideRequest, ReviewStatus, Side, StopFingerprint, StopMark, Target};
 use crate::domain::settings::{FileKind, file_kind};
 use crate::domain::workspace::{DiffRange, Repo, RepoPath, Workspace};
 use crate::ports::{PortError, Snapshot, ThreadInfo, ThreadMessage, Vcs};
@@ -73,7 +73,7 @@ pub struct OtherFile {
 pub struct ResolvedGuide {
     pub guide: Guide,
     pub code: BTreeMap<CodeKey, ResolvedCode>,
-    pub fingerprints: BTreeMap<String, u64>,
+    pub fingerprints: BTreeMap<String, StopMark>,
     /// The changed files no stop shows code from.
     pub files: Vec<OtherFile>,
     /// How many changed files the stops show code from.
@@ -305,7 +305,7 @@ fn hash_reference(bytes: &mut Vec<u8>, reference: &CodeRef, code: Option<&Resolv
     }
 }
 
-fn stop_fingerprint(stop: &Stop, code: &BTreeMap<CodeKey, ResolvedCode>) -> u64 {
+fn stop_code_fingerprint(stop: &Stop, code: &BTreeMap<CodeKey, ResolvedCode>) -> u64 {
     let mut bytes = Vec::new();
     let mut has_code = false;
     for (change_index, change) in stop.changes.iter().enumerate() {
@@ -340,6 +340,28 @@ fn stop_fingerprint(stop: &Stop, code: &BTreeMap<CodeKey, ResolvedCode>) -> u64 
         hash_field(&mut bytes, &stop.lead);
     }
     crate::domain::fnv1a_64(&bytes)
+}
+
+fn stop_content_fingerprint(stop: &Stop) -> u64 {
+    let changes: Vec<_> = stop
+        .changes
+        .iter()
+        .map(|change| (&change.title, &change.body))
+        .collect();
+    let content = serde_json::to_vec(&(
+        &stop.area,
+        &stop.title,
+        &stop.lead,
+        &stop.before,
+        &stop.after,
+        &stop.context,
+        &stop.decisions,
+        &stop.questions,
+        &stop.visual,
+        changes,
+    ))
+    .expect("serializable stop content");
+    crate::domain::fnv1a_64(&content)
 }
 
 fn overview_fingerprint(draft: &GuideDraft) -> u64 {
@@ -895,10 +917,22 @@ fn resolve_guide(
     }
     let mut fingerprints = BTreeMap::new();
     for stop in &guide.guide.stops {
-        fingerprints.insert(stop.id.clone(), stop_fingerprint(stop, &code));
+        fingerprints.insert(
+            stop.id.clone(),
+            StopMark::Full(StopFingerprint {
+                code: stop_code_fingerprint(stop, &code),
+                content: stop_content_fingerprint(stop),
+            }),
+        );
     }
-    fingerprints.insert("overview".to_string(), overview_fingerprint(&guide.guide));
-    fingerprints.insert("files".to_string(), files_fingerprint(&files));
+    fingerprints.insert(
+        "overview".to_string(),
+        StopMark::Legacy(overview_fingerprint(&guide.guide)),
+    );
+    fingerprints.insert(
+        "files".to_string(),
+        StopMark::Legacy(files_fingerprint(&files)),
+    );
     ResolvedGuide {
         guide,
         code,

@@ -4,7 +4,7 @@ use std::path::Path;
 use reviu_core::app::state::{AppState, CodeKey, CodeRow, GuideLoad, Route, WorkspaceEntry};
 use reviu_core::app::view::{self, DraftView, GuidePosition, GuideScreen, VisualView};
 use reviu_core::domain::guide::Tone;
-use reviu_core::domain::review::Side;
+use reviu_core::domain::review::{Side, StopMark};
 use zgx_script::Value;
 
 use super::{count, line_kind_name, number, optional_text, short_count, workspace_key};
@@ -638,7 +638,7 @@ struct GuideReviewInput {
     reviewed_at: Option<reviu_core::domain::workspace::CommitId>,
     feedback_sent_at: Option<reviu_core::domain::workspace::CommitId>,
     drafts: Vec<reviu_core::domain::review::Comment>,
-    read_stops: BTreeMap<String, u64>,
+    read_stops: BTreeMap<String, StopMark>,
     guide_request: Option<reviu_core::domain::review::GuideRequest>,
     ignored_stale_guide: Option<String>,
     review_error: Option<String>,

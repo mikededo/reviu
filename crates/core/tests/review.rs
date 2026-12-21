@@ -2,7 +2,8 @@ use std::collections::BTreeMap;
 
 use reviu_core::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
 use reviu_core::domain::review::{
-    Anchor, AnchorState, Comment, GuideRequest, ReviewStatus, Side, Target, WorkspaceReview,
+    Anchor, AnchorState, Comment, GuideRequest, ReviewStatus, Side, StopMark, Target,
+    WorkspaceReview,
 };
 use reviu_core::domain::workspace::{CommitId, DiffRange, RepoPath};
 
@@ -248,12 +249,12 @@ fn review_types_round_trip_through_json() {
         }],
         ..WorkspaceReview::default()
     };
-    review.mark_stop_read("fecha-de-alta", 42);
-    assert!(review.is_stop_read("fecha-de-alta", 42));
-    assert!(!review.is_stop_read("fecha-de-alta", 41));
+    review.mark_stop_read("fecha-de-alta", StopMark::Legacy(42));
+    assert!(review.is_stop_read("fecha-de-alta", StopMark::Legacy(42)));
+    assert!(!review.is_stop_read("fecha-de-alta", StopMark::Legacy(41)));
     review.unmark_stop_read("fecha-de-alta");
-    assert!(!review.is_stop_read("fecha-de-alta", 42));
-    review.mark_stop_read("fecha-de-alta", 42);
+    assert!(!review.is_stop_read("fecha-de-alta", StopMark::Legacy(42)));
+    review.mark_stop_read("fecha-de-alta", StopMark::Legacy(42));
 
     let json = serde_json::to_string(&review).unwrap();
     let parsed: WorkspaceReview = serde_json::from_str(&json).unwrap();
@@ -316,7 +317,7 @@ fn legacy_review_json_with_guide_responses_loads_and_is_not_rewritten() {
 #[test]
 fn guide_request_and_read_stops_round_trip_when_set() {
     let review = WorkspaceReview {
-        read_stops: BTreeMap::from([("stop-a".to_string(), 7)]),
+        read_stops: BTreeMap::from([("stop-a".to_string(), StopMark::Legacy(7))]),
         guide_request: Some(GuideRequest {
             thread_id: "thread-1".to_string(),
             thread_title: "Guía".to_string(),

@@ -683,19 +683,14 @@ fn single_side_references_use_one_column_and_missing_revision_saves_excerpt() {
 }
 
 #[test]
-fn a_replacement_keeps_read_when_only_prose_changes_and_loses_when_code_changes() {
+fn a_legacy_mark_keeps_read_when_only_prose_changes_and_loses_when_code_changes() {
     let harness = Harness::new();
     let mut state = harness.state();
     let msg = harness.open_guide(&mut state);
     update(&mut state, msg);
-    let effects = update(
-        &mut state,
-        Msg::ReadStop {
-            id: "s1".into(),
-            read: true,
-        },
-    );
-    assert!(matches!(effects.as_slice(), [Effect::SaveReview { .. }]));
+    let legacy: WorkspaceReview =
+        serde_json::from_str(r#"{"read_stops":{"s1":5848641562074219950}}"#).unwrap();
+    state.workspaces[0].review.read_stops = legacy.read_stops;
     let message = Msg::GuideLoaded {
         request: 999,
         workspace: "a".into(),
@@ -782,6 +777,71 @@ fn a_replacement_keeps_read_when_only_prose_changes_and_loses_when_code_changes(
     };
     let fp = resolved.fingerprints.get("s1").copied().expect("fp");
     assert!(!state.workspaces[0].review.is_stop_read("s1", fp));
+}
+
+#[test]
+fn a_marked_stop_becomes_unread_when_its_explanation_changes() {
+    use reviu_core::domain::guide::{Decision, FlowVisual, Question, Visual};
+
+    let mut harness = Harness::new();
+    let mut state = harness.state();
+    let loaded = harness.open_guide(&mut state);
+    update(&mut state, loaded);
+    let effects = update(
+        &mut state,
+        Msg::ReadStop {
+            id: "s1".into(),
+            read: true,
+        },
+    );
+    let [Effect::SaveReview { review, .. }] = effects.as_slice() else {
+        panic!("expected a read mark save")
+    };
+    state.workspaces[0].review =
+        serde_json::from_slice(&serde_json::to_vec(review).unwrap()).unwrap();
+    let is_read = |state: &AppState| {
+        let Some(view::GuideScreen::Ready(view)) = view::guide(state) else {
+            panic!("expected guide")
+        };
+        view.rail.iter().find(|item| item.id == "s1").unwrap().read
+    };
+    type Edit = fn(&mut Stop);
+    let cases: [(&str, Edit); 8] = [
+        ("unchanged", |_| {}),
+        ("title", |stop| stop.title = "Otro título".into()),
+        ("lead", |stop| stop.lead = "Otra introducción".into()),
+        ("code", |stop| stop.changes[0].code[0].end = 2),
+        ("text", |stop| {
+            stop.changes[0].body = "Otra explicación".into()
+        }),
+        ("decision", |stop| {
+            stop.decisions.push(Decision {
+                id: "d".into(),
+                title: "Decisión".into(),
+                body: "Detalle".into(),
+                reason: None,
+            })
+        }),
+        ("question", |stop| {
+            stop.questions.push(Question {
+                id: "q".into(),
+                title: "Pregunta".into(),
+                body: "Detalle".into(),
+            })
+        }),
+        ("visual", |stop| {
+            stop.visual = Some(Visual::Flow(FlowVisual::default()))
+        }),
+    ];
+    for (index, (field, edit)) in cases.into_iter().enumerate() {
+        let mut candidate = fixture_guide();
+        candidate.source.generated_at = format!("2026-01-{:02}T00:00:00Z", index + 2);
+        edit(&mut candidate.guide.stops[0]);
+        Arc::get_mut(&mut harness.guides).unwrap().load = Ok(Some(candidate));
+        let loaded = harness.open_guide(&mut state);
+        update(&mut state, loaded);
+        assert_eq!(is_read(&state), field == "unchanged", "{field}");
+    }
 }
 
 #[test]
@@ -1673,7 +1733,9 @@ fn settle_is_skipped_for_unknown_heads_and_repeated_answers() {
             ..
         }
     )));
-    state.workspaces[0].review.mark_stop_read("x", 1);
+    state.workspaces[0]
+        .review
+        .mark_stop_read("x", reviu_core::domain::review::StopMark::Legacy(1));
     let effects = update(
         &mut state,
         Msg::SetReviewed {

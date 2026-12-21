@@ -74,6 +74,20 @@ pub struct GuideRequest {
     pub previous: Option<String>,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct StopFingerprint {
+    pub code: u64,
+    pub content: u64,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum StopMark {
+    Legacy(u64),
+    Full(StopFingerprint),
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Default)]
 pub struct WorkspaceReview {
     pub reviewed_at: Option<CommitId>,
@@ -83,7 +97,7 @@ pub struct WorkspaceReview {
     pub seen: BTreeMap<RepoPath, u64>,
     pub drafts: Vec<Comment>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
-    pub read_stops: BTreeMap<String, u64>,
+    pub read_stops: BTreeMap<String, StopMark>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub guide_request: Option<GuideRequest>,
     /// When the guide was written whose age the reader does not want to hear about.
@@ -103,7 +117,7 @@ struct WorkspaceReviewJson {
     drafts: Vec<Comment>,
     #[serde(rename = "guide_responses")]
     _guide_responses: Option<IgnoredAny>,
-    read_stops: BTreeMap<String, u64>,
+    read_stops: BTreeMap<String, StopMark>,
     guide_request: Option<GuideRequest>,
     ignored_stale_guide: Option<String>,
     note: String,
@@ -163,11 +177,14 @@ impl WorkspaceReview {
         self.seen.remove(path);
     }
 
-    pub fn is_stop_read(&self, id: &str, fingerprint: u64) -> bool {
-        self.read_stops.get(id) == Some(&fingerprint)
+    pub fn is_stop_read(&self, id: &str, fingerprint: StopMark) -> bool {
+        match (self.read_stops.get(id), fingerprint) {
+            (Some(StopMark::Legacy(saved)), StopMark::Full(current)) => *saved == current.code,
+            (saved, current) => saved == Some(&current),
+        }
     }
 
-    pub fn mark_stop_read(&mut self, id: &str, fingerprint: u64) {
+    pub fn mark_stop_read(&mut self, id: &str, fingerprint: StopMark) {
         self.read_stops.insert(id.to_string(), fingerprint);
     }
 

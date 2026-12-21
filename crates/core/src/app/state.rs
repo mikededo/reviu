@@ -37,7 +37,8 @@ use crate::app::updates::{self, Changelog, UpdateCommits};
 use crate::domain::config::{Config, LaunchApp};
 use crate::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
 use crate::domain::review::{
-    Anchor, Comment, GuideRequest, ReviewStatus, Side, Target, WorkspaceReview, file_lines,
+    Anchor, Comment, GuideRequest, ReviewStatus, Side, StopMark, Target, WorkspaceReview,
+    file_lines,
 };
 use crate::domain::workspace::{
     CommitId, RefsVersion, Repo, RepoPath, Revision, Workspace, WorkspaceBookmarks, WorkspaceKey,
@@ -144,7 +145,7 @@ enum ReviewEdit {
     Note(String),
     ReadStop {
         id: String,
-        fingerprint: Option<u64>,
+        fingerprint: Option<StopMark>,
     },
     FeedbackSent(Box<SentEdit>),
     GuideRequest(Option<GuideRequest>),
