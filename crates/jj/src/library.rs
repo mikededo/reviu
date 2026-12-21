@@ -1304,6 +1304,21 @@ fn invalid(text: String) -> PortError {
     PortError::InvalidData(text)
 }
 
+/// The repository at `root` with two of its commits, loaded as a diff reads them.
+#[cfg(test)]
+pub(super) fn commit_pair(
+    root: &Path,
+    base: &CommitId,
+    head: &CommitId,
+) -> Result<(Arc<ReadonlyRepo>, Commit, Commit), PortError> {
+    let session = Session::open(root)?;
+    Ok((
+        Arc::clone(&session.repo),
+        session.commit_hex(base)?,
+        session.commit_hex(head)?,
+    ))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

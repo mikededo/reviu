@@ -339,6 +339,10 @@ fn failed(error: impl std::fmt::Display) -> PortError {
 
 #[cfg(test)]
 mod tests {
+    use std::path::Path;
+
+    use reviu_core::domain::workspace::CommitId as ReviewCommitId;
+
     use super::*;
 
     #[test]
@@ -348,5 +352,230 @@ mod tests {
         assert!(sizes_could_match(0, 0));
         assert!(!sizes_could_match(100, 202));
         assert!(!sizes_could_match(1_000, 58_000_000));
+    }
+
+    struct Case {
+        name: &'static str,
+        base: Vec<(&'static str, String)>,
+        head: Vec<(&'static str, String)>,
+        drops_a_file: bool,
+    }
+
+    fn lines(count: usize, label: &str) -> String {
+        (0..count).map(|line| format!("{label} {line}\n")).collect()
+    }
+
+    fn edited(text: &str, from: &str, to: &str) -> String {
+        assert!(text.contains(from), "{from:?} is not in the text");
+        text.replacen(from, to, 1)
+    }
+
+    /// Exactly 10 bytes per line, so sizes land on the threshold.
+    fn ten_byte_lines(count: usize, label: char) -> String {
+        (0..count)
+            .map(|line| format!("{label} line{line:02}\n"))
+            .collect()
+    }
+
+    fn cases() -> Vec<Case> {
+        let big = lines(20_000, "big");
+        let notes = lines(10, "note");
+        let edited_notes = edited(&notes, "note 3\n", "note three\n");
+        let shared = ten_byte_lines(20, 'm');
+        let source = edited(&shared, "m line19\n", "m LINE19\n");
+        vec![
+            Case {
+                name: "identical rename",
+                base: vec![("a.txt", lines(20, "a"))],
+                head: vec![("b.txt", lines(20, "a"))],
+                drops_a_file: false,
+            },
+            Case {
+                name: "rename with an edit",
+                base: vec![("a.txt", lines(20, "a"))],
+                head: vec![("b.txt", edited(&lines(20, "a"), "a 4\n", "a four\n"))],
+                drops_a_file: false,
+            },
+            Case {
+                name: "copy from a modified file",
+                base: vec![("notes.txt", notes.clone())],
+                head: vec![
+                    ("notes.txt", edited_notes.clone()),
+                    ("copy.txt", format!("{edited_notes}copied\n")),
+                ],
+                drops_a_file: false,
+            },
+            Case {
+                name: "large modified file beside small new files",
+                base: vec![("big.pen", big.clone()), ("notes.txt", notes.clone())],
+                head: vec![
+                    ("big.pen", edited(&big, "big 7\n", "big seven\n")),
+                    ("notes.txt", edited_notes.clone()),
+                    ("copy.txt", format!("{edited_notes}copied\n")),
+                    ("other.txt", lines(5, "other")),
+                ],
+                drops_a_file: true,
+            },
+            Case {
+                name: "large file alone in its folder, with a new sibling and a rename",
+                base: vec![
+                    ("design/big.pen", big.clone()),
+                    ("old/moved.txt", lines(12, "moved")),
+                ],
+                head: vec![
+                    ("design/big.pen", edited(&big, "big 9\n", "big nine\n")),
+                    ("design/moved.txt", lines(12, "moved")),
+                ],
+                drops_a_file: true,
+            },
+            Case {
+                name: "empty files beside a large file alone in its folder",
+                base: vec![
+                    ("design/big.pen", big.clone()),
+                    ("gone/empty.txt", String::new()),
+                ],
+                head: vec![
+                    ("design/big.pen", edited(&big, "big 11\n", "big eleven\n")),
+                    ("design/empty.txt", String::new()),
+                ],
+                drops_a_file: true,
+            },
+            Case {
+                name: "large file alone in its folder, with a new sibling two folders could have lost",
+                base: vec![
+                    ("design/big.pen", big.clone()),
+                    ("kept/a.txt", "shared\n".to_string()),
+                    ("kept/b.txt", "kept\n".to_string()),
+                    ("zgone/a.txt", "shared\n".to_string()),
+                ],
+                head: vec![
+                    ("design/big.pen", edited(&big, "big 12\n", "big twelve\n")),
+                    ("design/a.txt", "shared\n".to_string()),
+                    ("kept/b.txt", "kept\n".to_string()),
+                ],
+                drops_a_file: true,
+            },
+            Case {
+                name: "a whole new folder copied from a modified file",
+                base: vec![("big.pen", big.clone()), ("src/notes.ts", notes.clone())],
+                head: vec![
+                    ("big.pen", edited(&big, "big 13\n", "big thirteen\n")),
+                    ("src/notes.ts", edited_notes.clone()),
+                    ("fresh/notes.ts", format!("{edited_notes}copied\n")),
+                    ("fresh/other.ts", lines(4, "fresh")),
+                ],
+                drops_a_file: true,
+            },
+            Case {
+                name: "new file exactly half the size of its source",
+                base: vec![("big.pen", big.clone()), ("m.txt", shared.clone())],
+                head: vec![
+                    ("big.pen", edited(&big, "big 15\n", "big fifteen\n")),
+                    ("m.txt", source.clone()),
+                    ("half.txt", ten_byte_lines(10, 'm')),
+                ],
+                drops_a_file: true,
+            },
+            Case {
+                name: "new file just under half the size of its source",
+                base: vec![("m.txt", shared.clone())],
+                head: vec![
+                    ("m.txt", source.clone()),
+                    ("under.txt", format!("{}m line9\n", ten_byte_lines(9, 'm'))),
+                ],
+                drops_a_file: true,
+            },
+        ]
+    }
+
+    fn run_jj(root: &Path, args: &[&str]) -> String {
+        let output = std::process::Command::new("jj")
+            .current_dir(root)
+            .args(["--config", "snapshot.max-new-file-size=0"])
+            .args(args)
+            .output()
+            .expect("run jj");
+        assert!(
+            output.status.success(),
+            "jj {args:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        String::from_utf8(output.stdout).expect("utf-8")
+    }
+
+    fn write_tree(root: &Path, files: &[(&str, String)]) {
+        for entry in std::fs::read_dir(root).expect("read checkout") {
+            let path = entry.expect("entry").path();
+            if path
+                .file_name()
+                .is_some_and(|name| name == ".jj" || name == ".git")
+            {
+                continue;
+            }
+            if path.is_dir() {
+                std::fs::remove_dir_all(&path).expect("clear dir");
+            } else {
+                std::fs::remove_file(&path).expect("clear file");
+            }
+        }
+        for (path, text) in files {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().expect("parent")).expect("create dir");
+            std::fs::write(path, text).expect("write");
+        }
+    }
+
+    fn commit(root: &Path, files: &[(&str, String)]) -> ReviewCommitId {
+        write_tree(root, files);
+        run_jj(root, &["commit", "-m", "case"]);
+        let id = run_jj(root, &["log", "-r", "@-", "--no-graph", "-T", "commit_id"]);
+        ReviewCommitId::new(id.trim())
+    }
+
+    #[test]
+    fn records_match_jj_in_every_case_the_size_filter_decides() {
+        let jj_runs = std::process::Command::new("jj")
+            .arg("--version")
+            .output()
+            .is_ok_and(|output| output.status.success());
+        if !jj_runs {
+            return;
+        }
+        let temp = tempfile::tempdir().expect("temp dir");
+        run_jj(temp.path(), &["git", "init", "repo"]);
+        let root = temp.path().join("repo");
+        let ranges: Vec<_> = cases()
+            .into_iter()
+            .map(|case| {
+                run_jj(&root, &["new", "root()"]);
+                let base = commit(&root, &case.base);
+                let head = commit(&root, &case.head);
+                (case, base, head)
+            })
+            .collect();
+
+        for (case, base, head) in ranges {
+            let (repo, base, head) =
+                super::super::library::commit_pair(&root, &base, &head).expect("commits");
+            let git_repo = get_git_repo(repo.store()).expect("git backend");
+            let changes = TreeChanges::between(
+                &git_repo,
+                &find_tree(&git_repo, tree_id(&base).expect("base tree")).expect("base"),
+                &find_tree(&git_repo, tree_id(&head).expect("head tree")).expect("head"),
+            )
+            .expect("changes");
+            assert_eq!(
+                !changes.unmatchable_modifications().is_empty(),
+                case.drops_a_file,
+                "{}: whether the filter drops a file",
+                case.name
+            );
+            assert_eq!(
+                copy_records(&repo, &base, &head).expect("ours"),
+                backend_records(&repo, &base, &head).expect("jj's"),
+                "{}",
+                case.name
+            );
+        }
     }
 }
