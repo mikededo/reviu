@@ -51,6 +51,11 @@ impl Desktop {
         let worker = self.deliveries.borrow_mut().remove(&request);
         if let Some(worker) = worker {
             self.apply(worker.join().unwrap_or_else(|_| unknown(request)));
+            if self.state.borrow().ready_to_close_after_feedback()
+                && let Some(request_close) = self.request_close.borrow().as_ref()
+            {
+                request_close();
+            }
         }
         self.resume_delivery_waiters();
     }
@@ -72,8 +77,7 @@ impl Desktop {
         }
     }
 
-    pub(crate) fn prepare_to_close(&self) -> bool {
-        self.drain_deliveries();
+    pub(super) fn prepare_to_close(&self) -> bool {
         self.retry_failed_feedback();
         if let Some(done) = self.save_barrier() {
             let _ = done.recv();

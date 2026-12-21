@@ -138,7 +138,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
             });
             project::install(&host, cx.dialogs.clone(), &desktop);
             let window = cx.window.clone();
-            desktop.on_update_restart(move || window.request_close());
+            desktop.on_request_close(move || window.request_close());
             let closing = desktop.clone();
             cx.on_close_requested(move || closing.close_requested());
             let activation = update::Stamp::embedded().map(|stamp| {

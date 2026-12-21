@@ -179,6 +179,7 @@ pub(super) struct Feedback {
     open: Option<Checkout>,
     sessions: BTreeMap<Checkout, Session>,
     deliveries: BTreeMap<u64, Delivery>,
+    close_after_delivery: bool,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -298,6 +299,24 @@ impl Feedback {
 impl AppState {
     pub fn feedback_version(&self) -> u64 {
         self.feedback.version
+    }
+
+    pub fn defer_close_for_feedback(&mut self) -> bool {
+        let sending = !self.feedback.deliveries.is_empty();
+        if self.feedback.close_after_delivery != sending {
+            self.feedback.close_after_delivery = sending;
+            self.feedback.changed();
+        }
+        sending
+    }
+
+    pub fn ready_to_close_after_feedback(&self) -> bool {
+        self.feedback.close_after_delivery && self.feedback.deliveries.is_empty()
+    }
+
+    pub(in crate::app) fn feedback_close_notice(&self) -> Option<&'static str> {
+        (self.feedback.close_after_delivery && !self.feedback.deliveries.is_empty())
+            .then_some("Enviando feedback… Reviu se cerrará al terminar.")
     }
 
     pub fn protects_feedback(&self, root: &Path, workspace: &str) -> bool {
@@ -581,6 +600,7 @@ fn displayed_head(state: &AppState, checkout: &Checkout) -> Option<CommitId> {
 fn can_send(state: &AppState, entry: &WorkspaceEntry, checkout: &Checkout) -> bool {
     entry.review_error.is_none()
         && !state.feedback.sending(checkout)
+        && !state.feedback.close_after_delivery
         && displayed_head(state, checkout).is_some()
 }
 

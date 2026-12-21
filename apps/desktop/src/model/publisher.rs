@@ -559,7 +559,7 @@ impl ScalarInput {
             repo_state,
             needs_project,
             error: error.map(str::to_string),
-            notice: state.notice.as_ref().map(|notice| notice.text.clone()),
+            notice: view::notice_text(state).map(str::to_owned),
             show_hidden: state.show_hidden,
             set_apart: state.settings.set_apart,
             simplified_tests: state.settings.simplified_tests,
@@ -584,7 +584,7 @@ impl ScalarInput {
             && self.repo_state == repo_state
             && self.needs_project == needs_project
             && self.error.as_deref() == error
-            && self.notice.as_deref() == state.notice.as_ref().map(|notice| notice.text.as_str())
+            && self.notice.as_deref() == view::notice_text(state)
             && self.show_hidden == state.show_hidden
             && self.set_apart == state.settings.set_apart
             && self.simplified_tests == state.settings.simplified_tests

@@ -27,6 +27,12 @@ use crate::domain::theme::{
 };
 use crate::domain::workspace::{CommitId, Repo, WorkspaceBookmarks, WorkspaceParent};
 
+pub fn notice_text(state: &AppState) -> Option<&str> {
+    state
+        .feedback_close_notice()
+        .or_else(|| state.notice.as_ref().map(|notice| notice.text.as_str()))
+}
+
 pub fn update_notice(state: &AppState) -> Option<UpdateNotice> {
     state.update_notice
 }

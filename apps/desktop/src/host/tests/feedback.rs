@@ -406,6 +406,34 @@ fn switching_projects_waits_for_delivery_and_its_review_save() {
 }
 
 #[test]
+fn requesting_close_keeps_the_window_responsive_until_delivery_and_saves_once() {
+    let harness = fixture();
+    let (threads, started, unblock) = gated();
+    let (desktop, mut app) = open(&harness, threads.clone(), (1100., 720.));
+    let requests = std::rc::Rc::new(std::cell::Cell::new(0));
+    let requested = requests.clone();
+    desktop.on_request_close(move || requested.set(requested.get() + 1));
+    app.click("feedback-send");
+    assert!(app.wait_until(|_| started.try_recv().is_ok()));
+
+    assert!(!desktop.close_requested());
+    assert!(!desktop.close_requested());
+    assert!(app.wait_until(|app| {
+        app.texts()
+            .iter()
+            .any(|text| text == "Enviando feedback… Reviu se cerrará al terminar.")
+    }));
+    assert_eq!(requests.get(), 0);
+    assert!(harness.reviews.saved.lock().unwrap().is_empty());
+
+    unblock.send(()).unwrap();
+    assert!(app.wait_until(|_| requests.get() == 1));
+    assert!(desktop.close_requested());
+    assert_saved(&harness);
+    assert_eq!(threads.messages.lock().unwrap().len(), 1);
+}
+
+#[test]
 fn shutting_down_during_delivery_persists_the_result_before_returning() {
     let harness = fixture();
     let (threads, started, unblock) = gated();
@@ -450,7 +478,7 @@ fn closing_warns_once_about_an_unsaved_receipt_and_then_lets_go() {
     let (desktop, mut app) = open(&harness, threads, (1100., 720.));
     app.click("feedback-send");
     assert!(app.wait_until(|app| app.shown("feedback-sent")));
-    assert!(!desktop.prepare_to_close());
+    assert!(!desktop.close_requested());
     assert!(
         desktop
             .state
@@ -459,5 +487,5 @@ fn closing_warns_once_about_an_unsaved_receipt_and_then_lets_go() {
             .as_ref()
             .is_some_and(|notice| notice.text.contains("pendientes de guardar"))
     );
-    assert!(desktop.prepare_to_close());
+    assert!(desktop.close_requested());
 }

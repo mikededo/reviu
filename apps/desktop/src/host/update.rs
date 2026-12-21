@@ -89,7 +89,7 @@ impl Desktop {
         }
     }
 
-    pub(crate) fn on_update_restart(&self, request_close: impl Fn() + 'static) {
+    pub(crate) fn on_request_close(&self, request_close: impl Fn() + 'static) {
         self.request_close.replace(Some(Box::new(request_close)));
     }
 
@@ -153,6 +153,10 @@ impl Desktop {
     }
 
     pub(crate) fn close_requested(&self) -> bool {
+        if self.state.borrow_mut().defer_close_for_feedback() {
+            self.publish();
+            return false;
+        }
         if !self.restarting() {
             return self.prepare_to_close();
         }

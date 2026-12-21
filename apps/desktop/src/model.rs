@@ -113,7 +113,7 @@ pub(crate) fn full_value_with_images(
 ) -> Value {
     let route = route_name(state);
     let (repo_state, error, needs_project) = repo_projection(state);
-    let notice = state.notice.as_ref().map(|notice| notice.text.as_str());
+    let notice = view::notice_text(state);
     let tab = tab_name(state);
     Value::record([
         (
