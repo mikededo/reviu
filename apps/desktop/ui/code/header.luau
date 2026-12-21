@@ -20,6 +20,8 @@ export type Env = {
 	dispatch: Dispatch,
 	comment_file: (string) -> (),
 	comment_disabled: () -> boolean,
+	-- A still copy drawn during motion: nothing in it takes focus.
+	preview: boolean?,
 	on_visible: ((boolean, any?) -> ())?,
 	ref: any?,
 }
@@ -370,6 +372,57 @@ local Header = ui.component(function(props: { payload: FileHeader, current: (() 
 		}
 	end
 
+	-- In the header rather than the body: a moving body is drawn as a still
+	-- copy, and a button there would vanish while it slides.
+	local function held_controls(): Node
+		local look: { [any]: any } = {
+			h = 22,
+			px = "$space.4",
+			py = 0,
+			shrink = 0,
+			items = "center",
+			border = 1,
+			border_color = "$border.strong",
+			color = "$text.secondary",
+			bg = "transparent",
+			ui.text { "Mostrar", text_size = "$font.size.sm" },
+		}
+		local button: Node
+		if env.preview then
+			look.rounded = "$radius.full"
+			button = ui.row(look)
+		else
+			look.id = `show-large-{payload.file}`
+			look.label = "Mostrar el diff"
+			look.hover = { bg = "$hover" }
+			look.active = { bg = "$pressed" }
+			look.focus = { outline = 2, outline_offset = 0, outline_color = "$focus.ring" }
+			look.cursor = "pointer"
+			look.on_focus = focus_on
+			look.on_blur = focus_off
+			look.on_click = function()
+				dispatch("show_large_file", payload.file)
+			end
+			button = Button(look)
+		end
+		return ui.row {
+			shrink = 0,
+			items = "center",
+			gap = "$space.4",
+			ui.show(function(): boolean
+				return not compact()
+			end, function(): Node
+				return ui.text {
+					id = if env.preview then nil else `held-large-{payload.file}`,
+					"No se muestra por su tamaño",
+					text_size = "$font.size.sm",
+					color = "$text.tertiary",
+				}
+			end),
+			button,
+		}
+	end
+
 	local title = if payload.old_path and payload.old_path ~= payload.path
 		then `{payload.old_path} → {payload.path}`
 		else payload.path
@@ -432,6 +485,9 @@ local Header = ui.component(function(props: { payload: FileHeader, current: (() 
 		},
 		counts(payload),
 	})
+	table.insert(row_props, ui.show(function(): boolean
+		return live().held == true
+	end, held_controls))
 	table.insert(row_props, ui.show(function(): boolean
 		return compact()
 	end, function(): Node

@@ -3132,26 +3132,34 @@ fn a_large_file_waits_behind_its_note_until_shown_and_the_limit_saves() {
     });
     let (_, mut app) = ready_shell(&harness);
     open_workspace(&mut app, "workspace-a", "a");
-    let note = r#"#diff-list >> "No se muestra por su tamaño: 3 líneas cambiadas""#;
-    assert!(app.wait_until(|app| app.shown(note)), "{}", app.tree());
+    // The header says why and offers the button; the body is a short hatch.
+    assert!(
+        app.wait_until(|app| app.shown("held-large-1")),
+        "{}",
+        app.tree()
+    );
+    assert_eq!(app.text("held-large-1"), "No se muestra por su tamaño");
     assert!(app.find(r#"#diff-list >> "added""#).is_none());
-    // The button sits at the end of the note's row, against the right edge.
+    let text = app.bounds("held-large-1");
     let button = app.bounds("show-large-1");
-    let text = app.bounds(note);
-    assert!(text.x + text.width <= button.x, "{text:?} {button:?}");
-    assert!(
-        (button.y + button.height / 2. - (text.y + text.height / 2.)).abs() < 1.,
-        "{text:?} {button:?}"
-    );
     let seen = app.bounds(r#"#diff-list row 1 >> role:checkbox"#);
-    assert!(
-        (button.x + button.width - (seen.x + seen.width)).abs() < 0.5,
-        "{button:?} {seen:?}"
-    );
+    assert!(text.x + text.width <= button.x, "{text:?} {button:?}");
+    assert!(button.x + button.width < seen.x, "{button:?} {seen:?}");
+    for bounds in [text, seen] {
+        assert!(
+            (button.y + button.height / 2. - (bounds.y + bounds.height / 2.)).abs() < 1.,
+            "{bounds:?} {button:?}"
+        );
+    }
+    let body = app.bounds("held-body-1");
+    assert!(body.y >= button.y + button.height, "{body:?} {button:?}");
+    assert!((body.height - 3. * 19.).abs() < 0.5, "{body:?}");
 
     app.click("show-large-1");
     assert!(app.wait_until(|app| app.shown(r#"#diff-list >> "added""#)));
-    assert!(app.find(note).is_none());
+    assert!(app.find("held-large-1").is_none());
+    assert!(app.find("show-large-1").is_none());
+    assert!(app.find("held-body-1").is_none());
     assert!(
         harness.saved().is_empty(),
         "showing one file is not a setting"

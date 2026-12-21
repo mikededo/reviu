@@ -648,6 +648,7 @@ pub(crate) fn row_view_value(
             seen,
             collapsed,
             selected,
+            held,
         } => Value::record([
             ("type", Value::from("file_header")),
             row_field,
@@ -662,6 +663,7 @@ pub(crate) fn row_view_value(
             ("seen", Value::Bool(*seen)),
             ("collapsed", Value::Bool(*collapsed)),
             ("selected", Value::Bool(*selected)),
+            ("held", Value::Bool(*held)),
         ]),
         RowView::Tail { omitted } => Value::record([
             ("type", Value::from("tail")),

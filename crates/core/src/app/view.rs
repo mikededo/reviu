@@ -1254,6 +1254,8 @@ pub enum RowView {
         seen: bool,
         collapsed: bool,
         selected: bool,
+        /// Its body waits behind the size note: the header offers to show it.
+        held: bool,
     },
     Tail {
         omitted: Option<u32>,
@@ -1682,6 +1684,7 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
                     .iter()
                     .find(|entry| entry.workspace.name == open.name)
                     .is_some_and(|entry| entry.review.is_seen(file_diff));
+            let collapsed = open.collapsed.contains(&file_diff.path);
             Some(RowView::FileHeader {
                 file,
                 path: file_diff.path.as_str().to_string(),
@@ -1693,8 +1696,14 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
                 additions: file_diff.additions,
                 deletions: file_diff.deletions,
                 seen,
-                collapsed: open.collapsed.contains(&file_diff.path),
+                collapsed,
                 selected: open.selected.contains(&file),
+                held: !collapsed
+                    && crate::app::diff_rows::held_back(
+                        file_diff,
+                        state.settings.large_diff_lines,
+                        &open.shown_large,
+                    ),
             })
         }
         Row::Tail { file } => Some(RowView::Tail {

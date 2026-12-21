@@ -594,8 +594,22 @@ local function split(row: SplitLine, env: Env): Node
 	}
 end
 
+-- A held file's body is a short band of the hatch an empty side wears: the
+-- header says why and offers to show it.
+local HELD_LINES = 3
+
 -- Against the right edge, ending where the header's controls end.
 local function note(row: Note, env: Env): Node
+	if row.note == "large" then
+		return ui.div(Hatch.fill {
+			id = if env.preview then nil else `held-body-{row.file}`,
+			w_full = true,
+			h = function(): number
+				return line_code:get() * HELD_LINES
+			end,
+			on_visible = env.on_visible,
+		})
+	end
 	local props: { [any]: any } = {
 		w_full = true,
 		items = "center",
@@ -616,30 +630,6 @@ local function note(row: Note, env: Env): Node
 			color = "$text.tertiary",
 		},
 	}
-	local dispatch = env.dispatch
-	if row.note == "large" and dispatch and not env.preview then
-		table.insert(props, Button {
-			id = `show-large-{row.file}`,
-			label = "Mostrar el diff",
-			h = 22,
-			px = "$space.4",
-			py = 0,
-			shrink = 0,
-			items = "center",
-			border = 1,
-			border_color = "$border.strong",
-			color = "$text.secondary",
-			bg = "transparent",
-			hover = { bg = "$hover" },
-			active = { bg = "$pressed" },
-			focus = { outline = 2, outline_offset = 0, outline_color = "$focus.ring" },
-			cursor = "pointer",
-			on_click = function()
-				dispatch("show_large_file", row.file)
-			end,
-			ui.text { "Mostrar", text_size = "$font.size.sm" },
-		})
-	end
 	return ui.row(props)
 end
 

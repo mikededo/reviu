@@ -40,6 +40,8 @@ export type FileHeader = {
 	seen: boolean,
 	collapsed: boolean,
 	selected: boolean,
+	-- Its body waits behind the size note.
+	held: boolean,
 }
 
 export type HunkHeader = {
@@ -150,6 +152,10 @@ local function row_text(row: RowView): string
 		elseif right then
 			return right.text
 		end
+		return ""
+	end
+	-- A held body shows no text: its header says why.
+	if row.note == "large" then
 		return ""
 	end
 	return note_label(row.note, row.lines)

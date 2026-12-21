@@ -605,6 +605,7 @@ local function view(
 			laid_y = nil :: number?,
 			laid_height = nil :: number?,
 			payload = payload,
+			live = nil :: (() -> any)?,
 			inline_drafts = nil :: (() -> { any })?,
 			syntax = nil :: rows.SyntaxPaint?,
 		}
@@ -680,6 +681,11 @@ local function view(
 		end
 		if payload.type == "file_header" then
 			entry.header = true
+			-- The payload it last drew. Not live_payload(): a capture can run once the
+			-- next model is in, whose row at this index may be another.
+			entry.live = function(): any
+				return payload_cache
+			end
 			return header.view(payload, {
 				compact = current_compact,
 				comment_file = comment_file,
@@ -1123,7 +1129,9 @@ local function view(
 			return pieces
 		end
 		for _, entry in visible_rows do
-			local el, payload = entry.element, entry.payload
+			-- A header's copy shows it as it last drew, not as it was first mounted.
+			local live = entry.live
+			local el, payload = entry.element, if live then live() else entry.payload
 			if el and el.y and el.height and payload then
 				local y = el.y - list.y
 				if y + el.height > 0 and y < list.height then
@@ -1577,6 +1585,7 @@ local function view(
 			end
 			return CollapseMotion.unfold_view(unfold, current_layout(), unfold_progress, workspace_key, function(payload: any): Node
 				return header.view(payload, {
+					preview = true,
 					compact = current_compact,
 					dispatch = function() end,
 					comment_file = function() end,

@@ -1660,6 +1660,20 @@ fn a_large_file_waits_behind_a_note_until_shown_and_again_when_its_patch_changes
             })
             .collect()
     }
+    // The header offers the button only while its body is the held note.
+    fn offers_show(state: &AppState) -> bool {
+        use reviu_core::app::view::{RowView, row_view};
+        let header = open(state)
+            .rows
+            .rows
+            .iter()
+            .position(|row| row == Row::FileHeader { file: 1 })
+            .expect("header row");
+        matches!(
+            row_view(state, header),
+            Some(RowView::FileHeader { held: true, .. })
+        )
+    }
     let held = vec![
         Row::FileHeader { file: 1 },
         Row::Note {
@@ -1676,6 +1690,7 @@ fn a_large_file_waits_behind_a_note_until_shown_and_again_when_its_patch_changes
     );
     open_diff(&mut state, "a", patch(3));
     assert_eq!(big_rows(&state), held);
+    assert!(offers_show(&state));
     assert!(
         open(&state)
             .rows
@@ -1686,6 +1701,7 @@ fn a_large_file_waits_behind_a_note_until_shown_and_again_when_its_patch_changes
     );
 
     assert!(update(&mut state, Msg::ShowLargeFile(1)).is_empty());
+    assert!(!offers_show(&state));
     assert_eq!(
         big_rows(&state).len(),
         2 + 3,
@@ -1717,6 +1733,11 @@ fn a_large_file_waits_behind_a_note_until_shown_and_again_when_its_patch_changes
     // The old patch back is not the one asked for any more.
     reload(&mut state, patch(3));
     assert_eq!(big_rows(&state), held);
+    // A folded file has no body to show.
+    update(&mut state, Msg::ToggleCollapsed(1));
+    assert!(!offers_show(&state));
+    update(&mut state, Msg::ToggleCollapsed(1));
+    assert!(offers_show(&state));
     // Next change stops at the note: the file's changes are behind it.
     let note_row = open(&state)
         .rows

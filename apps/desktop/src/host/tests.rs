@@ -3471,6 +3471,68 @@ fn a_visible_file_body_folds_away_without_moving_the_pinned_header() {
 }
 
 #[test]
+fn the_copy_of_a_header_that_slides_down_shows_it_as_it_last_drew() {
+    // Every text under the opening body, and the ids of its nodes.
+    let opening = |app: &TestApp| {
+        let scene = app.ui.scene.borrow();
+        let mut texts = Vec::new();
+        let mut nodes = app
+            .handle
+            .find("diff-opening-body")
+            .into_iter()
+            .collect::<Vec<_>>();
+        while let Some(node) = nodes.pop() {
+            if let NodeKind::Text { text, .. } = scene.kind(node) {
+                texts.push(text.to_string());
+            }
+            nodes.extend(scene.children(node));
+        }
+        texts
+    };
+    for (case, show) in [("shown since it mounted", true), ("still held", false)] {
+        // Only f06 is above the limit.
+        let mut lines = [1; 12];
+        lines[6] = 3;
+        let (_fixture, desktop, mut app) = reading_files(&lines, 5, 0.);
+        desktop.apply(Msg::SetLargeDiffLines(2));
+        app.settle();
+        assert!(app.wait_until(|app| app.shown("show-large-6")), "{case}");
+        if show {
+            desktop.apply(Msg::ShowLargeFile(6));
+            app.settle();
+            assert!(
+                app.wait_until(|app| app.find("show-large-6").is_none()),
+                "{case}"
+            );
+        }
+        desktop.apply(Msg::ToggleCollapsed(5));
+        app.settle();
+        assert!(app.wait_until(|app| app.find("diff-collapsing-body").is_none()));
+        app.frames(2);
+        desktop.apply(Msg::ToggleCollapsed(5));
+        app.settle();
+        app.frames(2);
+        let texts = opening(&app);
+        assert!(
+            texts.iter().any(|text| text == "f06.rs"),
+            "{case}: {texts:?}"
+        );
+        assert_eq!(
+            texts.iter().any(|text| text == "Mostrar"),
+            !show,
+            "{case}: {texts:?}"
+        );
+        // The copy draws the button's look, never a second target.
+        assert!(
+            app.find(r#"#diff-opening-body >> #show-large-6"#).is_none(),
+            "{case}"
+        );
+        assert!(app.wait_until(|app| app.find("diff-opening-body").is_none()));
+        assert_eq!(app.error(), None);
+    }
+}
+
+#[test]
 fn an_opening_file_pushes_the_files_below_down_as_it_shows() {
     for (case, lines) in [("short", [3; 12]), ("taller than the window", [40; 12])] {
         let (_fixture, desktop, mut app) = reading_files(&lines, 5, 0.);
