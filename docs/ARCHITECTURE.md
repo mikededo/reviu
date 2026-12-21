@@ -10,7 +10,7 @@ A cached task can make a switch feel immediate. It cannot prove that the same ch
 
 A partial diff can drive reading and navigation while a large patch loads. Only the complete diff can replace a cached review, supply counts, or anchor feedback. Both reads use the same immutable endpoints. A preview never displaces a complete diff already on screen.
 
-A complete diff may reuse work only when the reused part matches what jj would produce. Rendered file patches are cached on disk by paths and file versions, not by range or workspace, so a section never outlives its content. Rename detection may skip a modified file only when its size rules out jj's similarity threshold.
+A complete diff may reuse work only when the reused part matches what jj would produce. Rendered file patches are cached on disk by paths and file versions, not by range or workspace, so a section never outlives its content. A render that reads a file over 1 MiB uses a store of its own, so gix's delta cache does not keep the file once the diff is shown. Rename detection may skip a modified file only when its size rules out jj's similarity threshold.
 
 Visibility is a reading preference. Derive filtered views from the accepted diff so changing a filter cannot invalidate a draft or make a file look newly reviewed.
 

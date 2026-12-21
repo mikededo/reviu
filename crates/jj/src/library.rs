@@ -59,6 +59,8 @@ use jj_lib::revset::RevsetParseContext;
 use jj_lib::revset::RevsetWorkspaceContext;
 use jj_lib::revset::UserRevsetExpression;
 use jj_lib::settings::UserSettings;
+use jj_lib::signing::Signer;
+use jj_lib::store::Store;
 use jj_lib::ui_path::RepoPathUiConverter;
 use jj_lib::working_copy::SnapshotOptions;
 use jj_lib::workspace::Workspace;
@@ -90,6 +92,9 @@ const STACK_LIMIT: usize = 4096;
 const PREVIEW_HUGE_FILE_BYTES: u64 = 1024 * 1024;
 const PREVIEW_MAX_PATHS: usize = 256;
 const PREVIEW_MAX_BYTES: u64 = 8 * 1024 * 1024;
+// gix's delta cache keeps up to 64 bases, so reading only smaller files keeps
+// little.
+const OWN_STORE_FILE_BYTES: u64 = 1024 * 1024;
 
 type DiffKey = (JjCommitId, JjCommitId);
 
@@ -144,6 +149,7 @@ impl DiffRead {
 
 pub(super) struct PreparedDiff {
     repo: Arc<ReadonlyRepo>,
+    store_path: PathBuf,
     patches: Option<Arc<PatchCache>>,
     base: Commit,
     head: Commit,
@@ -156,6 +162,7 @@ impl PreparedDiff {
         let mut diff = self.read.finish(|| {
             compute_diff_between(
                 &self.repo,
+                &self.store_path,
                 &self.range,
                 &self.base,
                 &self.head,
@@ -263,6 +270,7 @@ impl Library {
             let read = session.shared.join((base.id().clone(), head.id().clone()));
             Ok(PreparedDiff {
                 repo: Arc::clone(&session.repo),
+                store_path: session.workspace.repo_path().join("store"),
                 patches: self.patches.clone(),
                 base,
                 head,
@@ -819,6 +827,7 @@ impl Session {
 
 fn compute_diff_between(
     repo: &ReadonlyRepo,
+    store_path: &Path,
     range: &DiffRange,
     base_commit: &Commit,
     head_commit: &Commit,
@@ -832,10 +841,7 @@ fn compute_diff_between(
     if !base_commit.has_conflict() && !head_commit.has_conflict() {
         copies.add_records(super::copies::copy_records(repo, base_commit, head_commit)?);
     }
-    let patch = match patches {
-        Some(patches) => cached_git_diff(repo, &before, &after, &copies, patches)?,
-        None => git_diff(repo, &before, &after, &EverythingMatcher, &copies)?,
-    };
+    let patch = cached_git_diff(repo, store_path, &before, &after, &copies, patches)?;
     diff_from_patch(range, &patch)
 }
 
@@ -919,14 +925,65 @@ fn diff_from_patch(range: &DiffRange, patch: &str) -> Result<ReviewDiff, PortErr
     })
 }
 
+/// The store that reads `entries`' files. gix keeps the old side of a large
+/// file as a delta base, and the session's store would hold it for as long as
+/// Reviu runs, so large files get a store of their own. Opening one loads the
+/// pack indexes again, which costs more than rendering small files.
+fn render_store(
+    repo: &ReadonlyRepo,
+    store_path: &Path,
+    entries: &[CopiesTreeDiffEntry],
+) -> Result<Arc<Store>, PortError> {
+    let Ok(git_repo) = get_git_repo(repo.store()) else {
+        return Ok(Arc::clone(repo.store()));
+    };
+    if !reads_large_file(&git_repo, entries)? {
+        return Ok(Arc::clone(repo.store()));
+    }
+    let backend = default_backend_factories()
+        .load_backend(repo.settings(), store_path)
+        .map_err(|error| invalid(error.to_string()))?;
+    Ok(Store::new(
+        backend,
+        Signer::new(None, Vec::new()),
+        repo.store().merge_options().clone(),
+    ))
+}
+
+fn reads_large_file(
+    git_repo: &gix::Repository,
+    entries: &[CopiesTreeDiffEntry],
+) -> Result<bool, PortError> {
+    for entry in entries {
+        let Ok(values) = &entry.values else {
+            continue;
+        };
+        for value in values.before.iter().chain(values.after.iter()) {
+            let Some(TreeValue::File { id, .. }) = value else {
+                continue;
+            };
+            let oid = gix::ObjectId::try_from(id.as_bytes())
+                .map_err(|error| invalid(error.to_string()))?;
+            let header = git_repo
+                .find_header(oid)
+                .map_err(|error| invalid(error.to_string()))?;
+            if header.size() > OWN_STORE_FILE_BYTES {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 /// The same patch as [`git_diff`] over every path, with only the sections
 /// the cache lacks rendered.
 fn cached_git_diff(
     repo: &ReadonlyRepo,
+    store_path: &Path,
     before: &MergedTree,
     after: &MergedTree,
     copies: &CopyRecords,
-    patches: &PatchCache,
+    patches: Option<&PatchCache>,
 ) -> Result<String, PortError> {
     let entries: Vec<CopiesTreeDiffEntry> = before
         .diff_with_copies(after, &EverythingMatcher, copies)
@@ -935,7 +992,11 @@ fn cached_git_diff(
     let keys: Vec<Option<SectionKey>> = entries.iter().map(SectionKey::of).collect();
     let cached: Vec<Option<String>> = keys
         .iter()
-        .map(|key| key.as_ref().and_then(|key| patches.get(key)))
+        .map(|key| {
+            key.as_ref()
+                .zip(patches)
+                .and_then(|(key, patches)| patches.get(key))
+        })
         .collect();
     let missing: Vec<CopiesTreeDiffEntry> = entries
         .into_iter()
@@ -943,7 +1004,8 @@ fn cached_git_diff(
         .filter_map(|(entry, section)| section.is_none().then_some(entry))
         .collect();
     let expected = missing.len();
-    let rendered = git_diff_entries(repo, before, after, missing)?;
+    let store = render_store(repo, store_path, &missing)?;
+    let rendered = git_diff_entries(&store, before, after, missing)?;
     let fresh = split_sections(&rendered);
     if fresh.len() != expected {
         return Err(invalid(format!(
@@ -959,7 +1021,7 @@ fn cached_git_diff(
             continue;
         }
         let section = fresh.next().expect("one section per missing path");
-        if let Some(key) = key {
+        if let (Some(key), Some(patches)) = (key, patches) {
             patches.put(key, section);
         }
         patch.push_str(section);
@@ -968,7 +1030,7 @@ fn cached_git_diff(
 }
 
 fn git_diff_entries(
-    repo: &ReadonlyRepo,
+    store: &Arc<Store>,
     before: &MergedTree,
     after: &MergedTree,
     entries: Vec<CopiesTreeDiffEntry>,
@@ -979,13 +1041,13 @@ fn git_diff_entries(
     let materialize = ConflictMaterializeOptions {
         marker_style: ConflictMarkerStyle::Diff,
         marker_len: None,
-        merge: repo.store().merge_options().clone(),
+        merge: store.merge_options().clone(),
     };
     let mut buffer = Vec::new();
     let mut formatter = PlainTextFormatter::new(&mut buffer);
     show_git_diff(
         &mut formatter,
-        repo.store(),
+        store,
         futures::stream::iter(entries).boxed(),
         Diff {
             before: before.labels(),

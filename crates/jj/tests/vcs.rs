@@ -1176,7 +1176,16 @@ fn numbered_lines(count: usize, label: &str) -> String {
 }
 
 fn commit_all(root: &Path, description: &str) -> CommitId {
-    run_jj(root, &["commit", "-m", description]);
+    run_jj(
+        root,
+        &[
+            "--config",
+            "snapshot.max-new-file-size=0",
+            "commit",
+            "-m",
+            description,
+        ],
+    );
     CommitId::new(
         run_jj(root, &["log", "-r", "@-", "--no-graph", "-T", "commit_id"])
             .trim()
@@ -1241,10 +1250,20 @@ fn a_cached_patch_reads_back_as_the_rendered_diff_after_a_restart_and_follows_ed
     let fixture = setup();
     let root = &fixture.root;
     let cache = fixture._temp.path().join("patches");
-    fs::write(root.join("big.txt"), numbered_lines(5_000, "old")).expect("write big");
+    // Over 1 MiB, so the file is read through a store of its own.
+    let unchanged = numbered_lines(80_000, "same");
+    fs::write(
+        root.join("big.txt"),
+        numbered_lines(5_000, "old") + &unchanged,
+    )
+    .expect("write big");
     fs::write(root.join("small.txt"), "small\n").expect("write small");
     let base = commit_all(root, "base");
-    fs::write(root.join("big.txt"), numbered_lines(5_000, "new")).expect("rewrite big");
+    fs::write(
+        root.join("big.txt"),
+        numbered_lines(5_000, "new") + &unchanged,
+    )
+    .expect("rewrite big");
     let head = commit_all(root, "rewrite");
     fs::write(root.join("small.txt"), "small, edited\n").expect("edit small");
     let edited = commit_all(root, "edit beside the rewrite");
@@ -1257,6 +1276,12 @@ fn a_cached_patch_reads_back_as_the_rendered_diff_after_a_restart_and_follows_ed
             .expect("compare")
     };
     let rendered = compare(&JjCli::new(), &head);
+    let counts: Vec<_> = rendered
+        .files
+        .iter()
+        .map(|file| (file.path.as_str(), file.additions, file.deletions))
+        .collect();
+    assert_eq!(counts, vec![("big.txt", 5_000, 5_000)]);
     assert_eq!(
         compare(&JjCli::with_patch_cache(cache.clone()), &head),
         rendered
