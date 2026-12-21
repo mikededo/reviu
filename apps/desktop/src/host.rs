@@ -36,6 +36,7 @@ use crate::syntax::{self, FileKey, HighlightedFile, RowSyntax, SyntaxCache};
 
 pub(crate) const UNSAVED_FEEDBACK: &str = "unsaved feedback";
 const DISPATCH_ACTION: &str = "app.dispatch";
+const FILE_SYNTAX_WORKERS: usize = 2;
 
 mod drafts;
 mod feedback;
@@ -163,6 +164,8 @@ pub(crate) fn install(
         syntax_jobs: Cell::new(0),
         syntax_version: Cell::new(0),
         syntax_signal: host.shared(syntax::VERSION_KEY, Value::Num(0.)),
+        file_syntax: RefCell::new(SyntaxCache::for_files()),
+        file_syntax_pending: Cell::new(None),
         file_syntax_in_flight: RefCell::new(HashMap::new()),
         file_syntax_jobs: Cell::new(0),
         blame_version: Cell::new(0),
@@ -269,6 +272,8 @@ pub(crate) struct Desktop {
     syntax_jobs: Cell<u64>,
     syntax_version: Cell<u64>,
     syntax_signal: Shared,
+    file_syntax: RefCell<SyntaxCache>,
+    file_syntax_pending: Cell<Option<QueuedFileSyntax>>,
     file_syntax_in_flight: RefCell<HashMap<FileKey, u64>>,
     file_syntax_jobs: Cell<u64>,
     pub(crate) blame_version: Cell<u64>,
@@ -968,7 +973,7 @@ impl Desktop {
                 return Value::Nil;
             };
             let key = FileKey::from_text(path, text.fingerprint());
-            if let Some(entry) = self.syntax.borrow_mut().get(&key) {
+            if let Some(entry) = self.file_syntax.borrow_mut().get(&key) {
                 let spans = entry.line_spans(line_index);
                 return Value::record([
                     ("text", Value::from(line)),
@@ -978,9 +983,9 @@ impl Desktop {
             if self.file_syntax_in_flight.borrow().contains_key(&key) {
                 return Value::record([("text", Value::from(line)), ("spans", Value::Nil)]);
             }
-            (line.to_string(), key, text.as_str().to_string())
+            (line.to_string(), key, Arc::clone(content))
         };
-        self.schedule_file_highlight(key, path.to_string(), source);
+        self.schedule_file_highlight(key, source);
         Value::record([
             ("text", Value::from(line_text.as_str())),
             ("spans", Value::Nil),
@@ -1032,10 +1037,19 @@ impl Desktop {
         ])
     }
 
-    fn schedule_file_highlight(&self, key: FileKey, path: String, source: String) {
-        if self.file_syntax_in_flight.borrow().contains_key(&key) {
+    fn schedule_file_highlight(&self, key: FileKey, source: Arc<FileContent>) {
+        self.file_syntax_pending
+            .set(Some(QueuedFileSyntax { key, source }));
+        self.pump_file_syntax();
+    }
+
+    fn pump_file_syntax(&self) {
+        if self.file_syntax_in_flight.borrow().len() >= FILE_SYNTAX_WORKERS {
             return;
         }
+        let Some(QueuedFileSyntax { key, source }) = self.file_syntax_pending.take() else {
+            return;
+        };
         let job = self.file_syntax_jobs.get().saturating_add(1);
         self.file_syntax_jobs.set(job);
         self.file_syntax_in_flight
@@ -1043,7 +1057,10 @@ impl Desktop {
             .insert(key.clone(), job);
         let results = self.results.clone();
         std::thread::spawn(move || {
-            let highlighted = syntax::highlight_text(&path, &source);
+            let highlighted = match source.as_ref() {
+                FileContent::Text(text) => syntax::highlight_text(&key.path, text.as_str()),
+                _ => HighlightedFile::Plain,
+            };
             results.push(Reply::FileSyntax(FileSyntaxCompletion {
                 key,
                 job,
@@ -1060,9 +1077,10 @@ impl Desktop {
             }
             in_flight.remove(&completion.key);
         }
-        self.syntax
+        self.file_syntax
             .borrow_mut()
             .insert(completion.key, completion.highlighted);
+        self.pump_file_syntax();
         let version = self.syntax_version.get().saturating_add(1);
         self.syntax_version.set(version);
         let _ = self.syntax_signal.set(Value::Num(version as f64));
@@ -2468,6 +2486,11 @@ struct SyntaxCompletion {
     generation: u64,
     job: u64,
     highlighted: HighlightedFile,
+}
+
+struct QueuedFileSyntax {
+    key: FileKey,
+    source: Arc<FileContent>,
 }
 
 struct FileSyntaxCompletion {

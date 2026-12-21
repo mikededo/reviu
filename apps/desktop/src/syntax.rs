@@ -10,7 +10,9 @@ use zeron_syntax::{
 
 pub(crate) const VERSION_KEY: &str = "app.syntax.version";
 
-const CACHE_CAPACITY: usize = 64;
+const CACHE_ENTRIES: usize = 64;
+const DIFF_CACHE_BYTES: usize = 48 * 1024 * 1024;
+const FILE_CACHE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum SyntaxToken {
@@ -114,9 +116,28 @@ struct HunkHighlight {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct FileHighlight {
     hunks: Vec<HunkHighlight>,
+    bytes: usize,
 }
 
 impl FileHighlight {
+    fn new(hunks: Vec<HunkHighlight>) -> Self {
+        let bytes = 2 * size_of::<usize>()
+            + size_of::<Self>()
+            + allocation_bytes(&hunks)
+            + hunks
+                .iter()
+                .map(|hunk| {
+                    allocation_bytes(&hunk.lines)
+                        + hunk
+                            .lines
+                            .iter()
+                            .map(|line| allocation_bytes(&line.old) + allocation_bytes(&line.new))
+                            .sum::<usize>()
+                })
+                .sum::<usize>();
+        Self { hunks, bytes }
+    }
+
     pub(crate) fn old_spans(&self, hunk: usize, line: usize) -> &[SyntaxSpan] {
         self.hunks
             .get(hunk)
@@ -135,9 +156,22 @@ impl FileHighlight {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(crate) struct TextHighlight {
     lines: Vec<Vec<SyntaxSpan>>,
+    bytes: usize,
+}
+
+fn allocation_bytes<T>(values: &Vec<T>) -> usize {
+    values.capacity() * size_of::<T>()
 }
 
 impl TextHighlight {
+    fn new(lines: Vec<Vec<SyntaxSpan>>) -> Self {
+        let bytes = 2 * size_of::<usize>()
+            + size_of::<Self>()
+            + allocation_bytes(&lines)
+            + lines.iter().map(allocation_bytes).sum::<usize>();
+        Self { lines, bytes }
+    }
+
     pub(crate) fn line_spans(&self, line: usize) -> Option<&[SyntaxSpan]> {
         self.lines.get(line).map(Vec::as_slice)
     }
@@ -157,31 +191,45 @@ impl HighlightedFile {
             Self::Plain | Self::Highlighted(_) => &[],
         }
     }
+
+    fn allocated_bytes(&self) -> usize {
+        match self {
+            Self::Plain => 0,
+            Self::Highlighted(file) => file.bytes,
+            Self::Text(file) => file.bytes,
+        }
+    }
 }
 
 pub(crate) struct SyntaxCache {
-    capacity: usize,
-    entries: HashMap<FileKey, HighlightedFile>,
+    budget: usize,
+    used: usize,
+    entries: HashMap<FileKey, (HighlightedFile, usize)>,
     order: VecDeque<FileKey>,
 }
 
 impl Default for SyntaxCache {
     fn default() -> Self {
-        Self::with_capacity(CACHE_CAPACITY)
+        Self::with_budget(DIFF_CACHE_BYTES)
     }
 }
 
 impl SyntaxCache {
-    fn with_capacity(capacity: usize) -> Self {
+    pub(crate) fn for_files() -> Self {
+        Self::with_budget(FILE_CACHE_BYTES)
+    }
+
+    fn with_budget(budget: usize) -> Self {
         Self {
-            capacity,
+            budget,
+            used: 0,
             entries: HashMap::new(),
             order: VecDeque::new(),
         }
     }
 
     pub(crate) fn get(&mut self, key: &FileKey) -> Option<HighlightedFile> {
-        let entry = self.entries.get(key)?.clone();
+        let entry = self.entries.get(key)?.0.clone();
         if let Some(position) = self.order.iter().position(|known| known == key) {
             self.order.remove(position);
             self.order.push_back(key.clone());
@@ -190,19 +238,35 @@ impl SyntaxCache {
     }
 
     pub(crate) fn insert(&mut self, key: FileKey, value: HighlightedFile) {
-        if self.capacity == 0 {
+        let overhead = 2 * (size_of::<FileKey>() + key.path.capacity())
+            + size_of::<(HighlightedFile, usize)>();
+        if overhead > self.budget {
             return;
         }
+        let bytes = overhead + value.allocated_bytes();
+        let (value, bytes) = if bytes <= self.budget {
+            (value, bytes)
+        } else {
+            (HighlightedFile::Plain, overhead)
+        };
         if let Some(position) = self.order.iter().position(|known| known == &key) {
             self.order.remove(position);
+            self.remove(&key);
         }
         self.order.push_back(key.clone());
-        self.entries.insert(key, value);
-        while self.entries.len() > self.capacity {
+        self.used += bytes;
+        self.entries.insert(key, (value, bytes));
+        while self.used > self.budget || self.entries.len() > CACHE_ENTRIES {
             let Some(oldest) = self.order.pop_front() else {
                 break;
             };
-            self.entries.remove(&oldest);
+            self.remove(&oldest);
+        }
+    }
+
+    fn remove(&mut self, key: &FileKey) {
+        if let Some((_, bytes)) = self.entries.remove(key) {
+            self.used -= bytes;
         }
     }
 }
@@ -219,7 +283,7 @@ pub(crate) fn highlight_text(path: &str, text: &str) -> HighlightedFile {
     if lines.is_empty() || lines.iter().all(Vec::is_empty) {
         return HighlightedFile::Plain;
     }
-    HighlightedFile::Text(Arc::new(TextHighlight { lines }))
+    HighlightedFile::Text(Arc::new(TextHighlight::new(lines)))
 }
 
 pub(crate) fn highlight_file(file: &FileDiff) -> HighlightedFile {
@@ -279,7 +343,7 @@ pub(crate) fn highlight_file(file: &FileDiff) -> HighlightedFile {
     if !any {
         return HighlightedFile::Plain;
     }
-    HighlightedFile::Highlighted(Arc::new(FileHighlight { hunks }))
+    HighlightedFile::Highlighted(Arc::new(FileHighlight::new(hunks)))
 }
 
 fn side_size(file: &FileDiff, old: bool) -> usize {
@@ -1993,27 +2057,31 @@ diff --git a/src/a.rs b/src/a.rs
     }
 
     #[test]
-    fn cache_reuses_entries_within_its_bound() {
-        let mut cache = SyntaxCache::with_capacity(2);
-        let one = FileKey {
-            path: "src/one.rs".to_string(),
-            fingerprint: 1,
+    fn cache_reuses_recent_entries_and_evicts_by_allocated_bytes() {
+        let mut cache = SyntaxCache::with_budget(4096);
+        let recent = FileKey::from_text("recent.rs", 1);
+        let old = FileKey::from_text("old.rs", 2);
+        let next = FileKey::from_text("next.rs", 3);
+        let highlighting = |spans| {
+            HighlightedFile::Text(Arc::new(TextHighlight::new(vec![vec![
+                SyntaxSpan {
+                    start: 0,
+                    end: 1,
+                    token: SyntaxToken::Keyword
+                };
+                spans
+            ]])))
         };
-        let two = FileKey {
-            path: "src/two.rs".to_string(),
-            fingerprint: 2,
-        };
-        let three = FileKey {
-            path: "src/three.rs".to_string(),
-            fingerprint: 3,
-        };
-        cache.insert(one.clone(), HighlightedFile::Plain);
-        cache.insert(two.clone(), HighlightedFile::Plain);
-        assert!(matches!(cache.get(&one), Some(HighlightedFile::Plain)));
-        cache.insert(three.clone(), HighlightedFile::Plain);
-        assert!(matches!(cache.get(&one), Some(HighlightedFile::Plain)));
-        assert!(cache.get(&two).is_none());
-        assert!(matches!(cache.get(&three), Some(HighlightedFile::Plain)));
+        cache.insert(recent.clone(), highlighting(2));
+        cache.insert(old.clone(), highlighting(120));
+        assert!(cache.get(&recent).is_some());
+        cache.insert(next.clone(), highlighting(120));
+        assert_eq!(cache.get(&recent).unwrap().line_spans(0).len(), 2);
+        assert!(cache.get(&old).is_none());
+        assert_eq!(cache.get(&next).unwrap().line_spans(0).len(), 120);
+        cache.insert(old.clone(), highlighting(300));
+        assert_eq!(cache.get(&old), Some(HighlightedFile::Plain));
+        assert!(cache.get(&next).is_some());
     }
 
     #[test]

@@ -446,6 +446,36 @@ fn mounted_runs(app: &mut TestApp, line: &str) -> Option<(usize, bool)> {
 }
 
 #[test]
+fn file_highlight_waits_for_a_slot_and_keeps_the_latest_request() {
+    let (desktop, mut app) = mount(&harness(), 1000., 600.);
+    let key = |path| FileKey::from_text(path, 1);
+    let held = key("first.rs");
+    let still_running = key("second.rs");
+    desktop
+        .file_syntax_in_flight
+        .borrow_mut()
+        .extend([(held.clone(), 100), (still_running.clone(), 101)]);
+    let source = Arc::new(FileContent::Text(FileText::new("fn main() {}\n".into())));
+    let skipped = key("third.rs");
+    let latest = key("fourth.rs");
+    desktop.schedule_file_highlight(skipped.clone(), source.clone());
+    desktop.schedule_file_highlight(latest.clone(), source);
+    assert_eq!(desktop.file_syntax_in_flight.borrow().len(), 2);
+    assert!(!desktop.file_syntax_in_flight.borrow().contains_key(&latest));
+
+    desktop.complete_file_syntax(FileSyntaxCompletion {
+        key: held,
+        job: 100,
+        highlighted: HighlightedFile::Plain,
+    });
+    assert_eq!(desktop.file_syntax_in_flight.borrow().len(), 2);
+    assert!(desktop.file_syntax_in_flight.borrow().contains_key(&latest));
+    assert!(app.wait_until(|_| desktop.file_syntax.borrow_mut().get(&latest).is_some()));
+    assert_eq!(desktop.file_syntax_in_flight.borrow().len(), 1);
+    assert!(desktop.file_syntax.borrow_mut().get(&skipped).is_none());
+}
+
+#[test]
 fn text_shows_before_highlighting_and_recolors_after_a_diff_refresh() {
     let mut fixture = harness();
     set_files(&mut fixture, &[("src/a.rs", "fn main() {}\n")]);
