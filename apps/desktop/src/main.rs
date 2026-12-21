@@ -54,7 +54,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
     let config = FileConfigStore::new(PathBuf::from(home).join(".reviu/config.toml"));
     let store = Arc::new(FsStore::default_location()?.with_config(config.clone()));
     let data_dir = store.base().to_path_buf();
-    let patch_cache = data_dir.join("patches");
+    let patch_cache = reviu_store::default_cache_location()?.join("patches");
     let ports = Ports {
         vcs: repository::vcs(&vcs_dir, Some(&patch_cache)),
         reviews: store.clone() as Arc<dyn ReviewStore>,

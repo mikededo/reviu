@@ -728,6 +728,50 @@ fn expire_guide_dir(dir: &Path) -> Result<bool, PortError> {
     }
 }
 
+/// Where Reviu keeps data it can rebuild, such as rendered diffs: out of
+/// backups and free for the system to purge.
+pub fn default_cache_location() -> Result<PathBuf, PortError> {
+    default_cache_from(
+        env::var_os("HOME"),
+        env::var_os("XDG_CACHE_HOME"),
+        cfg!(target_os = "macos"),
+    )
+}
+
+fn default_cache_from(
+    home: Option<OsString>,
+    xdg: Option<OsString>,
+    macos: bool,
+) -> Result<PathBuf, PortError> {
+    let home = home.filter(|value| !value.is_empty());
+    let xdg = xdg.filter(|value| !value.is_empty());
+    let base = if macos {
+        let home = home.ok_or_else(|| {
+            PortError::InvalidData("HOME is not set; cannot locate the cache directory".into())
+        })?;
+        PathBuf::from(home)
+            .join("Library")
+            .join("Caches")
+            .join("reviu")
+    } else if let Some(xdg) = xdg {
+        PathBuf::from(xdg).join("reviu")
+    } else {
+        let home = home.ok_or_else(|| {
+            PortError::InvalidData(
+                "neither XDG_CACHE_HOME nor HOME is set; cannot locate the cache directory".into(),
+            )
+        })?;
+        PathBuf::from(home).join(".cache").join("reviu")
+    };
+    if !base.is_absolute() {
+        return Err(PortError::InvalidData(format!(
+            "default cache directory is not absolute: {}",
+            base.display()
+        )));
+    }
+    Ok(base)
+}
+
 fn default_base_from(
     home: Option<OsString>,
     xdg: Option<OsString>,
@@ -837,6 +881,39 @@ mod tests {
         let mut reader = std::io::Cursor::new(input);
         assert!(read_image_bytes(&mut reader).is_err());
         assert_eq!(reader.position(), MAX_IMAGE_BYTES + 1);
+    }
+
+    #[test]
+    fn default_cache_directory_follows_the_platform_and_rejects_relative_paths() {
+        assert_eq!(
+            default_cache_from(Some(OsString::from("/home/me")), None, true).unwrap(),
+            PathBuf::from("/home/me/Library/Caches/reviu")
+        );
+        assert_eq!(
+            default_cache_from(
+                Some(OsString::from("/home/me")),
+                Some(OsString::from("/cache")),
+                false
+            )
+            .unwrap(),
+            PathBuf::from("/cache/reviu")
+        );
+        assert_eq!(
+            default_cache_from(Some(OsString::from("/home/me")), None, false).unwrap(),
+            PathBuf::from("/home/me/.cache/reviu")
+        );
+        assert!(matches!(
+            default_cache_from(Some(OsString::from(".")), None, true),
+            Err(PortError::InvalidData(_))
+        ));
+        assert!(matches!(
+            default_cache_from(None, Some(OsString::from("relative")), false),
+            Err(PortError::InvalidData(_))
+        ));
+        assert!(matches!(
+            default_cache_from(None, None, true),
+            Err(PortError::InvalidData(_))
+        ));
     }
 
     #[test]
