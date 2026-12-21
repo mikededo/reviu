@@ -1,5 +1,6 @@
 --!strict
--- A table of cases or values: a measured grid with no rules.
+-- A table of cases or values, on the surface the other figures share: as wide as
+-- what it holds, with a hairline under each row.
 
 local Common = require("./common")
 local Prose = require("../prose")
@@ -10,10 +11,12 @@ type Props = { visual: Visual, width: () -> number }
 
 type Geo = {
 	slots: { number },
+	outer: number,
 }
 
 local COLUMN_GAP = 24
-local ROW_PAD_Y = 7
+local ROW_PAD_Y = 9
+local SURFACE_PAD_Y = "$space.3"
 
 local function fit_columns(natural: { number }, available: number): { number }
 	local n = #natural
@@ -26,12 +29,7 @@ local function fit_columns(natural: { number }, available: number): { number }
 		sum += natural[j]
 	end
 	if sum <= available then
-		local extra = available - sum
-		for j = 1, n do
-			local share = if sum > 0 then natural[j] / sum else 1 / n
-			widths[j] = natural[j] + extra * share
-		end
-		return widths
+		return table.clone(natural)
 	end
 	local floor = math.min(available / n, 48)
 	local active: { boolean } = {}
@@ -88,31 +86,55 @@ local function fit_columns(natural: { number }, available: number): { number }
 	return widths
 end
 
+local function text_width(text: string, m: Common.Metrics, size: number, weight: number, line: number): number
+	local segments = Prose.segments(text)
+	if #segments == 0 then
+		return math.ceil(Common.measure(text, size, m.sans, weight, line).w)
+	end
+	local widest = 0
+	local width = 0
+	for _, segment in segments do
+		local font = if segment.code then Prose.code_family() else m.sans
+		local set = if segment.code
+			then m.weight_light
+			else if segment.strong then m.weight_semibold else weight
+		for index, piece in string.split(segment.text, "\n") do
+			if index > 1 then
+				widest = math.max(widest, width)
+				width = 0
+			end
+			width += Common.measure(piece, size, font, set, line).w
+		end
+	end
+	return math.ceil(math.max(widest, width))
+end
+
 local function layout(visual: Visual, parent_w: number): Geo
 	local m = Common.metrics()
 	local W = math.max(1, parent_w)
 	local columns = visual.columns
 	local n = #columns
-	local available = math.max(1, W - COLUMN_GAP * math.max(0, n - 1))
+	local available = math.max(1, W - Common.INSET_W - COLUMN_GAP * math.max(0, n - 1))
 	local natural: { number } = {}
 	for j = 1, n do
 		local column = columns[j]
-		local widest = Common.measure(column.title, m.size12, m.sans, m.weight_semibold, 17).w
+		local widest = text_width(column.title, m, m.size12, m.weight_semibold, m.line12)
 		for _, row in visual.rows do
 			local text = row[j]
 			if text ~= nil and text ~= "" then
-				local w = Common.measure(text, m.size14, m.sans, m.weight_regular, m.line14).w
-				widest = math.max(widest, w)
+				widest = math.max(widest, text_width(text, m, m.size14, m.weight_regular, m.line14))
 			end
 		end
 		natural[j] = math.max(1, widest)
 	end
 	local widths = fit_columns(natural, available)
 	local slots: { number } = {}
+	local outer = Common.INSET_W
 	for j = 1, n do
 		slots[j] = widths[j] + if j < n then COLUMN_GAP else 0
+		outer += slots[j]
 	end
-	return { slots = slots }
+	return { slots = slots, outer = math.min(W, outer) }
 end
 
 local Table = ui.component(function(props: Props): Node
@@ -156,38 +178,39 @@ local Table = ui.component(function(props: Props): Node
 		return cell_text(text, column_index, header)
 	end
 
-	local children: { Node } = {}
-	local header_cells: { Node } = {}
-	for j = 1, #props.visual.columns do
-		table.insert(header_cells, cell(props.visual.columns[j].title, j, true))
-	end
-	table.insert(children, ui.row {
-		w_full = true,
-		pt = ROW_PAD_Y,
-		pb = ROW_PAD_Y,
-		gap = 0,
-		items = "start",
-		shrink = 0,
-		table.unpack(header_cells),
-	})
-	for _, row in props.visual.rows do
-		local cells: { Node } = {}
-		for j = 1, #props.visual.columns do
-			local text = row[j]
-			table.insert(cells, cell(if text then text else "", j, false))
-		end
-		table.insert(children, ui.row {
+	local function row(cells: { Node }): Node
+		return ui.row {
 			w_full = true,
-			pt = ROW_PAD_Y,
-			pb = ROW_PAD_Y,
+			px = Common.INSET_PAD,
+			py = ROW_PAD_Y,
 			gap = 0,
 			items = "start",
 			shrink = 0,
 			table.unpack(cells),
-		})
+		}
+	end
+
+	local header_cells: { Node } = {}
+	for j = 1, #props.visual.columns do
+		table.insert(header_cells, cell(props.visual.columns[j].title, j, true))
+	end
+	local children: { Node } = { row(header_cells) }
+	for _, values in props.visual.rows do
+		local cells: { Node } = {}
+		for j = 1, #props.visual.columns do
+			local text = values[j]
+			table.insert(cells, cell(if text then text else "", j, false))
+		end
+		table.insert(children, ui.div { h = 1, w_full = true, shrink = 0, bg = "$border" })
+		table.insert(children, row(cells))
 	end
 	return ui.column {
-		w_full = true,
+		w = function(): number
+			return geo:get().outer
+		end,
+		py = SURFACE_PAD_Y,
+		bg = "$surface.sunken",
+		rounded = Common.INSET_RADIUS,
 		gap = 0,
 		items = "stretch",
 		shrink = 0,

@@ -67,52 +67,76 @@ local function base_props(style: Style): { [any]: any }
 	return props
 end
 
-local function code_family(): string
+function M.code_family(): string
 	local own = ui.theme.get("font.mono")
 	return if type(own) == "string" and own ~= "" then own else "mono"
 end
 
-local function parse_into(spans: { Node }, text: string, bold: boolean)
+export type Segment = { text: string, code: boolean, strong: boolean }
+
+local function code_span(text: string, index: number): (string?, number)
+	local _, last = string.find(text, "^`+", index)
+	local run = (last :: number) - index + 1
+	local from = (last :: number) + 1
+	while true do
+		local first, close = string.find(text, "`+", from)
+		if first == nil then
+			return nil, (last :: number) + 1
+		end
+		if (close :: number) - first + 1 == run then
+			local code = string.sub(text, (last :: number) + 1, first - 1)
+			if string.match(code, "^ .* $") ~= nil and string.match(code, "[^ ]") ~= nil then
+				code = string.sub(code, 2, -2)
+			end
+			return code, (close :: number) + 1
+		end
+		from = (close :: number) + 1
+	end
+end
+
+local function strong_close(text: string, from: number): number?
+	local index = from
+	while index <= #text do
+		if string.sub(text, index, index) == "`" then
+			local _, after = code_span(text, index)
+			index = after
+		elseif string.sub(text, index, index + 1) == "**" then
+			return index
+		else
+			index += 1
+		end
+	end
+	return nil
+end
+
+local function segments_into(out: { Segment }, text: string, strong: boolean)
 	local index = 1
 	local length = #text
 	local buffer: { string } = {}
 	local function flush()
-		if #buffer == 0 then
-			return
+		if #buffer > 0 then
+			table.insert(out, { text = table.concat(buffer), code = false, strong = strong })
+			buffer = {}
 		end
-		local props: { [any]: any } = { table.concat(buffer), literal = true }
-		if bold then
-			props.weight = "$font.weight.semibold"
-		end
-		table.insert(spans, ui.span(props))
-		buffer = {}
 	end
 	while index <= length do
 		local char = string.sub(text, index, index)
 		if char == "`" then
-			local close = string.find(text, "`", index + 1, true)
-			if close ~= nil then
+			local code, after = code_span(text, index)
+			if code ~= nil then
 				flush()
-				local code = string.sub(text, index + 1, close - 1)
 				if code ~= "" then
-					table.insert(spans, ui.span {
-						code,
-						literal = true,
-						-- A span takes a family's name, not a token.
-						font = code_family,
-						weight = "$font.weight.light",
-					})
+					table.insert(out, { text = code, code = true, strong = strong })
 				end
-				index = close + 1
 			else
-				table.insert(buffer, char)
-				index += 1
+				table.insert(buffer, string.sub(text, index, after - 1))
 			end
+			index = after
 		elseif char == "*" and string.sub(text, index, index + 1) == "**" then
-			local close = string.find(text, "**", index + 2, true)
+			local close = strong_close(text, index + 2)
 			if close ~= nil then
 				flush()
-				parse_into(spans, string.sub(text, index + 2, close - 1), true)
+				segments_into(out, string.sub(text, index + 2, close - 1), true)
 				index = close + 2
 			else
 				table.insert(buffer, "**")
@@ -126,20 +150,33 @@ local function parse_into(spans: { Node }, text: string, bold: boolean)
 	flush()
 end
 
+function M.segments(text: string): { Segment }
+	local out: { Segment } = {}
+	segments_into(out, text, false)
+	return out
+end
+
 -- `text` with its inline markup, laid out with `props`.
 function M.spans(text: string, props: { [any]: any }): Node
 	if string.find(text, "`", 1, true) == nil and string.find(text, "**", 1, true) == nil then
 		props[1] = text
 		return ui.text(props)
 	end
-	local spans: { Node } = {}
-	parse_into(spans, text, false)
-	if #spans == 0 then
+	local segments = M.segments(text)
+	if #segments == 0 then
 		props[1] = text
 		return ui.text(props)
 	end
-	for _, span in spans do
-		table.insert(props, span)
+	for _, segment in segments do
+		local span: { [any]: any } = { segment.text, literal = true }
+		if segment.code then
+			-- A span takes a family's name, not a token.
+			span.font = M.code_family
+			span.weight = "$font.weight.light"
+		elseif segment.strong then
+			span.weight = "$font.weight.semibold"
+		end
+		table.insert(props, ui.span(span))
 	end
 	return ui.rich(props)
 end
@@ -175,7 +212,8 @@ end
 
 -- Past this a line is too long to find the next one: prose keeps it however wide the
 -- page is, and code and figures take the room.
-local MEASURE = ui.raw(720, "reading measure of guide prose")
+M.MEASURE_W = 720
+local MEASURE = ui.raw(M.MEASURE_W, "reading measure of guide prose")
 
 function M.measured(content: Node): Node
 	return ui.column {

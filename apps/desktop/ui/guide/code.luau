@@ -8,6 +8,7 @@ local Hatch = require("../ds/hatch")
 local Rows = require("../code/rows")
 require("../ds/theme")
 local Comments = require("./comments")
+local Prose = require("./prose")
 
 type Dispatch = (string, any?) -> ()
 type Across = Rows.Across
@@ -32,6 +33,8 @@ local SPLIT_MIN = 760
 -- Side by side only while a line this long, or the longest one shown, fits in each
 -- half: two halves of wrapped code are harder to follow than one column.
 local SPLIT_COLUMNS = 100
+-- Past its longest line a block keeps this much, which the unwrapped rows also need.
+local END_ROOM = 32
 
 local SYNTAX_CACHE: { [string]: { any } } = {}
 
@@ -415,7 +418,7 @@ local Block = ui.component(function(props: Props): Node
 	local drafts = ui.computed(function(): { any }
 		return Comments.line_drafts(props.read, reference)
 	end)
-	local width = ui.use_state(0)
+	local available = ui.use_state(0)
 	local file_index = find_file(props.read, path)
 
 	local columns = 0
@@ -567,9 +570,15 @@ local Block = ui.component(function(props: Props): Node
 	end
 	local function mode(): string
 		if has_left and has_right then
-			return if width:get() >= split_min() then "split" else "unified"
+			return if available:get() >= split_min() then "split" else "unified"
 		end
 		return "single"
+	end
+
+	local function needed(): number
+		local sides = if mode() == "split" then 2 else 1
+		local side = NUMBER_W + NUMBER_GAP + math.ceil(columns * Rows.char_w()) + END_ROOM
+		return math.max(Prose.MEASURE_W, sides * side)
 	end
 
 	local bodies: { [string]: () -> Node } = { split = split_body, unified = unified_body, single = single_body }
@@ -586,23 +595,28 @@ local Block = ui.component(function(props: Props): Node
 		return bodies[parts[1]]()
 	end)
 	return ui.column {
-		id = `guide-code-{Comments.key_string(reference.key)}`,
 		w_full = true,
 		shrink = 0,
-		items = "stretch",
-		gap = 0,
-		pb = ui.raw(10, "code inset bottom padding"),
-		bg = "$surface.sunken",
-		rounded = ui.raw(8, "code inset radius"),
-		overflow = "hidden",
+		items = "start",
 		on_resize = function(size: Size)
 			local next_width = math.floor(size.w + 0.5)
-			if next_width ~= width:peek() then
-				width:set(next_width)
+			if next_width ~= available:peek() then
+				available:set(next_width)
 			end
 		end,
-		header(props, reference, file_index),
-		body,
+		ui.column {
+			id = `guide-code-{Comments.key_string(reference.key)}`,
+			w_full = true,
+			max_w = needed,
+			shrink = 0,
+			items = "stretch",
+			gap = 0,
+			bg = "$surface.sunken",
+			rounded = ui.raw(8, "code inset radius"),
+			overflow = "hidden",
+			header(props, reference, file_index),
+			body,
+		},
 	}
 end)
 

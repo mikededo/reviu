@@ -87,8 +87,10 @@ fn text_nodes(app: &mut TestApp, root: NodeId) -> Vec<(String, Rect)> {
     let mut out = Vec::new();
     let mut stack = vec![root];
     while let Some(node) = stack.pop() {
-        if let NodeKind::Text { text, .. } = scene.kind(node) {
-            out.push(((**text).to_string(), scene.bounds(node)));
+        match scene.kind(node) {
+            NodeKind::Text { text, .. } => out.push(((**text).to_string(), scene.bounds(node))),
+            NodeKind::RichText { text } => out.push((text.text().to_string(), scene.bounds(node))),
+            _ => {}
         }
         for child in scene.children(node).iter().rev() {
             stack.push(*child);
@@ -305,6 +307,21 @@ const TABLE_FIVE_COLUMNS_VISUAL: &str = r#"{
 	},
 }"#;
 
+const TABLE_CODE_VISUAL: &str = r#"{
+	type = "table",
+	columns = {
+		{ title = "Antes", tone = "before" },
+		{ title = "Después", tone = "after" },
+		{ title = "`iiiiiiiiiiiiiiii`" },
+	},
+	rows = {
+		{ "`` `p-2 ${tone}` ``", "`cn('p-2', tone)`", "`a`" },
+		{ "`'flex ' + tone`", "Sin arreglo: pasa a `tv()`", "" },
+		{ "**`x ** 2`**", "****", "" },
+		{ "`uno`\n`y otra línea`", "", "" },
+	},
+}"#;
+
 const IMAGES_VISUAL: &str = r#"{
 	type = "images",
 	items = {
@@ -342,6 +359,40 @@ fn database_tables_fit_at_every_width() {
 #[test]
 fn table_visual_fits_at_every_width() {
     check_all_widths(TABLE_FIVE_COLUMNS_VISUAL, "five column table");
+    check_all_widths(TABLE_CODE_VISUAL, "table of code");
+}
+
+#[test]
+fn a_table_shows_the_backticks_its_code_holds_and_keeps_its_columns_together() {
+    let (mut app, dir) = mount(TABLE_CODE_VISUAL, 1300);
+    assert_eq!(app.error(), None);
+    let figure = app.find("figure").expect("figure root");
+    let texts = text_nodes(&mut app, figure);
+    let cell = |text: &str| {
+        texts
+            .iter()
+            .find(|(drawn, _)| drawn == text)
+            .unwrap_or_else(|| panic!("no cell `{text}` in {texts:?}"))
+            .1
+    };
+    cell("`p-2 ${tone}`");
+    cell("Sin arreglo: pasa a tv()");
+    cell("x ** 2");
+    cell("****");
+    let widest = cell("'flex ' + tone");
+    let call = cell("cn('p-2', tone)");
+    let gap = call.x - (widest.x + widest.width);
+    assert!(
+        (24.0..25.0).contains(&gap),
+        "the second column starts {gap} after the widest cell of the first"
+    );
+    assert_eq!(
+        cell("iiiiiiiiiiiiiiii").height,
+        cell("Antes").height,
+        "a header set as code fits a line"
+    );
+    drop(app);
+    let _ = std::fs::remove_dir_all(dir);
 }
 
 #[test]

@@ -78,7 +78,7 @@ Write in the reviewer's language: Spanish, unless their rules below say otherwis
 }
 ```
 
-`start` and `end` are line numbers of the file on that `side`: `new` is the changed version, `old` the one before. For a change, reference the new side: Reviu shows what it replaced next to it. Use `old` only for code that was deleted. `excerpt` is the exact text of line `start`. Lines outside the diff are allowed, to show unchanged code that helps. Text accepts `` `code` ``, `**strong**` and blank lines between paragraphs, nothing else.
+`start` and `end` are line numbers of the file on that `side`: `new` is the changed version, `old` the one before. For a change, reference the new side: Reviu shows what it replaced next to it. Use `old` only for code that was deleted. `excerpt` is the exact text of line `start`. Lines outside the diff are allowed, to show unchanged code that helps. Text accepts `` `code` ``, `**strong**` and blank lines between paragraphs, nothing else. In prose and in the cells of a `table`, mark every piece of code as code: unmarked code is set as prose. Code that itself holds a backtick, like a template literal, goes between two: ``` `` `p-${size}` `` ```.
 
 ### Visuals
 
@@ -89,7 +89,7 @@ Both `stop.visual` and `context.visual` accept one of these. `tone` is `plain`, 
 | `flow` | where a value comes from, a decision, a sequence of calls | `graphs` (1–2, labelled when there are two): `nodes` (`id`, `text`, `detail?`, `tone?`, `question?`: true for a condition) and `edges` (`from`, `to`, `label?`). No cycles, ≤ 12 nodes, ≤ 5 steps long, ≤ 4 side by side |
 | `timeline` | dates, terms, an order in time | `events` (2–8, in order): `start`, `end?`, `label`, `note?`, `tone?` |
 | `tables` | a database change | `tables`: `name`, `state?` (`new`, `changed`, `removed`, `existing`), `columns` (`name`, `note?`, `state?`); `relations`: `from_table`, `from_column`, `to_table`, `label?`. Show only the columns that matter |
-| `table` | rules, cases, values before and after | `columns` (2–5): `title`, `tone?`; `rows` of as many cells |
+| `table` | rules, cases, values before and after | `columns` (2–5): `title`, `tone?`; `rows` of as many cells, which take `` `code` `` and `**strong**`; the other visuals show their text as written |
 | `images` | a visible change in the interface | `items` (1–4): `label`, `file` (path to a png, jpg or gif). Use screenshots already in this conversation or taken while you worked. Reviu copies them |
 
 ### Limits

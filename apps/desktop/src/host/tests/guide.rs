@@ -1540,9 +1540,7 @@ fn unified_code_shows_what_was_there_before_what_replaces_it() {
     assert!(tops.is_sorted(), "{tops:?}");
 }
 
-#[test]
-fn code_sits_side_by_side_only_where_its_lines_fit_each_half() {
-    let (old, new) = ("o".repeat(100), "n".repeat(100));
+fn harness_changing_a_line(old: String, new: String) -> Harness {
     let mut harness = harness(Some(sample_guide()));
     Arc::get_mut(&mut harness.vcs).expect("unique vcs").diff = Box::new(move |_, _| {
         let mut diff = super::code_diff();
@@ -1553,6 +1551,43 @@ fn code_sits_side_by_side_only_where_its_lines_fit_each_half() {
         .expect("patch parses");
         Ok(diff)
     });
+    harness
+}
+
+#[test]
+fn a_code_block_is_as_wide_as_its_longest_line_and_ends_with_its_last() {
+    let last = "guide-line:change|uno|0|0:new:3";
+    for columns in [10, 120, 400] {
+        let harness = harness_changing_a_line("o".repeat(columns), "n".repeat(columns));
+        let (desktop, app) = open_workspace(&harness, (1400., 900.));
+        let (_desktop, mut app) = open_guide(desktop, app);
+        app.click("guide-rail-uno");
+        assert!(app.wait_until(|app| app.find(last).is_some()));
+        app.frames(2);
+        let block = app.bounds("guide-code-change|uno|0|0");
+        let page = app.bounds("guide-block-cambio-uno").width;
+        let end = app.bounds(last);
+        let changed = app.bounds("guide-line:change|uno|0|0:new:2");
+        let lines = (end.y - changed.y) / changed.height;
+        match columns {
+            10 => assert_eq!((block.width, lines), (720., 1.), "the prose's measure"),
+            120 => assert!(
+                block.width < page && lines == 1.,
+                "{block:?} in {page}, {lines}"
+            ),
+            _ => assert!(
+                block.width == page && lines > 1.,
+                "{block:?} in {page}, {lines}"
+            ),
+        }
+        assert_eq!(block.y + block.height, end.y + end.height, "{columns}");
+        assert_eq!(app.error(), None);
+    }
+}
+
+#[test]
+fn code_sits_side_by_side_only_where_its_lines_fit_each_half() {
+    let harness = harness_changing_a_line("o".repeat(100), "n".repeat(100));
     let (desktop, app) = open_workspace(&harness, (1300., 900.));
     let (_desktop, mut app) = open_guide(desktop, app);
     app.click("guide-rail-uno");
@@ -1569,9 +1604,8 @@ fn code_sits_side_by_side_only_where_its_lines_fit_each_half() {
     assert!(app.wait_until(|app| {
         app.find(&after).is_some() && app.bounds(&after).y == app.bounds(&before).y
     }));
-    for id in [&before, &after] {
-        assert_eq!(app.bounds(id).height, line, "{id} wrapped");
-    }
+    let next = app.bounds("guide-line:change|uno|0|0:new:3").y;
+    assert_eq!(next, app.bounds(&after).y + line, "a half wrapped its line");
     assert_eq!(app.error(), None);
 }
 
