@@ -1148,6 +1148,10 @@ fn saves_are_ordered_and_run_off_the_ui_thread() {
     wait_contains(&mut app, "home", "a:unreviewed:");
 
     app.click("review-on");
+    // The worker folds saves still queued for one workspace into the latest,
+    // so the second click waits until the first save is under way.
+    let log = harness.log.clone();
+    assert!(app.wait_until(|_| log.contains("review.save:a")));
     app.click("review-off");
     let done = app.wait_until(|_| saved.lock().expect("saved lock").len() == 2);
     assert!(done, "both saves should finish");
