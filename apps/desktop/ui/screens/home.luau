@@ -742,7 +742,6 @@ local function view(
 		border = 1,
 		border_color = "$border",
 		rounded = "$radius.xl",
-		shadow = "$shadow.lg",
 		search,
 		ui.column {
 			w_full = true,
