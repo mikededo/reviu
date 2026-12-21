@@ -4,7 +4,7 @@ use std::path::PathBuf;
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer, Serialize};
 
-use crate::domain::diff::{Diff, FileDiff, Line};
+use crate::domain::diff::{Diff, FileDiff};
 use crate::domain::workspace::{CommitId, RepoPath};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -23,6 +23,10 @@ pub struct Anchor {
     pub start: u32,
     pub end: u32,
     pub excerpt: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub following_lines: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_base: Option<CommitId>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -182,39 +186,67 @@ impl WorkspaceReview {
 
 impl Anchor {
     pub fn state(&self, diff: &Diff) -> AnchorState {
-        if self.start == 0 || self.start > self.end {
-            return AnchorState::Outdated;
-        }
-        let Some(file) = diff.files.iter().find(|file| file.path == self.path) else {
-            return AnchorState::Outdated;
-        };
-        let lines: Vec<&Line> = file
-            .hunks
-            .iter()
-            .flat_map(|hunk| hunk.lines.iter())
-            .filter(|line| match self.side {
-                Side::Old => line.old_no.is_some(),
-                Side::New => line.new_no.is_some(),
-            })
-            .collect();
-        for number in self.start..=self.end {
-            let exists = lines.iter().any(|line| match self.side {
-                Side::Old => line.old_no == Some(number),
-                Side::New => line.new_no == Some(number),
-            });
-            if !exists {
-                return AnchorState::Outdated;
+        let file = diff.files.iter().find(|file| file.path == self.path);
+        file_lines(file)
+            .state(self)
+            .unwrap_or(AnchorState::Outdated)
+    }
+}
+
+pub(crate) struct FileLines<'a> {
+    old: BTreeMap<u32, &'a str>,
+    new: BTreeMap<u32, &'a str>,
+}
+
+pub(crate) fn file_lines(file: Option<&FileDiff>) -> FileLines<'_> {
+    let mut lines = FileLines {
+        old: BTreeMap::new(),
+        new: BTreeMap::new(),
+    };
+    let Some(file) = file else {
+        return lines;
+    };
+    for hunk in &file.hunks {
+        for line in &hunk.lines {
+            if let Some(number) = line.old_no {
+                lines.old.entry(number).or_insert(line.text.as_str());
+            }
+            if let Some(number) = line.new_no {
+                lines.new.entry(number).or_insert(line.text.as_str());
             }
         }
-        let first_text = lines.iter().find_map(|line| match self.side {
-            Side::Old if line.old_no == Some(self.start) => Some(&line.text),
-            Side::New if line.new_no == Some(self.start) => Some(&line.text),
-            _ => None,
-        });
-        if first_text.is_some_and(|text| text.as_str() == self.excerpt.as_str()) {
-            AnchorState::Valid
-        } else {
-            AnchorState::Outdated
+    }
+    lines
+}
+
+impl FileLines<'_> {
+    pub(crate) fn state(&self, anchor: &Anchor) -> Option<AnchorState> {
+        if anchor.start == 0 || anchor.start > anchor.end {
+            return Some(AnchorState::Outdated);
         }
+        let lines = match anchor.side {
+            Side::Old => &self.old,
+            Side::New => &self.new,
+        };
+        let following = anchor.end - anchor.start;
+        if !anchor.following_lines.is_empty() && anchor.following_lines.len() != following as usize
+        {
+            return Some(AnchorState::Outdated);
+        }
+        let mut count = 0;
+        for (&number, &text) in lines.range(anchor.start..=anchor.end) {
+            let expected = if number == anchor.start {
+                Some(&anchor.excerpt)
+            } else {
+                anchor
+                    .following_lines
+                    .get((number - anchor.start - 1) as usize)
+            };
+            if expected.is_some_and(|expected| expected != text) {
+                return Some(AnchorState::Outdated);
+            }
+            count += 1;
+        }
+        (count == following + 1).then_some(AnchorState::Valid)
     }
 }

@@ -1906,6 +1906,8 @@ fn add_guide_line_draft(
                 start: number,
                 end: number,
                 excerpt: text.clone(),
+                following_lines: Vec::new(),
+                context_base: None,
             })
         } else {
             Target::Guide {

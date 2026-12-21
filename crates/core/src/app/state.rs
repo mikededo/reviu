@@ -37,7 +37,7 @@ use crate::app::updates::{self, Changelog, UpdateCommits};
 use crate::domain::config::{Config, LaunchApp};
 use crate::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
 use crate::domain::review::{
-    Anchor, Comment, GuideRequest, ReviewStatus, Side, Target, WorkspaceReview,
+    Anchor, Comment, GuideRequest, ReviewStatus, Side, Target, WorkspaceReview, file_lines,
 };
 use crate::domain::workspace::{
     CommitId, RefsVersion, Repo, RepoPath, Revision, Workspace, WorkspaceBookmarks, WorkspaceKey,
@@ -5078,7 +5078,7 @@ fn side_number(line: &Line, side: Side) -> Option<u32> {
     }
 }
 
-fn anchor_excerpt(file: &FileDiff, side: Side, start: u32, end: u32) -> Option<String> {
+fn anchor_text(file: &FileDiff, side: Side, start: u32, end: u32) -> Option<Vec<String>> {
     if start == 0 || start > end {
         return None;
     }
@@ -5107,7 +5107,12 @@ fn anchor_excerpt(file: &FileDiff, side: Side, start: u32, end: u32) -> Option<S
             side_number(lines[index + offset], side) == Some(expected)
         });
         if contiguous {
-            return Some(lines[index].text.as_str().to_string());
+            return Some(
+                lines[index..index + span]
+                    .iter()
+                    .map(|line| line.text.to_string())
+                    .collect(),
+            );
         }
     }
     None
@@ -5218,19 +5223,24 @@ fn add_draft(state: &mut AppState, draft: DraftInput) -> Vec<Effect> {
         match target {
             DraftTargetInput::File => Ok((Target::File(path), head)),
             DraftTargetInput::Lines { side, start, end } => {
-                let Some(excerpt) = anchor_excerpt(file, side, start, end) else {
+                let Some(text) = anchor_text(file, side, start, end) else {
                     return Err(stale_target);
                 };
-                Ok((
-                    Target::Lines(Anchor {
-                        path,
-                        side,
-                        start,
-                        end,
-                        excerpt,
-                    }),
-                    head,
-                ))
+                let mut text = text.into_iter();
+                let mut anchor = Anchor {
+                    path,
+                    side,
+                    start,
+                    end,
+                    excerpt: text.next().expect("nonempty anchor"),
+                    following_lines: text.collect(),
+                    context_base: None,
+                };
+                let patch = &diff.files[index];
+                if !std::ptr::eq(patch, file) && file_lines(Some(patch)).state(&anchor).is_none() {
+                    anchor.context_base = Some(base);
+                }
+                Ok((Target::Lines(anchor), head))
             }
             DraftTargetInput::Guide { .. } => Err(stale_target),
         }

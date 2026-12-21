@@ -166,6 +166,8 @@ fn add_draft_anchors_range_captures_excerpt_and_saves_review() {
             start: 2,
             end: 2,
             excerpt: "removed".to_string(),
+            following_lines: Vec::new(),
+            context_base: None,
         })
     );
     assert_eq!(review.reviewed_at, Some(CommitId::new("a-head")));
@@ -200,12 +202,12 @@ fn add_draft_accepts_contiguous_ranges_on_both_sides() {
     open_diff(&mut state, "a", rich_diff("a-head"));
 
     let cases = [
-        ("src/a.rs", Side::Old, 1, 2, "context"),
-        ("src/a.rs", Side::New, 2, 3, "added"),
-        ("src/c.rs", Side::Old, 5, 6, "five"),
-        ("src/d.rs", Side::New, 20, 21, "twenty"),
+        ("src/a.rs", Side::Old, 1, 2, "context", "removed"),
+        ("src/a.rs", Side::New, 2, 3, "added", "added2"),
+        ("src/c.rs", Side::Old, 5, 6, "five", "six"),
+        ("src/d.rs", Side::New, 20, 21, "twenty", "twentyone"),
     ];
-    for (index, (path, side, start, end, excerpt)) in cases.into_iter().enumerate() {
+    for (index, (path, side, start, end, excerpt, following)) in cases.into_iter().enumerate() {
         let id = format!("range-{index}");
         let effects = update(
             &mut state,
@@ -236,6 +238,8 @@ fn add_draft_accepts_contiguous_ranges_on_both_sides() {
                 start,
                 end,
                 excerpt: excerpt.to_string(),
+                following_lines: vec![following.into()],
+                context_base: None,
             })
         );
     }
@@ -771,6 +775,8 @@ fn reload_reconciles_draft_journal_and_rejects_duplicate_ids() {
             start: 10,
             end: 10,
             excerpt: "ten".to_string(),
+            following_lines: Vec::new(),
+            context_base: None,
         }),
         body: "keep".to_string(),
         made_at: CommitId::new("a-head"),
@@ -1939,6 +1945,44 @@ fn context_reply(state: &mut AppState, row: usize, source: &str) -> Msg {
 }
 
 #[test]
+fn expanded_context_draft_stays_current_after_reopening_the_same_diff() {
+    let mut state = state_with_workspaces(&["a"]);
+    let diff = context_diff("a-head");
+    let source = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n";
+    open_diff(&mut state, "a", diff.clone());
+    let reply = context_reply(&mut state, 1, source);
+    update(&mut state, reply);
+    let effects = update(
+        &mut state,
+        Msg::AddDraft {
+            id: "context".into(),
+            workspace: "a".into(),
+            base: diff.range.base.clone(),
+            head: diff.range.head.clone(),
+            path: diff.files[0].path.clone(),
+            side: Side::Old,
+            start: 1,
+            end: 2,
+            body: "Check context".into(),
+        },
+    );
+    let [Effect::SaveReview { review, .. }] = effects.as_slice() else {
+        panic!("expected a draft save");
+    };
+    assert!(!drafts(&state)[0].outdated);
+
+    let mut restored = entry("a");
+    restored.review = serde_json::from_slice(&serde_json::to_vec(review).unwrap()).unwrap();
+    let mut reopened = state_with_entries(vec![restored]);
+    open_diff(&mut reopened, "a", diff);
+    assert!(open(&reopened).rows.expanded.is_empty());
+    assert!(!drafts(&reopened)[0].outdated);
+    let reply = context_reply(&mut reopened, 1, source);
+    update(&mut reopened, reply);
+    assert!(!drafts(&reopened)[0].outdated);
+}
+
+#[test]
 fn reading_position_tracks_the_same_side_and_line_when_context_arrives() {
     for layout in [DiffLayout::Unified, DiffLayout::Split] {
         let mut state = state_with_workspaces(&["a"]);
@@ -2436,6 +2480,63 @@ fn tree_counts_file_and_line_drafts_by_exact_path_including_outdated_anchors() {
 }
 
 #[test]
+fn preview_checks_every_commented_line_even_when_the_first_line_still_matches() {
+    let mut state = state_with_workspaces(&["a"]);
+    let mut original = rich_diff("a-head");
+    for index in [2, 3] {
+        original.files[0].hunks[0].lines[index].text = "}".to_string().into();
+    }
+    open_diff(&mut state, "a", original.clone());
+    update(
+        &mut state,
+        Msg::AddDraft {
+            id: "range".into(),
+            workspace: "a".into(),
+            base: original.range.base.clone(),
+            head: original.range.head.clone(),
+            path: original.files[0].path.clone(),
+            side: Side::New,
+            start: 2,
+            end: 4,
+            body: "Check range".into(),
+        },
+    );
+    let mut legacy = state.workspaces[0].review.drafts[0].clone();
+    legacy.id = "legacy".into();
+    legacy.target = serde_json::from_str(
+        r#"{"lines":{"path":"src/a.rs","side":"new","start":2,"end":4,"excerpt":"}"}}"#,
+    )
+    .unwrap();
+    state.workspaces[0].review.drafts.push(legacy);
+    let outdated = |state: &AppState| {
+        view::review_preview(state).files[0]
+            .items
+            .iter()
+            .map(|item| item.outdated)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(outdated(&state), [false, false]);
+    let mut middle_changed = original.clone();
+    middle_changed.files[0].hunks[0].lines[3].text = "changed".to_string().into();
+    let mut shifted = original.clone();
+    shifted.files[0].hunks[0].lines.remove(2);
+    for line in &mut shifted.files[0].hunks[0].lines[2..] {
+        line.new_no = line.new_no.map(|number| number - 1);
+    }
+    for candidate in [middle_changed, shifted] {
+        let request = open(&state).request;
+        update(
+            &mut state,
+            Msg::DiffLoaded {
+                request,
+                result: Ok(candidate),
+            },
+        );
+        assert_eq!(outdated(&state), [true, false]);
+    }
+}
+
+#[test]
 fn changing_only_the_base_updates_old_side_anchor_validity_and_restores_the_original() {
     let mut state = state_with_workspaces(&["a"]);
     let original = rich_diff("a-head");
@@ -2760,6 +2861,8 @@ fn reveal_draft_uses_the_header_for_whole_files_and_stale_lines_and_ignores_miss
                 start: 10,
                 end: 10,
                 excerpt: "previous excerpt".into(),
+                following_lines: Vec::new(),
+                context_base: None,
             }),
         ),
         ("gone", Target::File(RepoPath::new("gone.rs"))),

@@ -136,6 +136,8 @@ fn review_round_trip_and_default() {
                 start: 3,
                 end: 4,
                 excerpt: "let x = 1;".to_string(),
+                following_lines: vec!["let y = 2;".into()],
+                context_base: Some(head("base")),
             }),
             body: "Consider this.".to_string(),
             made_at: head("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
@@ -367,7 +369,7 @@ fn a_handoff_recovers_a_corrupt_map_without_touching_the_review() {
 }
 
 #[test]
-fn old_review_without_a_feedback_thread_keeps_its_note_and_sent_revision() {
+fn old_review_keeps_its_line_draft_note_and_sent_revision() {
     let dir = tempdir().unwrap();
     let store = FsStore::new(dir.path().to_path_buf());
     let repo = repo("demo", "/tmp/one/demo");
@@ -376,13 +378,27 @@ fn old_review_without_a_feedback_thread_keeps_its_note_and_sent_revision() {
     fs::create_dir_all(&workspace_dir).unwrap();
     fs::write(
         workspace_dir.join("review.json"),
-        r#"{"note":"A saved note","feedback_sent_at":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"}"#,
+        r#"{"note":"A saved note","feedback_sent_at":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+             "drafts":[{"id":"old","body":"Review these lines","made_at":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+             "target":{"lines":{"path":"src/a.rs","side":"new","start":3,"end":4,"excerpt":"let x = 1;"}}}]}"#,
     )
     .unwrap();
     let loaded = load_review(&store, &repo, "ws");
     assert_eq!(loaded.note, "A saved note");
     assert_eq!(loaded.feedback_sent_at, Some(commit));
     assert_eq!(loaded.feedback_thread, None);
+    assert_eq!(
+        loaded.drafts[0].target,
+        Target::Lines(Anchor {
+            path: RepoPath::new("src/a.rs"),
+            side: Side::New,
+            start: 3,
+            end: 4,
+            excerpt: "let x = 1;".into(),
+            following_lines: Vec::new(),
+            context_base: None,
+        })
+    );
 }
 
 #[test]

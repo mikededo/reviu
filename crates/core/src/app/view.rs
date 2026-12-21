@@ -20,7 +20,9 @@ use crate::app::state::{
 };
 use crate::domain::config::LaunchApp;
 use crate::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
-use crate::domain::review::{Anchor, Comment, ReviewStatus, Side, Target};
+use crate::domain::review::{
+    AnchorState, Comment, FileLines, ReviewStatus, Side, Target, file_lines,
+};
 use crate::domain::theme::{
     Appearance, CustomTheme, ThemeId, ThemeNameError, TokenGroup, TokenKind, catalog,
     check_theme_name, resolve_custom, valid_tokens,
@@ -821,9 +823,16 @@ pub fn drafts(state: &AppState) -> Vec<DraftView> {
                 start: Some(anchor.start),
                 end: Some(anchor.end),
                 excerpt: anchor.excerpt.clone(),
-                outdated: line_maps
-                    .get(anchor.path.as_str())
-                    .is_none_or(|lines| !lines.matches(anchor)),
+                outdated: line_maps.get(anchor.path.as_str()).is_none_or(|lines| {
+                    match lines.state(anchor) {
+                        Some(status) => status == AnchorState::Outdated,
+                        None => {
+                            !files.contains_key(anchor.path.as_str())
+                                || anchor.context_base.as_ref() != Some(&diff.range.base)
+                                || draft.made_at != diff.range.head
+                        }
+                    }
+                }),
                 point: None,
                 title: None,
             },
@@ -853,54 +862,6 @@ pub fn drafts(state: &AppState) -> Vec<DraftView> {
             },
         })
         .collect()
-}
-
-pub(super) struct FileLines<'a> {
-    old: BTreeMap<u32, &'a str>,
-    new: BTreeMap<u32, &'a str>,
-}
-
-pub(super) fn file_lines(file: Option<&FileDiff>) -> FileLines<'_> {
-    let mut lines = FileLines {
-        old: BTreeMap::new(),
-        new: BTreeMap::new(),
-    };
-    let Some(file) = file else {
-        return lines;
-    };
-    for hunk in &file.hunks {
-        for line in &hunk.lines {
-            if let Some(number) = line.old_no {
-                lines.old.entry(number).or_insert(line.text.as_str());
-            }
-            if let Some(number) = line.new_no {
-                lines.new.entry(number).or_insert(line.text.as_str());
-            }
-        }
-    }
-    lines
-}
-
-impl FileLines<'_> {
-    pub(super) fn matches(&self, anchor: &Anchor) -> bool {
-        if anchor.start == 0 || anchor.start > anchor.end {
-            return false;
-        }
-        let lines = match anchor.side {
-            Side::Old => &self.old,
-            Side::New => &self.new,
-        };
-        let span = u64::from(anchor.end) - u64::from(anchor.start) + 1;
-        if span > lines.len() as u64 {
-            return false;
-        }
-        if !(anchor.start..=anchor.end).all(|number| lines.contains_key(&number)) {
-            return false;
-        }
-        lines
-            .get(&anchor.start)
-            .is_some_and(|text| *text == anchor.excerpt.as_str())
-    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
