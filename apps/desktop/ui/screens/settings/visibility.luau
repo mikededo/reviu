@@ -107,6 +107,7 @@ local Visibility = ui.component(function(props: Props): Node
 			id = `settings-files-{entry.kind}-control`,
 			label = entry.label,
 			description = entry.description,
+			patterns = true,
 			on = hidden,
 			on_toggle = function()
 				props.dispatch("set_file_hidden", { kind = entry.kind, hidden = not hidden() })
@@ -126,7 +127,7 @@ local Visibility = ui.component(function(props: Props): Node
 				local hidden = hidden_files(props.read)
 				return if hidden == 1 then "1 archivo oculto" else `{hidden} archivos ocultos`
 			end,
-			pr = "$space.5",
+			pr = Layout.LABEL_INSET,
 			text_size = "$font.size.sm",
 			color = "$text.tertiary",
 			tabular = true,
@@ -163,8 +164,8 @@ local Visibility = ui.component(function(props: Props): Node
 				id = "settings-large-diff-lines-help",
 				"Líneas cambiadas. Un archivo con más sale cerrado en el diff, con un botón para mostrarlo.",
 				literal = true,
-				pl = "$space.5",
-				pr = "$space.5",
+				pl = Layout.LABEL_INSET,
+				pr = Layout.LABEL_INSET,
 				text_size = "$font.size.sm",
 				color = "$text.tertiary",
 			},

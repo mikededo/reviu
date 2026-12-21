@@ -361,6 +361,12 @@ fn ensure_visibility(app: &mut TestApp) {
     );
 }
 
+/// Visibilidad is taller than the test window: its Workspaces group sits below the fold.
+fn scroll_to_workspaces(app: &mut TestApp) {
+    app.scroll("settings-content", 600.);
+    app.frames(2);
+}
+
 fn ensure_code(app: &mut TestApp) {
     if app.find("settings-layout").is_none() {
         app.click("settings-nav-code");
@@ -794,6 +800,7 @@ fn settings_file_rules_filter_tree_and_save_and_hide_empty_workspaces() {
         !s.files.lockfiles && s.files.generated
     });
     wait_text(&mut app, "settings-hidden-files", "1 archivo oculto");
+    scroll_to_workspaces(&mut app);
     app.click("settings-hide-empty");
     wait_saved(&mut app, &harness, |s| s.hide_empty);
     app.keys("Escape");
@@ -1172,6 +1179,7 @@ fn reduced_motion_toggled_after_mount_stops_existing_shell_and_settings_motion()
         app.tree()
     );
     ensure_visibility(&mut app);
+    scroll_to_workspaces(&mut app);
     app.click("settings-hide-empty");
     wait_saved(&mut app, &harness, |s| s.hide_empty);
     assert!(
@@ -1279,6 +1287,7 @@ fn switch_knob_stays_centered_and_travels_between_equal_insets() {
         wait_settings_open(&mut app);
         ensure_visibility(&mut app);
         app.frames(12);
+        scroll_to_workspaces(&mut app);
         let track = app.bounds("settings-hide-empty-track");
         let knob = app.find("settings-hide-empty-knob").expect("switch knob");
         let position = |app: &TestApp| {
@@ -3487,4 +3496,36 @@ fn a_mounted_solid_control_follows_reduced_motion_as_it_changes() {
     app.frames(16);
     assert_eq!(fill(&mut app), hot);
     assert_eq!(app.error(), None);
+}
+
+/// A switch row with a description keeps its text as far from the top and bottom as
+/// from the side once the line's leading is counted, and the group's title starts on
+/// the rows' labels. File patterns read in mono.
+#[test]
+fn settings_rows_keep_their_insets() {
+    let harness = harness();
+    let (_, mut app) = ready_shell(&harness);
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    ensure_visibility(&mut app);
+    let row = app.bounds("settings-simplified-tests");
+    let label = app.bounds(r#"settings-simplified-tests >> "Tests simplificados""#);
+    let detail = app.bounds(r#"settings-simplified-tests >> ~"Cada test""#);
+    assert_eq!(label.x - row.x, 12.);
+    assert_eq!(label.y - row.y, 8.);
+    assert_eq!(row.y + row.height - (detail.y + detail.height), 8.);
+    let title = app.bounds(r#""Qué ocultar""#);
+    let first = app.bounds(r#"settings-files-tests-control >> "Tests""#);
+    assert_eq!(title.x, first.x);
+    let patterns = app
+        .find(r#"settings-files-tests-control >> ~"*.test.*""#)
+        .unwrap_or_else(|| panic!("no patterns: {}", app.tree()));
+    let scene = app.ui.scene.borrow();
+    match scene.kind(patterns) {
+        zgx::scene::NodeKind::Text { font_size, .. } => assert_eq!(*font_size, 12.),
+        other => panic!("patterns are not text: {other:?}"),
+    }
+    let mono = format!("{:?}", scene.font(patterns).family);
+    assert!(mono.contains("JetBrains"), "{mono}");
+    assert_eq!(scene.font(patterns).weight, 300);
 }

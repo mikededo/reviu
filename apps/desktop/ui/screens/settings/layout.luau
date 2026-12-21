@@ -10,6 +10,10 @@ local ROW_H = 44
 
 local M = {}
 
+-- Where a row's label starts, from the card's outer edge: its 1 pt border and
+-- the rows' 12 pt inset. Titles and help text around a card start here too.
+M.LABEL_INSET = 13
+
 M.FOCUS = {
 	outline = 2,
 	outline_color = "$focus.ring",
@@ -74,7 +78,7 @@ function M.section(title: string, card: Node, trailing: Node?): Node
 			w_full = true,
 			h = "$control.height",
 			shrink = 0,
-			pl = "$space.5",
+			pl = M.LABEL_INSET,
 			gap = "$space.4",
 			items = "center",
 			justify = "between",
@@ -109,6 +113,8 @@ export type SwitchRowProps = {
 	id: string,
 	label: string,
 	description: string?,
+	-- The description lists file patterns, which read in mono as paths do.
+	patterns: boolean?,
 	on: () -> boolean,
 	on_toggle: () -> (),
 }
@@ -122,7 +128,8 @@ function M.switch_row(props: SwitchRowProps): Node
 		w_full = true,
 		min_h = ROW_H,
 		px = "$space.5",
-		py = "$space.2",
+		-- With the line's leading, 8 pt reads as the 12 pt inset at the sides.
+		py = if props.description then "$space.4" else "$space.2",
 		gap = "$space.4",
 		items = "center",
 		rounded = 0,
@@ -141,7 +148,15 @@ function M.switch_row(props: SwitchRowProps): Node
 			M.label(props.label),
 			-- Wrapped detail as in Zeron's ds/split_button.luau, at the top of the
 			-- Label scale: 11 pt under a 13 pt label reads as a footnote.
-			ui.text { props.description, literal = true, text_size = "$reviu.font.size.12", color = "$text.tertiary", wrap = true },
+			ui.text {
+				props.description,
+				literal = true,
+				font = if props.patterns then "$font.mono" else nil,
+				weight = if props.patterns then "$font.weight.light" else nil,
+				text_size = "$reviu.font.size.12",
+				color = "$text.tertiary",
+				wrap = true,
+			},
 		} else M.label(props.label),
 		Switch { switch_id = props.id, on = props.on },
 	}
