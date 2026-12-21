@@ -200,8 +200,8 @@ local function group_row(group: any, props: GroupsProps): Node
 		color = function(): string
 			return if selected() then "$text.primary" else "$text.secondary"
 		end,
-		hover = { bg = "$hover", color = "$text.primary" },
-		active = { bg = "$pressed", color = "$text.primary" },
+		hover = { bg = "$hover" },
+		active = { bg = "$pressed" },
 		focus = Layout.FOCUS,
 		cursor = "pointer",
 		on_click = function()

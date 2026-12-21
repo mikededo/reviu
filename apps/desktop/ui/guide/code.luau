@@ -238,8 +238,8 @@ local function number_button(props: Props, reference: any, side: string, cell: a
 		bg = gutter or "transparent",
 		color = ink,
 		cursor = "pointer",
-		hover = { bg = "$reviu.mine.bg", color = "$reviu.mine.text" },
-		active = { bg = "$reviu.mine.line", color = "$reviu.mine.text" },
+		hover = { bg = "$hover" },
+		active = { bg = "$pressed" },
 		focus = { outline = 2, outline_offset = -2, outline_color = "$focus.ring", border = 0 },
 		label = `Comentar línea {cell.number}`,
 		on_click = function()

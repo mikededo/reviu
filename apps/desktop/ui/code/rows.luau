@@ -480,8 +480,8 @@ local function gutter(
 	props.id = if row ~= nil then `line-gutter-{side}-{row}` else nil
 	props.label = `Comentar línea {no} ({if side == "old" then "anterior" else "nueva"})`
 	props.cursor = "pointer"
-	props.hover = { bg = "$reviu.mine.bg", color = "$reviu.mine.text" }
-	props.active = { bg = "$reviu.mine.line", color = "$reviu.mine.text" }
+	props.hover = { bg = "$hover" }
+	props.active = { bg = "$pressed" }
 	props.focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2 }
 	props.on_drag = function() return Comments.drag_start(env.row_index(), side, env.generation()) end
 	props.on_drag_end = Comments.clear_preview

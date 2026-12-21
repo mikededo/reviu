@@ -42,9 +42,6 @@ return function(props: Props): Node
 		hover.border_color = "$reviu.mine"
 		active.border_color = "$reviu.mine"
 		active.scale = 0.97
-	elseif not inline then
-		hover.color = "$text.primary"
-		active.color = "$text.primary"
 	end
 	local control: ContainerProps = {
 		id = props.id,
@@ -73,7 +70,7 @@ return function(props: Props): Node
 			literal = true,
 			text_size = if inline then "$font.size.sm" else "$reviu.font.size.12",
 			weight = "$font.weight.medium",
-			color = if inline then color else nil,
+			color = color,
 		},
 	}
 	return if props.on_click then Button(control) else ui.row(control)

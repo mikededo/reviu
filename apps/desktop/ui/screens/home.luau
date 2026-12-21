@@ -715,8 +715,8 @@ local function view(
 		bg = TRANSPARENT,
 		color = "$text.tertiary",
 		cursor = "pointer",
-		hover = { bg = "$hover", color = "$text.secondary" },
-		active = { bg = "$pressed", color = "$text.secondary" },
+		hover = { bg = "$hover" },
+		active = { bg = "$pressed" },
 		focus = Sidebar.RING,
 		label = "Abrir proyecto…",
 		on_click = function()

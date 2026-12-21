@@ -65,16 +65,7 @@ local FileTab = ui.component(function(props: { item: State<any>, path: string, d
 		focusable = true,
 		cursor = "pointer",
 		bg = function(): string
-			if active() then
-				return "$selection.item"
-			end
-			return if hovered:get() then "$hover" else "transparent"
-		end,
-		color = function(): string
-			if active() or hovered:get() then
-				return "$text.primary"
-			end
-			return "$text.secondary"
+			return if active() then "$selection.item" else "transparent"
 		end,
 		hover = { bg = "$hover" },
 		active = { bg = "$pressed" },
@@ -117,10 +108,7 @@ local FileTab = ui.component(function(props: { item: State<any>, path: string, d
 			text_size = "$reviu.font.size.12",
 			weight = "$font.weight.medium",
 			color = function(): string
-				if active() or hovered:get() then
-					return "$text.primary"
-				end
-				return "$text.secondary"
+				return if active() then "$text.primary" else "$text.secondary"
 			end,
 		},
 		ui.show(function(): boolean
