@@ -717,6 +717,15 @@ fn delivered(
         head,
         target,
     } = state.feedback.deliveries.remove(&request)?;
+    if result.is_ok() {
+        super::comment_editors::discard_delivered(
+            state,
+            &checkout.root,
+            &checkout.name,
+            &checkout.path,
+            review.drafts.keys(),
+        );
+    }
     state.feedback.changed();
     let repo = state
         .repo

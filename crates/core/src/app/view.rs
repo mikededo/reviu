@@ -30,9 +30,13 @@ use crate::domain::theme::{
 use crate::domain::workspace::{CommitId, Repo, WorkspaceBookmarks, WorkspaceParent};
 
 pub fn notice_text(state: &AppState) -> Option<&str> {
+    if state.draft_undo_token().is_some() {
+        return Some("Comentario eliminado");
+    }
     state
         .feedback_close_notice()
         .or_else(|| state.notice.as_ref().map(|notice| notice.text.as_str()))
+        .filter(|text| *text != "No se pudo abrir el repositorio" || !needs_project(state))
 }
 
 pub fn update_notice(state: &AppState) -> Option<UpdateNotice> {

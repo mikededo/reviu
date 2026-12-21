@@ -145,6 +145,7 @@ enum ReviewEdit {
         id: String,
     },
     DraftRestored {
+        path: PathBuf,
         comment: Comment,
         index: usize,
     },
@@ -644,6 +645,7 @@ enum NoticeKind {
     ConfigLoad,
     ConfigWrite,
     ProjectSwitch,
+    ProjectAction,
     OpenWith,
     Checkout,
 }
@@ -1397,7 +1399,10 @@ pub enum Msg {
     Files(FilesMsg),
     Saved(Result<(), String>),
     DismissNotice,
+    ProjectActionStarted,
+    ProjectActionFailed(String),
     UndoDraftDelete(u64),
+    DismissDraftUndo(u64),
     DraftUndoExpired(u64),
     PaletteShortcutHandled(u64),
     ToggleLayout,
@@ -2513,7 +2518,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         } => edit_draft(state, workspace, id, body),
         Msg::DeleteDraft { workspace, id } => delete_draft(state, workspace, id),
         Msg::UndoDraftDelete(token) => comment_editors::undo(state, token),
-        Msg::DraftUndoExpired(token) => {
+        Msg::DismissDraftUndo(token) | Msg::DraftUndoExpired(token) => {
             comment_editors::expire(state, token);
             Vec::new()
         }
@@ -2595,9 +2600,22 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             Vec::new()
         }
         Msg::DismissNotice => {
-            state.deleted_draft = None;
             state.notice = None;
             state.notice_parts.clear();
+            Vec::new()
+        }
+        Msg::ProjectActionStarted => {
+            let count = state.notice_parts.len();
+            state
+                .notice_parts
+                .retain(|part| part.kind != NoticeKind::ProjectAction);
+            if state.notice_parts.len() != count {
+                state.sync_notice();
+            }
+            Vec::new()
+        }
+        Msg::ProjectActionFailed(text) => {
+            state.set_notice(NoticeKind::ProjectAction, &text);
             Vec::new()
         }
     }
@@ -2663,6 +2681,7 @@ impl PendingReviewEdit {
         self.workspace == workspace.name
             && match &self.edit {
                 ReviewEdit::FeedbackSent(edit) => edit.applies_to(workspace),
+                ReviewEdit::DraftRestored { path, .. } => workspace.path == *path,
                 _ => true,
             }
     }
@@ -2718,7 +2737,7 @@ fn apply_review_edits(workspaces: &mut [WorkspaceEntry], edits: &[PendingReviewE
                     .drafts
                     .retain(|draft| draft.id.as_str() != id.as_str());
             }
-            ReviewEdit::DraftRestored { comment, index } => {
+            ReviewEdit::DraftRestored { comment, index, .. } => {
                 comment_editors::insert(&mut entry.review, comment, *index);
             }
             ReviewEdit::Note(note) => entry.review.note = note.clone(),
@@ -2972,8 +2991,8 @@ fn repo_loaded(
     } else {
         BTreeSet::new()
     };
+    comment_editors::retain_checkout(state, &repo.root, workspaces);
     if !same_repo {
-        state.deleted_draft = None;
         // The departing project's open task waits under its root with the rest.
         remember_open(state);
     }
@@ -3150,6 +3169,7 @@ pub fn refresh_workspaces(
     projects::resolve_known_stats(state, &repo.root, &listed);
     order_live_workspaces(&mut listed);
 
+    comment_editors::retain_checkout(state, &repo.root, &listed);
     state.update_guide_listing(&listed);
     let mut effects: Vec<_> = guide::settle_gone_effect(state).into_iter().collect();
     let previous = &state.workspaces;
@@ -5499,7 +5519,7 @@ fn delete_draft(state: &mut AppState, workspace: String, id: String) -> Vec<Effe
     let Some(repo) = state.repo.ready().cloned() else {
         return Vec::new();
     };
-    let (review, removed, index) = {
+    let (review, removed, index, path) = {
         let Some(entry) = state
             .workspaces
             .iter_mut()
@@ -5519,12 +5539,23 @@ fn delete_draft(state: &mut AppState, workspace: String, id: String) -> Vec<Effe
             return Vec::new();
         };
         let removed = entry.review.drafts.remove(index);
-        (entry.review.clone(), removed, index)
+        (
+            entry.review.clone(),
+            removed,
+            index,
+            entry.workspace.path.clone(),
+        )
     };
     rebuild_draft_rows(state, &workspace, [&removed.target]);
     record_review_edit(state, &workspace, ReviewEdit::DraftDeleted { id });
-    let expire =
-        comment_editors::offer_undo(state, repo.root.clone(), workspace.clone(), removed, index);
+    let expire = comment_editors::offer_undo(
+        state,
+        repo.root.clone(),
+        workspace.clone(),
+        path,
+        removed,
+        index,
+    );
     vec![
         Effect::SaveReview {
             repo,

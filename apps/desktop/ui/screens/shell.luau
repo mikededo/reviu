@@ -669,30 +669,6 @@ end
 local TOAST_MIN_WIDTH = 356
 local DISMISS_SIZE = 20
 
-local function notice_text(read: () -> Model, project_error: any): string
-	if project_error ~= nil then
-		local own = project_error:get()
-		if type(own) == "string" and own ~= "" then
-			return own
-		end
-	end
-	local n = read().notice
-	if type(n) ~= "string" or n == "" then
-		return ""
-	end
-	if read().needs_project and n == "No se pudo abrir el repositorio" then
-		return ""
-	end
-	return n
-end
-
-local function draft_undo(read: () -> Model, project_error: any): number?
-	if notice_text(read, project_error) == "" then
-		return read().draft_undo
-	end
-	return nil
-end
-
 local function error_view(read: () -> Model, dispatch: (kind: string, value: any?) -> ()): Node
 	local retry = Action {
 		tone = "raised",
@@ -743,13 +719,11 @@ end
 type ShellProps = {
 	model: any,
 	dispatch: (kind: string, value: any?) -> (),
-	project_error: any?,
 }
 
 local Shell = ui.component(function(props: ShellProps): Node
 	local model = props.model
 	local dispatch = props.dispatch
-	local project_error = props.project_error
 	local read, peek = reader(model)
 	local collapsed = ui.use_state(false)
 	local collapse = ui.use_state(0)
@@ -783,7 +757,7 @@ local Shell = ui.component(function(props: ShellProps): Node
 	}
 
 	local notice = ui.show(function(): boolean
-		return notice_text(read, project_error) ~= "" or draft_undo(read, project_error) ~= nil
+		return read().notice ~= nil
 	end, ui.row {
 		-- Bottom right, as far from the panel's right edge as from its bottom:
 		-- the panel's 8 pt inset plus 12 pt inside it, on both sides.
@@ -813,7 +787,7 @@ local Shell = ui.component(function(props: ShellProps): Node
 			role = "status",
 			ui.text {
 				function(): string
-					return if draft_undo(read, project_error) ~= nil then "Comentario eliminado" else notice_text(read, project_error)
+					return read().notice or ""
 				end,
 				literal = true,
 				wrap = true,
@@ -825,13 +799,13 @@ local Shell = ui.component(function(props: ShellProps): Node
 				color = "$text.primary",
 			},
 			ui.show(function(): boolean
-				return draft_undo(read, project_error) ~= nil
+				return read().draft_undo ~= nil
 			end, Action {
 				id = "notice-undo-draft",
 				tone = "inline",
 				text = "Deshacer",
 				on_click = function()
-					dispatch("undo_draft_delete", draft_undo(read, project_error))
+					dispatch("undo_draft_delete", read().draft_undo)
 				end,
 			}),
 			IconAction {
@@ -840,9 +814,9 @@ local Shell = ui.component(function(props: ShellProps): Node
 				size = DISMISS_SIZE,
 				icon = Icon.view("x", 12),
 				on_click = function()
-					local own = if project_error ~= nil then project_error:peek() else ""
-					if type(own) == "string" and own ~= "" then
-						dispatch("dismiss_project_error")
+					local token = read().draft_undo
+					if token ~= nil then
+						dispatch("dismiss_draft_undo", token)
 					else
 						dispatch("dismiss_notice")
 					end
@@ -939,8 +913,8 @@ local Shell = ui.component(function(props: ShellProps): Node
 	}
 end)
 
-local function view(model: any, dispatch: (kind: string, value: any?) -> (), project_error: any?): Node
-	return Shell { model = model, dispatch = dispatch, project_error = project_error }
+local function view(model: any, dispatch: (kind: string, value: any?) -> ()): Node
+	return Shell { model = model, dispatch = dispatch }
 end
 
 return {

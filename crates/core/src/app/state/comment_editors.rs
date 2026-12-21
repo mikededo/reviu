@@ -7,8 +7,8 @@ use crate::domain::review::{Anchor, AnchorState, Side};
 use crate::domain::workspace::{DiffRange, RepoPath};
 
 use super::{
-    AppState, Comment, Comparison, Effect, ReviewEdit, WorkspaceReview, make_line_anchor,
-    rebuild_draft_rows, record_review_edit,
+    AppState, Comment, Comparison, Effect, ReviewEdit, WorkspaceEntry, WorkspaceReview,
+    make_line_anchor, rebuild_draft_rows, record_review_edit,
 };
 
 const DRAFT_UNDO_WINDOW: Duration = Duration::from_secs(6);
@@ -154,6 +154,7 @@ pub(super) struct DeletedDraft {
     token: u64,
     root: PathBuf,
     workspace: String,
+    path: PathBuf,
     comment: Comment,
     index: usize,
 }
@@ -162,6 +163,7 @@ pub(super) fn offer_undo(
     state: &mut AppState,
     root: PathBuf,
     workspace: String,
+    path: PathBuf,
     comment: Comment,
     index: usize,
 ) -> Effect {
@@ -171,6 +173,7 @@ pub(super) fn offer_undo(
         token,
         root,
         workspace,
+        path,
         comment,
         index,
     });
@@ -183,7 +186,43 @@ pub(super) fn offer_undo(
 pub(super) fn undo_token(state: &AppState) -> Option<u64> {
     let deleted = state.deleted_draft.as_ref()?;
     let repo = state.repo.ready()?;
-    (repo.root == deleted.root).then_some(deleted.token)
+    (repo.root == deleted.root
+        && state
+            .workspaces
+            .iter()
+            .any(|entry| deleted.matches(entry) && entry.review_error.is_none()))
+    .then_some(deleted.token)
+}
+
+impl DeletedDraft {
+    fn matches(&self, entry: &WorkspaceEntry) -> bool {
+        entry.workspace.name == self.workspace && entry.workspace.path == self.path
+    }
+}
+
+pub(super) fn retain_checkout(state: &mut AppState, root: &Path, workspaces: &[WorkspaceEntry]) {
+    if state.deleted_draft.as_ref().is_some_and(|deleted| {
+        deleted.root != root || !workspaces.iter().any(|entry| deleted.matches(entry))
+    }) {
+        state.deleted_draft = None;
+    }
+}
+
+pub(super) fn discard_delivered<'a>(
+    state: &mut AppState,
+    root: &Path,
+    name: &str,
+    path: &Path,
+    mut ids: impl Iterator<Item = &'a String>,
+) {
+    if state.deleted_draft.as_ref().is_some_and(|deleted| {
+        deleted.root == root
+            && deleted.workspace == name
+            && deleted.path == path
+            && ids.any(|id| id == &deleted.comment.id)
+    }) {
+        state.deleted_draft = None;
+    }
 }
 
 pub(super) fn expire(state: &mut AppState, token: u64) {
@@ -205,6 +244,7 @@ pub(super) fn undo(state: &mut AppState, token: u64) -> Vec<Effect> {
     };
     let Some(DeletedDraft {
         workspace,
+        path,
         comment,
         index,
         ..
@@ -215,7 +255,7 @@ pub(super) fn undo(state: &mut AppState, token: u64) -> Vec<Effect> {
     let Some(entry) = state
         .workspaces
         .iter_mut()
-        .find(|entry| entry.workspace.name == workspace && entry.review_error.is_none())
+        .find(|entry| entry.workspace.name == workspace && entry.workspace.path == path)
     else {
         return Vec::new();
     };
@@ -227,7 +267,11 @@ pub(super) fn undo(state: &mut AppState, token: u64) -> Vec<Effect> {
     record_review_edit(
         state,
         &workspace,
-        ReviewEdit::DraftRestored { comment, index },
+        ReviewEdit::DraftRestored {
+            path,
+            comment,
+            index,
+        },
     );
     vec![Effect::SaveReview {
         repo,

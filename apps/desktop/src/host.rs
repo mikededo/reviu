@@ -2735,7 +2735,10 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         }
         "show_hidden" => Some(Msg::ShowHidden(as_bool(value?)?)),
         "dismiss_notice" => Some(Msg::DismissNotice),
+        "project_action_started" => Some(Msg::ProjectActionStarted),
+        "project_action_failed" => Some(Msg::ProjectActionFailed(as_text(value?)?.to_owned())),
         "undo_draft_delete" => Some(Msg::UndoDraftDelete(as_u64(value?)?)),
+        "dismiss_draft_undo" => Some(Msg::DismissDraftUndo(as_u64(value?)?)),
         "toggle_layout" => Some(Msg::ToggleLayout),
         "palette_shortcut_handled" => Some(Msg::PaletteShortcutHandled(as_u64(value?)?)),
         "palette_open" => Some(Msg::Palette(PaletteMsg::Open)),

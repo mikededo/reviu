@@ -58,7 +58,6 @@ ui.effect(function()
 		and (settings_open:get() or Comments.has_unsaved_text() or guide_dirty))
 end)
 
-local project_error = ui.state("project.error", "")
 local project_opening = ui.state("project.opening", false)
 
 local function run_project_action(action: string, arg: any?)
@@ -67,14 +66,14 @@ local function run_project_action(action: string, arg: any?)
 		return
 	end
 	project_opening:set(true)
-	project_error:set("")
+	host_dispatch("project_action_started")
 	ui.call(action, arg):after(function()
 		project_opening:set(false)
 	end, function(err: any)
 		project_opening:set(false)
 		local message = if err == nil then "" else tostring(err)
 		if message ~= "" then
-			project_error:set(message)
+			host_dispatch("project_action_failed", message)
 		end
 	end)
 end
@@ -122,10 +121,6 @@ local function dispatch(kind: string, value: any?)
 	end
 	if kind == "switch_project" then
 		run_project_action("project.switch", value)
-		return
-	end
-	if kind == "dismiss_project_error" then
-		project_error:set("")
 		return
 	end
 	if kind == "palette_open" and settings_open:peek() then
@@ -459,7 +454,7 @@ return ui.overlay {
 	color = "$text.primary",
 	text_size = "$font.size.md",
 	on_key = on_key,
-	shell.view(model, dispatch, project_error),
+	shell.view(model, dispatch),
 	palette.view(model, dispatch, settings_open),
 	settings.view(model, dispatch, settings_open, close_settings),
 	comparison.view(model, dispatch, comparison_open, function(): comparison.Choice?

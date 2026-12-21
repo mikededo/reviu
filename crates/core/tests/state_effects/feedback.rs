@@ -442,6 +442,145 @@ fn existing_send_matches_the_preview_and_clears_only_the_snapshot_across_a_reloa
 }
 
 #[test]
+fn undo_only_restores_a_draft_still_eligible_in_its_original_checkout() {
+    use reviu_core::app::state::refresh_workspaces;
+    use reviu_core::app::view::notice_text;
+
+    let mut failures = Vec::new();
+    for (event, undo, expected) in [
+        ("none", true, &["one", "two"][..]),
+        ("checkout replaced", false, &[][..]),
+        ("checkout replaced during reload", false, &[][..]),
+        ("replacement after undo before replay", true, &[][..]),
+        ("delivered", false, &[][..]),
+        ("failed", true, &["one", "two"][..]),
+        ("unknown", true, &["one", "two"][..]),
+        ("notice", true, &["one", "two"][..]),
+        ("dismiss ordinary notice", true, &["one", "two"][..]),
+        ("another delete", true, &["two"][..]),
+        ("switch project", false, &[][..]),
+        ("expiry", false, &["two"][..]),
+    ] {
+        let initial = WorkspaceReview {
+            drafts: vec![draft("one", "First"), draft("two", "Second")],
+            ..Default::default()
+        };
+        let (mut state, ports, threads) = fixture(vec![here("own")], initial);
+        let delivery = if matches!(event, "delivered" | "failed" | "unknown") {
+            open(&mut state, &ports);
+            let effect = only(send(&mut state));
+            match event {
+                "failed" => threads
+                    .results
+                    .lock()
+                    .unwrap()
+                    .push_back(Err(port_err("offline".into()))),
+                "unknown" => threads
+                    .results
+                    .lock()
+                    .unwrap()
+                    .push_back(Err(PortError::ThreadDeliveryUnknown)),
+                _ => {}
+            }
+            Some(run_effect(&ports, effect))
+        } else {
+            None
+        };
+        if matches!(
+            event,
+            "checkout replaced during reload" | "replacement after undo before replay"
+        ) {
+            update(&mut state, Msg::GoHome);
+            assert!(matches!(
+                update(&mut state, Msg::Reload).as_slice(),
+                [Effect::LoadRepo { .. }]
+            ));
+        }
+        let delete = |state: &mut AppState, id: &str| {
+            update(
+                state,
+                Msg::DeleteDraft {
+                    workspace: "a".into(),
+                    id: id.into(),
+                },
+            );
+            state.draft_undo_token().unwrap()
+        };
+        let token = delete(&mut state, "one");
+        let mut current = token;
+        let mut replacement = entry("a", WorkspaceReview::default());
+        replacement.workspace.path = "/somewhere/else".into();
+        match event {
+            "checkout replaced" => {
+                refresh_workspaces(&mut state, &repo(), vec![replacement.clone()]).unwrap();
+            }
+            "checkout replaced during reload" => {
+                update(
+                    &mut state,
+                    Msg::RepoLoaded(Ok((repo(), vec![replacement.clone()]))),
+                );
+            }
+            "delivered" | "failed" | "unknown" => {
+                update(&mut state, delivery.unwrap());
+            }
+            "notice" | "dismiss ordinary notice" => {
+                update(&mut state, Msg::Saved(Err("write failed".into())));
+                if event == "dismiss ordinary notice" {
+                    update(&mut state, Msg::DismissNotice);
+                }
+            }
+            "another delete" => {
+                current = delete(&mut state, "two");
+                update(&mut state, Msg::DraftUndoExpired(token));
+                assert!(update(&mut state, Msg::UndoDraftDelete(token)).is_empty());
+            }
+            "switch project" => {
+                let other = Repo {
+                    root: "/other".into(),
+                    ..repo()
+                };
+                update(
+                    &mut state,
+                    Msg::RepoLoaded(Ok((other, vec![entry("a", WorkspaceReview::default())]))),
+                );
+            }
+            "expiry" => {
+                update(&mut state, Msg::DraftUndoExpired(token));
+            }
+            _ => {}
+        }
+        if state.draft_undo_token() != undo.then_some(current) {
+            failures.push(format!("{event}: unexpected undo availability"));
+        }
+        if undo && notice_text(&state) != Some("Comentario eliminado") {
+            failures.push(format!("{event}: wrong notice while undo was available"));
+        }
+        update(&mut state, Msg::UndoDraftDelete(current));
+        if event == "replacement after undo before replay" {
+            update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![replacement]))));
+        }
+        let ids: Vec<_> = state.workspaces[0]
+            .review
+            .drafts
+            .iter()
+            .map(|d| d.id.as_str())
+            .collect();
+        if ids != expected {
+            failures.push(format!("{event}: restored {ids:?}, expected {expected:?}"));
+        }
+        if event == "notice" && notice_text(&state) != Some("No se pudo guardar") {
+            failures.push(format!(
+                "{event}: the ordinary notice did not return after undo"
+            ));
+        }
+        if event == "dismiss ordinary notice" && notice_text(&state).is_some() {
+            failures.push(format!("{event}: the dismissed notice returned after undo"));
+        }
+    }
+    assert!(failures.is_empty(), "{}", failures.join("\n"));
+}
+
+#[test]
 fn a_stale_edit_cannot_recreate_sent_text_without_an_open_editor_or_a_change() {
     let (mut state, ports, _) = fixture(
         vec![here("own")],
