@@ -5530,6 +5530,7 @@ name = "reviu-jj"
 version = "0.1.0"
 dependencies = [
  "futures",
+ "gix",
  "jj-cli",
  "jj-lib",
  "pollster 0.4.0",

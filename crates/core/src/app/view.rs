@@ -748,7 +748,7 @@ pub fn drafts(state: &AppState) -> Vec<DraftView> {
     else {
         return Vec::new();
     };
-    if entry.review.drafts.is_empty() {
+    if state.previewing(name) || entry.review.drafts.is_empty() {
         return Vec::new();
     }
     let Some((open, diff)) = state
@@ -927,6 +927,9 @@ pub fn review_preview(state: &AppState) -> ReviewPreview {
     else {
         return ReviewPreview::empty();
     };
+    if state.previewing(name) {
+        return ReviewPreview::empty();
+    }
     let drafts = drafts(state);
     let files = grouped_files(&drafts, |path| reveal_file(state, name, path).is_some());
     let resolved = state
@@ -1288,7 +1291,7 @@ pub fn row_count(state: &AppState) -> usize {
     let Some(open) = state.open.as_ref() else {
         return 0;
     };
-    if open.diff.ready().is_none() {
+    if open.displayed_diff().is_none() {
         return 0;
     }
     open.rows.rows.len()
@@ -1313,7 +1316,7 @@ pub fn all_collapsed(state: &AppState) -> bool {
     let Some(open) = state.open.as_ref() else {
         return false;
     };
-    let Some(diff) = open.diff.ready() else {
+    let Some(diff) = open.displayed_diff() else {
         return false;
     };
     let mut visible = diff
@@ -1645,7 +1648,7 @@ pub fn longest_line(file: &FileDiff) -> usize {
 
 pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
     let open = state.open.as_ref()?;
-    let diff = open.diff.ready()?;
+    let diff = open.displayed_diff()?;
     match row {
         Row::TestHeader { sort, .. } => Some(RowView::TestHeader {
             sort: match sort {
@@ -1673,11 +1676,12 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
         }
         Row::FileHeader { file } => {
             let file_diff = diff.files.get(file)?;
-            let seen = state
-                .workspaces
-                .iter()
-                .find(|entry| entry.workspace.name == open.name)
-                .is_some_and(|entry| entry.review.is_seen(file_diff));
+            let seen = open.diff.ready().is_some()
+                && state
+                    .workspaces
+                    .iter()
+                    .find(|entry| entry.workspace.name == open.name)
+                    .is_some_and(|entry| entry.review.is_seen(file_diff));
             Some(RowView::FileHeader {
                 file,
                 path: file_diff.path.as_str().to_string(),
@@ -1762,8 +1766,12 @@ pub fn tree(state: &AppState) -> Vec<TreeRowView> {
     let Some(open) = state.open.as_ref() else {
         return Vec::new();
     };
-    let diff = open.diff.ready().map(|diff| &**diff);
-    let draft_counts = draft_counts_by_path(state, &open.name);
+    let diff = open.displayed_diff().map(|diff| &**diff);
+    let draft_counts = if open.diff.ready().is_some() {
+        draft_counts_by_path(state, &open.name)
+    } else {
+        HashMap::new()
+    };
     open.tree
         .iter()
         .map(|row| tree_row(row, &open.selected, diff, &draft_counts))

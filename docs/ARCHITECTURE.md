@@ -8,6 +8,8 @@ A toolkit upgrade should not change which file opens or what a shortcut does. If
 
 A cached task can make a switch feel immediate. It cannot prove that the same checkout still occupies a path. Before reading from that path, confirm the repository identity. Before applying a reply, check that it still belongs to the reader’s request. A workspace name or row number alone cannot establish either. See [ADR 0008](adr/0008-one-live-project-the-rest-as-overviews.md).
 
+A partial diff can drive reading and navigation while a large patch loads. Only the complete diff can replace a cached review, supply counts, or anchor feedback. Both reads use the same immutable endpoints. A preview never displaces a complete diff already on screen.
+
 Visibility is a reading preference. Derive filtered views from the accepted diff so changing a filter cannot invalidate a draft or make a file look newly reviewed.
 
 ## Treat uncertainty as a separate outcome

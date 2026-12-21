@@ -1046,7 +1046,20 @@ impl DiffRows {
         let saved = pending.take();
         let old = before.file_at(row)?;
         let path = &previous.files.get(old)?.path;
-        let file = current.files.iter().position(|f| &f.path == path)?;
+        let Some(file) = current.files.iter().position(|f| &f.path == path) else {
+            // A preview can show the deletion half of a rename as its own file.
+            let destination = current.files.iter().position(|f| {
+                f.status == FileStatus::Renamed && f.old_path.as_ref() == Some(path)
+            })?;
+            let line = before.source_anchor(previous, row).and_then(|mut anchor| {
+                anchor.path = current.files[destination].path.clone();
+                self.locate(current, &anchor)
+            });
+            return Some(RowRestore {
+                row: line.or_else(|| self.row_of_file(destination))?,
+                keep_inset: true,
+            });
+        };
         let carried = saved.filter(|anchor| before.waiting.contains(&old) && &anchor.path == path);
         if self.waiting.contains(&file) {
             *pending = carried.or_else(|| before.source_anchor(previous, row));

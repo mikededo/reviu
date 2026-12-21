@@ -34,6 +34,31 @@ new file mode 100644
 ";
 
 #[test]
+fn reading_the_deleted_side_of_a_rename_follows_the_old_line_or_destination_header() {
+    let partial = diff(
+        "diff --git a/old b/old\ndeleted file mode 100644\n--- a/old\n+++ /dev/null\n@@ -1 +0,0 @@\n-x\n",
+    );
+    let full = diff(&format!(
+        "{TWO_FILES}diff --git a/old b/new\nsimilarity index 100%\nrename from old\nrename to new\n"
+    ));
+    let before = DiffRows::build(&partial, DiffLayout::Unified, &BTreeSet::new());
+    let after = DiffRows::build(&full, DiffLayout::Unified, &BTreeSet::new());
+    let restored = after
+        .restore_reading(&before, &partial, &full, 2, &mut None)
+        .unwrap();
+    assert_eq!(Some(restored.row), after.row_of_file(2));
+
+    let edited = diff(
+        "diff --git a/old b/new\nsimilarity index 90%\nrename from old\nrename to new\n--- a/old\n+++ b/new\n@@ -1 +1 @@\n-x\n+y\n",
+    );
+    let after = DiffRows::build(&edited, DiffLayout::Unified, &BTreeSet::new());
+    let restored = after
+        .restore_reading(&before, &partial, &edited, 2, &mut None)
+        .unwrap();
+    assert_eq!(restored.row, 2);
+}
+
+#[test]
 fn rows_keep_file_order_and_record_starts() {
     let diff = diff(TWO_FILES);
     let rows = DiffRows::build(&diff, DiffLayout::Unified, &BTreeSet::new());

@@ -436,6 +436,7 @@ struct FakeVcs {
     refs: Mutex<Option<RefsVersion>>,
     stack: Option<StackGraph>,
     diff: DiffFn,
+    preview: Option<Diff>,
     base_file: Option<String>,
     files: Vec<RepoPath>,
     list_error: Mutex<Option<String>>,
@@ -587,6 +588,25 @@ impl Vcs for FakeVcs {
             .get(path.as_str())
             .cloned()
             .unwrap_or_else(|| FileBlame::new(Vec::new(), Vec::new())))
+    }
+
+    fn open_diff(
+        &self,
+        repo: &Repo,
+        ws: &Workspace,
+        target: reviu_core::ports::DiffTarget<'_>,
+        snapshot: Snapshot,
+        preview: &mut dyn FnMut(Diff),
+    ) -> Result<Diff, PortError> {
+        if let Some(diff) = &self.preview {
+            preview(diff.clone());
+        }
+        match target {
+            reviu_core::ports::DiffTarget::Task => self.diff(repo, ws, snapshot),
+            reviu_core::ports::DiffTarget::Compare { base, head } => {
+                self.compare(repo, ws, base, head, snapshot)
+            }
+        }
     }
 
     fn diff(&self, repo: &Repo, ws: &Workspace, snapshot: Snapshot) -> Result<Diff, PortError> {
@@ -857,6 +877,7 @@ fn harness() -> Harness {
                 workspace("a", "bbbbbbbbbbbb2222"),
             ]),
             diff: Box::new(|_, _| Ok(diff_of("a.rs", "bbbbbbbbbbbb2222"))),
+            preview: None,
             log: log.clone(),
         }),
         reviews: Arc::new(FakeReviewStore {
@@ -1802,6 +1823,38 @@ fn the_real_shell_loads_and_renders_the_home() {
         app.error()
     );
     assert!(app.text("workspace-title") == "a");
+}
+
+#[test]
+fn the_code_tab_shows_readable_rows_before_the_full_diff_arrives() {
+    let gate = Arc::new(Gate::default());
+    let worker = gate.clone();
+    let mut harness = harness();
+    let vcs = Arc::get_mut(&mut harness.vcs).expect("unique vcs");
+    let mut first = code_diff();
+    first.files.pop();
+    vcs.preview = Some(first);
+    vcs.diff = Box::new(move |_, snapshot| {
+        if snapshot == Snapshot::Skip {
+            return Err("no cached stats".into());
+        }
+        worker.wait();
+        Ok(code_diff())
+    });
+    let mut app = mount_real_shell(&harness);
+    app.ui.scene.borrow_mut().resize(1100., 720.);
+    assert!(app.wait_until(|app| app.find("workspace-a").is_some()));
+    app.click("workspace-a");
+    let readable = app.wait_until(|app| {
+        app.find(r#"#diff-list row 5 >> "new""#).is_some()
+            && app.find(r#"role:treeitem "a.rs""#).is_some()
+            && app.find(r#""Cargando más archivos…""#).is_some()
+            && app.find("comments-panel-slot").is_none()
+    });
+    gate.release();
+    assert!(readable, "no early code: {:?}", app.error());
+    assert!(app.wait_until(|app| app.find(r#"role:treeitem "b.rs""#).is_some()));
+    assert!(app.find(r#""Cargando más archivos…""#).is_none());
 }
 
 #[test]

@@ -106,7 +106,7 @@ end
 
 local function state_key(read: () -> Snapshot): string
 	local state = read().state
-	if state == "ready" then
+	if state == "ready" or state == "preview" then
 		return "ready"
 	elseif state == "failed" then
 		return "failed"
@@ -431,6 +431,7 @@ local function diff_model(snapshot: Snapshot): any
 		drafts = snapshot.drafts,
 		feedback = snapshot.feedback,
 		comments_panel_width = snapshot.comments_panel_width,
+		preview = snapshot.state == "preview",
 		review_error = snapshot.review_error,
 		layout = snapshot.layout,
 		compact_headers = snapshot.compact_headers == true,
@@ -512,7 +513,7 @@ local function ready_kind(read: () -> Snapshot): string
 	if hidden_files(snapshot) > 0 and snapshot.count <= 0 then
 		return "hidden"
 	end
-	if snapshot.files <= 0 then
+	if snapshot.state ~= "preview" and snapshot.files <= 0 then
 		return "empty"
 	end
 	return "ready"

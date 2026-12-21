@@ -14,6 +14,8 @@ Reviu checks for new and removed workspaces in the open project every few second
 
 Each workspace opens on **Tarea completa**. If the header shows a stack position such as **2 de 3**, click it and choose a level. Reviu suggests the previous level as **Desde** and the selected one as **Hasta**. The active level includes local edits. Adjust either endpoint and press **Comparar**. To return to the whole task, click the revision IDs and choose **Tarea completa**.
 
+When a jj comparison includes large files, Reviu can show the smaller changes first. **Cargando más archivos…** replaces the review count while the full diff loads. You can scroll and navigate; comments and review marks wait for the full diff, including rename detection.
+
 Use **Expandir contexto** above a change to reveal unchanged lines before it. **Expandir contexto hasta el final** shows the rest of the file. Both use the revision on screen.
 
 To comment, click a line number or drag within the same diff hunk and side. On added or removed lines in unified view, you can start anywhere in the margin, including the empty number column and the sign. Shift-click also extends a selection. Saving keeps a local draft.

@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock, Weak};
 
 use futures::StreamExt as _;
 use futures::TryStreamExt as _;
@@ -33,10 +33,12 @@ use jj_lib::default_backend_factories::default_workspace_loader_factory;
 use jj_lib::fileset::FilesetDiagnostics;
 use jj_lib::fileset::FilesetParseContext;
 use jj_lib::git::get_git_backend;
+use jj_lib::git::get_git_repo;
 use jj_lib::gitignore::GitIgnoreError;
 use jj_lib::gitignore::GitIgnoreFile;
 use jj_lib::id_prefix::IdPrefixContext;
 use jj_lib::matchers::EverythingMatcher;
+use jj_lib::matchers::FilesMatcher;
 use jj_lib::matchers::Matcher;
 use jj_lib::matchers::NothingMatcher;
 use jj_lib::merge::Diff;
@@ -75,11 +77,90 @@ use reviu_core::domain::workspace::StackNode;
 use reviu_core::domain::workspace::Workspace as ReviewWorkspace;
 use reviu_core::domain::workspace::workspace_layout;
 use reviu_core::domain::workspace::{RefsVersion, WorkspaceLayout};
+use reviu_core::ports::DiffTarget;
 use reviu_core::ports::PortError;
 use reviu_core::ports::Snapshot;
 
 const REVISION_LIMIT: usize = 100;
 const STACK_LIMIT: usize = 4096;
+const PREVIEW_HUGE_FILE_BYTES: u64 = 1024 * 1024;
+const PREVIEW_MAX_PATHS: usize = 256;
+const PREVIEW_MAX_BYTES: u64 = 8 * 1024 * 1024;
+
+type DiffKey = (JjCommitId, JjCommitId);
+
+#[derive(Default)]
+struct SharedDiffs {
+    rendering: Arc<Mutex<()>>,
+    in_flight: HashMap<DiffKey, Weak<OnceLock<ReviewDiff>>>,
+}
+
+impl SharedDiffs {
+    fn join(&mut self, key: DiffKey) -> DiffRead {
+        self.in_flight.retain(|_, cell| cell.strong_count() > 0);
+        let pending = self.in_flight.entry(key).or_default();
+        let result = pending.upgrade().unwrap_or_else(|| {
+            let result = Arc::new(OnceLock::new());
+            *pending = Arc::downgrade(&result);
+            result
+        });
+        DiffRead {
+            rendering: Arc::clone(&self.rendering),
+            result,
+        }
+    }
+}
+
+struct DiffRead {
+    rendering: Arc<Mutex<()>>,
+    result: Arc<OnceLock<ReviewDiff>>,
+}
+
+impl DiffRead {
+    fn finish(
+        self,
+        compute: impl FnOnce() -> Result<ReviewDiff, PortError>,
+    ) -> Result<ReviewDiff, PortError> {
+        // Full renders of distinct ranges can each need hundreds of MB. Only
+        // these share the lane: snapshots and previews never wait behind them.
+        if self.result.get().is_none() {
+            let _render = self
+                .rendering
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
+            if self.result.get().is_none() {
+                let _ = self.result.set(compute()?);
+            }
+        }
+        Ok(Arc::unwrap_or_clone(self.result)
+            .into_inner()
+            .expect("completed diff"))
+    }
+}
+
+pub(super) struct PreparedDiff {
+    repo: Arc<ReadonlyRepo>,
+    base: Commit,
+    head: Commit,
+    pub(super) range: DiffRange,
+    read: DiffRead,
+}
+
+impl PreparedDiff {
+    pub(super) fn full(self) -> Result<ReviewDiff, PortError> {
+        let mut diff = self
+            .read
+            .finish(|| compute_diff_between(&self.repo, &self.range, &self.base, &self.head))?;
+        diff.range = self.range;
+        Ok(diff)
+    }
+
+    pub(super) fn preview(&self) -> Option<ReviewDiff> {
+        preview_diff(&self.repo, &self.range, &self.base, &self.head)
+            .ok()
+            .flatten()
+    }
+}
 
 pub(super) struct Library {
     sessions: Mutex<HashMap<PathBuf, Arc<Mutex<Session>>>>,
@@ -91,6 +172,7 @@ struct Session {
     settings: Arc<UserSettings>,
     extensions: Arc<RevsetExtensions>,
     id_prefix: IdPrefixContext,
+    shared: SharedDiffs,
 }
 
 impl Library {
@@ -120,37 +202,59 @@ impl Library {
         self.with_repo(path, Snapshot::Skip, |session| session.workspaces())
     }
 
-    pub(super) fn diff(&self, path: &Path, snapshot: Snapshot) -> Result<ReviewDiff, PortError> {
-        let range = self.diff_range(path, snapshot)?;
-        self.diff_between(path, &range.base, &range.head)
-    }
-
-    pub(super) fn diff_between(
+    pub(super) fn prepare(
         &self,
         path: &Path,
-        base: &CommitId,
-        head: &CommitId,
-    ) -> Result<ReviewDiff, PortError> {
-        self.with_repo(path, Snapshot::Skip, |session| {
-            session.diff_between(base, head)
-        })
-    }
-
-    pub(super) fn diff_range(
-        &self,
-        path: &Path,
+        target: DiffTarget<'_>,
         snapshot: Snapshot,
-    ) -> Result<DiffRange, PortError> {
-        self.with_repo(path, snapshot, |session| session.diff_range())
-    }
-
-    pub(super) fn working_copy(
-        &self,
-        path: &Path,
-        snapshot: Snapshot,
-    ) -> Result<CommitId, PortError> {
+    ) -> Result<PreparedDiff, PortError> {
+        let snapshot = match &target {
+            DiffTarget::Task => snapshot,
+            DiffTarget::Compare { base, head } => {
+                super::validated_oid(base, "base")?;
+                if let Some(head) = head {
+                    super::validated_oid(head, "head")?;
+                    Snapshot::Skip
+                } else {
+                    snapshot
+                }
+            }
+        };
         self.with_repo(path, snapshot, |session| {
-            Ok(our_commit(session.single("@")?.id()))
+            let (base, head) = match target {
+                DiffTarget::Task => (
+                    session.single("fork_point(trunk() | @)")?,
+                    session.single("@")?,
+                ),
+                DiffTarget::Compare { base, head } => (
+                    session.commit_hex(base)?,
+                    match head {
+                        Some(head) => session.commit_hex(head)?,
+                        None => session.single("@")?,
+                    },
+                ),
+            };
+            let range = match target {
+                DiffTarget::Task => DiffRange {
+                    base: our_commit(base.id()),
+                    head: our_commit(head.id()),
+                },
+                DiffTarget::Compare {
+                    base,
+                    head: requested,
+                } => DiffRange {
+                    base: base.clone(),
+                    head: requested.cloned().unwrap_or_else(|| our_commit(head.id())),
+                },
+            };
+            let read = session.shared.join((base.id().clone(), head.id().clone()));
+            Ok(PreparedDiff {
+                repo: Arc::clone(&session.repo),
+                base,
+                head,
+                range,
+                read,
+            })
         })
     }
 
@@ -262,6 +366,7 @@ impl Session {
             settings,
             extensions,
             id_prefix,
+            shared: SharedDiffs::default(),
         })
     }
 
@@ -395,47 +500,6 @@ impl Session {
         }
         listed.sort_by(|left, right| left.name.cmp(&right.name));
         Ok(listed)
-    }
-
-    fn diff_range(&self) -> Result<DiffRange, PortError> {
-        let head = self.single("@")?;
-        let base = self.single("fork_point(trunk() | @)")?;
-        Ok(DiffRange {
-            base: our_commit(base.id()),
-            head: our_commit(head.id()),
-        })
-    }
-
-    fn diff_between(&self, base: &CommitId, head: &CommitId) -> Result<ReviewDiff, PortError> {
-        let base_commit = self.commit_hex(base)?;
-        let head_commit = self.commit_hex(head)?;
-        let before = base_commit.tree();
-        let after = head_commit.tree();
-        let mut copies = CopyRecords::default();
-        // The Git backend finds renames in the first tree of a conflicted commit only, which can
-        // pair a deletion with a file that did not change in the merged tree.
-        if !base_commit.has_conflict() && !head_commit.has_conflict() {
-            copies.add_records(
-                get_copy_records(
-                    self.repo.store(),
-                    base_commit.id(),
-                    head_commit.id(),
-                    &EverythingMatcher,
-                )
-                .block_on()
-                .map_err(repo_error)?,
-            );
-        }
-        let patch = git_diff(&self.repo, &before, &after, &copies)?;
-        let files = parse_git_patch(&patch)
-            .map_err(|error| invalid(format!("invalid git patch: {error}")))?;
-        Ok(ReviewDiff {
-            range: DiffRange {
-                base: base.clone(),
-                head: head.clone(),
-            },
-            files,
-        })
     }
 
     fn file_at(&self, revision: &CommitId, file: &ReviewPath) -> Result<String, PortError> {
@@ -739,10 +803,118 @@ impl Session {
     }
 }
 
+fn compute_diff_between(
+    repo: &ReadonlyRepo,
+    range: &DiffRange,
+    base_commit: &Commit,
+    head_commit: &Commit,
+) -> Result<ReviewDiff, PortError> {
+    let before = base_commit.tree();
+    let after = head_commit.tree();
+    let mut copies = CopyRecords::default();
+    // The Git backend finds renames in the first tree of a conflicted commit only, which can
+    // pair a deletion with a file that did not change in the merged tree.
+    if !base_commit.has_conflict() && !head_commit.has_conflict() {
+        copies.add_records(
+            get_copy_records(
+                repo.store(),
+                base_commit.id(),
+                head_commit.id(),
+                &EverythingMatcher,
+            )
+            .block_on()
+            .map_err(repo_error)?,
+        );
+    }
+    let patch = git_diff(repo, &before, &after, &EverythingMatcher, &copies)?;
+    diff_from_patch(range, &patch)
+}
+
+fn preview_diff(
+    repo: &ReadonlyRepo,
+    range: &DiffRange,
+    base_commit: &Commit,
+    head_commit: &Commit,
+) -> Result<Option<ReviewDiff>, PortError> {
+    if base_commit.has_conflict() || head_commit.has_conflict() {
+        return Ok(None);
+    }
+    let Ok(git_repo) = get_git_repo(repo.store()) else {
+        return Ok(None);
+    };
+    let before = base_commit.tree();
+    let after = head_commit.tree();
+    let mut partial = false;
+    let mut small_paths = Vec::new();
+    let mut small_bytes = 0u64;
+    // Bound blob lookups, not jj's own directory traversal: jj can buffer a
+    // whole directory before the first entry arrives.
+    let mut entries = before.diff(&after, &EverythingMatcher).enumerate();
+    while let Some((index, entry)) = entries.next().block_on() {
+        if index == PREVIEW_MAX_PATHS {
+            partial = true;
+            break;
+        }
+        let path = entry.path;
+        let values = entry.values.map_err(repo_error)?;
+        let before_bytes = regular_file_size(&git_repo, &values.before)?;
+        let after_bytes = regular_file_size(&git_repo, &values.after)?;
+        if before_bytes.max(after_bytes) > PREVIEW_HUGE_FILE_BYTES {
+            partial = true;
+            continue;
+        }
+        let bytes = before_bytes.saturating_add(after_bytes);
+        if small_bytes.saturating_add(bytes) > PREVIEW_MAX_BYTES {
+            partial = true;
+            break;
+        }
+        small_bytes = small_bytes.saturating_add(bytes);
+        small_paths.push(path);
+    }
+    if !partial || small_paths.is_empty() {
+        return Ok(None);
+    }
+    let matcher = FilesMatcher::new(&small_paths);
+    let copies = CopyRecords::default();
+    let patch = git_diff(repo, &before, &after, &matcher, &copies)?;
+    let diff = diff_from_patch(range, &patch)?;
+    if diff.files.is_empty() {
+        return Ok(None);
+    }
+    Ok(Some(diff))
+}
+
+fn regular_file_size(
+    git_repo: &gix::Repository,
+    value: &Merge<Option<TreeValue>>,
+) -> Result<u64, PortError> {
+    let Some(resolved) = value.as_resolved() else {
+        return Err(invalid("conflicted tree value".into()));
+    };
+    let Some(TreeValue::File { id, .. }) = resolved else {
+        return Ok(0);
+    };
+    let oid = gix::ObjectId::try_from(id.as_bytes()).map_err(|error| invalid(error.to_string()))?;
+    let header = git_repo
+        .find_header(oid)
+        .map_err(|error| invalid(error.to_string()))?;
+    Ok(header.size())
+}
+
+fn diff_from_patch(range: &DiffRange, patch: &str) -> Result<ReviewDiff, PortError> {
+    let files =
+        parse_git_patch(patch).map_err(|error| invalid(format!("invalid git patch: {error}")))?;
+    Ok(ReviewDiff {
+        range: range.clone(),
+        files,
+    })
+}
+
 fn git_diff(
     repo: &ReadonlyRepo,
     before: &MergedTree,
     after: &MergedTree,
+    matcher: &dyn Matcher,
     copies: &CopyRecords,
 ) -> Result<String, PortError> {
     let converter = RepoPathUiConverter::Fs {
@@ -767,7 +939,7 @@ fn git_diff(
             &Ui::null(),
             &mut formatter,
             Diff { before, after },
-            &EverythingMatcher,
+            matcher,
             copies,
             80,
         )
@@ -1038,4 +1210,50 @@ fn ignore_error(error: GitIgnoreError) -> PortError {
 
 fn invalid(text: String) -> PortError {
     PortError::InvalidData(text)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlapping_reads_share_only_the_same_immutable_range_and_release_it() {
+        let mut reads = SharedDiffs::default();
+        let key = (
+            JjCommitId::from_bytes(&[1; 20]),
+            JjCommitId::from_bytes(&[2; 20]),
+        );
+        let first = reads.join(key.clone());
+        let second = reads.join(key.clone());
+        let other = reads.join((key.1.clone(), key.0.clone()));
+        let diff = ReviewDiff {
+            range: DiffRange {
+                base: our_commit(&key.0),
+                head: our_commit(&key.1),
+            },
+            files: Vec::new(),
+        };
+        first.finish(|| Ok(diff.clone())).expect("first read");
+        assert_eq!(
+            second
+                .finish(|| panic!("rendered twice"))
+                .expect("shared read"),
+            diff
+        );
+        assert!(
+            other
+                .finish(|| Err(invalid("different range".into())))
+                .is_err()
+        );
+        assert!(
+            reads
+                .join(key.clone())
+                .finish(|| Err(invalid("retry".into())))
+                .is_err()
+        );
+        assert_eq!(
+            reads.join(key).finish(|| Ok(diff.clone())).expect("retry"),
+            diff
+        );
+    }
 }

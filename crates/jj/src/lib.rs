@@ -13,7 +13,7 @@ use reviu_core::domain::files::{FileBlame, FileContent, MAX_FILE_BYTES};
 use reviu_core::domain::workspace::{
     CommitId, RefsVersion, Repo, RepoPath, Revision, StackGraph, Workspace, WorkspaceLayout,
 };
-use reviu_core::ports::{PortError, Snapshot, Vcs};
+use reviu_core::ports::{DiffTarget, PortError, Snapshot, Vcs};
 
 const SHA1_HEX_LEN: usize = 40;
 const SHA256_HEX_LEN: usize = 64;
@@ -145,7 +145,9 @@ impl Vcs for JjCli {
     }
 
     fn diff(&self, _repo: &Repo, ws: &Workspace, snapshot: Snapshot) -> Result<Diff, PortError> {
-        self.library.diff(&ws.path, snapshot)
+        self.library
+            .prepare(&ws.path, DiffTarget::Task, snapshot)?
+            .full()
     }
 
     fn diff_if_changed(
@@ -155,13 +157,26 @@ impl Vcs for JjCli {
         snapshot: Snapshot,
         previous: &Diff,
     ) -> Result<Option<Diff>, PortError> {
-        let range = self.library.diff_range(&ws.path, snapshot)?;
-        if range.base == previous.range.base && range.head == previous.range.head {
+        let prepared = self.library.prepare(&ws.path, DiffTarget::Task, snapshot)?;
+        if prepared.range == previous.range {
             return Ok(None);
         }
-        self.library
-            .diff_between(&ws.path, &range.base, &range.head)
-            .map(Some)
+        prepared.full().map(Some)
+    }
+
+    fn open_diff(
+        &self,
+        _repo: &Repo,
+        ws: &Workspace,
+        target: DiffTarget<'_>,
+        snapshot: Snapshot,
+        preview: &mut dyn FnMut(Diff),
+    ) -> Result<Diff, PortError> {
+        let prepared = self.library.prepare(&ws.path, target, snapshot)?;
+        if let Some(diff) = prepared.preview() {
+            preview(diff);
+        }
+        prepared.full()
     }
 
     fn list_revisions(&self, ws: &Workspace) -> Result<Vec<Revision>, PortError> {
@@ -176,17 +191,9 @@ impl Vcs for JjCli {
         head: Option<&CommitId>,
         snapshot: Snapshot,
     ) -> Result<Diff, PortError> {
-        let _base_oid = validated_oid(base, "base")?;
-        match head {
-            Some(head) => {
-                let _head_oid = validated_oid(head, "head")?;
-                self.library.diff_between(&ws.path, base, head)
-            }
-            None => {
-                let head = self.library.working_copy(&ws.path, snapshot)?;
-                self.library.diff_between(&ws.path, base, &head)
-            }
-        }
+        self.library
+            .prepare(&ws.path, DiffTarget::Compare { base, head }, snapshot)?
+            .full()
     }
 }
 

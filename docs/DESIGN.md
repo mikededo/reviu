@@ -16,6 +16,8 @@ Use monospace for code and identifiers. Let names lead; truncate them before dis
 
 Align controls on a shared baseline. Reserve space for late data and hover actions so a target never moves under the pointer. Keep rows out of a list until they can appear in their final position.
 
+When large files are still loading, keep the reader on the same line and show the loading status in place of review progress. Keep review actions disabled until the full patch arrives.
+
 ## Elevation & Depth
 
 Separate adjacent surfaces by tone or a single hairline. Avoid nested borders. Reserve shadows for menus and dialogs.

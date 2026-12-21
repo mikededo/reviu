@@ -36,6 +36,7 @@ export type TreeRowView = {
 }
 
 export type Model = {
+	state: string?,
 	workspace: string,
 	workspace_key: string,
 	filter: string,
@@ -493,7 +494,10 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 		end)
 	end)
 
-	local function has_review_error(): boolean
+	local function review_disabled(): boolean
+		if get_model().state == "preview" then
+			return true
+		end
 		local error_text: any = get_model().review_error
 		return type(error_text) == "string" and error_text ~= ""
 	end
@@ -631,7 +635,7 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 	end
 
 	local function toggle_seen(file: number?)
-		if file == nil or has_review_error() then
+		if file == nil or review_disabled() then
 			return
 		end
 		dispatch("toggle_seen", file)
@@ -697,7 +701,7 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 				seen = function(): boolean
 					return row_state:get().seen
 				end,
-				disabled = has_review_error,
+				disabled = review_disabled,
 				on_toggle = function()
 					toggle_seen(row_state:peek().file)
 				end,
@@ -807,10 +811,10 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 		hover = { bg = "$pressed" },
 		focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2 },
 		disabled = function(): boolean
-			return has_review_error()
+			return review_disabled()
 		end,
 		on_click = function()
-			if not has_review_error() then
+			if not review_disabled() then
 				dispatch("mark_selected_seen")
 			end
 		end,
@@ -847,13 +851,18 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 				justify = "between",
 				gap = "$space.4",
 				ui.text {
-					"Archivos cambiados",
+					function(): string
+						return if get_model().state == "preview" then "Cargando más archivos…" else "Archivos cambiados"
+					end,
 					text_size = "$font.size.sm",
 					color = "$text.tertiary",
 					line_height = "$font.line.sm",
 				},
 				ui.text {
 					function(): string
+						if get_model().state == "preview" then
+							return ""
+						end
 						return `{seen_count:get()}/{file_count:get()} vistos`
 					end,
 					text_size = "$font.size.sm",

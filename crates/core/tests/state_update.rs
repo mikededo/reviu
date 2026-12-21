@@ -611,6 +611,108 @@ fn diff_loaded_is_ignored_without_open_workspace_or_with_stale_request() {
 }
 
 #[test]
+fn partial_rows_are_navigable_but_never_authorize_review_or_survive_a_failed_read() {
+    let mut state = state_with_workspaces(&["a"]);
+    update(&mut state, Msg::OpenWorkspace("a".into()));
+    let request = open(&state).request;
+    let mut review = WorkspaceReview::default();
+    review.mark_seen(&diff_of(&["one.rs"], "working").files[0]);
+    review.drafts.push(Comment {
+        id: "saved".into(),
+        target: Target::File(RepoPath::new("one.rs")),
+        body: "pending".into(),
+        made_at: CommitId::new("working"),
+    });
+    state.workspaces[0].review = review.clone();
+    let preview = |request| Msg::DiffPreview {
+        request,
+        diff: diff_of(&["one.rs", "two.rs"], "working"),
+    };
+    update(&mut state, preview(request + 1));
+    assert!(open(&state).rows.rows.is_empty());
+    update(&mut state, preview(request));
+    assert!(open(&state).diff.is_loading());
+    update(&mut state, Msg::NextFile { from_row: 0 });
+    let second = open(&state).rows.row_of_file(1).expect("second file");
+    assert_eq!(open(&state).scroll_to.expect("jump").row, second);
+    assert!(update(&mut state, Msg::ToggleSeen(0)).is_empty());
+    assert!(update(&mut state, Msg::ToggleDisplayedReview).is_empty());
+    use reviu_core::app::view;
+    assert!(
+        view::tree(&state)
+            .iter()
+            .all(|row| !row.seen && row.drafts == 0)
+    );
+    assert!(matches!(
+        view::row_view(&state, 0),
+        Some(view::RowView::FileHeader { seen: false, .. })
+    ));
+    assert!(view::drafts(&state).is_empty());
+    assert!(!view::review_preview(&state).editable);
+    assert!(
+        update(
+            &mut state,
+            Msg::DeleteDraft {
+                workspace: "a".into(),
+                id: "saved".into()
+            }
+        )
+        .is_empty()
+    );
+    assert_eq!(state.workspaces[0].review, review);
+    assert_eq!(
+        state.workspaces[0].workspace.head.commit,
+        CommitId::new("a-head")
+    );
+
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Err("failed".into()),
+        },
+    );
+    assert!(matches!(open(&state).diff, Load::Failed(_)));
+    assert!(open(&state).tree.is_empty());
+    assert!(open(&state).rows.rows.is_empty());
+    update(&mut state, Msg::GoHome);
+    update(&mut state, Msg::OpenWorkspace("a".into()));
+    assert!(open(&state).displayed_diff().is_none());
+}
+
+#[test]
+fn the_complete_diff_folds_seen_files_unless_the_reader_already_chose() {
+    let mut state = state_with_workspaces(&["a"]);
+    let diff = diff_of(&["default.rs", "opened.rs", "closed.rs"], "working");
+    state.workspaces[0].review.mark_seen(&diff.files[0]);
+    state.workspaces[0].review.mark_seen(&diff.files[1]);
+    update(&mut state, Msg::OpenWorkspace("a".into()));
+    let request = open(&state).request;
+    update(
+        &mut state,
+        Msg::DiffPreview {
+            request,
+            diff: diff.clone(),
+        },
+    );
+    assert!(open(&state).collapsed.is_empty());
+    update(&mut state, Msg::ToggleCollapsed(1));
+    update(&mut state, Msg::ToggleCollapsed(1));
+    update(&mut state, Msg::ToggleCollapsed(2));
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(diff),
+        },
+    );
+    assert_eq!(
+        open(&state).collapsed,
+        BTreeSet::from([RepoPath::new("default.rs"), RepoPath::new("closed.rs")])
+    );
+}
+
+#[test]
 fn diff_loaded_ready_updates_head_stats_collapsed_rows_tree_and_selection() {
     let diff = diff_of(&["src/a.rs", "src/b.rs"], "new-head");
     let mut review = WorkspaceReview::default();

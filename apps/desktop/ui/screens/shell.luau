@@ -441,6 +441,10 @@ local function header_view(
 
 	local comments_toggle = Button {
 		id = "comments-toggle",
+		disabled = function(): boolean
+			local code = read().code
+			return code ~= nil and code.state == "preview"
+		end,
 		label = function(): string
 			return draft_label(draft_count(read))
 		end,
@@ -640,7 +644,10 @@ local function workspace_view(
 					end,
 				}),
 			},
-			Comments.panel(read_code, dispatch),
+			ui.show(function(): boolean
+				local code = read_code()
+				return code == nil or code.state ~= "preview"
+			end, Comments.panel(read_code, dispatch)),
 			Comments.composer(read_code, dispatch, function(): boolean
 				return current_tab(read) == "code"
 			end),

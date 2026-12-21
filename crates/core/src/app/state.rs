@@ -42,7 +42,7 @@ use crate::domain::workspace::{
     CommitId, RefsVersion, Repo, RepoPath, Revision, Workspace, WorkspaceBookmarks,
     WorkspaceLayout, WorkspaceParent,
 };
-use crate::ports::{ReviewStore, Snapshot, ThreadInfo, Threads, Vcs};
+use crate::ports::{DiffTarget, ReviewStore, Snapshot, ThreadInfo, Threads, Vcs};
 
 pub use crate::domain::settings::{DiffLayout, FileKind, FileRule, Settings, ThemeChoice};
 
@@ -430,10 +430,18 @@ pub enum Comparison {
 }
 
 #[derive(Debug, Clone, PartialEq)]
+struct DiffPreview {
+    request: u64,
+    diff: Arc<Diff>,
+    chosen_folds: BTreeSet<RepoPath>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct OpenWorkspace {
     pub name: String,
     pub request: u64,
     pub diff: Load<Arc<Diff>>,
+    preview: Option<DiffPreview>,
     pub comparison: Comparison,
     pub stack: Option<Stack>,
     /// Stack discovered before its diff arrived, so a parallel read is kept.
@@ -471,6 +479,13 @@ pub struct OpenWorkspace {
 }
 
 impl OpenWorkspace {
+    pub fn displayed_diff(&self) -> Option<&Arc<Diff>> {
+        self.diff.ready().or_else(|| {
+            let preview = self.preview.as_ref()?;
+            (self.request == preview.request && self.diff.is_loading()).then_some(&preview.diff)
+        })
+    }
+
     pub(super) fn anchor_file(&self, index: usize) -> Option<&FileDiff> {
         self.outlines
             .loaded
@@ -491,6 +506,7 @@ impl OpenWorkspace {
             name,
             request,
             diff: Load::Loading,
+            preview: None,
             comparison: Comparison::Task,
             stack: None,
             pending_stack: None,
@@ -786,6 +802,20 @@ impl AppState {
         };
     }
 
+    pub(super) fn previewing(&self, workspace: &str) -> bool {
+        self.open.as_ref().is_some_and(|open| {
+            open.name == workspace && open.diff.is_loading() && open.preview.is_some()
+        })
+    }
+
+    pub fn wants_diff_preview(&self, request: u64) -> bool {
+        active_request(self, request)
+            && self
+                .open
+                .as_ref()
+                .is_some_and(|open| open.diff.is_loading() && open.pending_comparison.is_none())
+    }
+
     pub fn needs_stats(&self, workspace: &str, request: u64) -> bool {
         self.stats_requests.get(workspace) == Some(&request)
     }
@@ -1020,6 +1050,10 @@ pub enum Msg {
     Reload,
     ResumeRepoReload {
         cwd: PathBuf,
+    },
+    DiffPreview {
+        request: u64,
+        diff: Diff,
     },
     DiffLoaded {
         request: u64,
@@ -1426,6 +1460,14 @@ pub struct Ports {
 }
 
 pub fn run_effect(ports: &Ports, effect: Effect) -> Msg {
+    run_effect_with_preview(ports, effect, None)
+}
+
+pub fn run_effect_with_preview(
+    ports: &Ports,
+    effect: Effect,
+    preview: Option<&mut dyn FnMut(Msg)>,
+) -> Msg {
     match effect {
         Effect::Feedback(effect) => feedback::run(ports, effect),
         Effect::LoadSettings => {
@@ -1545,10 +1587,17 @@ pub fn run_effect(ports: &Ports, effect: Effect) -> Msg {
             workspace,
             snapshot,
         } => {
-            let result = ports
-                .vcs
-                .diff(&repo, &workspace, snapshot)
-                .map_err(|error| error.to_string());
+            let result = match preview {
+                Some(send) => ports.vcs.open_diff(
+                    &repo,
+                    &workspace,
+                    DiffTarget::Task,
+                    snapshot,
+                    &mut |diff| send(Msg::DiffPreview { request, diff }),
+                ),
+                None => ports.vcs.diff(&repo, &workspace, snapshot),
+            }
+            .map_err(|error| error.to_string());
             Msg::DiffLoaded { request, result }
         }
         Effect::LoadStack {
@@ -1580,10 +1629,22 @@ pub fn run_effect(ports: &Ports, effect: Effect) -> Msg {
             head,
             snapshot,
         } => {
-            let result = ports
-                .vcs
-                .compare(&repo, &workspace, &base, head.as_ref(), snapshot)
-                .map_err(|error| error.to_string());
+            let result = match preview {
+                Some(send) => ports.vcs.open_diff(
+                    &repo,
+                    &workspace,
+                    DiffTarget::Compare {
+                        base: &base,
+                        head: head.as_ref(),
+                    },
+                    snapshot,
+                    &mut |diff| send(Msg::DiffPreview { request, diff }),
+                ),
+                None => ports
+                    .vcs
+                    .compare(&repo, &workspace, &base, head.as_ref(), snapshot),
+            }
+            .map_err(|error| error.to_string());
             Msg::DiffLoaded { request, result }
         }
         Effect::SaveReview {
@@ -1651,6 +1712,19 @@ fn load_repo(
 
 pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     let mut effects = reduce(state, msg);
+    if let Some(open) = &mut state.open
+        && let Some(preview) = &open.preview
+        && (preview.request != open.request
+            || !open.diff.is_loading()
+            || state.route == Route::Home)
+    {
+        open.preview = None;
+        if open.diff.ready().is_none() {
+            open.replace_rows(Arc::new(DiffRows::empty()));
+            open.tree = Arc::default();
+            open.scroll_to = None;
+        }
+    }
     feedback::route_changed(state, &mut effects);
     request_outlines(state, &mut effects);
     effects
@@ -1667,6 +1741,18 @@ fn list_repo(ports: &Ports, cwd: &Path) -> Result<(Repo, Vec<WorkspaceEntry>), S
 
 fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     match msg {
+        Msg::SetReviewed { ref workspace, .. }
+        | Msg::AddFileDraft { ref workspace, .. }
+        | Msg::AddDraft { ref workspace, .. }
+        | Msg::AddGuideDraft { ref workspace, .. }
+        | Msg::AddGuideLineDraft { ref workspace, .. }
+        | Msg::EditDraft { ref workspace, .. }
+        | Msg::DeleteDraft { ref workspace, .. }
+        | Msg::SetReviewNote { ref workspace, .. }
+            if state.previewing(workspace) =>
+        {
+            Vec::new()
+        }
         Msg::Feedback(msg) => feedback::update(state, msg),
         Msg::Files(msg) => files::handle(state, msg),
         Msg::Started { cwd } => {
@@ -1800,6 +1886,21 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             effects
         }
         Msg::ResumeRepoReload { cwd } => resume_repo_reload(state, cwd),
+        Msg::DiffPreview { request, diff } => {
+            if state.wants_diff_preview(request)
+                && let Some(open) = &mut state.open
+            {
+                open.collapsed = folds_for(open, &[], &state.settings, &diff);
+                open.preview = Some(DiffPreview {
+                    request,
+                    diff: Arc::new(diff),
+                    chosen_folds: BTreeSet::new(),
+                });
+                rebuild_rows(state);
+                rebuild_tree(state);
+            }
+            Vec::new()
+        }
         Msg::DiffLoaded { request, result } => diff_loaded(state, request, result),
         Msg::StackLoaded { request, stack } => {
             if active_request(state, request)
@@ -2025,30 +2126,24 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         Msg::ToggleSeen(file) => toggle_seen(state, file),
         Msg::MarkSelectedSeen => mark_selected_seen(state),
         Msg::NextChange { from_row } => {
-            let row = match &state.open {
-                Some(open) => match &open.diff {
-                    Load::Ready(diff) => open.rows.next_change(diff, from_row),
-                    _ => None,
-                },
-                None => None,
-            };
+            let row = state
+                .open
+                .as_ref()
+                .and_then(|open| open.rows.next_change(open.displayed_diff()?, from_row));
             set_scroll(state, row);
             Vec::new()
         }
         Msg::PrevChange { from_row } => {
-            let row = match &state.open {
-                Some(open) => match &open.diff {
-                    Load::Ready(diff) => open.rows.prev_change(diff, from_row),
-                    _ => None,
-                },
-                None => None,
-            };
+            let row = state
+                .open
+                .as_ref()
+                .and_then(|open| open.rows.prev_change(open.displayed_diff()?, from_row));
             set_scroll(state, row);
             Vec::new()
         }
         Msg::NextFile { from_row } => {
             let row = match &state.open {
-                Some(open) if matches!(open.diff, Load::Ready(_)) => open
+                Some(open) if open.displayed_diff().is_some() => open
                     .rows
                     .file_at(from_row)
                     .and_then(|file| open.rows.next_file(file))
@@ -2060,7 +2155,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::PrevFile { from_row } => {
             let row = match &state.open {
-                Some(open) if matches!(open.diff, Load::Ready(_)) => open
+                Some(open) if open.displayed_diff().is_some() => open
                     .rows
                     .file_at(from_row)
                     .and_then(|file| open.rows.prev_file(file))
@@ -3510,7 +3605,7 @@ fn prefetch_loaded(state: &mut AppState, result: Result<Diff, String>) -> Vec<Ef
         if let Some(open) = state.open.as_ref().filter(|open| open.name == cached.name) {
             if open.comparison != Comparison::Task
                 || open.pending_comparison.is_some()
-                || open.diff.ready().is_some()
+                || open.displayed_diff().is_some()
             {
                 return Vec::new();
             }
@@ -3700,16 +3795,42 @@ fn accept_comparison_diff(state: &mut AppState, diff: Diff, comparison: Comparis
     install_open_diff(state, diff, palette_selection);
 }
 
-fn folded_paths(diff: &Diff, old: Option<&Diff>, settings: &Settings) -> Vec<RepoPath> {
-    let existing: BTreeSet<&str> = old
-        .map(|old| old.files.iter().map(|file| file.path.as_str()).collect())
-        .unwrap_or_default();
-    diff.files
+fn folds_for(
+    open: &OpenWorkspace,
+    workspaces: &[WorkspaceEntry],
+    settings: &Settings,
+    diff: &Diff,
+) -> BTreeSet<RepoPath> {
+    // A provisional path has no saved review state yet. Apply the normal
+    // defaults when it becomes final, unless the reader already chose.
+    let existing: BTreeSet<_> = open
+        .diff
+        .ready()
+        .into_iter()
+        .flat_map(|diff| diff.files.iter().map(|file| &file.path))
+        .collect();
+    let review = workspaces
         .iter()
-        .filter(|file| settings.rule_for(file.path.as_str()) == FileRule::Fold)
-        .filter(|file| old.is_none() || !existing.contains(file.path.as_str()))
-        .map(|file| file.path.clone())
-        .collect()
+        .find(|entry| entry.workspace.name == open.name)
+        .filter(|_| open.diff.ready().is_none());
+    let mut collapsed = BTreeSet::new();
+    for file in &diff.files {
+        let keep = existing.contains(&file.path)
+            || open
+                .preview
+                .as_ref()
+                .is_some_and(|preview| preview.chosen_folds.contains(&file.path));
+        let fold = if keep {
+            open.collapsed.contains(&file.path)
+        } else {
+            settings.rule_for(file.path.as_str()) == FileRule::Fold
+                || review.is_some_and(|entry| entry.review.is_seen(file))
+        };
+        if fold {
+            collapsed.insert(file.path.clone());
+        }
+    }
+    collapsed
 }
 
 fn install_open_diff(
@@ -3757,7 +3878,11 @@ fn install_open_diff(
         refresh_palette_preserving(state, palette_selection);
         return;
     }
-    let first = old_diff.is_none();
+    if let Some(open) = &mut state.open
+        && open.preview.is_some()
+    {
+        open.scroll_to = None;
+    }
     let file_count = diff.files.len();
     if let Some(old) = &old_diff {
         let new_indices: BTreeMap<&str, usize> = diff
@@ -3787,27 +3912,7 @@ fn install_open_diff(
     let settings = state.settings.clone();
     if let Some(open) = state.open.as_mut() {
         retain_visible_indices(open, &settings, &diff);
-    }
-    let folded = folded_paths(&diff, old_diff.as_deref(), &settings);
-    if first {
-        let collapsed: BTreeSet<RepoPath> = state
-            .workspaces
-            .iter()
-            .find(|entry| entry.workspace.name == name)
-            .map(|entry| {
-                diff.files
-                    .iter()
-                    .filter(|file| entry.review.is_seen(file))
-                    .map(|file| file.path.clone())
-                    .collect()
-            })
-            .unwrap_or_default();
-        if let Some(open) = state.open.as_mut() {
-            open.collapsed = collapsed;
-            open.collapsed.extend(folded);
-        }
-    } else if let Some(open) = state.open.as_mut() {
-        open.collapsed.extend(folded);
+        open.collapsed = folds_for(open, &state.workspaces, &settings, &diff);
     }
     let measured = diff_bytes(&diff);
     let diff_arc = Arc::new(diff);
@@ -3969,11 +4074,6 @@ fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64
 
 fn restore_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64) {
     let fresh = cached.view.is_none();
-    let folded = if fresh {
-        folded_paths(&cached.diff, None, &state.settings)
-    } else {
-        Vec::new()
-    };
     let view = cached.view.unwrap_or_default();
     let file_count = cached.diff.files.len();
     let mut open = OpenWorkspace::new(cached.name, request);
@@ -3987,11 +4087,15 @@ fn restore_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u
         open.stack = previous.stack.take();
         open.shown_large = std::mem::take(&mut previous.shown_large);
     }
+    open.collapsed = if fresh {
+        folds_for(&open, &state.workspaces, &state.settings, &cached.diff)
+    } else {
+        view.collapsed
+    };
     open.diff = Load::Ready(Arc::clone(&cached.diff));
     open.diff_bytes = cached.diff_bytes;
     open.expanded_bytes = cached.expanded_bytes;
     open.filter = view.filter;
-    open.collapsed = view.collapsed;
     open.collapsed_dirs = view.collapsed_dirs;
     open.selected = view
         .selected
@@ -4000,33 +4104,7 @@ fn restore_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u
         .collect();
     open.select_anchor = view.select_anchor.filter(|&index| index < file_count);
     open.guide_stop = view.guide_stop;
-    let name = open.name.clone();
     state.open = Some(open);
-    if fresh {
-        let diff = state
-            .open
-            .as_ref()
-            .and_then(|open| open.diff.ready().cloned());
-        let collapsed = match (
-            diff,
-            state
-                .workspaces
-                .iter()
-                .find(|entry| entry.workspace.name == name),
-        ) {
-            (Some(diff), Some(entry)) => diff
-                .files
-                .iter()
-                .filter(|file| entry.review.is_seen(file))
-                .map(|file| file.path.clone())
-                .collect(),
-            _ => BTreeSet::new(),
-        };
-        if let Some(open) = state.open.as_mut() {
-            open.collapsed = collapsed;
-            open.collapsed.extend(folded);
-        }
-    }
     prune_hidden_selection(state);
     rebuild_with_context(state, view.expanded);
     rebuild_tree(state);
@@ -4084,11 +4162,12 @@ fn click_file(state: &mut AppState, file: usize, shift: bool, toggle: bool) {
     let Some(open) = open.as_mut() else {
         return;
     };
-    let file_count = match &open.diff {
-        Load::Ready(diff) => diff.files.len(),
-        _ => return,
-    };
-    if file >= file_count || !visible_index(open, settings, file) {
+    if open.diff.is_loading() {
+        let row = open.rows.row_of_file(file);
+        set_scroll(state, row);
+        return;
+    }
+    if !visible_index(open, settings, file) {
         return;
     }
     if toggle {
@@ -4268,7 +4347,7 @@ fn toggle_collapsed(state: &mut AppState, file_index: usize) {
         let Some(open) = state.open.as_ref() else {
             return;
         };
-        let Load::Ready(diff) = &open.diff else {
+        let Some(diff) = open.displayed_diff().cloned() else {
             return;
         };
         let Some(file) = diff.files.get(file_index) else {
@@ -4280,6 +4359,9 @@ fn toggle_collapsed(state: &mut AppState, file_index: usize) {
         file.path.clone()
     };
     if let Some(open) = state.open.as_mut() {
+        if let Some(preview) = &mut open.preview {
+            preview.chosen_folds.insert(path.clone());
+        }
         toggle_set(&mut open.collapsed, path);
     }
     rebuild_rows(state);
@@ -4289,7 +4371,7 @@ fn show_large_file(state: &mut AppState, file_index: usize) {
     let Some(open) = state.open.as_mut() else {
         return;
     };
-    let Load::Ready(diff) = &open.diff else {
+    let Some(diff) = open.displayed_diff().cloned() else {
         return;
     };
     let Some(file) = diff.files.get(file_index) else {
@@ -4304,7 +4386,7 @@ fn set_all_collapsed(state: &mut AppState, collapsed: bool, from_row: Option<usi
     let Some(open) = open.as_mut() else {
         return;
     };
-    let Load::Ready(diff) = &open.diff else {
+    let Some(diff) = open.displayed_diff().cloned() else {
         return;
     };
     let reading = from_row.and_then(|row| open.rows.file_at(row));
@@ -4313,6 +4395,9 @@ fn set_all_collapsed(state: &mut AppState, collapsed: bool, from_row: Option<usi
         .iter()
         .filter(|file| !settings.hides_file(file.path.as_str()));
     for file in visible {
+        if let Some(preview) = &mut open.preview {
+            preview.chosen_folds.insert(file.path.clone());
+        }
         if collapsed {
             open.collapsed.insert(file.path.clone());
         } else {
@@ -5252,20 +5337,24 @@ fn rebuild_with_context(state: &mut AppState, expanded: BTreeMap<usize, Expanded
     } = state;
     let layout = settings.layout;
     if let Some(open) = open.as_mut()
-        && let Load::Ready(diff) = &open.diff
+        && let Some(diff) = open.displayed_diff().cloned()
     {
         open.outlines.needed.clear();
         let entry = workspaces.iter().find(|e| e.workspace.name == open.name);
         let shown_large = &open.shown_large;
         let rows = Arc::new(DiffRows::with_context(
-            diff,
+            &diff,
             layout,
             &open.collapsed,
             |file| !settings.hides_file(file.path.as_str()),
             |file| held_back(file, settings.large_diff_lines, shown_large),
             expanded,
             entry
-                .filter(|_| settings.simplified_tests && !recovery.contains(&open.name))
+                .filter(|_| {
+                    open.diff.ready().is_some()
+                        && settings.simplified_tests
+                        && !recovery.contains(&open.name)
+                })
                 .map(|entry| OutlineView {
                     checkout: &entry.workspace.path,
                     outlines: &mut open.outlines,
@@ -5287,7 +5376,7 @@ fn rebuild_tree(state: &mut AppState) {
     let Some(open) = open.as_mut() else {
         return;
     };
-    let Load::Ready(diff) = &open.diff else {
+    let Some(diff) = open.displayed_diff() else {
         return;
     };
     let Some(entry) = workspaces
@@ -5296,9 +5385,15 @@ fn rebuild_tree(state: &mut AppState) {
     else {
         return;
     };
+    let empty = WorkspaceReview::default();
+    let review = if open.diff.ready().is_some() {
+        &entry.review
+    } else {
+        &empty
+    };
     open.tree = Arc::new(file_tree_filtered(
         diff,
-        &entry.review,
+        review,
         &open.filter,
         &open.collapsed_dirs,
         |file| !settings.hides_file(file.path.as_str()),

@@ -350,7 +350,7 @@ pub(crate) fn reading_key(state: &AppState) -> String {
     if key.is_empty() || matches!(open.comparison, reviu_core::app::state::Comparison::Task) {
         return key;
     }
-    let Some(diff) = open.diff.ready() else {
+    let Some(diff) = open.displayed_diff() else {
         return key;
     };
     format!("{key}:{}:{}", diff.range.base, diff.range.head)
@@ -399,6 +399,7 @@ fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
         .collect();
     let (load_state, error) = match open.map(|open| &open.diff) {
         None | Some(Load::Idle) => ("idle", None),
+        Some(Load::Loading) if view::row_count(state) > 0 => ("preview", None),
         Some(Load::Loading) => ("loading", None),
         Some(Load::Ready(_)) => ("ready", None),
         Some(Load::Failed(text)) => ("failed", Some(text.as_str())),

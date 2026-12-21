@@ -27,6 +27,7 @@ export type Model = {
 	head: string?,
 	base: string?,
 	drafts: { any }?,
+	preview: boolean?,
 	review_error: string?,
 	layout: Layout,
 	compact_headers: boolean?,
@@ -419,7 +420,8 @@ local function view(
 	end
 
 	local function comment_disabled(): boolean
-		return read().review_error ~= nil
+		local snapshot = read()
+		return snapshot.preview == true or snapshot.review_error ~= nil
 	end
 	local function comment_file(path: string)
 		Comments.compose_file(read(), path)
@@ -717,6 +719,9 @@ local function view(
 					attach_top = attach_top,
 					line_ref = line_ref,
 					on_gutter = function(row_number: number?, side: string, shift: boolean)
+						if read().preview then
+							return
+						end
 						Comments.gutter_click(
 							if type(row_number) == "number" then row_number else row_now_peek(),
 							side,

@@ -14,7 +14,8 @@ use reviu_core::app::palette::PaletteMsg;
 use reviu_core::app::state::feedback::{FeedbackEffect, FeedbackMsg};
 use reviu_core::app::state::{
     AppState, CheckoutOutcome, CheckoutRequest, Comparison, DiffLayout, Effect, FilesMsg, Load,
-    Msg, Ports, Route, Tab, ThemeChoice, ThemeMsg, ThemeSource, run_effect, update,
+    Msg, Ports, Route, Tab, ThemeChoice, ThemeMsg, ThemeSource, run_effect,
+    run_effect_with_preview, update,
 };
 use reviu_core::app::view;
 use reviu_core::domain::config::LaunchApp;
@@ -356,8 +357,7 @@ impl RowKeys {
             && self.rows == open.rows.rows
             && self.expansions == expansions
             && self.diff.upgrade().is_some_and(|diff| {
-                open.diff
-                    .ready()
+                open.displayed_diff()
                     .is_some_and(|current| Arc::ptr_eq(&diff, current))
             })
     }
@@ -1051,7 +1051,7 @@ impl Desktop {
             return None;
         };
         let open = state.open.as_ref()?;
-        let file = open.rows.file(open.diff.ready()?, index)?;
+        let file = open.rows.file(open.displayed_diff()?, index)?;
         let mut cache = self.longest_lines.borrow_mut();
         if !cache
             .rows
@@ -1072,7 +1072,7 @@ impl Desktop {
 
     fn row_syntax(&self, state: &AppState, row: Row) -> Option<RowSyntax> {
         let open = state.open.as_ref()?;
-        let diff = open.diff.ready()?;
+        let diff = open.displayed_diff()?;
         let file = match row {
             Row::Line { file, .. } | Row::SplitLine { file, .. } => file,
             _ => return None,
@@ -1284,7 +1284,7 @@ impl Desktop {
                 DiffLayout::Split => "split",
             };
             layout.hash(&mut hash);
-            if let Some(diff) = open.diff.ready() {
+            if let Some(diff) = open.displayed_diff() {
                 diff.range.base.hash(&mut hash);
                 diff.range.head.hash(&mut hash);
             }
@@ -1316,7 +1316,7 @@ impl Desktop {
         previous: Option<RowKeyIds>,
     ) -> RowKeys {
         let open = state.open.as_ref().expect("open workspace");
-        let diff = open.diff.ready();
+        let diff = open.displayed_diff();
         let files = diff.map_or(0, |diff| diff.files.len());
         let mut fingerprints = vec![0u64; files];
         if let Some(diff) = diff {
@@ -1528,7 +1528,7 @@ impl Desktop {
             reading_key: reading_key.clone(),
             comparison: open.comparison.clone(),
             rows: open.rows.clone(),
-            diff: open.diff.ready().cloned(),
+            diff: open.displayed_diff().cloned(),
             selected: open.selected.clone(),
         });
     }
@@ -1546,7 +1546,7 @@ impl Desktop {
         if before.workspace != open.name {
             return;
         }
-        let (Some(before_diff), Some(diff)) = (before.diff.as_ref(), open.diff.ready()) else {
+        let (Some(before_diff), Some(diff)) = (before.diff.as_ref(), open.displayed_diff()) else {
             return;
         };
         let old_key = before.reading_key.as_str();
@@ -1999,8 +1999,22 @@ impl Desktop {
                     });
                 }
             }
+            let preview = match &effect {
+                Effect::LoadDiff { request, .. } | Effect::LoadComparison { request, .. } => {
+                    self.state.borrow().wants_diff_preview(*request)
+                }
+                _ => false,
+            };
             std::thread::spawn(move || {
-                let msg = run_effect(&ports, effect);
+                let msg = if preview {
+                    run_effect_with_preview(
+                        &ports,
+                        effect,
+                        Some(&mut |msg| results.push(Reply::Msg(msg))),
+                    )
+                } else {
+                    run_effect(&ports, effect)
+                };
                 results.push(Reply::Msg(msg));
             });
         }
@@ -2857,7 +2871,7 @@ fn parse_click_file(state: &AppState, value: &Value) -> Option<Msg> {
 
 fn file_arg(state: &AppState, value: &Value) -> Option<usize> {
     let file = as_index(value)?;
-    let count = state.open.as_ref()?.diff.ready()?.files.len();
+    let count = state.open.as_ref()?.displayed_diff()?.files.len();
     (file < count).then_some(file)
 }
 

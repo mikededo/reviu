@@ -4,7 +4,7 @@ use std::process::Command;
 
 use reviu_core::domain::diff::{Diff, FileStatus, LineKind};
 use reviu_core::domain::workspace::{BookmarkLevel, CommitId, Workspace, WorkspaceBookmarks};
-use reviu_core::ports::{PortError, Snapshot, Vcs};
+use reviu_core::ports::{DiffTarget, PortError, Snapshot, Vcs};
 use reviu_jj::JjCli;
 use tempfile::TempDir;
 
@@ -1040,4 +1040,131 @@ fn the_refs_version_moves_with_a_bookmark_and_not_with_a_read() {
     assert_ne!(moved, created, "a moved bookmark");
     run_jj(root, &["bookmark", "delete", "level"]);
     assert_ne!(version(), moved, "a deleted bookmark");
+}
+
+#[test]
+fn preview_and_complete_diff_use_the_same_snapshot_even_if_the_working_copy_moves() {
+    if !jj_available() {
+        return;
+    }
+    let fixture = setup();
+    let cli = JjCli::new();
+    let repo = cli.repo(&fixture.root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let ws = find_workspace(&workspaces, "default");
+    let base = CommitId::new(fixture.main_commit);
+    let huge = fixture.root.join("base.txt");
+    fs::write(&huge, vec![b'x'; 1024 * 1024 + 1]).expect("grow tracked file");
+    let mut preview = None;
+    let full = cli
+        .open_diff(
+            &repo,
+            ws,
+            DiffTarget::Compare {
+                base: &base,
+                head: None,
+            },
+            Snapshot::Refresh,
+            &mut |diff| {
+                preview = Some(diff);
+                run_jj(&fixture.root, &["new", "@"]);
+                fs::write(&huge, "small again\n").expect("shrink file");
+                run_jj(&fixture.root, &["status"]);
+            },
+        )
+        .expect("open bookmark");
+    let preview = preview.expect("small files before the large patch");
+    assert_eq!(paths(&preview), ["task.txt"]);
+    assert_eq!(preview.range, full.range);
+    assert_eq!(paths(&full), ["base.txt", "task.txt"]);
+    let head = &full.range.head;
+    let fixed = cli
+        .open_diff(
+            &repo,
+            ws,
+            DiffTarget::Compare {
+                base: &base,
+                head: Some(head),
+            },
+            Snapshot::Refresh,
+            &mut |diff| assert_eq!(diff, preview),
+        )
+        .expect("fixed comparison");
+    assert_eq!(full, fixed);
+    let latest = cli
+        .open_diff(&repo, ws, DiffTarget::Task, Snapshot::Refresh, &mut |_| {
+            panic!("unexpected preview for small files")
+        })
+        .expect("updated task");
+    assert_ne!(latest.range.head, *head);
+}
+
+#[test]
+fn many_small_changes_get_a_bounded_preview_without_a_large_file() {
+    if !jj_available() {
+        return;
+    }
+    let fixture = setup();
+    for index in 0..300 {
+        fs::write(fixture.root.join(format!("path-{index}")), "small\n").unwrap();
+    }
+    let cli = JjCli::new();
+    let repo = cli.repo(&fixture.root).unwrap();
+    let workspaces = cli.workspaces(&repo).unwrap();
+    let ws = find_workspace(&workspaces, "default");
+    let mut preview = None;
+    let full = cli
+        .open_diff(
+            &repo,
+            ws,
+            DiffTarget::Task,
+            Snapshot::Refresh,
+            &mut |diff| preview = Some(diff),
+        )
+        .unwrap();
+    let preview = preview.unwrap();
+    assert_eq!(preview.files.len(), 256);
+    assert_eq!(full.files.len(), 301);
+    assert_eq!(preview.range, full.range);
+}
+
+#[test]
+fn the_preview_omits_large_files_but_final_rename_detection_is_unchanged() {
+    if !jj_available() {
+        return;
+    }
+    let fixture = setup();
+    let cli = JjCli::new();
+    let repo = cli.repo(&fixture.root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let ws = find_workspace(&workspaces, "default");
+    fs::write(fixture.root.join("task.txt"), vec![b'x'; 1024 * 1024 + 1])
+        .expect("grow tracked file");
+    cli.open_diff(&repo, ws, DiffTarget::Task, Snapshot::Refresh, &mut |_| {
+        panic!("an empty preview would look like an empty task")
+    })
+    .expect("large file alone");
+    fs::rename(
+        fixture.root.join("base.txt"),
+        fixture.root.join("moved.txt"),
+    )
+    .expect("rename");
+    let mut preview = None;
+    let full = cli
+        .open_diff(
+            &repo,
+            ws,
+            DiffTarget::Task,
+            Snapshot::Refresh,
+            &mut |diff| preview = Some(diff),
+        )
+        .expect("open task");
+    let preview = preview.expect("partial task");
+    assert!(!paths(&preview).contains(&"task.txt"));
+    assert_eq!(
+        full,
+        cli.diff(&repo, ws, Snapshot::Skip).expect("ordinary task")
+    );
+    assert_eq!(paths(&full), ["moved.txt", "task.txt"]);
+    assert_eq!(full.files[0].status, FileStatus::Renamed);
 }

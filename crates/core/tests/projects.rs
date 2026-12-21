@@ -2638,6 +2638,44 @@ fn a_task_read_that_lands_after_the_listing_fills_the_open_only_at_the_listed_he
 }
 
 #[test]
+fn a_read_ahead_at_the_listed_head_cannot_replace_a_newer_preview() {
+    let mut state = known_unstacked_project();
+    let effects = update(&mut state, open("b", "feature"));
+    let ahead = task_read(&effects, "b", "feature").unwrap();
+    let effects = arrive(&mut state, "b", vec![entry("b", "feature")]);
+    let request = task_read(&effects, "b", "feature").unwrap();
+    let head = CommitId::new("working");
+    let preview = stats_diff(&head, 1);
+    update(
+        &mut state,
+        Msg::DiffPreview {
+            request,
+            diff: preview.clone(),
+        },
+    );
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request: ahead,
+            result: Ok(stats_diff(&CommitId::new("b-head"), 2)),
+        },
+    );
+    let open = state.open.as_ref().unwrap();
+    assert!(open.diff.is_loading());
+    assert_eq!(open.displayed_diff().map(AsRef::as_ref), Some(&preview));
+
+    let full = stats_diff(&head, 3);
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(full.clone()),
+        },
+    );
+    assert_eq!(shown(&state), Some(("feature", &full)));
+}
+
+#[test]
 fn a_task_read_ahead_never_replaces_a_newer_read_of_the_same_task() {
     let mut state = known_unstacked_project();
     let effects = update(&mut state, open("b", "feature"));

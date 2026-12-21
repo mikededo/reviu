@@ -37,6 +37,14 @@ pub enum PortError {
     ThreadDeliveryUnknown,
 }
 
+pub enum DiffTarget<'a> {
+    Task,
+    Compare {
+        base: &'a CommitId,
+        head: Option<&'a CommitId>,
+    },
+}
+
 pub trait Vcs: Send + Sync {
     fn repo(&self, cwd: &Path) -> Result<Repo, PortError>;
     fn checkout_root(&self, cwd: &Path) -> Result<PathBuf, PortError> {
@@ -53,6 +61,19 @@ pub trait Vcs: Send + Sync {
         Ok(None)
     }
     fn diff(&self, repo: &Repo, ws: &Workspace, snapshot: Snapshot) -> Result<Diff, PortError>;
+    fn open_diff(
+        &self,
+        repo: &Repo,
+        ws: &Workspace,
+        target: DiffTarget<'_>,
+        snapshot: Snapshot,
+        _preview: &mut dyn FnMut(Diff),
+    ) -> Result<Diff, PortError> {
+        match target {
+            DiffTarget::Task => self.diff(repo, ws, snapshot),
+            DiffTarget::Compare { base, head } => self.compare(repo, ws, base, head, snapshot),
+        }
+    }
     fn diff_if_changed(
         &self,
         repo: &Repo,
