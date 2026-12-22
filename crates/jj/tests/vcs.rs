@@ -28,6 +28,8 @@ fn jj_available() -> bool {
 fn run_jj(cwd: &Path, args: &[&str]) -> String {
     let output = Command::new("jj")
         .current_dir(cwd)
+        .env("JJ_USER", "Reviu Test")
+        .env("JJ_EMAIL", "reviu@example.test")
         .args(args)
         .output()
         .expect("run jj");
@@ -109,6 +111,8 @@ fn setup() -> Fixture {
 fn run_jj_at(cwd: &Path, timestamp: &str, args: &[&str]) {
     let output = Command::new("jj")
         .current_dir(cwd)
+        .env("JJ_USER", "Reviu Test")
+        .env("JJ_EMAIL", "reviu@example.test")
         .env("JJ_TIMESTAMP", timestamp)
         .args(args)
         .output()

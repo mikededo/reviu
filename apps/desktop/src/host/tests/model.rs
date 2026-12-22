@@ -96,10 +96,17 @@ fn mount(harness: &super::Harness) -> (Rc<Desktop>, TestApp) {
     (desktop, app)
 }
 
+/// No read is running and every reply has been applied. Feedback threads and guide rules
+/// arrive after the diff, and a late one rebuilds the sections a test counts.
+fn reads_settled(desktop: &Desktop) -> bool {
+    desktop.reads_pending.load(Ordering::SeqCst) == 0 && desktop.results.lock().items.is_empty()
+}
+
 fn wait_repo_ready(desktop: &Desktop, app: &mut TestApp) {
     let ready = app.wait_until(|_| {
         let state = desktop.state.borrow();
-        state.repo.ready().is_some()
+        reads_settled(desktop)
+            && state.repo.ready().is_some()
             && state
                 .workspaces
                 .iter()
@@ -113,6 +120,7 @@ fn wait_workspace_diff(desktop: &Desktop, app: &mut TestApp) {
     // interval the host intentionally skips background refresh.
     let ready = app.wait_until(|_| {
         desktop.diff_started.get().is_none()
+            && reads_settled(desktop)
             && desktop
                 .state
                 .borrow()

@@ -116,6 +116,8 @@ pub(crate) fn install(
         next_row_key_id: Cell::new(0),
         #[cfg(test)]
         rows_keyed: Cell::new(0),
+        #[cfg(test)]
+        reads_pending: Arc::new(AtomicU64::new(0)),
         restore: host.shared(
             "diff.restore",
             Value::record([
@@ -258,6 +260,8 @@ pub(crate) struct Desktop {
     next_row_key_id: Cell<u64>,
     #[cfg(test)]
     rows_keyed: Cell<u64>,
+    #[cfg(test)]
+    reads_pending: Arc<AtomicU64>,
     restore: Shared,
     restore_token: Cell<u64>,
     cwd: PathBuf,
@@ -2130,6 +2134,11 @@ impl Desktop {
                 }
                 _ => false,
             };
+            #[cfg(test)]
+            let reads = {
+                self.reads_pending.fetch_add(1, Ordering::SeqCst);
+                Arc::clone(&self.reads_pending)
+            };
             std::thread::spawn(move || {
                 let msg = if preview {
                     run_effect_with_preview(
@@ -2141,6 +2150,8 @@ impl Desktop {
                     run_effect(&ports, effect)
                 };
                 results.push(Reply::Msg(msg));
+                #[cfg(test)]
+                reads.fetch_sub(1, Ordering::SeqCst);
             });
         }
         self.pump_stats_fanout();

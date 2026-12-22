@@ -491,6 +491,8 @@ mod tests {
     fn run_jj(root: &Path, args: &[&str]) -> String {
         let output = std::process::Command::new("jj")
             .current_dir(root)
+            .env("JJ_USER", "Reviu Test")
+            .env("JJ_EMAIL", "reviu@example.test")
             .args(["--config", "snapshot.max-new-file-size=0"])
             .args(args)
             .output()
