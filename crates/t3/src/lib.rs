@@ -705,21 +705,12 @@ fn written(file: NamedTempFile) -> std::io::Result<Vec<u8>> {
 }
 
 fn terminate(child: &mut Child) {
-    kill_process_group(child.id());
+    // Not `/bin/kill`: some Linux versions read `-KILL -<pid>` as every process.
+    #[cfg(unix)]
+    let _ = rustix::process::kill_process_group(
+        rustix::process::Pid::from_child(child),
+        rustix::process::Signal::KILL,
+    );
     let _ = child.kill();
     let _ = child.wait();
 }
-
-#[cfg(unix)]
-fn kill_process_group(pid: u32) {
-    let _ = Command::new("/bin/kill")
-        .arg("-KILL")
-        .arg(format!("-{pid}"))
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .status();
-}
-
-#[cfg(not(unix))]
-fn kill_process_group(_pid: u32) {}
