@@ -5,8 +5,7 @@
 #   REVIU_APP_DIR  where Reviu.app goes (default /Applications)
 #   REVIU_BIN_DIR  where the `reviu` command goes (default ~/.cargo/bin, the
 #                  place `cargo install` used, so it replaces that binary)
-#   REVIU_SIGN_IDENTITY  codesigning identity (default: the first Apple
-#                  Development one, else ad hoc)
+#   REVIU_SIGN_IDENTITY  codesigning identity (scripts/bundle-app.sh)
 #
 # macOS shows an app's icon only for a bundle. The command is a script that
 # execs the binary inside the bundle, not a symlink: through a symlink AppKit
@@ -40,7 +39,6 @@ replace() (
   rm -rf "$destination.previous"
 )
 
-version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
 REVIU_MAIN_COMMIT=$(git merge-base HEAD refs/remotes/origin/main 2>/dev/null || :)
 REVIU_INSTALLED_COMMIT=$(git rev-parse --verify HEAD 2>/dev/null || :)
 REVIU_UPDATE_ORIGIN=$(git remote get-url origin 2>/dev/null || :)
@@ -56,39 +54,7 @@ trap 'exit 130' INT
 trap 'exit 143' TERM
 launcher_root=$(mktemp -d "$bin_dir/.reviu-launcher.XXXXXX")
 staging="$staging_root/Reviu.app"
-mkdir -p "$staging/Contents/MacOS" "$staging/Contents/Resources"
-cp "$target_dir/release/reviu" "$staging/Contents/MacOS/reviu"
-cp apps/desktop/icon/reviu.icns "$staging/Contents/Resources/reviu.icns"
-cat > "$staging/Contents/Info.plist" <<PLIST
-<?xml version="1.0" encoding="UTF-8"?>
-<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
-<plist version="1.0">
-<dict>
-  <key>CFBundleName</key><string>Reviu</string>
-  <key>CFBundleDisplayName</key><string>Reviu</string>
-  <key>CFBundleIdentifier</key><string>app.reviu.desktop</string>
-  <key>CFBundleExecutable</key><string>reviu</string>
-  <key>CFBundleIconFile</key><string>reviu</string>
-  <key>CFBundlePackageType</key><string>APPL</string>
-  <key>CFBundleShortVersionString</key><string>$version</string>
-  <key>CFBundleVersion</key><string>$version</string>
-  <key>LSMinimumSystemVersion</key><string>13.0</string>
-  <key>NSHighResolutionCapable</key><true/>
-  <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
-</dict>
-</plist>
-PLIST
-
-# A stable identity keeps the permissions macOS granted (reading ~/Documents)
-# across reinstalls; an ad hoc signature makes each build a new app to it.
-identity=${REVIU_SIGN_IDENTITY:-$(security find-identity -v -p codesigning 2>/dev/null |
-  grep '"Apple Development' | grep -v CSSMERR | head -1 | awk '{print $2}')}
-if [ -n "$identity" ] && codesign --force --deep --sign "$identity" "$staging" >/dev/null 2>&1; then
-  echo "signed with $identity"
-else
-  codesign --force --deep --sign - "$staging" >/dev/null 2>&1 || true
-  echo "signed ad hoc: macOS may ask again for its permissions after each install"
-fi
+"$root/scripts/bundle-app.sh" "$target_dir/release/reviu" "$staging"
 
 printf '#!/bin/sh\nexec "%s/Contents/MacOS/reviu" "$@"\n' "$app" > "$launcher_root/reviu"
 chmod +x "$launcher_root/reviu"

@@ -1,0 +1,54 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+    paths: &code
+      - '**.rs'
+      - '**.luau'
+      - '**/Cargo.toml'
+      - Cargo.lock
+      - rust-toolchain.toml
+      - 'apps/desktop/**'
+      - 'crates/**'
+      - .github/workflows/ci.yml
+      - .github/scripts/install-tools.sh
+  pull_request:
+    paths: *code
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  check:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Install jj, luau-lsp and the code font
+        run: .github/scripts/install-tools.sh
+      - name: Install D-Bus headers
+        run: |
+          install="sudo apt-get install -y -qq --no-install-recommends libdbus-1-dev"
+          $install || { sudo apt-get update -qq && $install; }
+      - name: Install Rust
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          cache-on-failure: true
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: cargo fmt --all -- --check
+      - run: cargo clippy --workspace --lib --bins --locked -- -D warnings -D clippy::unwrap_used
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - name: Build tests
+        run: cargo test --workspace --locked --no-run
+      - run: cargo test --workspace --locked --no-fail-fast

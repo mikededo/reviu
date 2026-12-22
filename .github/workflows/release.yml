@@ -1,0 +1,40 @@
+name: Release
+
+on:
+  push:
+    tags: ['v*']
+
+permissions:
+  contents: write
+
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  macos:
+    runs-on: macos-15
+    timeout-minutes: 40
+    env:
+      TAG: ${{ github.ref_name }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Check that the tag is the version in Cargo.toml
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$TAG" != "v$version" ]; then
+            echo "::error::tag $TAG does not match version $version in Cargo.toml"
+            exit 1
+          fi
+      - run: rustup show active-toolchain || rustup toolchain install
+      - run: cargo build --release --locked -p reviu-desktop
+      - name: Bundle
+        run: |
+          ./scripts/bundle-app.sh target/release/reviu dist/Reviu.app
+          codesign --verify --deep --strict dist/Reviu.app
+          archive="Reviu-${TAG#v}-macos-arm64.zip"
+          ditto -c -k --keepParent dist/Reviu.app "dist/$archive"
+          (cd dist && shasum -a 256 "$archive" > "$archive.sha256")
+      - name: Publish
+        run: gh release create "$TAG" dist/*.zip dist/*.sha256 --verify-tag --generate-notes
