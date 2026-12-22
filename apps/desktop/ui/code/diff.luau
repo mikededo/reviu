@@ -40,6 +40,10 @@ export type Model = {
 	scroll_to: ScrollTo?,
 }
 
+-- A file or a test between two models: its own row before and after, and the
+-- last row of its body in each. A closed one ends at its own row.
+type Section = { before: number, after: number, old_last: number, last: number }
+
 local LANDING_PASSES = 8
 
 -- The mounted diff's reading row, for actions outside the list (the header's
@@ -679,6 +683,9 @@ local function view(
 			}, live_payload)
 		end
 		if payload.type == "test" or payload.type == "test_header" then
+			entry.live = function(): any
+				return payload_cache
+			end
 			return ui.column {
 				ref = entry.ref, w_full = true, on_visible = set_visible,
 				Tests.view(payload, row_now, dispatch, live_payload),
@@ -1016,8 +1023,7 @@ local function view(
 	-- A body opening under its header: the rows that showed under the closed
 	-- header, captured before the rows change, then the opening itself once
 	-- the first layout measured the body.
-	local incoming: { CollapseMotion.Piece } = {}
-	local unfold_pending: { after: number, old_after: number, below: { CollapseMotion.Piece } }? = nil
+	local unfold_pending: { section: Section, below: { CollapseMotion.Piece } }? = nil
 	local unfolding: CollapseMotion.Unfold? = nil
 	local unfold_live = ui.use_state(nil :: number?)
 	local unfold_count = 0
@@ -1033,6 +1039,9 @@ local function view(
 	-- The first folded header's row and where it sat before, until the new
 	-- layout says where it went.
 	local drift_probe: { row: number, y: number }? = nil
+	-- The file header pinned when the fold began: its row now, and where the
+	-- drift leaves it. It rides down from the top, never from above it.
+	local fold_pinned = ui.use_state({ row = 0, y = 0 })
 	-- How far the wheel scrolled the list since the fold began. A scroll keeps
 	-- the fold going: macOS coasts on for up to two seconds after the fingers
 	-- lift, and the click that folds a file often lands in it. Only the
@@ -1055,55 +1064,10 @@ local function view(
 			end
 		end
 	end)
-	local outgoing: { [number]: CollapseMotion.Body } = {}
+	-- The rows that showed before the keys last changed, and those keys.
+	local captured: { CollapseMotion.Piece } = {}
 	local old_keys: any = {}
 	local previous = initial
-
-	local function capture_bodies(model: Model): { [number]: CollapseMotion.Body }
-		local bodies: { [number]: CollapseMotion.Body } = {}
-		local list = list_ref:peek()
-		if not list or not list.y or not list.height then
-			return bodies
-		end
-		local headers: { [number]: number } = {}
-		for _, entry in visible_rows do
-			local el = entry.element
-			if entry.header and el and el.y then
-				headers[math.floor(entry.index:peek())] = el.y - list.y
-			end
-		end
-		for _, entry in visible_rows do
-			local el, payload = entry.element, entry.payload
-			if not el or not el.y or not el.height or not payload or entry.header then
-				continue
-			end
-			local index = entry.index:peek()
-			local slot = sticky_position(model.sticky, index)
-			local before = model.sticky[slot]
-			local y = el.y - list.y
-			local first, last = math.max(0, y), math.min(list.height, y + el.height)
-			if not before or first >= last then
-				continue
-			end
-			local body = bodies[slot]
-			if not body then
-				body = { first = first, last = last, header = headers[before] :: number?, pieces = {} }
-				bodies[slot] = body
-			end
-			body.first = math.min(body.first, first)
-			body.last = math.max(body.last, last)
-			local inline_drafts = entry.inline_drafts :: (() -> { any })?
-			table.insert(body.pieces, {
-				y = y,
-				height = el.height,
-				payload = payload,
-				attach_top = index == before + 1,
-				drafts = if inline_drafts then inline_drafts() else {},
-				syntax = if entry.syntax then table.clone(entry.syntax) else nil,
-			})
-		end
-		return bodies
-	end
 
 	-- Every row in the window, headers included, as it shows.
 	local function capture_rows(model: Model): { CollapseMotion.Piece }
@@ -1113,7 +1077,7 @@ local function view(
 			return pieces
 		end
 		for _, entry in visible_rows do
-			-- A header's copy shows it as it last drew, not as it was first mounted.
+			-- A header or a test shows as it last drew, not as it was first mounted.
 			local live = entry.live
 			local el, payload = entry.element, if live then live() else entry.payload
 			if el and el.y and el.height and payload then
@@ -1138,6 +1102,87 @@ local function view(
 		return pieces
 	end
 
+	-- The test that opened or closed between two models. Its key and its place
+	-- in the file stay; every row the file gained or lost is its body.
+	local function toggled_test(old: Model, model: Model, shown: { CollapseMotion.Piece }, keys: any): Section?
+		for _, piece in shown do
+			local before, payload = piece.index, piece.payload
+			if not before or payload.type ~= "test" then
+				continue
+			end
+			local slot = sticky_position(old.sticky, before)
+			local old_file, file = old.sticky[slot], model.sticky[slot]
+			if not old_file or not file then
+				continue
+			end
+			local after = file + before - old_file
+			local row = if keys[before] == row_key_at(after) then fetch_row(after) else nil
+			if row and row.type == "test" and row.open ~= payload.open then
+				local old_next = old.sticky[slot + 1] or (old.count + 1)
+				local next_row = model.sticky[slot + 1] or (model.count + 1)
+				local grown = (next_row - file) - (old_next - old_file)
+				return {
+					before = before,
+					after = after,
+					old_last = before + math.max(0, -grown),
+					last = after + math.max(0, grown),
+				}
+			end
+		end
+		return nil
+	end
+
+	local function opened_file(old: Model, model: Model): Section?
+		for slot, after in model.sticky do
+			local before = old.sticky[slot]
+			local old_last = (old.sticky[slot + 1] or (old.count + 1)) - 1
+			local last = (model.sticky[slot + 1] or (model.count + 1)) - 1
+			if old_last == before and last > after then
+				return { before = before, after = after, old_last = old_last, last = last }
+			end
+		end
+		return nil
+	end
+
+	local function closed_files(old: Model, model: Model, shown: { CollapseMotion.Piece }, keys: any): { Section }
+		local sections: { Section } = {}
+		local checked: { [number]: boolean } = {}
+		for _, piece in shown do
+			local slot = sticky_position(old.sticky, piece.index or 0)
+			local before, after = old.sticky[slot], model.sticky[slot]
+			if checked[slot] or not before or not after then
+				continue
+			end
+			checked[slot] = true
+			local file = if keys[before] == row_key_at(after) then fetch_row(after) else nil
+			if file and file.type == "file_header" and file.collapsed then
+				local old_last = (old.sticky[slot + 1] or (old.count + 1)) - 1
+				table.insert(sections, { before = before, after = after, old_last = old_last, last = after })
+			end
+		end
+		return sections
+	end
+
+	-- The part of a closed section's body that showed, as a fold.
+	local function fold_of(section: Section, shown: { CollapseMotion.Piece }, bottom: number): CollapseMotion.Fold?
+		local pieces: { CollapseMotion.Piece } = {}
+		local first, last = math.huge, 0
+		for _, piece in shown do
+			local index = piece.index or 0
+			if index > section.before and index <= section.old_last then
+				first = math.min(first, piece.y)
+				last = math.max(last, math.min(bottom, piece.y + piece.height))
+				table.insert(pieces, piece)
+			end
+		end
+		-- The pinned header covers the top of its own body.
+		local start = math.max(first, header_height())
+		if last <= start then
+			return nil
+		end
+		return { after = section.after, start = start, height = last - start, above = 0, pieces = pieces }
+	end
+
 	ui.effect(function()
 		local map = row_projection:get()
 		local entry = if type(map) == "table" then map[workspace_key] else nil
@@ -1145,14 +1190,8 @@ local function view(
 		-- Capture before updating the list keys: surviving rows can be recycled
 		-- into indices vacated by a fold before the new model reaches this pane.
 		local reduced = ui.prefers.reduced_motion:peek()
-		incoming = if #keys > #current_keys and not reduced then capture_rows(previous) else {}
-		if #keys < #current_keys and not reduced then
-			outgoing = capture_bodies(previous)
-			old_keys = current_keys
-		else
-			outgoing = {}
-			old_keys = {}
-		end
+		captured = if #keys ~= #current_keys and not reduced then capture_rows(previous) else {}
+		old_keys = current_keys
 		current_keys = keys
 	end)
 
@@ -1165,8 +1204,8 @@ local function view(
 		if model.version == previous.version then
 			return
 		end
-		local old, candidates, keys, below = previous, outgoing, old_keys, incoming
-		previous, outgoing, old_keys, incoming = model, {}, {}, {}
+		local old, shown, keys = previous, captured, old_keys
+		previous, captured, old_keys = model, {}, {}
 		fold:set(nil)
 		unfold_live:set(nil)
 		unfold_pending = nil
@@ -1174,6 +1213,7 @@ local function view(
 		if reduced or old.workspace_key ~= model.workspace_key
 			or old.head ~= model.head or old.base ~= model.base
 			or old.layout ~= model.layout or #old.sticky ~= #model.sticky
+			or #shown == 0
 		then
 			return
 		end
@@ -1181,31 +1221,24 @@ local function view(
 		if request and request.id ~= bulk_scroll_id() then
 			return
 		end
-		-- A file that opens on its own: a header that had no rows after it
-		-- has some now. Opening every file moves the reader as well, so it
-		-- doesn't animate.
-		if not request and #below > 0 then
-			for slot, after in model.sticky do
-				local old_after = old.sticky[slot]
-				local old_next = old.sticky[slot + 1] or (old.count + 1)
-				local next_row = model.sticky[slot + 1] or (model.count + 1)
-				if old_next - old_after == 1 and next_row - after > 1 then
-					unfold_pending = { after = after, old_after = old_after, below = below }
-					layout_pass:set(layout_pass:peek() + 1)
-					break
-				end
+		local test = toggled_test(old, model, shown, keys)
+		-- A file or a test that opens on its own. Opening every file moves the
+		-- reader as well, so it doesn't animate.
+		if not request and model.count > old.count then
+			local section = test or opened_file(old, model)
+			if section and section.last > section.after then
+				unfold_pending = { section = section, below = shown }
+				layout_pass:set(layout_pass:peek() + 1)
 			end
 		end
+		local list = list_ref:peek()
+		local bottom: number = if list and list.height then list.height else 0
 		local folds: { CollapseMotion.Fold } = {}
-		for slot, body in candidates do
-			local before, after = old.sticky[slot], model.sticky[slot]
-			local key = keys[before]
-			if key ~= nil and key == row_key_at(after) then
-				local file = fetch_row(after)
-				-- The pinned header covers the top of its own body.
-				local start = math.max(body.first, header_height())
-				if file and file.type == "file_header" and file.collapsed and body.last > start then
-					table.insert(folds, { after = after, start = start, height = body.last - start, above = 0, body = body })
+		if model.count < old.count then
+			for _, section in if test then { test } else closed_files(old, model, shown, keys) do
+				local item = fold_of(section, shown, bottom)
+				if item then
+					table.insert(folds, item)
 				end
 			end
 		end
@@ -1226,7 +1259,16 @@ local function view(
 			-- A wheel the list didn't move for must not claim the new rows' move.
 			wheeled = false
 			-- A header scrolled under the pinned one sat at the top.
-			drift_probe = { row = folds[1].after, y = math.max(0, folds[1].body.header or 0) }
+			local top, probe_y = math.huge, 0
+			for _, piece in shown do
+				local index = piece.index or 0
+				top = math.min(top, index)
+				if keys[index] == row_key_at(folds[1].after) then
+					probe_y = math.max(0, piece.y)
+				end
+			end
+			drift_probe = { row = folds[1].after, y = probe_y }
+			fold_pinned:set({ row = model.sticky[sticky_position(old.sticky, top)] or 0, y = 0 })
 			layout_pass:set(layout_pass:peek() + 1)
 			fold_scroll_id = if request then request.id else nil
 			fold:set(model.version)
@@ -1245,18 +1287,30 @@ local function view(
 		if not list or not list.y then
 			return
 		end
+		local pinned = fold_pinned:peek().row
+		local probe_y: number?, pinned_y: number? = nil, nil
 		for entry in built_rows do
 			local el = entry.ref:peek()
-			if entry.header and el and el.y and entry.index:peek() == probe.row then
-				drift_probe = nil
-				local drift = el.y - list.y - probe.y
-				-- The first layout can sit a point off while the measured list
-				-- re-anchors; the end of the diff moves rows much further.
-				if drift >= 4 then
-					fold_drift:set(drift)
+			if el and el.y then
+				local at = entry.index:peek()
+				if at == probe.row then
+					probe_y = el.y - list.y
 				end
-				return
+				if at == pinned then
+					pinned_y = el.y - list.y
+				end
 			end
+		end
+		if not probe_y then
+			return
+		end
+		drift_probe = nil
+		local drift = (probe_y :: number) - probe.y
+		-- The first layout can sit a point off while the measured list
+		-- re-anchors; the end of the diff moves rows much further.
+		if drift >= 4 then
+			fold_pinned:set({ row = pinned, y = math.max(0, pinned_y or 0) })
+			fold_drift:set(drift)
 		end
 	end)
 
@@ -1274,19 +1328,17 @@ local function view(
 		end
 		unfold_pending = nil
 		local laid: { [number]: any } = {}
-		local headers: { [number]: boolean } = {}
 		for entry in built_rows do
 			local el = entry.ref:peek()
 			if el and el.y and el.height then
-				local at = math.floor(entry.index:peek())
-				laid[at] = el
-				headers[at] = entry.header
+				laid[math.floor(entry.index:peek())] = el
 			end
 		end
-		local head = laid[pending.after]
+		local section = pending.section
+		local head = laid[section.after]
 		local opened: CollapseMotion.Piece? = nil
 		for _, piece in pending.below do
-			if piece.index == pending.old_after then
+			if piece.index == section.before then
 				opened = piece
 				break
 			end
@@ -1297,7 +1349,7 @@ local function view(
 		local old_start = opened.y + opened.height
 		local below: { CollapseMotion.Piece } = {}
 		for _, piece in pending.below do
-			if (piece.index or 0) > pending.old_after and piece.y + piece.height > old_start then
+			if (piece.index or 0) > section.before and piece.y + piece.height > old_start then
 				table.insert(below, piece)
 			end
 		end
@@ -1307,8 +1359,8 @@ local function view(
 		-- count rows the list hasn't measured yet. A body past the built rows
 		-- runs past the window.
 		local total = 0
-		local index = pending.after + 1
-		while total < room and laid[index] and not headers[index] do
+		local index = section.after + 1
+		while total < room and index <= section.last and laid[index] do
 			total += laid[index].height
 			index += 1
 		end
@@ -1450,15 +1502,22 @@ local function view(
 			return { top = header_height() }
 		end,
 		row = function(key: string, index: State<number>): Node
+			local function pinned(): boolean
+				return fold:get() ~= nil and fold_drift:get() > 0 and math.floor(index:get()) == fold_pinned:get().row
+			end
 			-- Rows after a folding body ride up with its bottom edge.
 			return ui.div {
 				w_full = true,
+				z = function(): number
+					return if pinned() then 1 else 0
+				end,
 				y = function(): number
 					if fold:get() == nil then
 						return 0
 					end
 					local shift = CollapseMotion.shift(folding_now, math.floor(index:get()), fold_drift:get())
-					return shift * fold_remaining:get()
+					local y = shift * fold_remaining:get()
+					return if pinned() then math.max(y, -fold_pinned:get().y) else y
 				end,
 				build_row(key, index),
 			}
@@ -1476,10 +1535,10 @@ local function view(
 		z = 5,
 		selectable = false,
 		overflow = "hidden",
-		-- While the list drifts, the folded header still sits at the top, below
-		-- the header the new scroll pins: it fades in as the rows settle.
+		-- While the list drifts, the header pinned before still sits at the top,
+		-- below the one the new scroll pins: that one fades in as the rows settle.
 		opacity = function(): number
-			if fold:get() == nil or fold_drift:get() < 0.5 then
+			if fold:get() == nil or fold_drift:get() < 0.5 or active_sticky:get() == fold_pinned:get().row then
 				return 1
 			end
 			return 1 - fold_remaining:get()

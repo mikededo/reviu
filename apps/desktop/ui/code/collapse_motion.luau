@@ -2,6 +2,7 @@
 local Rows = require("./rows")
 local rv = require("./row_view")
 local Comments = require("./comments")
+local Tests = require("./tests")
 
 export type Piece = {
 	y: number,
@@ -10,17 +11,14 @@ export type Piece = {
 	attach_top: boolean,
 	drafts: { any },
 	syntax: Rows.SyntaxPaint?,
-	-- Set on rows captured whole, headers included, for an unfold.
 	index: number?,
 	header: boolean?,
 }
--- `header` is where its header row sat in the list, when it was laid out.
-export type Body = { first: number, last: number, header: number?, pieces: { Piece } }
 -- A body in the order it folds: `start` is where its visible part begins in
 -- the old viewport, `height` how much the rows after `after` (its header's row
 -- in the new list) rise once it is gone, and `above` the sum of the heights of
 -- the folds before it.
-export type Fold = { after: number, start: number, height: number, above: number, body: Body }
+export type Fold = { after: number, start: number, height: number, above: number, pieces: { Piece } }
 
 -- A body opening under its header. `start` is the header's bottom in the new
 -- layout and `shown` how far its body reaches into the window. `below` are the
@@ -43,6 +41,29 @@ local function shift(folds: { Fold }, index: number, drift: number): number
 		end
 	end
 	return total
+end
+
+local function still_row(piece: Piece, layout: "split" | "unified", scope: string): Node
+	local payload = piece.payload
+	if payload.type == "test" or payload.type == "test_header" then
+		return Tests.view(payload, zero, nil, function(): any
+			return payload
+		end)
+	end
+	return ui.column {
+		w_full = true,
+		gap = 0,
+		Rows.render(payload, {
+			preview = true,
+			syntax = piece.syntax,
+			layout = layout,
+			scope = scope,
+			generation = zero,
+			row_index = zero,
+			attach_top = piece.attach_top,
+		}),
+		Comments.inline_preview(piece.drafts, Rows.code_start(payload, layout)),
+	}
 end
 
 local function view(
@@ -72,7 +93,7 @@ local function view(
 	local panels: { Node } = {}
 	for _, fold in folds do
 		local pieces: { Node } = {}
-		for _, piece in fold.body.pieces do
+		for _, piece in fold.pieces do
 			table.insert(pieces, ui.column {
 				absolute = true,
 				left = 0,
@@ -80,16 +101,7 @@ local function view(
 				top = piece.y - fold.start,
 				h = piece.height,
 				gap = 0,
-				Rows.render(piece.payload, {
-					preview = true,
-					syntax = piece.syntax,
-					layout = layout,
-					scope = scope,
-					generation = zero,
-					row_index = zero,
-					attach_top = piece.attach_top,
-				}),
-				Comments.inline_preview(piece.drafts, Rows.code_start(piece.payload, layout)),
+				still_row(piece, layout, scope),
 			})
 		end
 		-- The body closes toward its header while the files after it rise with
@@ -167,18 +179,7 @@ local function unfold_view(
 			top = piece.y - unfold.old_start,
 			h = piece.height,
 			gap = 0,
-			if piece.header
-				then header(piece.payload)
-				else Rows.render(piece.payload, {
-					preview = true,
-					syntax = piece.syntax,
-					layout = layout,
-					scope = scope,
-					generation = zero,
-					row_index = zero,
-					attach_top = piece.attach_top,
-				}),
-			if piece.header then nil else Comments.inline_preview(piece.drafts, Rows.code_start(piece.payload, layout)),
+			if piece.header then header(piece.payload) else still_row(piece, layout, scope),
 		})
 	end
 	return ui.div {

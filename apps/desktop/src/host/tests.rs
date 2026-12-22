@@ -3791,6 +3791,26 @@ fn painted_diff(app: &TestApp) -> Vec<(String, i32)> {
     texts
 }
 
+/// The app showing the task of `patch` in a short window.
+fn reading_patch(patch: &str) -> (Harness, Rc<Desktop>, TestApp) {
+    let diff = Diff {
+        range: DiffRange {
+            base: CommitId::new("aaaaaaaaaaaa1111"),
+            head: CommitId::new("bbbbbbbbbbbb2222"),
+        },
+        files: parse_git_patch(patch).expect("fixture patch parses"),
+    };
+    let mut fixture = harness();
+    Arc::get_mut(&mut fixture.vcs).expect("unique vcs").diff =
+        Box::new(move |_, _| Ok(diff.clone()));
+    let (desktop, mut app) = mount_shell_at(&fixture, Some((1000., 420.)));
+    app.ui.scene.borrow_mut().resize(1000., 420.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.shown("diff-list")));
+    (fixture, desktop, app)
+}
+
 /// The app showing files of `lines` lines each, with `file` at the top and
 /// `scroll` points scrolled into it.
 fn reading_files(lines: &[usize], file: usize, scroll: f32) -> (Harness, Rc<Desktop>, TestApp) {
@@ -3804,21 +3824,7 @@ fn reading_files(lines: &[usize], file: usize, scroll: f32) -> (Harness, Rc<Desk
             patch.push_str(&format!("+f{index:02}-line{line}\n"));
         }
     }
-    let diff = Diff {
-        range: DiffRange {
-            base: CommitId::new("aaaaaaaaaaaa1111"),
-            head: CommitId::new("bbbbbbbbbbbb2222"),
-        },
-        files: parse_git_patch(&patch).expect("fixture patch parses"),
-    };
-    let mut fixture = harness();
-    Arc::get_mut(&mut fixture.vcs).expect("unique vcs").diff =
-        Box::new(move |_, _| Ok(diff.clone()));
-    let (desktop, mut app) = mount_shell_at(&fixture, Some((1000., 420.)));
-    app.ui.scene.borrow_mut().resize(1000., 420.);
-    assert!(app.wait_until(|app| app.shown("workspace-a")));
-    app.click("workspace-a");
-    assert!(app.wait_until(|app| app.shown("diff-list")));
+    let (fixture, desktop, mut app) = reading_patch(&patch);
     desktop.apply(Msg::ClickFile {
         file,
         shift: false,
@@ -4047,6 +4053,183 @@ fn an_opening_file_pushes_the_files_below_down_as_it_shows() {
         }
         assert_eq!(app.error(), None);
     }
+}
+
+/// New test files, each with `tests` tests of `lines` lines.
+fn reading_tests(files: usize, tests: usize, lines: usize) -> (Harness, Rc<Desktop>, TestApp) {
+    let mut patch = String::new();
+    for file in 0..files {
+        let path = format!("t{file}.test.ts");
+        let total = tests * lines;
+        patch.push_str(&format!(
+            "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{total} @@\n"
+        ));
+        for test in 0..tests {
+            patch.push_str(&format!("+it('case {file}-{test:02}', () => {{\n"));
+            for line in 2..lines {
+                patch.push_str(&format!("+  body{file}{test}line{line}()\n"));
+            }
+            patch.push_str("+})\n");
+        }
+    }
+    let (fixture, desktop, mut app) = reading_patch(&patch);
+    assert!(app.wait_until(|app| app.shown(r#"role:button "case 0-00""#)));
+    app.frames(4);
+    (fixture, desktop, app)
+}
+
+/// Where `text` shows inside `root`, if the window paints it there.
+fn painted_at(app: &TestApp, root: &str, text: &str) -> Option<i32> {
+    let scene = app.ui.scene.borrow();
+    let area = app.handle.find(root)?;
+    let mut nodes = vec![area];
+    while let Some(node) = nodes.pop() {
+        if matches!(scene.kind(node), NodeKind::Text { text: shown, .. } if &**shown == text) {
+            let y = scene.hit_bounds(node).y;
+            return (y < bottom_edge(scene.bounds(area))).then_some(y.round() as i32);
+        }
+        nodes.extend(scene.children(node));
+    }
+    None
+}
+
+#[test]
+fn a_test_opens_and_folds_with_the_motion_of_a_file() {
+    let (opening, folding) = ("diff-opening-body", "diff-collapsing-body");
+    for (case, lines) in [("short", 4), ("taller than the window", 40)] {
+        let (_fixture, _desktop, mut app) = reading_tests(1, 4, lines);
+        let row = r#"role:button "case 0-01""#;
+        let next = "case 0-02";
+        let own = app.bounds(row);
+        let closed = painted_at(&app, "diff-list", next).expect("the next test");
+
+        click_to_first_paint(&mut app, row);
+        assert_eq!(app.error(), None, "{case}");
+        assert_eq!(
+            painted_at(&app, opening, next),
+            Some(closed),
+            "{case}: the next test starts where it was"
+        );
+        assert_eq!(
+            painted_at(&app, opening, "case 0-01"),
+            None,
+            "{case}: the opened test stays in the list"
+        );
+        app.frames(4);
+        let moving = painted_at(&app, opening, next).expect("the next test sliding down");
+        assert!(
+            moving > closed,
+            "{case}: the body pushes the next test down"
+        );
+        assert!(app.wait_until(|app| app.find(opening).is_none()));
+        app.frames(2);
+        assert_eq!(app.bounds(row), own, "{case}: the opened test stays put");
+        let open = painted_at(&app, "diff-list", next);
+        match open {
+            Some(open) => assert!(open > moving, "{case}: {closed} -> {moving} -> {open}"),
+            None => assert_eq!(case, "taller than the window"),
+        }
+
+        click_to_first_paint(&mut app, row);
+        let bodies = painted_texts(&app, folding);
+        assert!(
+            bodies.iter().any(|text| text.contains("body01line2")),
+            "{case}: {bodies:?}"
+        );
+        assert!(
+            !bodies.iter().any(|text| text.starts_with("case 0-")),
+            "{case}: only its own body folds: {bodies:?}"
+        );
+        if let Some(open) = open {
+            assert_eq!(painted_at(&app, "diff-list", next), Some(open), "{case}");
+        }
+        app.frames(4);
+        let rising = painted_at(&app, "diff-list", next).expect("the next test rising");
+        assert!(rising > closed, "{case}: the next test rides the body up");
+        assert!(app.wait_until(|app| app.find(folding).is_none()));
+        assert_eq!(painted_at(&app, "diff-list", next), Some(closed), "{case}");
+        assert_eq!(app.bounds(row), own, "{case}");
+
+        app.ui
+            .theme()
+            .set_system_preferences(zgx::theme::SystemPreferences {
+                reduced_motion: true,
+                ..Default::default()
+            });
+        app.frames(1);
+        for motion in [opening, folding] {
+            click_to_first_paint(&mut app, row);
+            assert!(app.find(motion).is_none(), "{case}: reduced motion");
+        }
+        assert_eq!(app.error(), None);
+    }
+}
+
+#[test]
+fn folding_the_last_test_slides_every_row_down_from_where_it_was() {
+    // The end of the diff comes into view: the list scrolls back, and another
+    // file's header may end up pinned.
+    for (case, files, tests) in [("same file pinned", 1, 14), ("another file pinned", 6, 2)] {
+        let (_fixture, _desktop, mut app) = reading_tests(files, tests, 14);
+        let name = format!("case {}-{:02}", files - 1, tests - 1);
+        let row = format!(r#"role:button "{name}""#);
+        app.scroll("diff-list", 5000.);
+        app.frames(4);
+        app.click(&row);
+        assert!(app.wait_until(|app| app.find("diff-opening-body").is_none()));
+        app.scroll("diff-list", 5000.);
+        app.frames(4);
+        let pinned = app.text("diff-sticky");
+        let header = painted_at(&app, "diff-sticky", &pinned).expect("the pinned file");
+        let before = painted_at(&app, "diff-list", &name).expect("the open test");
+
+        click_to_first_paint(&mut app, &row);
+        assert!(app.handle.find("diff-collapsing-body").is_some(), "{case}");
+        // The pinned header, or the file's own row standing in its place.
+        let shown_header = |app: &TestApp| {
+            let scene = app.ui.scene.borrow();
+            let sticky = app.handle.find("diff-sticky").expect("pinned header");
+            let covered = scene.effects(sticky).opacity > 0.;
+            drop(scene);
+            painted_at(
+                app,
+                if covered { "diff-sticky" } else { "diff-list" },
+                &pinned,
+            )
+        };
+        assert_eq!(
+            shown_header(&app),
+            Some(header),
+            "{case}: the header jumped"
+        );
+        assert_eq!(
+            painted_at(&app, "diff-list", &name),
+            Some(before),
+            "{case}: the test jumped"
+        );
+        app.frames(4);
+        let moving = painted_at(&app, "diff-list", &name).expect("the folding test");
+        assert!(app.wait_until(|app| app.find("diff-collapsing-body").is_none()));
+        let settled = painted_at(&app, "diff-list", &name).expect("the closed test");
+        assert!(
+            before < moving && moving < settled,
+            "{case}: {before} -> {moving} -> {settled}"
+        );
+        assert_eq!(app.text("diff-sticky") == pinned, files == 1, "{case}");
+        assert_eq!(app.error(), None);
+    }
+}
+
+#[test]
+fn a_folding_test_file_keeps_its_test_rows_in_view() {
+    let (_fixture, _desktop, mut app) = reading_tests(1, 4, 4);
+    click_to_first_paint(
+        &mut app,
+        r#"#diff-sticky >> role:button "Colapsar archivo""#,
+    );
+    let bodies = painted_texts(&app, "diff-collapsing-body");
+    assert!(bodies.iter().any(|text| text == "case 0-03"), "{bodies:?}");
+    assert_eq!(app.error(), None);
 }
 
 #[test]

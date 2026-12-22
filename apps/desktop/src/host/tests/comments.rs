@@ -314,6 +314,7 @@ fn open_test(settings: Settings, patch: String, source: String) -> (super::Harne
     let title = r#"role:button "focused""#;
     assert!(app.wait_until(|app| app.shown(title)), "{}", app.tree());
     app.click(title);
+    assert!(app.wait_until(|app| app.find("diff-opening-body").is_none()));
     (harness, app)
 }
 

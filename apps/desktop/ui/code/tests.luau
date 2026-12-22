@@ -67,15 +67,9 @@ end
 
 local function view(row: rv.TestHeader | rv.Test, index: () -> number, dispatch: Dispatch?, live: () -> any): Node
 	if row.type == "test_header" then return header(live, dispatch) end
-	return Button {
-		row = true, label = row.title,
+	local look: { [any]: any } = {
 		w_full = true, h = "$control.height", px = "$reviu.size.contentInset",
 		items = "center", justify = "start", gap = 0, rounded = 0, bg = "transparent",
-		hover = { bg = "$hover" }, active = { bg = "$pressed" },
-		focus = FOCUS, cursor = "pointer",
-		on_click = function()
-			if dispatch then dispatch("toggle_test", index()) end
-		end,
 		ui.row { w = "$reviu.size.gutter", shrink = 0, items = "center", sign(row.status) },
 		ui.text {
 			row.title, literal = true, min_w = 0, shrink = 1, truncate = true,
@@ -90,6 +84,20 @@ local function view(row: rv.TestHeader | rv.Test, index: () -> number, dispatch:
 			if row.extra then ui.text { row.extra, literal = true, text_size = "$font.size.sm", color = "$text.tertiary" } else nil,
 		},
 	}
+	-- Without a dispatch it is a still copy drawn during motion.
+	if not dispatch then
+		return ui.row(look)
+	end
+	look.row = true
+	look.label = row.title
+	look.hover = { bg = "$hover" }
+	look.active = { bg = "$pressed" }
+	look.focus = FOCUS
+	look.cursor = "pointer"
+	look.on_click = function()
+		dispatch("toggle_test", index())
+	end
+	return Button(look)
 end
 
 return { view = view }
