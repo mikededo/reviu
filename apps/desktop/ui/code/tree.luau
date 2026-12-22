@@ -675,6 +675,12 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 			local row = row_state:get()
 			return row.file ~= nil and row.file == current_file()
 		end
+		local function name_color(): string
+			if selected() and selected_count:get() > 1 then
+				return "$reviu.accent.ink"
+			end
+			return if row_state:get().seen then "$text.tertiary" else "$text.primary"
+		end
 		local background, on_hover = Hover.row(current)
 
 		if item.dir then
@@ -722,25 +728,40 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 			file_icon(row_state, function(): number
 				return if row_state:get().seen then 0.6 else 1
 			end),
-			ui.rich {
+			-- Not `ui.rich`, which can strike its text but cuts it at a hyphen:
+			-- docs/ZGX-PATTERNS.md, "Truncated rich text".
+			ui.row {
 				grow = 1,
+				basis = 0,
 				min_w = 0,
-				truncate = true,
-				text_size = "$reviu.font.size.12",
-				color = function(): string
-					if selected() and selected_count:get() > 1 then
-						return "$reviu.accent.ink"
-					end
-					return if row_state:get().seen then "$text.tertiary" else "$text.primary"
-				end,
-				ui.span {
-					function(): string
-						return row_state:get().name
-					end,
-					literal = true,
-					strike = function(): boolean
+				color = name_color,
+				ui.row {
+					relative = true,
+					shrink = 1,
+					min_w = 0,
+					ui.text {
+						function(): string
+							return row_state:get().name
+						end,
+						literal = true,
+						shrink = 1,
+						min_w = 0,
+						truncate = true,
+						text_size = "$reviu.font.size.12",
+					},
+					ui.show(function(): boolean
 						return row_state:get().status == "deleted"
-					end,
+					end, function(): Node
+						return ui.div {
+							absolute = true,
+							left = 0,
+							right = 0,
+							top = "50%",
+							h = Metrics.hairline(),
+							bg = name_color,
+							pointer_events = "none",
+						}
+					end),
 				},
 			},
 			ui.show(function(): boolean
