@@ -1,0 +1,38 @@
+---
+title: Reading repositories
+description: How Reviu sees the agent's work as it happens, and what it touches to do it.
+---
+
+## The one write
+
+Reviu does not modify the repositories you review, with one exception. Opening or reloading a jj workspace lets jj take a snapshot of its working copy, as any `jj` command does.
+
+Without it, the diff would miss whatever the agent edited after its last `jj` command. Reviewing an old diff without knowing is worse than not reviewing. The snapshot does not change your files. It adds an entry to jj's operation log, and in a repository shared with Git it updates Git's `HEAD` and index.
+
+Listing workspaces never takes a snapshot, so the sidebar costs nothing.
+
+→ [Decision 0004](../decisions/0004-snapshot-on-open.md)
+
+## jj without starting jj
+
+Reviu uses `jj-lib` inside its own process. Running the `jj` command for each read paid for a process and for opening the repository every time. Now consecutive reads, such as the diff, the file list and the stack, share one open workspace.
+
+The cost is a version to keep up with: a much newer jj can write a repository this library does not understand yet. Git repositories still go through your `git` command.
+
+→ [Decision 0011](../decisions/0011-read-jj-in-process.md)
+
+## Noticing changes
+
+Reviu watches the open workspace. When files change it refreshes, and a burst of writes counts as one. There is also a slower pass every few seconds, for events the system drops and for new workspaces.
+
+Polling faster would have been simpler, but it takes snapshots and computes diffs on a clock even when nothing has changed.
+
+→ [Decision 0010](../decisions/0010-watch-the-open-workspace.md)
+
+## Large changes
+
+Some diffs take jj a while because of one or two huge files. Reviu shows the small files first, so you can start to read, and says **Cargando más archivos…** until the rest arrives.
+
+That first view is only for reading. Comments, marks and counts wait for the complete diff, because a comment must not hang from something that may still move.
+
+Rendered patches are cached on disk by the version of each file, not by workspace, so a cached piece can never show code that is not the one on disk.

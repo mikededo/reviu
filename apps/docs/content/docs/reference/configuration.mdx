@@ -1,0 +1,76 @@
+---
+title: Configuration
+description: Every key of ~/.reviu/config.toml.
+---
+
+What you choose lives in `~/.reviu/config.toml`. **Ajustes** (`⌘,`) edits most of it, and you can edit the file by hand. Reviu keeps your comments and the order of the keys when it writes.
+
+```toml
+projects = ["~/code/shop"]
+roots = ["~/code"]
+editor = "Zed"
+terminal = "Ghostty"
+theme = "system"
+
+[code]
+layout = "unified"
+wrap = true
+
+[visibility]
+set_apart = true
+large_diff_lines = 5000
+
+[visibility.hide]
+lockfiles = true
+generated = true
+
+[guide]
+keep_days = 14
+rules = "Explain the tax terms. Skip the React ones."
+```
+
+## Projects and apps
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `projects` | none | Repositories to list. Reviu adds the ones you open |
+| `roots` | none | Folders whose direct subfolders are projects when they hold a repository |
+| `editor` | none | macOS app that opens the workspace to edit it |
+| `terminal` | none | macOS app that opens a workspace's directory |
+| `theme` | `"system"` | `"system"`, `"dark"` or `"light"` |
+
+## `[code]`
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `layout` | `"unified"` | `"unified"` or `"split"` |
+| `wrap` | `true` | Wrap long lines |
+| `compact_actions` | `false` | Smaller actions in file headers |
+| `strip_test_indent` | `false` | Start each open test at the margin |
+
+## `[visibility]`
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `set_apart` | `true` | Take the kinds in `[visibility.hide]` out of the review |
+| `simplified_tests` | `true` | Show test files as an outline |
+| `test_body` | `"changes"` | What an open test shows: `"changes"` or `"full"` |
+| `hide_empty_workspaces` | `false` | Fold workspaces without changes |
+| `large_diff_lines` | `5000` | Files with more changed lines wait until you ask for them. `0` shows them all |
+
+`[visibility.hide]` takes `generated`, `lockfiles` and `vendored`, which are `true` by default, and `agent_config` and `tests`, which are `false`.
+
+## `[guide]`
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `keep_days` | `14` | Days a guide stays after its task is finished. `0` keeps it forever |
+| `rules` | empty | What every guide must follow |
+
+## If the file is not valid
+
+Reviu says what is wrong and stops writing to the file until it loads again, so a typo never costs you the rest. It ignores keys it does not know.
+
+## Where the rest lives
+
+Reviews, drafts, guides and custom themes are not configuration. They are in `~/Library/Application Support/reviu`. Nothing is written inside the repositories you review.

@@ -1,0 +1,33 @@
+---
+title: Not losing your review
+description: What Reviu does when something fails, is slow or is not certain.
+---
+
+A review is a small amount of text that is annoying to write twice. Several parts of Reviu exist only to protect it.
+
+## Not knowing is its own answer
+
+It is tempting to treat what cannot be read as empty, and what does not answer as failed. Reviu does neither.
+
+- **A review that cannot be read is not an empty review.** Saving over it would erase your comments, so Reviu reports it and leaves the file alone.
+- **A send that times out has not necessarily failed.** Reviu tells you it does not know, and keeps the drafts.
+
+## One Reviu at a time
+
+Two windows writing the same review would end in one overwriting the other. The first Reviu takes a lock and listens on a local socket. Later launches send it their request and leave.
+
+The same socket is what lets an agent run `reviu open` and find out whether the workspace opened.
+
+→ [Decision 0009](../decisions/0009-one-instance-behind-a-socket.md)
+
+## The past is fast, but it is checked
+
+Going back to a workspace is instant because its diff is still in memory. That copy does not prove that the same checkout is still at that path. Before reading from it, Reviu confirms the identity of the repository, and before applying a reply it confirms that you are still where you asked for it.
+
+## Your files stay yours
+
+- `config.toml` is yours to edit, so Reviu writes only its own keys and keeps your comments.
+- Custom themes store only the colours you changed. Fixes to the theme they come from still reach you.
+- A guide is stored only if it is valid. A half-written one never replaces a good one.
+
+→ [Decision 0012](../decisions/0012-preferences-in-config-toml.md), [decision 0006](../decisions/0006-custom-themes-store-overrides.md) and [decision 0003](../decisions/0003-guide-is-json-written-on-demand.md)

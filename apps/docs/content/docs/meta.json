@@ -1,0 +1,14 @@
+{
+  "pages": [
+    "index",
+    "install",
+    "---Using Reviu---",
+    "...using",
+    "---Reference---",
+    "...reference",
+    "---How it works---",
+    "...internals",
+    "decisions",
+    "contributing"
+  ]
+}

@@ -1,0 +1,47 @@
+---
+title: Command line
+description: The commands you run, and the ones your agents run.
+---
+
+## `reviu`
+
+Opens Reviu on the project of the current directory. Only one Reviu runs at a time, so if it is already open the window comes forward.
+
+## `reviu open`
+
+```sh
+reviu open [--workspace <path>] [--guide]
+```
+
+Shows the workspace that holds the path, by default the current directory, and starts Reviu if it is not running. `--guide` opens it on the guide.
+
+It waits until the workspace is on screen and prints its name, so an agent can run it when it finishes a task and know whether it worked.
+
+| Exit code | Meaning |
+| --- | --- |
+| 0 | The workspace is open |
+| 1 | It did not open; stderr says why |
+| 2 | The arguments are wrong |
+
+Opening never discards your work. If there is feedback Reviu could not save, the request is refused.
+
+## `reviu guide`
+
+| Command | What it does |
+| --- | --- |
+| `reviu guide brief` | Prints the instructions, your rules and the change |
+| `reviu guide plan <title>…` | Shows the planned stops while the guide is being written |
+| `reviu guide check <file>` | Validates a draft without storing it |
+| `reviu guide save <file>` | Validates a draft and stores it |
+| `reviu guide show` | Prints the stored guide |
+
+All of them take `--workspace <path>`. A draft that does not pass validation never replaces the guide you already have.
+
+## Tell your agent
+
+Add something like this to the instructions your agent reads:
+
+```md
+When you finish a task, run `reviu open --workspace <path>`.
+If it exits with an error, tell me the reason it gives.
+```

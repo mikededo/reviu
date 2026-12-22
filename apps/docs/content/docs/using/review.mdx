@@ -1,0 +1,47 @@
+---
+title: Review a change
+description: From the list of workspaces to a reviewed task.
+---
+
+Run `reviu` inside a repository, or open the app and choose a project with **Abrir proyecto…** (`⌘O`).
+
+<Screenshot name="home" alt="Reviu's Home, with the workspaces of a project in the sidebar and a search box in the centre" />
+
+## Pick a workspace
+
+The sidebar lists each project and its workspaces, with the lines added and removed. The circle next to a workspace is its review state:
+
+| State | Meaning |
+| --- | --- |
+| Not reviewed | You have not finished it yet |
+| New changes | The code moved after you reviewed it or sent feedback |
+| Feedback sent | You sent comments on exactly this revision |
+| Reviewed | You marked exactly this revision as reviewed |
+
+`⌘K` jumps to any workspace by name.
+
+## Read the diff
+
+A workspace opens on **Cambios** with the whole task: everything between the trunk and the workspace, including edits that are not committed yet. The file tree is on the left and all the files scroll together on the right.
+
+- **Expandir contexto** shows the unchanged lines above a change, and can continue to the end of the file.
+- `d` switches between unified and split.
+- Generated files, lockfiles and vendored code are set apart, so they do not count as reading left to do. [Settings](/docs/reference/configuration) decide which kinds.
+- Test files show an outline of the tests that changed. Open the ones you want to read.
+
+**Código** shows the full repository at the workspace's revision, for the times a diff is not enough.
+
+## Mark what you have read
+
+Reviu keeps two marks apart on purpose.
+
+- **Visto** (`v`) belongs to a file. It is how you keep your place. If the agent changes that file, the mark disappears and only that file comes back.
+- **Marcar como revisada** belongs to the task. It is your verdict on the revision you are looking at. If the code moves, the workspace shows new changes.
+
+Reading every file does not mark the task as reviewed, and neither does reading its guide.
+
+## See only what changed
+
+The revision IDs in the header open the comparison. **Tarea completa** is the default. You can also compare from your last review, or between any two of the recent commits. Two fixed commits keep the diff still while the agent goes on working.
+
+Otherwise the diff follows the files on disk. While you are writing a comment, updates wait until you save or cancel.

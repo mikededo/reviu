@@ -1,0 +1,32 @@
+---
+title: Projects, workspaces and stacks
+description: What Reviu lists, and how it decides what a task is.
+---
+
+## Projects
+
+A project is a local repository, jj or Git. Reviu remembers the ones you open in `~/.reviu/config.toml`. You can also name folders there, and every repository directly inside them becomes a project.
+
+One project is live at a time: its workspaces refresh on their own. The others show what Reviu read at launch, on a manual reload or when you last left them. [Decision 0008](../decisions/0008-one-live-project-the-rest-as-overviews.md) explains the trade-off.
+
+## Workspaces
+
+| In your repository | In Reviu |
+| --- | --- |
+| A jj workspace | A workspace |
+| A Git worktree | A workspace |
+| A jj bookmark no workspace contains | A workspace without a checkout |
+
+Reviu notices new and removed workspaces every few seconds. The last row is there so you can review a bookmark without creating a working copy for it.
+
+## Where a task starts
+
+The whole task is the difference between the trunk and the workspace. In jj, the trunk is whatever `trunk()` resolves to. In Git, it is the default branch of `origin`, then `main`, then `master`.
+
+If the comparison looks far too large, check this first. A jj repository without a remote has no `trunk()`, and every file looks new.
+
+## Stacks
+
+When a task is built on top of another, the header shows its position, such as **2 de 3**. Click it to choose a level: Reviu compares that level with the one below, so you read each step on its own. **Tarea completa** goes back to everything.
+
+The active level includes edits that are not committed yet. Reviu finds stacks from local branches and worktrees in Git, and from local bookmarks and workspaces in jj. It stops at a fork, where there is no single level below.

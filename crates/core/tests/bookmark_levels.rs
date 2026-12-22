@@ -53,7 +53,7 @@ fn repo() -> Repo {
     }
 }
 
-/// The shop shape: `bank-account` has no workspace, `movement` sits on it with
+/// `bank-account` has no workspace, `movement` sits on it with
 /// an empty working copy above, `sales` is stacked on `movement`, and `fresh`
 /// is an empty workspace on trunk.
 fn shop_workspaces() -> Vec<Workspace> {
@@ -73,12 +73,7 @@ fn shop_nodes() -> Vec<StackNode> {
 
 fn shop_layout() -> WorkspaceLayout {
     let workspaces = shop_workspaces();
-    workspace_layout(
-        &CommitId::new("T"),
-        &workspaces,
-        &workspaces,
-        &shop_nodes(),
-    )
+    workspace_layout(&CommitId::new("T"), &workspaces, &workspaces, &shop_nodes())
 }
 
 /// `(commit, refs)` of each level, base first.

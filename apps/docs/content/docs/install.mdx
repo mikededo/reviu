@@ -1,0 +1,58 @@
+---
+title: Install
+description: Download a release, or build Reviu from source.
+---
+
+Reviu runs on macOS 13 or later. The downloads are for Apple silicon; on an Intel Mac, [build it from source](#build-from-source).
+
+## Download a release
+
+<Steps>
+<Step>
+
+Download `Reviu-<version>-macos-arm64.zip` from the [latest release](https://github.com/mikededo/reviu/releases/latest), unzip it and move `Reviu.app` to `/Applications`.
+
+</Step>
+<Step>
+
+The app is not notarized by Apple, so macOS blocks it the first time. Remove the quarantine mark:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Reviu.app
+```
+
+</Step>
+<Step>
+
+To run `reviu` from a terminal, add a small launcher to a directory on your `PATH`:
+
+```sh
+printf '#!/bin/sh\nexec /Applications/Reviu.app/Contents/MacOS/reviu "$@"\n' > /usr/local/bin/reviu
+chmod +x /usr/local/bin/reviu
+```
+
+Use a script, not a symlink. Through a symlink macOS does not find the app bundle and the Dock shows a generic icon.
+
+</Step>
+</Steps>
+
+A downloaded release does not look for updates. Watch the repository's releases on GitHub to hear about new ones.
+
+## Build from source
+
+You need Git and [Rust](https://rustup.rs). The repository pins the toolchain version, and `rustup` installs it on the first build.
+
+```sh
+git clone https://github.com/mikededo/reviu.git
+cd reviu
+./scripts/install-app.sh
+```
+
+The script builds the release, installs `Reviu.app` in `/Applications` and puts a `reviu` command in `~/.cargo/bin`. Set `REVIU_APP_DIR` or `REVIU_BIN_DIR` to use other places.
+
+A build installed this way checks the `main` branch of the repository it came from, at most once every ten minutes. When there is something new, **Actualizar** appears in the sidebar. It builds in a separate clone and never touches your checkout.
+
+## What else it uses
+
+- **Git** must be installed for Git repositories. Reviu reads jj repositories by itself, without the `jj` command.
+- **T3 Code**, through its `t3` command, is optional. Without it you can still review and copy your comments as text, but not send them to a thread or ask one for a guide.

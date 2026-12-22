@@ -1,0 +1,36 @@
+---
+title: Comments and feedback
+description: Write on the lines, then send everything to the agent at once.
+---
+
+## Write a comment
+
+Click a line number, or drag to take several lines. `c` comments on the current line, and `⇧J` and `⇧K` change the range. The button in a file's header comments on the whole file.
+
+Saving a comment keeps it as a draft on your machine. The agent does not see anything until you send it. A draft remembers the text of its lines, so if the agent changes them Reviu marks the comment as out of date instead of pointing at the wrong code.
+
+A range stays on one side of a single block of changes.
+
+## Send it
+
+<Screenshot name="comments" alt="The comments panel, with one comment, a general note and the thread picker" />
+
+`⇧C` opens **Comentarios** with every draft and a general note. Choose the T3 Code thread that should receive them and press `⌘↵`. Everything goes in one message:
+
+```text
+Feedback de revisión · cupones-sin-envio (rev 20ef759f3c08)
+
+src/checkout/total.ts:L19
+>   return { subtotal: items, discount, shipping, total: items - discount + shipping };
+Pon nombre a este cálculo: el resumen también necesita saber cuánto queda por pagar antes del envío.
+```
+
+If you do not use T3 Code, **Copiar** gives you the same text to paste wherever your agent is.
+
+## When delivery is not clear
+
+- **You choose the thread.** The most recent one is not always the one that did the work, so Reviu can suggest a thread but never sends without showing you which.
+- **A thread waiting for an answer is not written to.** It would take your review as the answer to its question. Reviu offers to open the thread instead.
+- **A timeout is not a failure.** If Reviu cannot tell whether the message arrived, it says so and keeps your drafts. Sending again on its own could deliver the same review twice.
+
+Drafts are removed only once their delivery is confirmed.

@@ -1,0 +1,37 @@
+---
+title: Contributing
+description: Run Reviu from source, check a change and publish a release.
+---
+
+## Run it
+
+```sh
+cargo run -p reviu-desktop
+```
+
+A development build reloads the Luau views as you save them. Changes in Rust need a rebuild.
+
+## Check it
+
+```sh
+./check.sh
+```
+
+It formats, lints, runs every test and looks for known vulnerabilities in the dependencies. You need `git`, `jj`, [`luau-lsp`](https://github.com/JohnnyMorganz/luau-lsp/releases) and `cargo-audit`, and the [JetBrainsMono Nerd Font](https://www.nerdfonts.com/font-downloads) installed: a few tests measure code in it.
+
+GitHub runs the same lints and tests on Linux for each push to `main` and each pull request that touches the code. The interface tests need no window, so they run there too.
+
+## Before a larger change
+
+Read [`docs/PRODUCT.md`](https://github.com/mikededo/reviu/blob/main/docs/PRODUCT.md) for what belongs in Reviu and what does not, and the [architecture](/docs/internals/architecture) for where it goes. If you are about to reverse a [decision](/docs/decisions), open an issue first. The issues are written in Spanish; English is fine too.
+
+## Publish a release
+
+The version lives in the root `Cargo.toml`. Change it, land it on `main` and push a tag with the same number:
+
+```sh
+git tag v0.2.0
+git push origin v0.2.0
+```
+
+The release workflow builds the app on macOS and publishes the zip with its checksum and notes made from the commits. It fails if the tag and the version do not match.

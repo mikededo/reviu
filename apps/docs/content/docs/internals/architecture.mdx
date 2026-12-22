@@ -1,0 +1,48 @@
+---
+title: Architecture
+description: One core that decides, adapters that touch the world, and views that only draw.
+---
+
+Reviu is written in Rust, with the interface in Luau on top of [zgx](https://github.com/zeronsh/zgx), a GPU toolkit.
+
+```text
+        apps/desktop
+   window · Luau views · CLI
+             │  actions, view models
+             ▼
+        crates/core
+  every decision, no files, no processes
+             │  ports
+   ┌─────────┼─────────┬─────────┐
+   ▼         ▼         ▼         ▼
+crates/jj crates/git crates/store crates/t3
+```
+
+## The core decides
+
+What rows a diff has, which file is current, what a key does, whether a guide is stale: all of it is decided in `crates/core`, which does no input or output. It takes messages, changes state and returns the effects someone else must run.
+
+This came from a practical worry. zgx is young and its API moves, and an upgrade should not be able to change what a shortcut does. It also makes the behaviour cheap to test: most tests need no window and finish in milliseconds.
+
+The rule for doubtful cases: if a decision must survive replacing the window, it belongs in the core. Focus, hover and pixel measurements stay in the view.
+
+→ [Decision 0002](../decisions/0002-ui-decisions-live-in-core.md)
+
+## Views only draw
+
+The views map state to elements and turn clicks and keys into actions. A view that works something out from the review's data is treated as a defect, even when it would be shorter.
+
+They are written in Luau because that is how zgx is meant to be used, and because sticky headers and animation come with it. The price is a second language and a bridge between the two. Rows are fetched across that bridge as they come into view.
+
+→ [Decision 0001](../decisions/0001-zgx-over-rune.md) and [decision 0005](../decisions/0005-luau-views-on-zgx.md)
+
+## Adapters touch the world
+
+| Crate | What it reaches |
+| --- | --- |
+| `crates/jj` | jj repositories, in process through `jj-lib` |
+| `crates/git` | Git repositories, through the `git` command |
+| `crates/store` | Reviews, guides and settings on disk |
+| `crates/t3` | T3 Code threads, through the `t3` command |
+
+The core knows them only as ports. That is why jj and Git behave the same on screen, and why the tests can put a fake in the place of T3 Code.

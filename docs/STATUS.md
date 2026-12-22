@@ -6,7 +6,7 @@ What is still unchecked and what Reviu knowingly does not do. How a check was do
 
 - **Physical scrolling.** Trackpad inertia, rapid reversals and expanded context on a physical display. Synthetic input is covered by host tests.
 - **Resume from Home.** A reported freeze did not recur in 20 offscreen opens. Check focus with two visible project windows.
-- **Native motion.** Compare dialog entry, exit and reversal side by side with the reference app; menu motion, native focus, font weights, live appearance changes, and selection and copy across wrapped lines.
+- **Native motion.** Compare dialog entry, exit and reversal; menu motion, native focus, font weights, live appearance changes, and selection and copy across wrapped lines.
 - **Opening from the CLI.** Native window activation and an installed CLI round trip.
 - **Real threads.** Neither feedback nor a guide request has been sent to a real T3 thread; tests use a fake `t3`.
 - **Large repositories.** The cost of the background pass has not been measured.
@@ -32,5 +32,7 @@ What is still unchecked and what Reviu knowingly does not do. How a check was do
 - `./check.sh` fails on a known vulnerability in the locked dependencies and needs `cargo-audit` installed. It does not report advisories that only call a crate unmaintained or unsound (`.cargo/audit.toml`); today those are `heapless`, `lru`, `bincode`, `ttf-parser` and three `zbus` crates, none a direct dependency.
 
 ## Installed builds
+
+Downloaded releases are signed ad hoc, not notarized, for Apple silicon only, and never check for updates: `release.yml` builds them without a source stamp. The update path builds from `main` and needs Rust.
 
 `scripts/install-app.sh` installs `Reviu.app` and a launcher at `~/.cargo/bin/reviu` that execs the bundled binary, so AppKit finds the bundle and the terminal's directory is kept. A release build includes its views, so reopen Reviu after replacing it. When the installed app behaves differently from development, check which executable `command -v reviu` returns.

@@ -1,0 +1,33 @@
+---
+title: What Reviu is
+description: A macOS app to review what a coding agent changed, before or without a pull request.
+---
+
+An agent finishes a task in a [jj](https://docs.jj-vcs.dev) workspace or a Git worktree. Before it goes anywhere, someone has to read it. Reviu is where that happens: you open the workspace, read the diff, leave comments on the lines that need them and send them back to the agent.
+
+<Screenshot name="changes" alt="Reviu with a diff open and a comment saved under a changed line" />
+
+There is no push, no draft pull request and no branch to clean up. Reviu reads the repository on your disk.
+
+## What it gives you
+
+- **Every workspace in one list.** The sidebar shows the workspaces of all your projects, with how much changed and whether you have reviewed it.
+- **A diff that keeps your place.** Unified or split, with syntax highlighting, expandable context and files marked as seen. When the agent changes a file you had seen, the mark goes away.
+- **Comments that go to the agent.** They stay as drafts on your machine until you send them to a [T3 Code](https://t3.codes) thread or copy them as text.
+- **A guide when the change is hard.** You can ask the agent that wrote the code to explain it, one idea at a time, with the code as proof.
+
+## What it leaves out
+
+Reviu does not edit, stage, fetch or move commits, and it does not manage issues or pull requests. It is a place to read and answer. Keeping it that small is a decision, not a gap.
+
+<Callout title="The interface is in Spanish">
+Reviu's interface is in Spanish only for now. These pages name each control as it appears on screen and say what it does.
+</Callout>
+
+## Next
+
+<Cards>
+  <Card title="Install" href="/docs/install" description="Download a release or build it yourself." />
+  <Card title="Review a change" href="/docs/using/review" description="From the list of workspaces to a reviewed task." />
+  <Card title="How it works" href="/docs/internals/architecture" description="How the app is built, and why it is built that way." />
+</Cards>

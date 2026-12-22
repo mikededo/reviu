@@ -1,0 +1,36 @@
+---
+title: Guides
+description: An explanation of the change, written by the agent that made it.
+---
+
+A guide is a short walk through a change: one stop per idea, each with the reason, a diagram when it helps, and the few lines of code that prove it.
+
+<Screenshot name="guide" alt="A guide stop comparing how a discount was calculated before and after the change" />
+
+Guides are optional and written on request. Most changes are read faster directly in the diff. Ask for one when the subject is new to you, or when the diff is large and you do not know where to start.
+
+## Ask for one
+
+Open **Guía** in a workspace and ask for it. Reviu sends the request to a T3 Code thread, when possible the one that made the change, because it still knows the reasons. While it writes, you see the stops it has planned.
+
+You can also ask any agent yourself. This command prints everything it needs, including the change and your own rules:
+
+```sh
+reviu guide brief --workspace <path>
+```
+
+## Read it
+
+`j` and `k` move between stops, and `n` marks one as read and goes to the next. The first page sums up the change, and **Otros archivos** lists what the guide does not explain, so nothing hides.
+
+Comments work here too. The agent's open questions are part of the guide, and you answer them with a comment.
+
+If the code changes after the guide was written, Reviu warns you and can ask for an update. Stops whose text and code did not change stay read.
+
+## Your rules
+
+In **Ajustes → Guías** you can write rules that every guide must follow, for all projects or for one. For example, the language, how much to explain, or a subject you already know.
+
+## What a guide is not
+
+A guide is the author explaining their own work. It can be wrong or leave something out. That is why reading it does not count as approval, and why the diff is always one key away.
