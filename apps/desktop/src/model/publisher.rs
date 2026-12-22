@@ -13,7 +13,7 @@ use reviu_core::domain::review::WorkspaceReview;
 use reviu_core::domain::settings::FileRules;
 use reviu_core::domain::theme::{CustomTheme, ThemeId, resolve_custom, valid_tokens};
 use reviu_core::domain::workspace::{
-    CommitId, Repo, Revision, WorkspaceBookmarks, WorkspaceParent,
+    CommitId, HistoryCommit, Repo, WorkspaceBookmarks, WorkspaceParent,
 };
 use reviu_core::ports::ThreadInfo;
 use std::collections::{BTreeMap, BTreeSet};
@@ -1142,7 +1142,7 @@ struct ComparisonOpenInput {
     name: String,
     comparison: Comparison,
     pending: Option<Comparison>,
-    revisions: Load<Vec<Revision>>,
+    revisions: Load<Vec<HistoryCommit>>,
     stack: Option<Stack>,
 }
 

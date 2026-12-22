@@ -15,8 +15,8 @@ use std::time::{Duration, Instant};
 use reviu_core::domain::diff::{Diff, fnv1a_64, parse_git_patch};
 use reviu_core::domain::files::{BlameLine, FileBlame, FileContent, MAX_FILE_BYTES};
 use reviu_core::domain::workspace::{
-    ChangeId, CommitId, DiffRange, RefsVersion, Repo, RepoPath, Revision, StackGraph, StackNode,
-    Workspace, WorkspaceLayout, workspace_layout,
+    ChangeId, CommitId, DiffRange, HistoryCommit, RefsVersion, Repo, RepoPath, Revision,
+    StackGraph, StackNode, Workspace, WorkspaceLayout, workspace_layout,
 };
 use reviu_core::ports::{PortError, Snapshot, Vcs};
 
@@ -1424,7 +1424,7 @@ impl Vcs for GitCli {
         }))
     }
 
-    fn list_revisions(&self, ws: &Workspace) -> Result<Vec<Revision>, PortError> {
+    fn list_revisions(&self, ws: &Workspace) -> Result<Vec<HistoryCommit>, PortError> {
         let Some(head) = self.head_commit(&ws.path)? else {
             return Ok(Vec::new());
         };
@@ -1434,7 +1434,7 @@ impl Vcs for GitCli {
             "-z",
             "--no-show-signature",
             max_count.as_str(),
-            "--format=%H%x00%B",
+            "--format=%H%x00%P%x00%B",
             head.as_str(),
             "--",
         ];
@@ -1888,7 +1888,7 @@ fn parse_local_branches(output: &str) -> Result<BTreeMap<String, Vec<String>>, P
     Ok(branches)
 }
 
-fn parse_revision_log(output: &str) -> Result<Vec<Revision>, PortError> {
+fn parse_revision_log(output: &str) -> Result<Vec<HistoryCommit>, PortError> {
     let mut fields: Vec<&str> = output.split('\0').collect();
     if fields.last() != Some(&"") {
         return Err(PortError::InvalidData(
@@ -1896,25 +1896,29 @@ fn parse_revision_log(output: &str) -> Result<Vec<Revision>, PortError> {
         ));
     }
     fields.pop();
-    if !fields.len().is_multiple_of(2) {
+    if !fields.len().is_multiple_of(3) {
         return Err(PortError::InvalidData(format!(
-            "git log output has {} fields, expected a multiple of 2",
+            "git log output has {} fields, expected a multiple of 3",
             fields.len()
         )));
     }
     let mut revisions = Vec::new();
-    for pair in fields.as_chunks::<2>().0 {
-        let commit = pair[0];
-        if !is_full_hex_oid(commit) {
+    for [commit, parents, message] in fields.as_chunks::<3>().0 {
+        let parents: Vec<&str> = parents.split_whitespace().collect();
+        if let Some(commit) = [*commit]
+            .iter()
+            .chain(&parents)
+            .find(|commit| !is_full_hex_oid(commit))
+        {
             return Err(PortError::InvalidData(format!(
                 "git log returned invalid commit id `{commit}`"
             )));
         }
-        let description = pair[1].lines().next().unwrap_or("").to_string();
-        revisions.push(Revision {
-            commit: CommitId::new(commit),
-            change: ChangeId::new(commit),
+        let description = message.lines().next().unwrap_or("").to_string();
+        revisions.push(HistoryCommit {
+            commit: CommitId::new(*commit),
             description,
+            parents: parents.into_iter().map(CommitId::new).collect(),
         });
     }
     Ok(revisions)

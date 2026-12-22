@@ -13,7 +13,7 @@ use std::sync::{Arc, Mutex};
 use reviu_core::domain::diff::Diff;
 use reviu_core::domain::files::{FileBlame, FileContent, MAX_FILE_BYTES};
 use reviu_core::domain::workspace::{
-    CommitId, RefsVersion, Repo, RepoPath, Revision, StackGraph, Workspace, WorkspaceLayout,
+    CommitId, HistoryCommit, RefsVersion, Repo, RepoPath, StackGraph, Workspace, WorkspaceLayout,
 };
 use reviu_core::ports::{DiffTarget, PortError, Snapshot, Vcs};
 
@@ -193,7 +193,7 @@ impl Vcs for JjCli {
         prepared.full()
     }
 
-    fn list_revisions(&self, ws: &Workspace) -> Result<Vec<Revision>, PortError> {
+    fn list_revisions(&self, ws: &Workspace) -> Result<Vec<HistoryCommit>, PortError> {
         self.library.revisions(ws)
     }
 

@@ -691,6 +691,7 @@ fn historical_range_uses_only_listed_commits_and_skip_does_not_snapshot() {
     assert_eq!(history[0].commit, ws.head.commit);
     assert_eq!(history[0].description, r#"task with "quotes" and spaces"#);
     assert!(history.iter().any(|rev| rev.commit == base));
+    assert_eq!(history[0].parents, std::slice::from_ref(&history[1].commit));
     let fixed = cli
         .compare(&repo, ws, &base, Some(&ws.head.commit), Snapshot::Refresh)
         .expect("immutable");

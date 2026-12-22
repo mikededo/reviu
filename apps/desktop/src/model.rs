@@ -323,8 +323,14 @@ fn comparison_value(state: &AppState) -> Value {
                 ("commit", Value::from(entry.commit.as_str())),
                 ("description", Value::from(entry.title.as_str())),
                 (
-                    "parent",
-                    optional_text(entry.parent.as_ref().map(|id| id.as_str())),
+                    "parents",
+                    Value::List(
+                        entry
+                            .parents
+                            .iter()
+                            .map(|id| Value::from(id.as_str()))
+                            .collect(),
+                    ),
                 ),
             ])
         })

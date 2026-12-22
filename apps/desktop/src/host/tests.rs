@@ -14,8 +14,9 @@ use reviu_core::domain::guide::Guide;
 use reviu_core::domain::review::WorkspaceReview;
 use reviu_core::domain::settings::{FileKind, Settings};
 use reviu_core::domain::workspace::{
-    BookmarkLevel, ChangeId, CommitId, DiffRange, RefsVersion, Repo, RepoPath, Revision,
-    StackGraph, StackNode, Workspace, WorkspaceBookmarks, WorkspaceLayout, WorkspaceParent,
+    BookmarkLevel, ChangeId, CommitId, DiffRange, HistoryCommit, RefsVersion, Repo, RepoPath,
+    Revision, StackGraph, StackNode, Workspace, WorkspaceBookmarks, WorkspaceLayout,
+    WorkspaceParent,
 };
 use reviu_core::ports::{
     GuideStore, PortError, ReviewStore, SettingsStore, Snapshot, Threads, Vcs,
@@ -503,7 +504,7 @@ impl Vcs for FakeVcs {
         }))
     }
 
-    fn list_revisions(&self, _: &Workspace) -> Result<Vec<Revision>, PortError> {
+    fn list_revisions(&self, _: &Workspace) -> Result<Vec<HistoryCommit>, PortError> {
         if let Some(error) = self
             .revisions_error
             .lock()
@@ -512,9 +513,21 @@ impl Vcs for FakeVcs {
         {
             return Err(PortError::InvalidData(error.to_owned()));
         }
+        // `side` branched off beside `first`: the list puts it in between.
+        let logged = |name: &str, commit: &str, parents: &[&str]| HistoryCommit {
+            commit: CommitId::new(commit),
+            description: name.to_string(),
+            parents: parents.iter().copied().map(CommitId::new).collect(),
+        };
         Ok(vec![
-            workspace("second", "2222222222222222").head,
-            workspace("first", "1111111111111111").head,
+            logged(
+                "third",
+                "3333333333333333",
+                &["2222222222222222", "5555555555555555"],
+            ),
+            logged("second", "2222222222222222", &["1111111111111111"]),
+            logged("side", "5555555555555555", &["0000000000000000"]),
+            logged("first", "1111111111111111", &["0000000000000000"]),
         ])
     }
 
@@ -5705,6 +5718,16 @@ fn the_revision_picker_compares_two_commits_and_returns_to_the_full_task() {
     app.click("comparison-base");
     app.click("comparison-commit-1111111111111111");
     app.frames(2);
+    // The range is what its end builds on: a side branch listed inside it
+    // counts only from the merge that brought it in.
+    let ink = |app: &mut TestApp, commit: &str, title: &str| {
+        text_color(app, &format!(r#"#comparison-commit-{commit} >> "{title}""#))
+    };
+    let lit = ink(&mut app, "2222222222222222", "second");
+    assert_ne!(ink(&mut app, "5555555555555555", "side"), lit);
+    app.click("comparison-commit-3333333333333333");
+    assert_eq!(ink(&mut app, "5555555555555555", "side"), lit);
+    app.click("comparison-commit-2222222222222222");
     app.click("comparison-apply");
     assert!(
         app.wait_until(|app| !app.shown("comparison-panel")

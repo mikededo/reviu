@@ -1417,6 +1417,9 @@ fn historical_and_worktree_ranges_are_read_only_and_keep_snapshot_identity() {
     assert_eq!(history[1].commit, reviewed);
     assert_eq!(history[1].description, "first · «review»");
     assert_eq!(history[2].commit, base);
+    assert_eq!(history[0].parents, std::slice::from_ref(&reviewed));
+    assert_eq!(history[1].parents, std::slice::from_ref(&base));
+    assert!(history[2].parents.is_empty());
     let fixed = cli
         .compare(&repo, ws, &reviewed, Some(&latest), Snapshot::Refresh)
         .expect("fixed range");

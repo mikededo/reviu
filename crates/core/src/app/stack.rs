@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::app::state::Comparison;
-use crate::domain::workspace::{CommitId, DiffRange, Revision, StackGraph, StackNode};
+use crate::domain::workspace::{CommitId, DiffRange, HistoryCommit, StackGraph, StackNode};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stack {
@@ -33,15 +33,17 @@ impl StackLevel {
 pub struct ComparisonCommit {
     pub commit: CommitId,
     pub title: String,
-    /// The commit this one builds on, when it is listed too.
-    pub parent: Option<CommitId>,
+    pub parents: Vec<CommitId>,
 }
 
 /// The commits a comparison can start or end at, newest first: what the stack
 /// has beyond the checkout's history, that history, and the levels it was cut
 /// before reaching. A commit in both keeps its place and takes the level's title.
-/// A sibling branch can sit between a commit and its ancestor: `parent` tells.
-pub fn comparison_commits(stack: Option<&Stack>, history: &[Revision]) -> Vec<ComparisonCommit> {
+/// A sibling branch can sit between a commit and its ancestor: `parents` tell.
+pub fn comparison_commits(
+    stack: Option<&Stack>,
+    history: &[HistoryCommit],
+) -> Vec<ComparisonCommit> {
     let listed: BTreeSet<_> = history.iter().map(|revision| &revision.commit).collect();
     let mut titles = BTreeMap::new();
     let mut beyond = Vec::new();
@@ -62,7 +64,10 @@ pub fn comparison_commits(stack: Option<&Stack>, history: &[Revision]) -> Vec<Co
             let entry = ComparisonCommit {
                 commit: level.commit.clone(),
                 title: level.title(),
-                parent: parent.map(|parent| parent.commit.clone()),
+                parents: parent
+                    .map(|parent| parent.commit.clone())
+                    .into_iter()
+                    .collect(),
             };
             if ancestors.contains(&index) {
                 below.push(entry);
@@ -72,17 +77,19 @@ pub fn comparison_commits(stack: Option<&Stack>, history: &[Revision]) -> Vec<Co
         }
     }
     let first_below = below.first().map(|entry| entry.commit.clone());
-    let history = history.iter().enumerate().map(|(index, revision)| {
+    let history = history.iter().map(|revision| {
         let title = titles
             .get(&revision.commit)
             .unwrap_or(&revision.description);
+        let mut parents = revision.parents.clone();
+        // Where the history was cut, the stack says what comes next.
+        if !parents.iter().any(|parent| listed.contains(parent)) {
+            parents.extend(first_below.clone());
+        }
         ComparisonCommit {
             commit: revision.commit.clone(),
             title: title.clone(),
-            parent: history
-                .get(index + 1)
-                .map(|next| next.commit.clone())
-                .or_else(|| first_below.clone()),
+            parents,
         }
     });
     beyond.into_iter().chain(history).chain(below).collect()

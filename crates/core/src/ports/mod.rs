@@ -10,7 +10,7 @@ use crate::domain::guide::Guide;
 use crate::domain::review::WorkspaceReview;
 use crate::domain::settings::Settings;
 use crate::domain::workspace::{
-    CommitId, RefsVersion, Repo, RepoPath, Revision, StackGraph, Workspace, WorkspaceLayout,
+    CommitId, HistoryCommit, RefsVersion, Repo, RepoPath, StackGraph, Workspace, WorkspaceLayout,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -125,7 +125,7 @@ pub trait Vcs: Send + Sync {
         let _ = known;
         self.stack_graph(ws)
     }
-    fn list_revisions(&self, _ws: &Workspace) -> Result<Vec<Revision>, PortError> {
+    fn list_revisions(&self, _ws: &Workspace) -> Result<Vec<HistoryCommit>, PortError> {
         Err(PortError::InvalidData(
             "revision listing unavailable".into(),
         ))

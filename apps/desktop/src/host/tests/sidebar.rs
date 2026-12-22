@@ -7,6 +7,42 @@ use zgx_script::ScriptHost;
 use zgx_script::testing::TestApp;
 
 #[test]
+fn short_update_notes_still_count_the_internal_changes() {
+    use super::{harness, mount_shell_at};
+    use reviu_core::app::{state::Msg, updates::UpdateCommits};
+    use reviu_core::domain::workspace::CommitId;
+
+    let (desktop, mut app) = mount_shell_at(&harness(), Some((760., 500.)));
+    app.ui.scene.borrow_mut().resize(760., 500.);
+    let target = CommitId::new("abcd123456789");
+    desktop.apply(Msg::BuildInstalled {
+        build: "update".into(),
+        bundle: "/Applications/Reviu.app".into(),
+        commit: Some(target.clone()),
+    });
+    reviu_core::app::state::update(
+        &mut desktop.state.borrow_mut(),
+        Msg::UpdateDetailsRequested(3600),
+    );
+    desktop.apply(Msg::UpdateDetailsLoaded {
+        target,
+        commits: Some(UpdateCommits {
+            target_time: 0,
+            subjects: vec!["feat: add a shortcut".into(), "docs: explain it".into()],
+        }),
+    });
+    assert!(app.wait_until(|app| app.shown("update-button")));
+    app.click("update-button");
+    assert!(app.wait_until(|app| {
+        app.texts()
+            .iter()
+            .any(|text| text == "y 1 cambio interno más")
+    }));
+    assert!(!app.shown("update-expand"));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn update_details_stay_anchored_and_keep_restart_clickable() {
     use super::{harness, mount_shell_at, quad_style};
     use reviu_core::app::{

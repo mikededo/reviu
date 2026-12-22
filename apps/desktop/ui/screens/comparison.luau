@@ -6,7 +6,7 @@ local Icon = require("../ds/icon")
 local IconAction = require("../ds/icon_action")
 local Metrics = require("../ds/metrics")
 
-type Revision = { commit: string, description: string, parent: string? }
+type Revision = { commit: string, description: string, parents: { string } }
 export type Choice = { kind: string, base: string?, head: string? }
 type Dispatch = (string, any?) -> ()
 
@@ -19,7 +19,7 @@ local DOT = 4
 local FOCUS: Styles = { outline = 2, outline_offset = -2, outline_color = "$focus.ring" }
 
 type Endpoint = "base" | "head"
-type Row = { id: string, title: string, short: string, parent: string? }
+type Row = { id: string, title: string, short: string, parents: { string } }
 
 local function short_id(id: string): string
 	return string.sub(id, 1, SHORT_ID)
@@ -127,9 +127,10 @@ local function view(model: any, dispatch: Dispatch, open: State<boolean>, preset
 	local function body(opacity: () -> number, scale: () -> number): Node
 		local rows = ui.computed(function(): { Row }
 			local data = comparison()
-			local out: { Row } = { { id = WORKING, title = "Copia de trabajo", short = "", parent = if data then data.checkout else nil } }
+			local checkout: { string } = if data and data.checkout then { data.checkout } else {}
+			local out: { Row } = { { id = WORKING, title = "Copia de trabajo", short = "", parents = checkout } }
 			for _, rev: Revision in if data then data.revisions else {} do
-				table.insert(out, { id = rev.commit, title = rev.description, short = short_id(rev.commit), parent = rev.parent })
+				table.insert(out, { id = rev.commit, title = rev.description, short = short_id(rev.commit), parents = rev.parents })
 			end
 			return out
 		end)
@@ -140,25 +141,54 @@ local function view(model: any, dispatch: Dispatch, open: State<boolean>, preset
 			end
 			return out
 		end)
-		-- The rows the range goes through, from one end down to the other. A
-		-- sibling branch listed between them is not part of it.
-		local path = ui.computed(function(): { [string]: boolean }
+		-- The commits the range adds: what the newer end builds on and the older
+		-- one does not, as `git log` counts them, with both ends. Two ends on
+		-- different branches have no path between them, only the ends.
+		local path = ui.computed(function(): { [string]: boolean }?
 			local known, list = places:get(), rows:get()
-			local function down(from: string, to: string): { [string]: boolean }?
+			local function behind(from: string): { [string]: boolean }
 				local through: { [string]: boolean } = {}
-				local at: string? = from
-				while at and known[at] and not through[at] do
-					through[at] = true
-					if at == to then
-						return through
+				local pending = { from }
+				while #pending > 0 do
+					local at = table.remove(pending) :: string
+					if known[at] and not through[at] then
+						through[at] = true
+						for _, parent in list[known[at]].parents do
+							table.insert(pending, parent)
+						end
 					end
-					at = list[known[at]].parent
 				end
-				return nil
+				return through
 			end
 			local from, to = base:get(), head:get()
-			local through = if from then down(to, from) or down(from, to) else nil
-			return through or { [to] = true }
+			if not from then
+				return { [to] = true }
+			end
+			local new, old = behind(to), behind(from)
+			if old[to] then
+				new, old, from = old, new, to
+			elseif not new[from] then
+				return nil
+			end
+			for id in old do
+				new[id] = nil
+			end
+			new[from] = true
+			return new
+		end)
+		local function included(id: string): boolean
+			local through = path:get()
+			return is_end(id) or (through ~= nil and through[id] == true)
+		end
+		-- The rows the line runs between: none where there is no path.
+		local span = ui.computed(function(): { first: number, last: number }
+			local known = places:get()
+			local first, last = math.huge, 0
+			for id in path:get() or {} do
+				local at = known[id] or 0
+				first, last = math.min(first, at), math.max(last, at)
+			end
+			return { first = first, last = last }
 		end)
 		-- Commits land together: a stack's own arrive first and would move.
 		local function listed(): boolean
@@ -177,14 +207,8 @@ local function view(model: any, dispatch: Dispatch, open: State<boolean>, preset
 		-- commit is what the changes are compared with, not one of them.
 		local function rail(id: string): Node
 			local function place(): (number, number, number)
-				local known, through = places:get(), path:get()
-				local at = known[id] or 0
-				local to = known[head:get()] or 0
-				local from = known[base:get() or ""] or to
-				if not through[base:get() or ""] then
-					from = to
-				end
-				return at, math.min(from, to), math.max(from, to)
+				local line_span = span:get()
+				return places:get()[id] or 0, line_span.first, line_span.last
 			end
 			local size = Metrics.status()
 			local height = ui.theme.get("control.height") :: number
@@ -207,7 +231,7 @@ local function view(model: any, dispatch: Dispatch, open: State<boolean>, preset
 			-- The line passes a sibling by: a dot on it would count it in.
 			local function passed(): boolean
 				local at, first, last = place()
-				return at > first and at < last and not path:get()[id]
+				return at > first and at < last and not included(id)
 			end
 			local function dot(): number
 				return if is_end(id) then END_DOT elseif passed() then 0 else DOT
@@ -253,16 +277,13 @@ local function view(model: any, dispatch: Dispatch, open: State<boolean>, preset
 						if id == base:get() then
 							return "transparent"
 						end
-						return if is_end(id) or path:get()[id] then "$reviu.accent.ink" else "$border.strong"
+						return if included(id) then "$reviu.accent.ink" else "$border.strong"
 					end,
 				},
 			}
 		end
 
 		local function commit_row(row: Row): Node
-			local function included(): boolean
-				return is_end(row.id) or path:get()[row.id] == true
-			end
 			return row_look {
 				id = `comparison-commit-{row.id}`,
 				pressed = function(): boolean
@@ -282,7 +303,7 @@ local function view(model: any, dispatch: Dispatch, open: State<boolean>, preset
 						if row.title == "" then
 							return "$text.tertiary"
 						end
-						return if included() then "$text.primary" else "$text.secondary"
+						return if included(row.id) then "$text.primary" else "$text.secondary"
 					end,
 				},
 				ui.text {

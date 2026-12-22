@@ -214,7 +214,7 @@ return function(opts: {
 						caption(function(value) return value.message end),
 						ui.each(sections, section_view, { gap = "$space.5", w_full = true }),
 						ui.show(function(): boolean
-							return expanded:get() or #sections:get() == 0
+							return expanded:get() or expand() == ""
 						end, function(): Node
 							return caption(function(value) return value.internal end)
 						end),

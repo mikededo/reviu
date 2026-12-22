@@ -109,6 +109,14 @@ pub struct Revision {
     pub description: String,
 }
 
+/// A commit of a checkout's history and the ones it builds on, two in a merge.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HistoryCommit {
+    pub commit: CommitId,
+    pub description: String,
+    pub parents: Vec<CommitId>,
+}
+
 #[derive(
     Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize,
 )]

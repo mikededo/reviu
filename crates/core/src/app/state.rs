@@ -43,8 +43,8 @@ use crate::domain::review::{
     file_lines,
 };
 use crate::domain::workspace::{
-    CommitId, RefsVersion, Repo, RepoPath, Revision, Workspace, WorkspaceBookmarks, WorkspaceKey,
-    WorkspaceKind, WorkspaceLayout, WorkspaceParent,
+    CommitId, HistoryCommit, RefsVersion, Repo, RepoPath, Workspace, WorkspaceBookmarks,
+    WorkspaceKey, WorkspaceKind, WorkspaceLayout, WorkspaceParent,
 };
 use crate::ports::{DiffTarget, PortError, ReviewStore, Snapshot, ThreadInfo, Threads, Vcs};
 
@@ -507,7 +507,7 @@ pub struct OpenWorkspace {
     /// The open request whose stack read is already running.
     stack_request: Option<u64>,
     pub(crate) palette_files: Vec<crate::app::palette::PaletteFile>,
-    pub revisions: Load<Vec<Revision>>,
+    pub revisions: Load<Vec<HistoryCommit>>,
     pub revisions_request: Option<u64>,
     pub pending_comparison: Option<Comparison>,
     pub rows: Arc<DiffRows>,
@@ -1281,7 +1281,7 @@ pub enum Msg {
     ListRevisions,
     RevisionsLoaded {
         request: u64,
-        result: Result<Vec<Revision>, String>,
+        result: Result<Vec<HistoryCommit>, String>,
     },
     SelectComparison(Comparison),
     SetTab(Tab),
@@ -3869,7 +3869,11 @@ fn list_revisions(state: &mut AppState) -> Vec<Effect> {
     vec![Effect::LoadRevisions { workspace, request }]
 }
 
-fn revisions_loaded(state: &mut AppState, request: u64, result: Result<Vec<Revision>, String>) {
+fn revisions_loaded(
+    state: &mut AppState,
+    request: u64,
+    result: Result<Vec<HistoryCommit>, String>,
+) {
     let active = matches!(
         &state.route,
         Route::Workspace { name, .. }

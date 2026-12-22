@@ -14,7 +14,7 @@ use reviu_core::domain::config::Config;
 use reviu_core::domain::diff::{Diff, LineKind, parse_git_patch};
 use reviu_core::domain::review::{Comment, ReviewStatus, Side, Target, WorkspaceReview};
 use reviu_core::domain::workspace::{
-    ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace,
+    ChangeId, CommitId, DiffRange, HistoryCommit, Repo, RepoPath, Revision, Workspace,
 };
 use reviu_core::ports::ThreadInfo;
 
@@ -708,7 +708,13 @@ fn header_totals_and_status_follow_the_accepted_range_while_home_and_sidebar_kee
         &mut state,
         Msg::RevisionsLoaded {
             request: history_request,
-            result: Ok(vec![ws("a", &past).head, ws("a", &base).head]),
+            result: Ok([&past, &base]
+                .map(|commit| HistoryCommit {
+                    commit: CommitId::new(commit),
+                    description: String::new(),
+                    parents: Vec::new(),
+                })
+                .to_vec()),
         },
     );
     let choice = Comparison::Range {

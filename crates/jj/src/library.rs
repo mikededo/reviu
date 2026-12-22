@@ -83,6 +83,7 @@ use reviu_core::domain::files::{FileBlame, FileContent, MAX_FILE_BYTES};
 use reviu_core::domain::workspace::ChangeId;
 use reviu_core::domain::workspace::CommitId;
 use reviu_core::domain::workspace::DiffRange;
+use reviu_core::domain::workspace::HistoryCommit;
 use reviu_core::domain::workspace::Repo;
 use reviu_core::domain::workspace::RepoPath as ReviewPath;
 use reviu_core::domain::workspace::Revision;
@@ -368,7 +369,7 @@ impl Library {
     pub(super) fn revisions(
         &self,
         workspace: &ReviewWorkspace,
-    ) -> Result<Vec<Revision>, PortError> {
+    ) -> Result<Vec<HistoryCommit>, PortError> {
         self.with_repo(&workspace.path, Snapshot::Skip, |session| {
             session.revisions(Head::from(workspace))
         })
@@ -843,13 +844,19 @@ impl Session {
         Ok(paths)
     }
 
-    fn revisions(&self, head: Head<'_>) -> Result<Vec<Revision>, PortError> {
+    fn revisions(&self, head: Head<'_>) -> Result<Vec<HistoryCommit>, PortError> {
         let expression = format!("ancestors({}, {REVISION_LIMIT})", head.expression());
         let commits = self.commits(&expression)?;
         commits
             .into_iter()
             .take(REVISION_LIMIT)
-            .map(|commit| Ok(revision_of(&commit)))
+            .map(|commit| {
+                Ok(HistoryCommit {
+                    commit: our_commit(commit.id()),
+                    description: description_of(&commit),
+                    parents: commit.parent_ids().iter().map(our_commit).collect(),
+                })
+            })
             .collect()
     }
 
@@ -1460,16 +1467,20 @@ fn review_workspace(
 }
 
 fn revision_of(commit: &Commit) -> Revision {
-    let description = commit.description();
     Revision {
         commit: our_commit(commit.id()),
         change: ChangeId::new(commit.change_id().hex()),
-        // jj stores a trailing newline that its template `description()` omits.
-        description: description
-            .strip_suffix('\n')
-            .unwrap_or(description)
-            .to_string(),
+        description: description_of(commit),
     }
+}
+
+/// jj stores a trailing newline that its template `description()` omits.
+fn description_of(commit: &Commit) -> String {
+    let description = commit.description();
+    description
+        .strip_suffix('\n')
+        .unwrap_or(description)
+        .to_string()
 }
 
 fn our_commit(id: &JjCommitId) -> CommitId {

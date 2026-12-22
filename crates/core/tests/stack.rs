@@ -1,6 +1,6 @@
 use reviu_core::app::stack::{Stack, comparison_commits};
 use reviu_core::app::state::Comparison;
-use reviu_core::domain::workspace::{ChangeId, CommitId, Revision, StackGraph, StackNode};
+use reviu_core::domain::workspace::{CommitId, HistoryCommit, StackGraph, StackNode};
 
 fn node(id: &str, parent: &str, label: &str) -> StackNode {
     StackNode {
@@ -355,14 +355,14 @@ fn the_open_level_is_the_one_whose_range_is_shown() {
 
 #[test]
 fn comparison_commits_run_newest_first_around_the_history() {
-    let revision = |id: &str| Revision {
+    let revision = |id: &str, parent: &str| HistoryCommit {
         commit: CommitId::new(id),
-        change: ChangeId::new(id),
         description: format!("history {id}"),
+        parents: vec![CommitId::new(parent)],
     };
     let stack = Stack::from_graph(graph("b")).expect("a stack");
     // The history was cut before reaching `a` and the trunk.
-    let commits = comparison_commits(Some(&stack), &[revision("b"), revision("x")]);
+    let commits = comparison_commits(Some(&stack), &[revision("b", "x"), revision("x", "a")]);
     let listed: Vec<_> = commits
         .iter()
         .map(|entry| (entry.commit.as_str(), entry.title.as_str()))
@@ -380,23 +380,40 @@ fn comparison_commits_run_newest_first_around_the_history() {
 }
 
 #[test]
-fn comparison_commits_name_the_commit_each_one_builds_on() {
-    let stack = Stack::from_graph(fork("product")).expect("a stack");
-    let parents: Vec<_> = comparison_commits(Some(&stack), &[])
-        .into_iter()
-        .map(|entry| {
-            let parent = entry.parent.map(|id| id.as_str().to_string());
-            (entry.commit.as_str().to_string(), parent)
-        })
-        .collect();
-    // The siblings sit between the checkout's level and the one it builds on.
-    let parent_of = |id: &str| {
-        let (_, parent) = parents.iter().find(|(commit, _)| commit == id).unwrap();
-        parent.as_deref()
+fn comparison_commits_name_what_each_one_builds_on() {
+    let parents = |stack: &Stack, history: &[HistoryCommit]| {
+        comparison_commits(Some(stack), history)
+            .into_iter()
+            .map(|entry| {
+                let parents: Vec<_> = entry.parents.iter().map(CommitId::to_string).collect();
+                (entry.commit.to_string(), parents.join(" "))
+            })
+            .collect::<Vec<_>>()
     };
+    let entry = |id: &str, parents: &str| (id.to_string(), parents.to_string());
+    let stack = Stack::from_graph(fork("product")).expect("a stack");
+    // The siblings come between the checkout and the level it builds on.
+    let alone = parents(&stack, &[]);
     for id in ["contact", "product", "first"] {
-        assert_eq!(parent_of(id), Some("layers"), "{id}");
+        assert!(alone.contains(&entry(id, "layers")), "{alone:?}");
     }
-    assert_eq!(parent_of("layers"), Some("0"));
-    assert_eq!(parent_of("0"), None);
+    assert!(alone.contains(&entry("layers", "0")), "{alone:?}");
+
+    let logged = |id: &str, parents: &[&str]| HistoryCommit {
+        commit: CommitId::new(id),
+        description: String::new(),
+        parents: parents.iter().copied().map(CommitId::new).collect(),
+    };
+    // A merge keeps both parents, not the row under it, and a cut history goes
+    // on where the stack does.
+    let history = [
+        logged("product", &["m"]),
+        logged("m", &["y", "z"]),
+        logged("y", &["old"]),
+        logged("z", &["y"]),
+    ];
+    let merged = parents(&stack, &history);
+    assert!(merged.contains(&entry("m", "y z")), "{merged:?}");
+    assert!(merged.contains(&entry("z", "y")), "{merged:?}");
+    assert!(merged.contains(&entry("y", "old layers")), "{merged:?}");
 }

@@ -18,7 +18,7 @@ use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::review::{Comment, ReviewStatus, Side, Target, WorkspaceReview};
 use reviu_core::domain::settings::FileRules;
 use reviu_core::domain::workspace::{
-    ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace,
+    ChangeId, CommitId, DiffRange, HistoryCommit, Repo, RepoPath, Revision, Workspace,
 };
 use reviu_core::ports::{Snapshot, ThreadInfo};
 
@@ -220,6 +220,14 @@ fn repo() -> Repo {
     Repo {
         root: PathBuf::from("/repo"),
         name: "reviu".to_string(),
+    }
+}
+
+fn logged(commit: &str) -> HistoryCommit {
+    HistoryCommit {
+        commit: CommitId::new(commit),
+        description: String::new(),
+        parents: Vec::new(),
     }
 }
 
@@ -4940,7 +4948,7 @@ fn comparing_revisions_is_atomic_and_does_not_replace_the_task_cache() {
         &mut state,
         Msg::RevisionsLoaded {
             request,
-            result: Ok(vec![ws("a", &past).head, ws("a", &base).head]),
+            result: Ok(vec![logged(&past), logged(&base)]),
         },
     );
     let select = |state: &mut AppState| match update(state, Msg::SelectComparison(choice.clone()))
@@ -5053,7 +5061,7 @@ fn late_history_replies_do_not_change_the_active_workspace() {
     };
     assert_ne!(first, second);
 
-    let older = ws("a", &"a".repeat(40)).head;
+    let older = logged(&"a".repeat(40));
     update(
         &mut state,
         Msg::RevisionsLoaded {
@@ -5063,7 +5071,7 @@ fn late_history_replies_do_not_change_the_active_workspace() {
     );
     assert!(open(&state).revisions.is_loading());
 
-    let newer = ws("a", &"b".repeat(40)).head;
+    let newer = logged(&"b".repeat(40));
     update(
         &mut state,
         Msg::RevisionsLoaded {
@@ -5138,7 +5146,7 @@ fn historical_comparison_accepts_drafts_matching_the_displayed_range() {
         &mut state,
         Msg::RevisionsLoaded {
             request: history,
-            result: Ok(vec![ws("a", &past).head, ws("a", &base).head]),
+            result: Ok(vec![logged(&past), logged(&base)]),
         },
     );
     let choice = Comparison::Range {
@@ -5318,7 +5326,7 @@ fn historical_review_targets_the_visible_head_and_invalidates_old_navigation() {
         &mut state,
         Msg::RevisionsLoaded {
             request,
-            result: Ok(vec![ws("a", &past).head, ws("a", &base).head]),
+            result: Ok(vec![logged(&past), logged(&base)]),
         },
     );
     update(
@@ -5476,7 +5484,7 @@ fn refreshing_a_task_preserves_picker_history_requested_during_the_refresh() {
     let refresh = open(&state).request;
     update(&mut state, Msg::ListRevisions);
     let request = open(&state).revisions_request.expect("list");
-    let revisions = vec![ws("a", "after").head];
+    let revisions = vec![logged("after")];
     update(
         &mut state,
         Msg::RevisionsLoaded {
