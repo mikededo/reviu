@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::app::state::Comparison;
-use crate::domain::workspace::{CommitId, DiffRange, StackGraph, StackNode};
+use crate::domain::workspace::{CommitId, DiffRange, Revision, StackGraph, StackNode};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stack {
@@ -17,6 +17,53 @@ pub struct StackLevel {
     pub description: String,
     pub parent: Option<usize>,
     pub branch: bool,
+}
+
+impl StackLevel {
+    /// Its bookmark, and what its commit says when that adds something.
+    pub fn title(&self) -> String {
+        if self.description.is_empty() || self.description == self.label {
+            return self.label.clone();
+        }
+        format!("{}  {}", self.label, self.description)
+    }
+}
+
+/// The commits a comparison can start or end at, newest first: what the stack
+/// has beyond the checkout's history, that history, and the levels it was cut
+/// before reaching. A commit in both keeps its place and takes the level's title.
+pub fn comparison_commits(stack: Option<&Stack>, history: &[Revision]) -> Vec<(CommitId, String)> {
+    let listed: BTreeSet<_> = history.iter().map(|revision| &revision.commit).collect();
+    let mut titles = BTreeMap::new();
+    let mut beyond = Vec::new();
+    let mut below = Vec::new();
+    if let Some(stack) = stack {
+        let mut ancestors = BTreeSet::new();
+        let mut at = Some(stack.current);
+        while let Some(index) = at.filter(|&index| ancestors.insert(index)) {
+            at = stack.levels.get(index).and_then(|level| level.parent);
+        }
+        for (index, level) in stack.levels.iter().enumerate().rev() {
+            if titles.insert(&level.commit, level.title()).is_some()
+                || listed.contains(&level.commit)
+            {
+                continue;
+            }
+            let entry = (level.commit.clone(), level.title());
+            if ancestors.contains(&index) {
+                below.push(entry);
+            } else {
+                beyond.push(entry);
+            }
+        }
+    }
+    let history = history.iter().map(|revision| {
+        let title = titles
+            .get(&revision.commit)
+            .unwrap_or(&revision.description);
+        (revision.commit.clone(), title.clone())
+    });
+    beyond.into_iter().chain(history).chain(below).collect()
 }
 
 impl Stack {

@@ -4,10 +4,45 @@ local Button = require("../ds/button")
 local Dialog = require("../ds/dialog")
 local Icon = require("../ds/icon")
 local IconAction = require("../ds/icon_action")
+local Metrics = require("../ds/metrics")
 
-type Revision = { commit: string, short: string, description: string }
+type Revision = { commit: string, description: string }
 export type Choice = { kind: string, base: string?, head: string? }
 type Dispatch = (string, any?) -> ()
+
+-- The working copy has no commit: a comparison that ends there has no head.
+local WORKING = "working"
+local VISIBLE_ROWS = 7
+local SHORT_ID = 8
+local END_DOT = 8
+local DOT = 4
+local FOCUS: Styles = { outline = 2, outline_offset = -2, outline_color = "$focus.ring" }
+
+type Endpoint = "base" | "head"
+type Row = { id: string, title: string, short: string }
+
+local function short_id(id: string): string
+	return string.sub(id, 1, SHORT_ID)
+end
+
+local function row_look(props: { [any]: any }): Node
+	props.row = true
+	props.w_full = true
+	props.h = "$control.height"
+	props.px = "$reviu.space.compact"
+	props.py = 0
+	props.gap = "$space.4"
+	props.items = "center"
+	props.justify = "start"
+	props.shrink = 0
+	props.rounded = "$radius.md"
+	props.bg = "transparent"
+	props.hover = { bg = "$hover" }
+	props.active = { bg = "$pressed" }
+	props.focus = FOCUS
+	props.cursor = "pointer"
+	return Button(props)
+end
 
 local function view(model: any, dispatch: Dispatch, open: State<boolean>, preset: () -> Choice?, replaced: () -> boolean): Node
 	local function close()
@@ -24,164 +59,306 @@ local function view(model: any, dispatch: Dispatch, open: State<boolean>, preset
 		end
 	end
 	local base = ui.state("comparison.base", nil :: string?)
-	local head = ui.state("comparison.head", nil :: string?)
+	local head = ui.state("comparison.head", WORKING)
+	-- The end of the range the next click on a commit sets.
+	local editing = ui.state("comparison.editing", "base" :: Endpoint)
 	ui.effect(function()
 		if open:get() then
 			local snapshot = model:peek()
 			local current = preset() or (snapshot and snapshot.comparison)
-			base:set(if current and current.kind == "range" then current.base else nil)
-			head:set(if current and current.kind == "range" then current.head else nil)
+			local range = if current and current.kind == "range" then current else nil
+			base:set(if range then range.base else nil)
+			head:set(if range and range.head then range.head else WORKING)
+			editing:set("base")
 		end
 	end)
-	local function body(opacity: () -> number, scale: () -> number): Node
-		local revisions = ui.computed(function(): { Revision }
+
+	local function is_end(id: string): boolean
+		return id == base:get() or id == head:get()
+	end
+
+	-- Nothing starts at the working copy, and a range needs two ends.
+	local function can_pick(id: string): boolean
+		return if editing:get() == "base" then id ~= WORKING else id ~= base:get()
+	end
+
+	local function pick(id: string)
+		if not can_pick(id) then
+			return
+		end
+		if editing:peek() == "base" then
+			base:set(id)
+			if head:peek() == id then
+				head:set(WORKING)
+			end
+			editing:set("head")
+		else
+			head:set(id)
+		end
+	end
+
+	local function preset_row(props: {
+		id: string,
+		kind: string,
+		title: string,
+		hint: (() -> string)?,
+		disabled: (() -> boolean)?,
+	}): Node
+		local function current(): boolean
 			local data = comparison()
-			return if data then data.revisions else {}
+			return data ~= nil and data.kind == props.kind
+		end
+		return row_look {
+			id = props.id,
+			pressed = current,
+			disabled = props.disabled,
+			on_click = function()
+				choose({ kind = props.kind })
+			end,
+			ui.div {
+				w = Metrics.status(),
+				h = Metrics.status(),
+				shrink = 0,
+				items = "center",
+				justify = "center",
+				ui.show(current, Icon.view("check", 12, "$accent")),
+			},
+			ui.text { props.title, grow = 1, min_w = 0, truncate = true },
+			if props.hint then ui.text {
+				props.hint,
+				literal = true,
+				shrink = 0,
+				text_size = "$font.size.sm",
+				color = "$text.tertiary",
+			} else nil,
+		}
+	end
+
+	local function body(opacity: () -> number, scale: () -> number): Node
+		local rows = ui.computed(function(): { Row }
+			local out: { Row } = { { id = WORKING, title = "Copia de trabajo", short = "" } }
+			local data = comparison()
+			for _, rev: Revision in if data then data.revisions else {} do
+				table.insert(out, { id = rev.commit, title = rev.description, short = short_id(rev.commit) })
+			end
+			return out
 		end)
-		local function endpoint(title: string, side: string, choice: State<string?>): Node
-			local function option(id: string?, short: string, description: string): Node
-				local function selected(): boolean
-					return choice:get() == id
-				end
-				return Button {
-					id = `comparison-{side}-{id or "working"}`,
-					row = true,
-					w_full = true,
-					h = "$control.height",
-					px = "$space.3",
-					py = 0,
-					gap = "$space.3",
-					items = "center",
-					justify = "start",
-					shrink = 0,
-					bg = function(): string
-						return if selected() then "$selection.item" else "transparent"
+		local places = ui.computed(function(): { [string]: number }
+			local out: { [string]: number } = {}
+			for place, row in rows:get() do
+				out[row.id] = place
+			end
+			return out
+		end)
+		-- Commits land together: a stack's own arrive first and would move.
+		local function listed(): boolean
+			local data = comparison()
+			return data ~= nil
+				and #data.revisions > 0
+				and (data.revisions_state == "ready" or data.revisions_state == "failed")
+		end
+		local function complete(): boolean
+			local from = base:get()
+			local known = places:get()
+			return listed() and from ~= nil and known[from] ~= nil and known[head:get()] ~= nil
+		end
+
+		-- The range as a line down the commits. Its start is hollow: that
+		-- commit is what the changes are compared with, not one of them.
+		local function rail(id: string): Node
+			local function place(): (number, number, number)
+				local known = places:get()
+				local at = known[id] or 0
+				local to = known[head:get()] or 0
+				local from = known[base:get() or ""] or to
+				return at, math.min(from, to), math.max(from, to)
+			end
+			local size = Metrics.status()
+			local height = ui.theme.get("control.height") :: number
+			local line = Metrics.connector()
+			local function segment(top: () -> number, bottom: () -> number, shown: () -> boolean): Node
+				return ui.div {
+					absolute = true,
+					left = (size - line) / 2,
+					w = line,
+					top = top,
+					h = function(): number
+						return bottom() - top()
 					end,
-					pressed = selected,
-					hover = { bg = "$hover" },
-					active = { bg = "$pressed" },
-					focus = { outline = 2, outline_offset = -2, outline_color = "$focus.ring" },
-					cursor = "pointer",
-					on_click = function()
-						choice:set(id)
+					bg = "$reviu.accent.ink",
+					opacity = function(): number
+						return if shown() then 1 else 0
 					end,
-					ui.text {
-						short,
-						literal = true,
-						font = "$font.mono",
-						weight = "$font.weight.light",
-						text_size = "$font.size.sm",
-						color = "$text.secondary",
-						shrink = 0,
-					},
-					ui.text {
-						description,
-						literal = true,
-						text_size = "$font.size.md",
-						truncate = true,
-						min_w = 0,
-						grow = 1,
-					},
-					ui.show(selected, Icon.view("check", 12, "$accent")),
 				}
 			end
-			return ui.column {
-				grow = 1,
-				basis = 0,
-				min_w = 0,
-				gap = "$space.3",
-				ui.text { title, weight = "$font.weight.medium", color = "$text.secondary" },
-				ui.scroll {
-					h = ui.raw(196, "seven revision rows fit at minimum window height"),
-					w_full = true,
-					scrollbar = false,
-					ui.column {
-						w_full = true,
-						gap = 0,
-						if side == "head" then option(nil, "", "Copia de trabajo") else nil,
-						ui.each(revisions, function(rev: Revision): Node
-							return option(rev.commit, rev.short, rev.description)
-						end, {
-							w_full = true,
-							gap = 0,
-							key = function(rev: Revision): string
-								return rev.commit
-							end,
-						}),
-					},
+			local function dot(): number
+				return if is_end(id) then END_DOT else DOT
+			end
+			return ui.div {
+				w = size,
+				h = height,
+				shrink = 0,
+				relative = true,
+				aria_hidden = true,
+				segment(function(): number
+					return 0
+				end, function(): number
+					return (height - dot()) / 2
+				end, function(): boolean
+					local at, first, last = place()
+					return at > first and at <= last
+				end),
+				segment(function(): number
+					return (height + dot()) / 2
+				end, function(): number
+					return height
+				end, function(): boolean
+					local at, first, last = place()
+					return at >= first and at < last
+				end),
+				ui.div {
+					absolute = true,
+					left = function(): number
+						return (size - dot()) / 2
+					end,
+					top = function(): number
+						return (height - dot()) / 2
+					end,
+					w = dot,
+					h = dot,
+					rounded = "$radius.full",
+					border = function(): number
+						return if id == base:get() then 1 else 0
+					end,
+					border_color = "$reviu.accent.ink",
+					bg = function(): string
+						if id == base:get() then
+							return "transparent"
+						end
+						local at, first, last = place()
+						return if at >= first and at <= last then "$reviu.accent.ink" else "$border.strong"
+					end,
 				},
 			}
 		end
-		local function has(id: string?): boolean
-			for _, rev in revisions:get() do
-				if rev.commit == id then
-					return true
-				end
+
+		local function commit_row(row: Row): Node
+			local function included(): boolean
+				local known = places:get()
+				local at, to = known[row.id] or 0, known[head:get()] or 0
+				local from = known[base:get() or ""] or to
+				return at >= math.min(from, to) and at <= math.max(from, to)
 			end
-			return false
+			return row_look {
+				id = `comparison-commit-{row.id}`,
+				pressed = function(): boolean
+					return is_end(row.id)
+				end,
+				-- An end of the range stays lit: dimmed, it would break the line.
+				disabled = function(): boolean
+					return not is_end(row.id) and not can_pick(row.id)
+				end,
+				on_click = function()
+					pick(row.id)
+				end,
+				rail(row.id),
+				ui.text {
+					if row.title ~= "" then row.title else "Sin descripción",
+					literal = true,
+					grow = 1,
+					min_w = 0,
+					truncate = true,
+					color = function(): string
+						if row.title == "" then
+							return "$text.tertiary"
+						end
+						return if included() then "$text.primary" else "$text.secondary"
+					end,
+				},
+				ui.text {
+					row.short,
+					literal = true,
+					shrink = 0,
+					font = "$font.mono",
+					weight = "$font.weight.light",
+					text_size = "$font.size.sm",
+					color = "$text.tertiary",
+				},
+			}
 		end
-		return ui.column {
-			id = "comparison-panel",
-			w = ui.raw(620, "two columns of revision IDs and titles"),
-			p = "$space.6",
-			gap = "$space.5",
-			items = "stretch",
-			bg = "$surface.overlay",
-			border = 1,
-			border_color = "$border.strong",
-			rounded = ui.raw(12, "same radius as Settings"),
-			shadow = "$shadow.lg",
-			opacity = opacity,
-			scale = scale,
-			origin = { 0.5, 0.5 },
-			ui.row {
-				items = "center",
-				ui.text { "Comparar revisiones", text_size = "$font.size.xl", weight = "$font.weight.semibold" },
-				ui.div { grow = 1 },
-				IconAction { id = "comparison-close", label = "Cerrar", tooltip = "Cerrar", icon = Icon.view("x", 14), on_click = close },
-			},
-			ui.row {
+
+		local function field(side: Endpoint, label: string, value: () -> string?): Node
+			local function name(): string
+				local id = value()
+				if not id then
+					return "Elige un commit"
+				end
+				local place = places:get()[id]
+				local row = if place then rows:get()[place] else nil
+				if not row then
+					return short_id(id)
+				end
+				return if row.title ~= "" then row.title else row.short
+			end
+			return Button {
+				id = `comparison-{side}`,
+				row = true,
+				label = function(): string
+					return `{label}: {name()}`
+				end,
+				pressed = function(): boolean
+					return editing:get() == side
+				end,
+				grow = 1,
+				basis = 0,
+				min_w = 0,
+				h = "$control.height",
+				px = "$reviu.space.compact",
+				py = 0,
 				gap = "$space.4",
-				Action {
-					id = "comparison-task",
-					text = "Tarea completa",
-					on_click = function()
-						choose({ kind = "task" })
-					end,
-				},
-				Action {
-					id = "comparison-since",
-					text = "Desde la última revisión",
-					disabled = function(): boolean
-						local data = comparison()
-						return not data or data.reviewed_at == nil
-					end,
-					on_click = function()
-						choose({ kind = "since_review" })
-					end,
-				},
-			},
-			ui.show(function(): boolean
-				return #revisions:get() > 0
-			end, function(): Node
-				return ui.row {
-					gap = "$space.5",
-					endpoint("Desde", "base", base),
-					endpoint("Hasta", "head", head),
-				}
-			end, ui.row {
 				items = "center",
+				justify = "start",
+				rounded = "$radius.md",
+				bg = "transparent",
+				border = 1,
+				border_color = function(): string
+					return if editing:get() == side then "$accent" else "$border"
+				end,
+				hover = { bg = "$hover" },
+				active = { bg = "$pressed" },
+				focus = FOCUS,
+				cursor = "pointer",
+				on_click = function()
+					editing:set(side)
+				end,
+				ui.text { label, shrink = 0, text_size = "$font.size.sm", color = "$text.tertiary" },
+				ui.text {
+					name,
+					literal = true,
+					grow = 1,
+					min_w = 0,
+					truncate = true,
+					color = function(): string
+						return if value() then "$text.primary" else "$text.tertiary"
+					end,
+				},
+			}
+		end
+
+		local function pending(): Node
+			return ui.column {
+				w_full = true,
+				h_full = true,
+				items = "center",
+				justify = "center",
 				gap = "$space.4",
 				ui.text {
 					function(): string
 						local data = comparison()
-						if data and data.revisions_state == "failed" then
-							return "No se pudieron cargar las revisiones"
-						end
-						if data and data.revisions_state == "ready" then
-							return "Sin revisiones"
-						end
-						return "Cargando revisiones…"
+						local state = if data then data.revisions_state else "loading"
+						return if state == "failed" then "No se pudieron cargar los commits"
+							elseif state == "ready" then "Sin commits"
+							else "Cargando commits…"
 					end,
 					color = "$text.secondary",
 				},
@@ -195,7 +372,85 @@ local function view(model: any, dispatch: Dispatch, open: State<boolean>, preset
 						dispatch("list_revisions", preset())
 					end,
 				}),
-			}),
+			}
+		end
+
+		return ui.column {
+			id = "comparison-panel",
+			w = ui.raw(560, "a commit title on one line beside its short ID"),
+			p = "$space.4",
+			gap = "$space.4",
+			items = "stretch",
+			bg = "$surface.overlay",
+			border = 1,
+			border_color = "$border.strong",
+			rounded = ui.raw(12, "same radius as Settings"),
+			shadow = "$shadow.lg",
+			opacity = opacity,
+			scale = scale,
+			origin = { 0.5, 0.5 },
+			ui.row {
+				items = "center",
+				pl = "$reviu.space.compact",
+				h = "$control.height",
+				ui.text { "Comparar", text_size = "$font.size.xl", weight = "$font.weight.semibold" },
+				ui.div { grow = 1 },
+				IconAction { id = "comparison-close", label = "Cerrar", tooltip = "Cerrar", icon = Icon.view("x", 14), on_click = close },
+			},
+			ui.column {
+				gap = 0,
+				preset_row { id = "comparison-task", kind = "task", title = "Tarea completa" },
+				preset_row {
+					id = "comparison-since",
+					kind = "since_review",
+					title = "Desde la última revisión",
+					hint = function(): string
+						local data = comparison()
+						return if data and data.reviewed_at then short_id(data.reviewed_at) else "Aún sin revisar"
+					end,
+					disabled = function(): boolean
+						local data = comparison()
+						return not data or data.reviewed_at == nil
+					end,
+				},
+			},
+			ui.column {
+				gap = "$space.4",
+				pt = "$space.4",
+				border_sides = { 1, 0, 0, 0 },
+				border_color = "$border",
+				ui.row {
+					items = "center",
+					gap = "$space.4",
+					field("base", "Desde", function(): string?
+						return base:get()
+					end),
+					ui.text { "→", shrink = 0, color = "$text.tertiary", aria_hidden = true },
+					field("head", "Hasta", function(): string?
+						return head:get()
+					end),
+				},
+				ui.div {
+					h = function(): number
+						return (ui.theme.get("control.height") :: number) * VISIBLE_ROWS
+					end,
+					w_full = true,
+					ui.show(listed, function(): Node
+						return ui.scroll {
+							h_full = true,
+							w_full = true,
+							scrollbar = false,
+							ui.each(rows, commit_row, {
+								w_full = true,
+								gap = 0,
+								key = function(row: Row): string
+									return `{row.id}|{row.title}`
+								end,
+							}),
+						}
+					end, pending),
+				},
+			},
 			ui.row {
 				justify = "end",
 				Action {
@@ -203,10 +458,11 @@ local function view(model: any, dispatch: Dispatch, open: State<boolean>, preset
 					text = "Comparar",
 					tone = "primary",
 					disabled = function(): boolean
-						return not has(base:get()) or (head:get() ~= nil and not has(head:get()))
+						return not complete()
 					end,
 					on_click = function()
-						choose({ kind = "range", base = base:peek(), head = head:peek() })
+						local to = head:peek()
+						choose({ kind = "range", base = base:peek(), head = if to == WORKING then nil else to })
 					end,
 				},
 			},

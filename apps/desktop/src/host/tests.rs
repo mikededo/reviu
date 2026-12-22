@@ -5614,7 +5614,7 @@ fn the_revision_picker_retries_a_failed_history_read() {
     );
     *harness.vcs.revisions_error.lock().unwrap() = None;
     app.click("comparison-retry");
-    assert!(app.wait_until(|app| app.shown("comparison-base-1111111111111111")));
+    assert!(app.wait_until(|app| app.shown("comparison-commit-1111111111111111")));
     assert!(!app.shown("comparison-retry"));
 }
 
@@ -5635,15 +5635,22 @@ fn the_revision_picker_compares_two_commits_and_returns_to_the_full_task() {
     );
     app.click("workspace-range");
     assert!(
-        app.wait_until(|app| app.shown("comparison-base-1111111111111111")),
+        app.wait_until(|app| app.shown("comparison-commit-1111111111111111")),
         "{:?}",
         app.error()
     );
     app.frames(16);
     let panel = app.bounds("comparison-panel");
     assert!(panel.width <= 760. && panel.height <= 500., "{panel:?}");
-    app.click("comparison-base-1111111111111111");
-    app.click("comparison-head-2222222222222222");
+    app.click("comparison-apply");
+    app.frames(2);
+    assert!(app.shown("comparison-panel"), "a range needs its start");
+    app.click("comparison-commit-1111111111111111");
+    assert_eq!(
+        app.text(r#"#comparison-head >> "Copia de trabajo""#),
+        "Copia de trabajo"
+    );
+    app.click("comparison-commit-2222222222222222");
     app.frames(2);
     app.click("comparison-apply");
     assert!(

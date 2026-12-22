@@ -1,6 +1,6 @@
-use reviu_core::app::stack::Stack;
+use reviu_core::app::stack::{Stack, comparison_commits};
 use reviu_core::app::state::Comparison;
-use reviu_core::domain::workspace::{CommitId, StackGraph, StackNode};
+use reviu_core::domain::workspace::{ChangeId, CommitId, Revision, StackGraph, StackNode};
 
 fn node(id: &str, parent: &str, label: &str) -> StackNode {
     StackNode {
@@ -351,4 +351,30 @@ fn the_open_level_is_the_one_whose_range_is_shown() {
     // On the first level, the task is that level's range.
     let first = Stack::from_graph(graph("a")).expect("stack from its first level");
     assert_eq!(first.shown_level(&Comparison::Task), Some(first.current));
+}
+
+#[test]
+fn comparison_commits_run_newest_first_around_the_history() {
+    let revision = |id: &str| Revision {
+        commit: CommitId::new(id),
+        change: ChangeId::new(id),
+        description: format!("history {id}"),
+    };
+    let stack = Stack::from_graph(graph("b")).expect("a stack");
+    // The history was cut before reaching `a` and the trunk.
+    let commits = comparison_commits(Some(&stack), &[revision("b"), revision("x")]);
+    let listed: Vec<_> = commits
+        .iter()
+        .map(|(id, title)| (id.as_str(), title.as_str()))
+        .collect();
+    assert_eq!(
+        listed,
+        [
+            ("c", "dashboard  subject c"),
+            ("b", "api  subject b"),
+            ("x", "history x"),
+            ("a", "auth  subject a"),
+            ("0", "main"),
+        ]
+    );
 }

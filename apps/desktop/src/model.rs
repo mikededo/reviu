@@ -239,7 +239,7 @@ fn repo_projection(state: &AppState) -> (&'static str, Option<&str>, bool) {
 }
 
 fn comparison_value(state: &AppState) -> Value {
-    use reviu_core::app::state::Comparison;
+    use reviu_core::app::{stack::comparison_commits, state::Comparison};
     let Some(open) = state
         .open
         .as_ref()
@@ -267,17 +267,6 @@ fn comparison_value(state: &AppState) -> Value {
         Load::Ready(_) => "ready",
         Load::Failed(_) => "failed",
     };
-    let mut revisions = Vec::new();
-    let mut listed = std::collections::BTreeSet::new();
-    let mut add_revision = |id: &reviu_core::domain::workspace::CommitId, title: &str| {
-        if listed.insert(id.clone()) {
-            revisions.push(Value::record([
-                ("commit", Value::from(id.as_str())),
-                ("short", Value::from(id.short().as_str())),
-                ("description", Value::from(title)),
-            ]));
-        }
-    };
     let stack = open.stack.as_ref().map_or(Value::Nil, |stack| {
         let shown = stack.shown_level(&open.comparison);
         let mut rows = Vec::with_capacity(stack.levels.len());
@@ -288,12 +277,7 @@ fn comparison_value(state: &AppState) -> Value {
             .enumerate()
         {
             let (from, to) = stack.suggested_range(index);
-            let mut title = level.label.clone();
-            if !level.description.is_empty() && level.description != title {
-                title.push_str("  ");
-                title.push_str(&level.description);
-            }
-            add_revision(&level.commit, &title);
+            let title = level.title();
             rows.push(Value::record([
                 ("index", count(index)),
                 ("commit", Value::from(level.commit.as_str())),
@@ -319,9 +303,16 @@ fn comparison_value(state: &AppState) -> Value {
         }
         Value::record([("levels", Value::List(rows.into()))])
     });
-    for revision in open.revisions.ready().into_iter().flatten() {
-        add_revision(&revision.commit, &revision.description);
-    }
+    let history_commits = open.revisions.ready().map_or(&[][..], |list| list);
+    let revisions: Vec<Value> = comparison_commits(open.stack.as_ref(), history_commits)
+        .into_iter()
+        .map(|(commit, title)| {
+            Value::record([
+                ("commit", Value::from(commit.as_str())),
+                ("description", Value::from(title.as_str())),
+            ])
+        })
+        .collect();
     Value::record([
         ("kind", Value::from(kind)),
         ("base", optional_text(base)),
