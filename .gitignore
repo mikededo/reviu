@@ -1,6 +1,5 @@
 /target
 /.refs
+/.ghfs
 /apps/desktop/ui/.zgx/
 .DS_Store
-
-/docs/ROADMAP.html
