@@ -559,7 +559,9 @@ local function header_view(
 			items = "center",
 			gap = "$space.4",
 			title,
-			chip,
+			ui.show(function(): boolean
+				return display() ~= "new"
+			end, chip),
 		},
 		ui.show(function(): boolean
 			return not loaded(read)

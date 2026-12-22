@@ -1247,7 +1247,6 @@ fn a_stale_diff_result_does_not_replace_the_newer_one() {
 struct HeaderBoxes {
     header: Rect,
     title: Rect,
-    title_chip: Rect,
     title_row: Rect,
     mark_done: Rect,
     comments: Rect,
@@ -1261,7 +1260,6 @@ fn header_boxes(app: &mut TestApp) -> HeaderBoxes {
     HeaderBoxes {
         header: app.bounds("titlebar"),
         title: app.bounds("workspace-title"),
-        title_chip: app.bounds("workspace-status"),
         title_row: app.bounds("workspace-title-row"),
         mark_done: app.bounds("mark-done"),
         comments: app.bounds("comments-toggle"),
@@ -1301,14 +1299,6 @@ fn assert_same_header_line(what: &str, expected: HeaderBoxes, actual: HeaderBoxe
         expected.mark_done,
         actual.mark_done,
     );
-    assert_same_rect(
-        &format!("{what}: status chip relative to title"),
-        Rect {
-            x: right_edge(actual.title) + 8.,
-            ..expected.title_chip
-        },
-        actual.title_chip,
-    );
     let near = |a: f32, b: f32| (a - b).abs() < 0.01;
     assert!(
         near(expected.title.x, actual.title.x)
@@ -1341,7 +1331,6 @@ fn assert_header_layout(app: &mut TestApp, boxes: HeaderBoxes) {
     let title_mid = center_y(boxes.title_row);
     for (name, rect) in [
         ("title", boxes.title),
-        ("status chip", boxes.title_chip),
         ("mark done", boxes.mark_done),
         ("comments", boxes.comments),
     ] {
@@ -1352,10 +1341,8 @@ fn assert_header_layout(app: &mut TestApp, boxes: HeaderBoxes) {
     }
     assert!(near(boxes.mark_done.height, 28.));
     assert!(near(boxes.comments.height, 28.));
-    assert!(near(boxes.title_chip.height, 20.));
     assert!(boxes.title.x >= boxes.title_row.x - 0.02);
-    assert!(right_edge(boxes.title) <= boxes.title_chip.x + 0.02);
-    assert!(right_edge(boxes.title_chip) <= boxes.mark_done.x + 0.02);
+    assert!(right_edge(boxes.title) <= boxes.mark_done.x + 0.02);
     assert!(boxes.comments.x >= right_edge(boxes.mark_done) + 0.02);
     assert!(right_edge(boxes.comments) <= right_edge(boxes.title_row) + 0.02);
 
@@ -1403,17 +1390,6 @@ fn assert_header_layout(app: &mut TestApp, boxes: HeaderBoxes) {
     assert!(
         near(radius, boxes.tab_code.height / 2. + inset),
         "panel radius {radius}, inset {inset}"
-    );
-    let chip = app.find("workspace-status").expect("status chip");
-    let circle = {
-        let scene = app.ui.scene.borrow();
-        scene.bounds(scene.children(chip)[0])
-    };
-    let side = circle.x - boxes.title_chip.x;
-    let top = circle.y - boxes.title_chip.y;
-    assert!(
-        (side - top).abs() < 0.5,
-        "the status circle is not concentric with the chip's end: {side} from the side, {top} from the top"
     );
     let label = app.find(r#"#tab-code >> "Cambios""#).expect("tab label");
     let label = app.ui.scene.borrow().bounds(label);
@@ -2734,6 +2710,42 @@ fn a_repaired_review_unlocks_and_only_merges_pending_drafts_and_marks() {
 }
 
 #[test]
+fn the_title_names_the_review_status_only_once_there_is_one() {
+    let harness = harness();
+    let (_desktop, mut app) = mount_shell_at(&harness, Some((1100., 720.)));
+    app.ui.scene.borrow_mut().resize(1100., 720.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.shown("diff-list")));
+    assert!(app.find("workspace-status").is_none());
+
+    app.click("mark-done");
+    assert!(app.wait_until(|app| app.find("workspace-status").is_some()));
+    assert_eq!(app.text(r#"#workspace-status >> "Revisada""#), "Revisada");
+    let (title, chip) = (
+        app.bounds("workspace-title"),
+        app.bounds("workspace-status"),
+    );
+    assert!((chip.x - right_edge(title) - 8.).abs() < 0.02);
+    assert!((center_y(chip) - center_y(title)).abs() < 0.5);
+    assert!((chip.height - 20.).abs() < 0.02);
+    let circle = {
+        let node = app.find("workspace-status").expect("status chip");
+        let scene = app.ui.scene.borrow();
+        scene.bounds(scene.children(node)[0])
+    };
+    let (side, top) = (circle.x - chip.x, circle.y - chip.y);
+    assert!(
+        (side - top).abs() < 0.5,
+        "the status circle is not concentric with the chip's end: {side} from the side, {top} from the top"
+    );
+
+    app.click("mark-done");
+    assert!(app.wait_until(|app| app.find("workspace-status").is_none()));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn header_geometry_stays_fixed_across_loading_ready_empty_failed_and_long_names() {
     const LONG: &str = "a-workspace-name-long-enough-to-need-truncation-in-the-header";
     let mut harness = harness();
@@ -2872,7 +2884,7 @@ fn header_geometry_stays_fixed_across_loading_ready_empty_failed_and_long_names(
             && long.title.x + long.title.width <= long.title_row.x + long.title_row.width + 0.01,
         "long title {long:?} spills out of its row"
     );
-    assert!(right_edge(long.title) <= long.title_chip.x + 0.02);
+    assert!(right_edge(long.title) <= long.mark_done.x + 0.02);
     assert!(right_edge(long.comments) <= right_edge(long.title_row) + 0.02);
 
     viewport.set((760., 720.));
