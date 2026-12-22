@@ -309,12 +309,23 @@ fn comparison_value(state: &AppState) -> Value {
         Value::record([("levels", Value::List(rows.into()))])
     });
     let history_commits = open.revisions.ready().map_or(&[][..], |list| list);
+    let checkout = history_commits
+        .first()
+        .map(|revision| &revision.commit)
+        .or_else(|| {
+            let stack = open.stack.as_ref()?;
+            Some(&stack.levels.get(stack.current)?.commit)
+        });
     let revisions: Vec<Value> = comparison_commits(open.stack.as_ref(), history_commits)
         .into_iter()
-        .map(|(commit, title)| {
+        .map(|entry| {
             Value::record([
-                ("commit", Value::from(commit.as_str())),
-                ("description", Value::from(title.as_str())),
+                ("commit", Value::from(entry.commit.as_str())),
+                ("description", Value::from(entry.title.as_str())),
+                (
+                    "parent",
+                    optional_text(entry.parent.as_ref().map(|id| id.as_str())),
+                ),
             ])
         })
         .collect();
@@ -325,6 +336,7 @@ fn comparison_value(state: &AppState) -> Value {
         ("reviewed_at", optional_text(reviewed.map(|id| id.as_str()))),
         ("loading", Value::Bool(open.pending_comparison.is_some())),
         ("stack", stack),
+        ("checkout", optional_text(checkout.map(|id| id.as_str()))),
         ("revisions_state", Value::from(history)),
         ("revisions", Value::List(revisions.into())),
     ])

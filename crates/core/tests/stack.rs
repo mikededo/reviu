@@ -365,7 +365,7 @@ fn comparison_commits_run_newest_first_around_the_history() {
     let commits = comparison_commits(Some(&stack), &[revision("b"), revision("x")]);
     let listed: Vec<_> = commits
         .iter()
-        .map(|(id, title)| (id.as_str(), title.as_str()))
+        .map(|entry| (entry.commit.as_str(), entry.title.as_str()))
         .collect();
     assert_eq!(
         listed,
@@ -377,4 +377,26 @@ fn comparison_commits_run_newest_first_around_the_history() {
             ("0", "main"),
         ]
     );
+}
+
+#[test]
+fn comparison_commits_name_the_commit_each_one_builds_on() {
+    let stack = Stack::from_graph(fork("product")).expect("a stack");
+    let parents: Vec<_> = comparison_commits(Some(&stack), &[])
+        .into_iter()
+        .map(|entry| {
+            let parent = entry.parent.map(|id| id.as_str().to_string());
+            (entry.commit.as_str().to_string(), parent)
+        })
+        .collect();
+    // The siblings sit between the checkout's level and the one it builds on.
+    let parent_of = |id: &str| {
+        let (_, parent) = parents.iter().find(|(commit, _)| commit == id).unwrap();
+        parent.as_deref()
+    };
+    for id in ["contact", "product", "first"] {
+        assert_eq!(parent_of(id), Some("layers"), "{id}");
+    }
+    assert_eq!(parent_of("layers"), Some("0"));
+    assert_eq!(parent_of("0"), None);
 }

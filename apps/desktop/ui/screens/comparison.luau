@@ -6,7 +6,7 @@ local Icon = require("../ds/icon")
 local IconAction = require("../ds/icon_action")
 local Metrics = require("../ds/metrics")
 
-type Revision = { commit: string, description: string }
+type Revision = { commit: string, description: string, parent: string? }
 export type Choice = { kind: string, base: string?, head: string? }
 type Dispatch = (string, any?) -> ()
 
@@ -19,7 +19,7 @@ local DOT = 4
 local FOCUS: Styles = { outline = 2, outline_offset = -2, outline_color = "$focus.ring" }
 
 type Endpoint = "base" | "head"
-type Row = { id: string, title: string, short: string }
+type Row = { id: string, title: string, short: string, parent: string? }
 
 local function short_id(id: string): string
 	return string.sub(id, 1, SHORT_ID)
@@ -77,24 +77,14 @@ local function view(model: any, dispatch: Dispatch, open: State<boolean>, preset
 		return id == base:get() or id == head:get()
 	end
 
-	-- Nothing starts at the working copy, and a range needs two ends.
-	local function can_pick(id: string): boolean
-		return if editing:get() == "base" then id ~= WORKING else id ~= base:get()
-	end
-
+	-- Nothing starts at the working copy: picking it always sets the end.
 	local function pick(id: string)
-		if not can_pick(id) then
-			return
-		end
-		if editing:peek() == "base" then
+		if editing:peek() == "base" and id ~= WORKING then
 			base:set(id)
-			if head:peek() == id then
-				head:set(WORKING)
-			end
-			editing:set("head")
 		else
 			head:set(id)
 		end
+		editing:set("head")
 	end
 
 	local function preset_row(props: {
@@ -136,10 +126,10 @@ local function view(model: any, dispatch: Dispatch, open: State<boolean>, preset
 
 	local function body(opacity: () -> number, scale: () -> number): Node
 		local rows = ui.computed(function(): { Row }
-			local out: { Row } = { { id = WORKING, title = "Copia de trabajo", short = "" } }
 			local data = comparison()
+			local out: { Row } = { { id = WORKING, title = "Copia de trabajo", short = "", parent = if data then data.checkout else nil } }
 			for _, rev: Revision in if data then data.revisions else {} do
-				table.insert(out, { id = rev.commit, title = rev.description, short = short_id(rev.commit) })
+				table.insert(out, { id = rev.commit, title = rev.description, short = short_id(rev.commit), parent = rev.parent })
 			end
 			return out
 		end)
@@ -149,6 +139,26 @@ local function view(model: any, dispatch: Dispatch, open: State<boolean>, preset
 				out[row.id] = place
 			end
 			return out
+		end)
+		-- The rows the range goes through, from one end down to the other. A
+		-- sibling branch listed between them is not part of it.
+		local path = ui.computed(function(): { [string]: boolean }
+			local known, list = places:get(), rows:get()
+			local function down(from: string, to: string): { [string]: boolean }?
+				local through: { [string]: boolean } = {}
+				local at: string? = from
+				while at and known[at] and not through[at] do
+					through[at] = true
+					if at == to then
+						return through
+					end
+					at = list[known[at]].parent
+				end
+				return nil
+			end
+			local from, to = base:get(), head:get()
+			local through = if from then down(to, from) or down(from, to) else nil
+			return through or { [to] = true }
 		end)
 		-- Commits land together: a stack's own arrive first and would move.
 		local function listed(): boolean
@@ -167,10 +177,13 @@ local function view(model: any, dispatch: Dispatch, open: State<boolean>, preset
 		-- commit is what the changes are compared with, not one of them.
 		local function rail(id: string): Node
 			local function place(): (number, number, number)
-				local known = places:get()
+				local known, through = places:get(), path:get()
 				local at = known[id] or 0
 				local to = known[head:get()] or 0
 				local from = known[base:get() or ""] or to
+				if not through[base:get() or ""] then
+					from = to
+				end
 				return at, math.min(from, to), math.max(from, to)
 			end
 			local size = Metrics.status()
@@ -191,8 +204,13 @@ local function view(model: any, dispatch: Dispatch, open: State<boolean>, preset
 					end,
 				}
 			end
+			-- The line passes a sibling by: a dot on it would count it in.
+			local function passed(): boolean
+				local at, first, last = place()
+				return at > first and at < last and not path:get()[id]
+			end
 			local function dot(): number
-				return if is_end(id) then END_DOT else DOT
+				return if is_end(id) then END_DOT elseif passed() then 0 else DOT
 			end
 			return ui.div {
 				w = size,
@@ -235,8 +253,7 @@ local function view(model: any, dispatch: Dispatch, open: State<boolean>, preset
 						if id == base:get() then
 							return "transparent"
 						end
-						local at, first, last = place()
-						return if at >= first and at <= last then "$reviu.accent.ink" else "$border.strong"
+						return if is_end(id) or path:get()[id] then "$reviu.accent.ink" else "$border.strong"
 					end,
 				},
 			}
@@ -244,19 +261,12 @@ local function view(model: any, dispatch: Dispatch, open: State<boolean>, preset
 
 		local function commit_row(row: Row): Node
 			local function included(): boolean
-				local known = places:get()
-				local at, to = known[row.id] or 0, known[head:get()] or 0
-				local from = known[base:get() or ""] or to
-				return at >= math.min(from, to) and at <= math.max(from, to)
+				return is_end(row.id) or path:get()[row.id] == true
 			end
 			return row_look {
 				id = `comparison-commit-{row.id}`,
 				pressed = function(): boolean
 					return is_end(row.id)
-				end,
-				-- An end of the range stays lit: dimmed, it would break the line.
-				disabled = function(): boolean
-					return not is_end(row.id) and not can_pick(row.id)
 				end,
 				on_click = function()
 					pick(row.id)

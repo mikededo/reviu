@@ -27,25 +27,30 @@ local function sign(status: string): Node
 	}
 end
 
+-- Without a dispatch a row is a still copy drawn during motion: nothing in it
+-- is pressed or takes focus.
+local function pressable(look: { [any]: any }, label: string, on_click: () -> ()): Node
+	look.row = true
+	look.label = label
+	look.hover = { bg = "$hover" }
+	look.active = { bg = "$pressed" }
+	look.focus = FOCUS
+	look.cursor = "pointer"
+	look.on_click = on_click
+	return Button(look)
+end
+
 local function header(live: () -> rv.TestHeader, dispatch: Dispatch?): Node
 	local function column(key: string, label: string): Node
 		local status = key == "status"
 		local hovered = ui.use_state(false)
-		return Button {
-			row = true,
-			label = label,
+		local cell: { [any]: any } = {
 			h_full = true,
 			w = if status then "$reviu.size.gutter" else nil,
 			ml = if status then -BLEED else nil,
 			pl = BLEED, pr = if status then 0 else BLEED,
 			items = "center", justify = "start", gap = "$space.2",
 			rounded = 0, bg = "transparent",
-			hover = { bg = "$hover" }, active = { bg = "$pressed" },
-			focus = FOCUS, cursor = "pointer",
-			on_hover = function(inside: boolean) hovered:set(inside) end,
-			on_click = function()
-				if dispatch then dispatch("sort_tests", key) end
-			end,
 			if status then sign("modified") else ui.text { "Test", text_size = "$font.size.sm", color = "$text.secondary" },
 			ui.div {
 				w = ICON, h = ICON, shrink = 0,
@@ -56,6 +61,12 @@ local function header(live: () -> rv.TestHeader, dispatch: Dispatch?): Node
 				Icon.view("down", ICON),
 			},
 		}
+		local send = dispatch
+		if not send then
+			return ui.row(cell)
+		end
+		cell.on_hover = function(inside: boolean) hovered:set(inside) end
+		return pressable(cell, label, function() send("sort_tests", key) end)
 	end
 	return ui.row {
 		w_full = true, h = "$control.height", items = "center",
@@ -84,20 +95,10 @@ local function view(row: rv.TestHeader | rv.Test, index: () -> number, dispatch:
 			if row.extra then ui.text { row.extra, literal = true, text_size = "$font.size.sm", color = "$text.tertiary" } else nil,
 		},
 	}
-	-- Without a dispatch it is a still copy drawn during motion.
 	if not dispatch then
 		return ui.row(look)
 	end
-	look.row = true
-	look.label = row.title
-	look.hover = { bg = "$hover" }
-	look.active = { bg = "$pressed" }
-	look.focus = FOCUS
-	look.cursor = "pointer"
-	look.on_click = function()
-		dispatch("toggle_test", index())
-	end
-	return Button(look)
+	return pressable(look, row.title, function() dispatch("toggle_test", index()) end)
 end
 
 return { view = view }

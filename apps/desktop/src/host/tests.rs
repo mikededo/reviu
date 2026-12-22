@@ -4178,6 +4178,31 @@ fn a_test_opens_and_folds_with_the_motion_of_a_file() {
 }
 
 #[test]
+fn a_test_folds_its_own_body_while_another_changes_beside_it() {
+    let (_fixture, desktop, mut app) = reading_tests(1, 4, 4);
+    // Rows 0 and 1 are the file and the sort header; the tests follow.
+    desktop.apply(Msg::ToggleTest(2));
+    app.settle();
+    assert!(app.wait_until(|app| app.handle.find("diff-opening-body").is_none()));
+    app.frames(2);
+    // One closes and another opens at once: the file keeps its row count.
+    reviu_core::app::state::update(&mut desktop.state.borrow_mut(), Msg::ToggleTest(2));
+    desktop.apply(Msg::ToggleTest(4));
+    app.settle();
+    app.ui.prepare_frame();
+    let bodies = painted_texts(&app, "diff-collapsing-body");
+    assert!(
+        bodies.iter().any(|text| text.contains("body00line2")),
+        "{bodies:?}"
+    );
+    assert!(
+        !bodies.iter().any(|text| text.contains("body02")),
+        "{bodies:?}"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn folding_the_last_test_slides_every_row_down_from_where_it_was() {
     // The end of the diff comes into view: the list scrolls back, and another
     // file's header may end up pinned.
@@ -4241,6 +4266,21 @@ fn a_folding_test_file_keeps_its_test_rows_in_view() {
     );
     let bodies = painted_texts(&app, "diff-collapsing-body");
     assert!(bodies.iter().any(|text| text == "case 0-03"), "{bodies:?}");
+    // The copies are pictures of the rows: Tab must not land on one.
+    let copies = app.handle.find("diff-collapsing-body").expect("a fold");
+    let semantics = app.ui.semantics.borrow();
+    let scene = app.ui.scene.borrow();
+    let mut nodes = vec![copies];
+    while let Some(node) = nodes.pop() {
+        assert!(
+            !semantics
+                .get(node)
+                .is_some_and(|semantic| semantic.role == zgx::semantics::Role::Button),
+            "a copy kept a button"
+        );
+        nodes.extend(scene.children(node));
+    }
+    drop((scene, semantics));
     assert_eq!(app.error(), None);
 }
 
@@ -5650,7 +5690,20 @@ fn the_revision_picker_compares_two_commits_and_returns_to_the_full_task() {
         app.text(r#"#comparison-head >> "Copia de trabajo""#),
         "Copia de trabajo"
     );
+    // Both ends on one commit is a choice too: neither field moves the other.
     app.click("comparison-commit-2222222222222222");
+    let chosen = app.text("comparison-commit-2222222222222222");
+    app.click("comparison-base");
+    app.click("comparison-commit-2222222222222222");
+    for field in ["comparison-base", "comparison-head"] {
+        assert!(
+            app.find(&format!(r#"#{field} >> "{chosen}""#)).is_some(),
+            "{field}: {}",
+            app.tree()
+        );
+    }
+    app.click("comparison-base");
+    app.click("comparison-commit-1111111111111111");
     app.frames(2);
     app.click("comparison-apply");
     assert!(

@@ -29,10 +29,19 @@ impl StackLevel {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ComparisonCommit {
+    pub commit: CommitId,
+    pub title: String,
+    /// The commit this one builds on, when it is listed too.
+    pub parent: Option<CommitId>,
+}
+
 /// The commits a comparison can start or end at, newest first: what the stack
 /// has beyond the checkout's history, that history, and the levels it was cut
 /// before reaching. A commit in both keeps its place and takes the level's title.
-pub fn comparison_commits(stack: Option<&Stack>, history: &[Revision]) -> Vec<(CommitId, String)> {
+/// A sibling branch can sit between a commit and its ancestor: `parent` tells.
+pub fn comparison_commits(stack: Option<&Stack>, history: &[Revision]) -> Vec<ComparisonCommit> {
     let listed: BTreeSet<_> = history.iter().map(|revision| &revision.commit).collect();
     let mut titles = BTreeMap::new();
     let mut beyond = Vec::new();
@@ -49,7 +58,12 @@ pub fn comparison_commits(stack: Option<&Stack>, history: &[Revision]) -> Vec<(C
             {
                 continue;
             }
-            let entry = (level.commit.clone(), level.title());
+            let parent = level.parent.and_then(|parent| stack.levels.get(parent));
+            let entry = ComparisonCommit {
+                commit: level.commit.clone(),
+                title: level.title(),
+                parent: parent.map(|parent| parent.commit.clone()),
+            };
             if ancestors.contains(&index) {
                 below.push(entry);
             } else {
@@ -57,11 +71,19 @@ pub fn comparison_commits(stack: Option<&Stack>, history: &[Revision]) -> Vec<(C
             }
         }
     }
-    let history = history.iter().map(|revision| {
+    let first_below = below.first().map(|entry| entry.commit.clone());
+    let history = history.iter().enumerate().map(|(index, revision)| {
         let title = titles
             .get(&revision.commit)
             .unwrap_or(&revision.description);
-        (revision.commit.clone(), title.clone())
+        ComparisonCommit {
+            commit: revision.commit.clone(),
+            title: title.clone(),
+            parent: history
+                .get(index + 1)
+                .map(|next| next.commit.clone())
+                .or_else(|| first_below.clone()),
+        }
     });
     beyond.into_iter().chain(history).chain(below).collect()
 }

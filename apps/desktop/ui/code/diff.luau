@@ -40,9 +40,9 @@ export type Model = {
 	scroll_to: ScrollTo?,
 }
 
--- A file or a test between two models: its own row before and after, and the
--- last row of its body in each. A closed one ends at its own row.
-type Section = { before: number, after: number, old_last: number, last: number }
+-- A file or a test that opened or closed between two models: its own row
+-- before and after, and the last row its body can reach on the side it shows.
+type Section = { kind: "file" | "test", before: number, after: number, last: number }
 
 local LANDING_PASSES = 8
 
@@ -1102,9 +1102,10 @@ local function view(
 		return pieces
 	end
 
-	-- The test that opened or closed between two models. Its key and its place
-	-- in the file stay; every row the file gained or lost is its body.
-	local function toggled_test(old: Model, model: Model, shown: { CollapseMotion.Piece }, keys: any): Section?
+	-- The test that opened or closed between two models, and whether it opened.
+	-- Its key and its place in the file stay. Other rows of the file may change
+	-- with it, so its body ends at the next test, not by how many came or went.
+	local function toggled_test(old: Model, model: Model, shown: { CollapseMotion.Piece }, keys: any): (Section?, boolean)
 		for _, piece in shown do
 			local before, payload = piece.index, piece.payload
 			if not before or payload.type ~= "test" then
@@ -1118,18 +1119,21 @@ local function view(
 			local after = file + before - old_file
 			local row = if keys[before] == row_key_at(after) then fetch_row(after) else nil
 			if row and row.type == "test" and row.open ~= payload.open then
-				local old_next = old.sticky[slot + 1] or (old.count + 1)
-				local next_row = model.sticky[slot + 1] or (model.count + 1)
-				local grown = (next_row - file) - (old_next - old_file)
-				return {
-					before = before,
-					after = after,
-					old_last = before + math.max(0, -grown),
-					last = after + math.max(0, grown),
-				}
+				if row.open then
+					local last = (model.sticky[slot + 1] or (model.count + 1)) - 1
+					return { kind = "test", before = before, after = after, last = last }, true
+				end
+				local last = (old.sticky[slot + 1] or (old.count + 1)) - 1
+				for _, other in shown do
+					local index = other.index or 0
+					if index > before and other.payload.type == "test" then
+						last = math.min(last, index - 1)
+					end
+				end
+				return { kind = "test", before = before, after = after, last = last }, false
 			end
 		end
-		return nil
+		return nil, false
 	end
 
 	local function opened_file(old: Model, model: Model): Section?
@@ -1138,7 +1142,7 @@ local function view(
 			local old_last = (old.sticky[slot + 1] or (old.count + 1)) - 1
 			local last = (model.sticky[slot + 1] or (model.count + 1)) - 1
 			if old_last == before and last > after then
-				return { before = before, after = after, old_last = old_last, last = last }
+				return { kind = "file", before = before, after = after, last = last }
 			end
 		end
 		return nil
@@ -1156,8 +1160,8 @@ local function view(
 			checked[slot] = true
 			local file = if keys[before] == row_key_at(after) then fetch_row(after) else nil
 			if file and file.type == "file_header" and file.collapsed then
-				local old_last = (old.sticky[slot + 1] or (old.count + 1)) - 1
-				table.insert(sections, { before = before, after = after, old_last = old_last, last = after })
+				local last = (old.sticky[slot + 1] or (old.count + 1)) - 1
+				table.insert(sections, { kind = "file", before = before, after = after, last = last } :: Section)
 			end
 		end
 		return sections
@@ -1169,7 +1173,7 @@ local function view(
 		local first, last = math.huge, 0
 		for _, piece in shown do
 			local index = piece.index or 0
-			if index > section.before and index <= section.old_last then
+			if index > section.before and index <= section.last then
 				first = math.min(first, piece.y)
 				last = math.max(last, math.min(bottom, piece.y + piece.height))
 				table.insert(pieces, piece)
@@ -1190,7 +1194,7 @@ local function view(
 		-- Capture before updating the list keys: surviving rows can be recycled
 		-- into indices vacated by a fold before the new model reaches this pane.
 		local reduced = ui.prefers.reduced_motion:peek()
-		captured = if #keys ~= #current_keys and not reduced then capture_rows(previous) else {}
+		captured = if keys ~= current_keys and not reduced then capture_rows(previous) else {}
 		old_keys = current_keys
 		current_keys = keys
 	end)
@@ -1221,25 +1225,33 @@ local function view(
 		if request and request.id ~= bulk_scroll_id() then
 			return
 		end
-		local test = toggled_test(old, model, shown, keys)
+		local test, test_opened = toggled_test(old, model, shown, keys)
 		-- A file or a test that opens on its own. Opening every file moves the
 		-- reader as well, so it doesn't animate.
-		if not request and model.count > old.count then
-			local section = test or opened_file(old, model)
-			if section and section.last > section.after then
-				unfold_pending = { section = section, below = shown }
-				layout_pass:set(layout_pass:peek() + 1)
+		local opened: Section? = nil
+		local closed: { Section } = {}
+		if test then
+			if test_opened then
+				opened = test
+			else
+				closed = { test }
 			end
+		elseif model.count > old.count then
+			opened = opened_file(old, model)
+		elseif model.count < old.count then
+			closed = closed_files(old, model, shown, keys)
+		end
+		if not request and opened then
+			unfold_pending = { section = opened, below = shown }
+			layout_pass:set(layout_pass:peek() + 1)
 		end
 		local list = list_ref:peek()
 		local bottom: number = if list and list.height then list.height else 0
 		local folds: { CollapseMotion.Fold } = {}
-		if model.count < old.count then
-			for _, section in if test then { test } else closed_files(old, model, shown, keys) do
-				local item = fold_of(section, shown, bottom)
-				if item then
-					table.insert(folds, item)
-				end
+		for _, section in closed do
+			local item = fold_of(section, shown, bottom)
+			if item then
+				table.insert(folds, item)
 			end
 		end
 		table.sort(folds, function(a: CollapseMotion.Fold, b: CollapseMotion.Fold): boolean
@@ -1327,14 +1339,19 @@ local function view(
 			return
 		end
 		unfold_pending = nil
+		local section = pending.section
 		local laid: { [number]: any } = {}
+		local last = section.last
 		for entry in built_rows do
-			local el = entry.ref:peek()
+			local el, payload = entry.ref:peek(), entry.payload
 			if el and el.y and el.height then
-				laid[math.floor(entry.index:peek())] = el
+				local at = math.floor(entry.index:peek())
+				laid[at] = el
+				if section.kind == "test" and at > section.after and payload and payload.type == "test" then
+					last = math.min(last, at - 1)
+				end
 			end
 		end
-		local section = pending.section
 		local head = laid[section.after]
 		local opened: CollapseMotion.Piece? = nil
 		for _, piece in pending.below do
@@ -1360,7 +1377,7 @@ local function view(
 		-- runs past the window.
 		local total = 0
 		local index = section.after + 1
-		while total < room and index <= section.last and laid[index] do
+		while total < room and index <= last and laid[index] do
 			total += laid[index].height
 			index += 1
 		end
