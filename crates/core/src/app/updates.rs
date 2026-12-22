@@ -10,42 +10,39 @@ pub struct UpdateCommits {
     pub subjects: Vec<String>,
 }
 
-const HIGHLIGHTS_PER_SECTION: usize = 4;
+/// What a section shows until the reader asks for every change.
+pub const HIGHLIGHTS_PER_SECTION: usize = 3;
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ReleaseSection {
     pub heading: &'static str,
     pub items: Vec<String>,
-    pub more: Option<String>,
 }
 
 #[derive(Debug, PartialEq, Eq)]
 pub struct ReleaseNotes {
     time: i64,
     pub sections: Vec<ReleaseSection>,
+    /// Asks for the changes the highlights leave out, if they leave any.
+    pub expand: Option<String>,
     pub internal: Option<String>,
 }
 
 impl From<UpdateCommits> for ReleaseNotes {
     fn from(commits: UpdateCommits) -> Self {
         let mut sections = [
-            ("feat", "Novedades", Vec::new(), 0),
-            ("fix", "Correcciones", Vec::new(), 0),
-            ("perf", "Rendimiento", Vec::new(), 0),
+            ("feat", "Novedades", Vec::new()),
+            ("fix", "Correcciones", Vec::new()),
+            ("perf", "Rendimiento", Vec::new()),
         ];
         let mut count = 0;
         for subject in &commits.subjects {
             if let Some((kind, title)) = conventional_subject(subject)
-                && let Some((_, _, items, more)) =
-                    sections.iter_mut().find(|(key, ..)| *key == kind)
+                && let Some((_, _, items)) = sections.iter_mut().find(|(key, ..)| *key == kind)
             {
-                if items.len() < HIGHLIGHTS_PER_SECTION {
-                    let mut chars = title.chars();
-                    if let Some(first) = chars.next() {
-                        items.push(first.to_uppercase().collect::<String>() + chars.as_str());
-                    }
-                } else {
-                    *more += 1;
+                let mut chars = title.chars();
+                if let Some(first) = chars.next() {
+                    items.push(first.to_uppercase().collect::<String>() + chars.as_str());
                 }
             } else {
                 count += 1;
@@ -53,14 +50,14 @@ impl From<UpdateCommits> for ReleaseNotes {
         }
         let sections: Vec<_> = sections
             .into_iter()
-            .filter_map(|(_, heading, items, more)| {
-                (!items.is_empty()).then(|| ReleaseSection {
-                    heading,
-                    items,
-                    more: (more > 0).then(|| format!("y {more} más…")),
-                })
-            })
+            .filter(|(_, _, items)| !items.is_empty())
+            .map(|(_, heading, items)| ReleaseSection { heading, items })
             .collect();
+        let visible: usize = sections.iter().map(|section| section.items.len()).sum();
+        let expand = sections
+            .iter()
+            .any(|section| section.items.len() > HIGHLIGHTS_PER_SECTION)
+            .then(|| format!("Ver los {visible} cambios"));
         let internal = match (sections.is_empty(), count) {
             (false, 0) => None,
             (false, 1) => Some("y 1 cambio interno más".into()),
@@ -71,6 +68,7 @@ impl From<UpdateCommits> for ReleaseNotes {
         Self {
             time: commits.target_time,
             sections,
+            expand,
             internal,
         }
     }
@@ -155,33 +153,43 @@ pub struct UpdateDetails {
     pub refusal: Option<&'static str>,
     pub target: Option<CommitId>,
     pub title: &'static str,
-    pub subtitle: Option<String>,
+    /// What happens next, or what the reader can do meanwhile.
+    pub hint: &'static str,
+    pub version: Option<String>,
     pub message: Option<String>,
     pub notes: Option<Arc<ReleaseNotes>>,
 }
 
 pub fn details(state: &AppState) -> Option<UpdateDetails> {
-    let (stage, title, action) = match (state.installed_update.is_some(), state.update_notice) {
+    let (stage, title, hint, action) = match (state.installed_update.is_some(), state.update_notice)
+    {
         (true, _) => (
             UpdateStage::Ready,
-            "Lista para instalar",
+            "Actualización lista",
+            "Reinicia Reviu para usarla",
             Some(("Reiniciar", UpdateIntent::Restart)),
         ),
         (false, Some(UpdateNotice::Available)) => (
             UpdateStage::Available,
             "Nueva versión disponible",
+            "Se prepara en segundo plano",
             Some(("Actualizar", UpdateIntent::Install)),
         ),
-        (false, Some(UpdateNotice::Updating)) => (UpdateStage::Updating, "Actualizando…", None),
+        (false, Some(UpdateNotice::Updating)) => (
+            UpdateStage::Updating,
+            "Actualizando Reviu",
+            "Puedes seguir trabajando",
+            None,
+        ),
         (false, Some(UpdateNotice::Failed)) => (
             UpdateStage::Failed,
             "No se pudo actualizar",
+            "Sigues en la versión anterior",
             Some(("Reintentar", UpdateIntent::Install)),
         ),
         (false, None) => return None,
     };
     let label = match stage {
-        UpdateStage::Updating => "Actualizando Reviu",
         UpdateStage::Ready => "Reviu actualizado: reinicia para usarlo",
         _ => title,
     };
@@ -201,7 +209,7 @@ pub fn details(state: &AppState) -> Option<UpdateDetails> {
         _ if target.is_some() => (None, Some("Cargando cambios…".into())),
         _ => (None, Some("No se pudo cargar la lista de cambios".into())),
     };
-    let subtitle = target.map(|id| {
+    let version = target.map(|id| {
         let hash: String = id.as_str().chars().take(8).collect();
         match &notes {
             Some(notes) => format!(
@@ -218,7 +226,8 @@ pub fn details(state: &AppState) -> Option<UpdateDetails> {
         refusal,
         target: target.cloned(),
         title,
-        subtitle,
+        hint,
+        version,
         message,
         notes,
     })
@@ -255,17 +264,14 @@ mod tests {
                 ReleaseSection {
                     heading: "Novedades",
                     items: vec!["Show changes".into(), "Add shortcut".into()],
-                    more: None,
                 },
                 ReleaseSection {
                     heading: "Correcciones",
                     items: vec!["Restore focus".into()],
-                    more: None,
                 },
                 ReleaseSection {
                     heading: "Rendimiento",
                     items: vec!["Skip repeats".into()],
-                    more: None,
                 },
             ]
         );
@@ -287,6 +293,18 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn a_long_section_keeps_every_change_behind_one_action() {
+        let fixes: Vec<_> = (0..5).map(|index| format!("fix: repair {index}")).collect();
+        let mut subjects: Vec<_> = fixes.iter().map(String::as_str).collect();
+        subjects.push("feat: add");
+        let notes = ReleaseNotes::from(commits(&subjects));
+        assert_eq!(notes.sections[1].items.len(), 5);
+        assert_eq!(notes.expand.as_deref(), Some("Ver los 6 cambios"));
+        let short = ReleaseNotes::from(commits(&["fix: a", "fix: b", "fix: c", "feat: d"]));
+        assert_eq!(short.expand, None);
     }
 
     #[test]
@@ -323,12 +341,12 @@ mod tests {
         );
         assert!(open(&mut state).is_empty());
         assert_eq!(
-            details(&state).unwrap().subtitle.as_deref(),
+            details(&state).unwrap().version.as_deref(),
             Some("12345678 · hace 1 h")
         );
 
         update(&mut state, Msg::UpdateRequested);
-        assert_eq!(details(&state).unwrap().title, "Actualizando…");
+        assert_eq!(details(&state).unwrap().title, "Actualizando Reviu");
         update(&mut state, Msg::UpdateBuildFinished { succeeded: false });
         assert_eq!(details(&state).unwrap().title, "No se pudo actualizar");
 
@@ -345,7 +363,7 @@ mod tests {
             .is_empty()
         );
         let view = details(&state).unwrap();
-        assert_eq!(view.title, "Lista para instalar");
+        assert_eq!(view.title, "Actualización lista");
         assert!(view.notes.is_none());
         assert_eq!(
             open(&mut state),

@@ -3,21 +3,67 @@ local Action = require("../ds/action")
 local Icon = require("../ds/icon")
 local IconAction = require("../ds/icon_action")
 local Menu = require("../ds/menu")
+local Metrics = require("../ds/metrics")
 local Tooltip = require("../ds/tooltip")
 
+type Section = { heading: string, items: { string } }
 export type Details = {
 	stage: "available" | "updating" | "ready" | "failed",
 	target: string?,
 	label: string,
 	title: string,
-	subtitle: string?,
+	hint: string,
+	version: string?,
 	message: string?,
 	action: string?,
 	action_intent: ("install_update" | "restart_for_update")?,
 	refusal: string?,
-	sections: { { heading: string, items: { string }, more: string? } },
+	sections: { Section },
+	highlights: number,
+	expand: string?,
 	internal: string?,
 }
+
+local SMALL = "$font.size.sm"
+local STAGE_ICON = 16
+local TURN_MS = 1100
+local AROUND_LIST = 290
+
+-- Turns only while its panel is open: a build takes minutes, and a spinner
+-- left in the sidebar would keep the window painting all along.
+local function spinner(): Node
+	local turn = ui.use_state(0)
+	ui.effect(function()
+		if ui.prefers.reduced_motion:get() then
+			turn:set(0)
+			return
+		end
+		local clip = anime.animate(turn, { value = 360, duration = TURN_MS, ease = "linear", loop = true })
+		ui.on_cleanup(function()
+			clip:cancel()
+		end)
+	end)
+	return ui.div {
+		rotate = function(): number return turn:get() end,
+		Icon.view("refresh", STAGE_ICON, "$text.secondary"),
+	}
+end
+
+local function change(text: string): Node
+	return ui.row {
+		w_full = true,
+		items = "start",
+		gap = "$space.4",
+		ui.div {
+			size = 4,
+			mt = ui.raw(7, "centres the dot on the first 18 pt line"),
+			shrink = 0,
+			rounded = "$radius.full",
+			bg = "$border.strong",
+		},
+		ui.text { text, literal = true, wrap = true, grow = 1, basis = 0, min_w = 0 },
+	}
+end
 
 return function(opts: {
 	rail: boolean,
@@ -41,10 +87,15 @@ return function(opts: {
 		end
 	end)
 
+	-- Room for the highlights, less what the panel shows around them.
+	local list_height = ui.computed(function(): number
+		return math.clamp(ui.window.size:get().height - AROUND_LIST, 120, 360)
+	end)
+
 	local function caption(select: (Details) -> string?): Node
 		local text = field(select)
 		return ui.show(function(): boolean return text() ~= "" end, function(): Node
-			return ui.text { text, literal = true, wrap = true, color = "$text.secondary", text_size = "$font.size.sm" }
+			return ui.text { text, literal = true, wrap = true, color = "$text.secondary", text_size = SMALL }
 		end)
 	end
 	local function is_stage(name: string): () -> boolean
@@ -82,10 +133,10 @@ return function(opts: {
 			},
 		},
 		placement = { side = if opts.rail then "right" else "top", align = "end", offset = 6 },
-		w = ui.raw(332, "update details width"),
+		w = ui.raw(348, "update details width"),
 		max_w = "100%",
 		max_h = "100%",
-		p = "$space.4",
+		p = "$space.6",
 		bg = Menu.STYLE.bg,
 		border = Menu.STYLE.border,
 		border_color = Menu.STYLE.border_color,
@@ -99,72 +150,141 @@ return function(opts: {
 				local value = read()
 				return if value then value.sections else {}
 			end)
+			local expand = field(function(value) return value.expand end)
+			local expanded = ui.use_state(false)
+			local function section_view(section: Section): Node
+				local items = ui.computed(function(): { string }
+					local value = read()
+					if expanded:get() or not value then
+						return section.items
+					end
+					return table.move(section.items, 1, math.min(#section.items, value.highlights), 1, {})
+				end)
+				return ui.column {
+					w_full = true,
+					gap = "$space.3",
+					ui.row {
+						gap = "$space.3",
+						ui.text { section.heading, literal = true, color = "$text.secondary", text_size = SMALL, weight = "$font.weight.medium" },
+						ui.text { tostring(#section.items), literal = true, color = "$text.tertiary", text_size = SMALL, tabular = true },
+					},
+					ui.each(items, change, {
+						w_full = true,
+						gap = "$space.2",
+						key = function(_: string, index: number): number return index end,
+					}),
+				}
+			end
 			return ui.column {
 				id = "update-details-panel",
 				w_full = true,
-				gap = "$space.3",
-				ui.column {
-					gap = "$space.1",
-					ui.text { field(function(value) return value.title end), id = "update-details-title", literal = true, weight = "$font.weight.semibold" },
-					caption(function(value) return value.subtitle end),
+				gap = "$space.5",
+				ui.row {
+					items = "start",
+					gap = "$space.4",
+					ui.div {
+						size = ui.raw(18, "the title's line"),
+						shrink = 0,
+						items = "center",
+						justify = "center",
+						ui.switch(stage, {
+							available = function(): Node return Icon.view("down", STAGE_ICON, "$accent") end,
+							updating = spinner,
+							ready = function(): Node return Icon.view("checkCircle", STAGE_ICON, "$success") end,
+							failed = function(): Node return Icon.view("warning", STAGE_ICON, "$danger") end,
+						}),
+					},
+					ui.column {
+						grow = 1,
+						basis = 0,
+						min_w = 0,
+						gap = "$space.1",
+						ui.text { field(function(value) return value.title end), id = "update-details-title", literal = true, weight = "$font.weight.semibold" },
+						caption(function(value) return value.hint end),
+					},
 				},
 				ui.scroll {
 					id = "update-details-list",
 					w_full = true,
-					max_h = ui.raw(272, "update details list height"),
+					max_h = list_height,
 					min_h = 0,
 					ui.column {
 						w_full = true,
-						gap = "$space.3",
+						gap = "$space.5",
 						caption(function(value) return value.message end),
-						ui.each(sections, function(section): Node
-							local items: { Node } = {}
-							for _, item in section.items do
-								table.insert(items, ui.text { item, literal = true, wrap = true, weight = "$font.weight.semibold", text_size = "$font.size.sm" })
-							end
-							return ui.column {
-								gap = "$space.1",
-								ui.text { section.heading, literal = true, color = "$text.secondary", text_size = "$font.size.sm" },
-								items,
-								if section.more then ui.text { section.more, literal = true, color = "$text.secondary", text_size = "$font.size.sm" } else nil,
-							}
-						end, { gap = "$space.3", w_full = true }),
-						caption(function(value) return value.internal end),
+						ui.each(sections, section_view, { gap = "$space.5", w_full = true }),
+						ui.show(function(): boolean
+							return expanded:get() or #sections:get() == 0
+						end, function(): Node
+							return caption(function(value) return value.internal end)
+						end),
 					},
 				},
-				ui.column {
-					id = "update-status",
-					role = "status",
-					live = "polite",
-					ui.show(function(): boolean return refusal() ~= "" end, function(): Node
-						return ui.column {
-							gap = "$space.2",
-							items = "end",
-							ui.text { refusal, w_full = true, wrap = true, color = "$text.secondary", text_size = "$font.size.sm" },
-							Action {
-								id = "update-restart-anyway", text = "Reiniciar igualmente", rounded = "$radius.md",
-								label = "Reiniciar igualmente y perder lo que no se ha guardado",
-								on_click = function() opts.dispatch("restart_for_update", true) end,
-							},
-						}
-					end),
-				},
-				ui.show(function(): boolean return intent() ~= "" end, function(): Node
+				ui.show(function(): boolean return expand() ~= "" end, function(): Node
+					-- Its label starts on the changes' edge; the fill reaches past it.
 					return ui.row {
-						justify = "end",
-						gap = "$space.2",
+						ml = -Metrics.compact(),
+						Action {
+							id = "update-expand",
+							tone = "inline",
+							rounded = "$radius.md",
+							text = function(): string
+								return if expanded:get() then "Ver menos" else expand()
+							end,
+							on_click = function()
+								expanded:set(not expanded:peek())
+							end,
+						},
+					}
+				end),
+				ui.column {
+					w_full = true,
+					gap = 0,
+					ui.column {
+						id = "update-status",
+						role = "status",
+						live = "polite",
+						ui.show(function(): boolean return refusal() ~= "" end, function(): Node
+							return ui.column {
+								gap = "$space.3",
+								pb = "$space.5",
+								items = "end",
+								ui.text { refusal, w_full = true, wrap = true, color = "$text.secondary", text_size = SMALL },
+								Action {
+									id = "update-restart-anyway", text = "Reiniciar igualmente", rounded = "$radius.md",
+									label = "Reiniciar igualmente y perder lo que no se ha guardado",
+									on_click = function() opts.dispatch("restart_for_update", true) end,
+								},
+							}
+						end),
+					},
+					ui.row {
+						items = "center",
+						gap = "$space.3",
+						ui.text {
+							field(function(value) return value.version end),
+							literal = true,
+							grow = 1,
+							basis = 0,
+							min_w = 0,
+							truncate = true,
+							color = "$text.tertiary",
+							text_size = SMALL,
+						},
 						ui.show(is_stage("failed"), function(): Node
 							return Action {
 								id = "update-log", text = "Ver registro", rounded = "$radius.md",
 								on_click = function() opts.dispatch("open_update_log") end,
 							}
 						end),
-						Action {
-							id = "update-action", text = action, tone = "primary", rounded = "$radius.md",
-							on_click = function() opts.dispatch(intent()) end,
-						},
-					}
-				end),
+						ui.show(function(): boolean return intent() ~= "" end, function(): Node
+							return Action {
+								id = "update-action", text = action, tone = "primary", rounded = "$radius.md",
+								on_click = function() opts.dispatch(intent()) end,
+							}
+						end),
+					},
+				},
 			}
 		end,
 	}

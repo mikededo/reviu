@@ -53,17 +53,22 @@ fn update_details_stay_anchored_and_keep_restart_clickable() {
         [
             "Novedades",
             "Read release notes",
-            "y 1 más…",
             "Correcciones",
             "Keep drafts",
-            "y 2 más…",
             "Rendimiento",
-            "Speed up step 3",
-            "y 36 más…",
+            "Speed up step 2",
+            "Ver los 51 cambios",
         ]
         .iter()
         .all(|text| texts.iter().any(|shown| shown == text))
-            && !texts.iter().any(|text| text == "Speed up step 4")
+            && !texts.iter().any(|text| text == "Speed up step 3")
+    }));
+    app.click("update-expand");
+    assert!(app.wait_until(|app| {
+        let texts = app.texts();
+        ["Speed up step 39", "y 1 cambio interno más", "Ver menos"]
+            .iter()
+            .all(|text| texts.iter().any(|shown| shown == text))
     }));
 
     for trigger in ["update-button", "rail-update-button"] {

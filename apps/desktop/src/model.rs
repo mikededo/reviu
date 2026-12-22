@@ -59,8 +59,14 @@ fn update_details_value(details: Option<&UpdateDetails>) -> Value {
             optional_text(details.target.as_ref().map(|id| id.as_str())),
         ),
         ("title", Value::from(details.title)),
-        ("subtitle", optional_text(details.subtitle.as_deref())),
+        ("hint", Value::from(details.hint)),
+        ("version", optional_text(details.version.as_deref())),
         ("message", optional_text(details.message.as_deref())),
+        (
+            "expand",
+            optional_text(notes.and_then(|notes| notes.expand.as_deref())),
+        ),
+        ("highlights", count(updates::HIGHLIGHTS_PER_SECTION)),
         (
             "sections",
             Value::List(
@@ -70,7 +76,6 @@ fn update_details_value(details: Option<&UpdateDetails>) -> Value {
                     .map(|section| {
                         Value::record([
                             ("heading", Value::from(section.heading)),
-                            ("more", optional_text(section.more.as_deref())),
                             (
                                 "items",
                                 Value::List(
