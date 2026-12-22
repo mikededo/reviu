@@ -14,8 +14,10 @@ The state is a label, and each ticket also has one label for its area:
 
 - **Find:** `.ghfs/issues.md` lists every open ticket with its labels. Closed ones are only on GitHub: `gh issue list --state closed`.
 - **Move or edit:** change `labels`, `state` or `title` in the frontmatter of `.ghfs/issues/<number>-*.md`, preview with `ghfs execute`, then apply with `ghfs execute --run --non-interactive`. Edits stay local until that last command. `.ghfs/execute.md` takes one command per line for changes to several tickets.
-- **Edit the description:** `gh issue edit <number> --body-file <file>`, then sync. ghfs only reads frontmatter from the mirror and would drop an edit to the text.
-- **Create:** `gh issue create --title <title> --body-file <file> --label <area>`, then sync. ghfs cannot create issues.
+- **Edit the description:** `gh issue edit <number> --body-file <file>`, then `ghfs sync --full`. ghfs only reads frontmatter from the mirror and would drop an edit to the text.
+- **Create:** `gh issue create --title <title> --body-file <file> --label <area>`, then `ghfs sync --full`. ghfs cannot create issues.
+
+After a change made with `gh`, use `--full` and check that the mirror has it. GitHub can take a few seconds to list the change; a sync in that gap misses it, and later plain syncs skip it too.
 
 Install it with `bun add -g @ghfs/cli`. It uses the login of `gh`.
 
