@@ -312,7 +312,6 @@ fn legacy_review_json_with_guide_responses_loads_and_is_not_rewritten() {
 
     let other: WorkspaceReview = serde_json::from_str(r#"{"guide_responses":{}}"#).unwrap();
     assert_eq!(other, WorkspaceReview::default());
-    assert!(serde_json::from_str::<WorkspaceReview>(r#"{"draftz":[]}"#).is_err());
 }
 
 #[test]

@@ -8,7 +8,8 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
 use reviu_core::app::state::{
-    DiffStats, Effect, Load, Msg, Ports, WorkspaceEntry, run_background_effect, run_effect,
+    AppState, DiffStats, Effect, Load, Msg, Ports, WorkspaceEntry, run_background_effect,
+    run_effect, update,
 };
 use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::guide::Guide;
@@ -1010,4 +1011,22 @@ fn background_worker_default_diff_if_changed_skips_equal_results() {
             "diff:reviu:a:Refresh",
         ]
     );
+}
+
+#[test]
+fn a_launch_failure_explains_which_app_failed() {
+    let harness = new_harness();
+    let mut state = AppState::new();
+    update(&mut state, Msg::OpenWithFinished(Ok(())));
+    assert!(state.notice.is_none());
+    // The harness's launcher always fails.
+    let failed = run_effect(
+        &harness.ports(),
+        Effect::OpenWith {
+            app: "Zed".into(),
+            path: PathBuf::from("/repo/a"),
+        },
+    );
+    assert!(update(&mut state, failed).is_empty());
+    assert_eq!(state.notice.unwrap().text, "No se pudo abrir en Zed");
 }

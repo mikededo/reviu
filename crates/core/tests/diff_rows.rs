@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::path::PathBuf;
+use std::path::Path;
 
 use reviu_core::app::diff_rows::{DiffRows, FileNote, Row};
 use reviu_core::domain::diff::{Diff, parse_git_patch};
@@ -514,12 +514,11 @@ fn next_and_prev_change_jump_between_runs_across_files() {
 }
 
 #[test]
+#[ignore = "check.sh runs it where .refs/patches is"]
 #[expect(clippy::disallowed_methods, reason = "reads a local patch fixture")]
 fn large_patch_rows_match_parsed_diff() {
-    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../.refs/patches/large.patch");
-    if !path.exists() {
-        return;
-    }
+    let base = std::env::var("REVIU_PATCHES").expect("the folder with the real patches");
+    let path = Path::new(&base).join("large.patch");
     let patch = std::fs::read_to_string(&path).unwrap();
     let files = parse_git_patch(&patch).unwrap();
     let diff = Diff {

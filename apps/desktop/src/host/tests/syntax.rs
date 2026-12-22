@@ -157,26 +157,37 @@ fn stale_syntax_completions_are_ignored() {
             .expect("diff ready");
         FileKey::from_file(&diff.files[0])
     };
-    let generation = desktop.syntax_generation.get();
+    let (job, generation) = (7, desktop.syntax_generation.get());
+    let running = || desktop.syntax_in_flight.borrow().get(&key).copied();
     let version = desktop.syntax_version.get();
-    for completion in [
-        SyntaxCompletion {
+    let complete = |job, generation| {
+        desktop.complete_syntax(SyntaxCompletion {
             key: key.clone(),
             generation,
-            job: 1,
+            job,
             highlighted: HighlightedFile::Plain,
-        },
-        SyntaxCompletion {
-            key: key.clone(),
-            generation: generation.wrapping_sub(1),
-            job: 0,
-            highlighted: HighlightedFile::Plain,
-        },
-    ] {
-        desktop.complete_syntax(completion);
-        assert_eq!(desktop.syntax_version.get(), version);
-        assert!(desktop.syntax.borrow_mut().get(&key).is_none());
+        });
+    };
+    let ignored = || {
+        desktop.syntax_version.get() == version && desktop.syntax.borrow_mut().get(&key).is_none()
+    };
+    assert_eq!(running(), None);
+    complete(job, generation);
+    assert!(ignored(), "nobody asked for it");
+
+    desktop
+        .syntax_in_flight
+        .borrow_mut()
+        .insert(key.clone(), (job, generation));
+    for (stale_job, stale_generation) in [(job - 1, generation), (job, generation.wrapping_sub(1))]
+    {
+        complete(stale_job, stale_generation);
+        assert!(ignored(), "job {stale_job}, generation {stale_generation}");
+        assert_eq!(running(), Some((job, generation)), "the read goes on");
     }
+    complete(job, generation);
+    assert!(desktop.syntax.borrow_mut().get(&key).is_some());
+    assert_eq!(running(), None);
 }
 
 #[test]

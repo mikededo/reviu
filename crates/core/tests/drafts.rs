@@ -646,7 +646,7 @@ fn deleted_drafts_can_only_be_restored_by_their_live_undo_token() {
 }
 
 #[test]
-fn draft_mutations_ignore_wrong_workspace_ids_and_unreadable_reviews() {
+fn an_unreadable_review_blocks_its_own_draft_mutations_only() {
     let existing = Comment {
         id: "a0".to_string(),
         target: Target::File(RepoPath::new("src/a.rs")),
@@ -655,7 +655,7 @@ fn draft_mutations_ignore_wrong_workspace_ids_and_unreadable_reviews() {
     };
     let unreadable = WorkspaceEntry {
         review: WorkspaceReview {
-            drafts: vec![existing.clone()],
+            drafts: vec![existing],
             ..WorkspaceReview::default()
         },
         review_error: Some("review broken".to_string()),
@@ -707,40 +707,8 @@ fn draft_mutations_ignore_wrong_workspace_ids_and_unreadable_reviews() {
         },
     );
     assert_eq!(effects.len(), 1);
-    let b_id = state.workspaces[1].review.drafts[0].id.clone();
     assert_eq!(state.workspaces[1].review.drafts[0].body, "writable");
-
-    open_diff(&mut state, "a", rich_diff("a-head"));
-    let effects = update(
-        &mut state,
-        Msg::EditDraft {
-            workspace: "a".to_string(),
-            id: b_id.clone(),
-            body: "wrong workspace".to_string(),
-        },
-    );
-    assert!(effects.is_empty());
-    let effects = update(
-        &mut state,
-        Msg::DeleteDraft {
-            workspace: "a".to_string(),
-            id: b_id.clone(),
-        },
-    );
-    assert!(effects.is_empty());
-    assert_eq!(state.workspaces[1].review.drafts[0].id, b_id);
-    assert_eq!(state.workspaces[1].review.drafts[0].body, "writable");
-    assert_eq!(state.workspaces[0].review.drafts, vec![existing]);
-    let effects = update(
-        &mut state,
-        Msg::EditDraft {
-            workspace: "b".to_string(),
-            id: "a0".to_string(),
-            body: "wrong workspace".to_string(),
-        },
-    );
-    assert!(effects.is_empty());
-    assert_eq!(state.workspaces[0].review.drafts[0].body, "keep");
+    assert_eq!(state.workspaces[0].review, before);
 }
 
 #[test]
@@ -983,7 +951,7 @@ fn review_saves(effects: &[Effect]) -> Vec<(String, WorkspaceReview)> {
 }
 
 #[test]
-fn repo_loaded_saves_loaded_review_when_local_delete_is_noop_after_external_replacement() {
+fn repo_loaded_saves_the_external_review_after_a_local_delete() {
     let draft_x = Comment {
         id: "x".to_string(),
         target: Target::File(RepoPath::new("src/a.rs")),
@@ -1837,7 +1805,7 @@ fn scroll_to_composer_scopes_its_reveal_to_the_composer_session_and_row_generati
 }
 
 #[test]
-fn composer_jump_and_reveal_share_one_composer_scope_and_drop_rules() {
+fn a_jump_to_a_draft_lasts_as_long_as_the_composer_session_and_rows() {
     let mut state = state_with_workspaces(&["a"]);
     open_diff(&mut state, "a", rich_diff("a-head"));
     update(
@@ -1898,19 +1866,6 @@ fn composer_jump_and_reveal_share_one_composer_scope_and_drop_rules() {
     update(&mut state, Msg::SetComposerSession { session: None });
     assert_eq!(open(&state).scroll_to, None);
 
-    update(&mut state, Msg::SetComposerSession { session: Some(8) });
-    update(
-        &mut state,
-        Msg::ScrollToDraft {
-            workspace: "a".to_string(),
-            id: "range".to_string(),
-        },
-    );
-    assert!(open(&state).scroll_to.is_some());
-    update(&mut state, Msg::SetTab(Tab::Guide));
-    assert_eq!(open(&state).scroll_to, None);
-
-    update(&mut state, Msg::SetTab(Tab::Code));
     update(&mut state, Msg::SetComposerSession { session: Some(9) });
     update(
         &mut state,

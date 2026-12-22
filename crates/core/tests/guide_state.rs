@@ -1400,13 +1400,20 @@ fn an_ignored_notice_stays_away_until_another_guide_is_stale() {
     assert_eq!(notice(&state), (false, None));
 
     // It can still be updated from the palette, and another guide speaks for itself.
-    update(&mut state, Msg::Palette(PaletteMsg::Open));
-    let items = &state.palette.as_ref().expect("palette").items;
-    assert!(
-        items
-            .iter()
-            .any(|item| item.command == Command::UpdateGuide)
+    let mut from_palette = state.clone();
+    update(&mut from_palette, Msg::Palette(PaletteMsg::Open));
+    let items = &from_palette.palette.as_ref().expect("palette").items;
+    let index = items
+        .iter()
+        .position(|item| item.command == Command::UpdateGuide)
+        .expect("the palette offers to update it");
+    update(
+        &mut from_palette,
+        Msg::Palette(PaletteMsg::Move(index as i32)),
     );
+    let confirmed = update(&mut from_palette, Msg::Palette(PaletteMsg::Confirm));
+    assert!(!confirmed.is_empty());
+    assert_eq!(confirmed, update(&mut state.clone(), Msg::RequestGuide));
     set_guide(&mut state, &|guide| {
         guide.guide.source.generated_at = "2031-01-01T00:00:00Z".into();
     });

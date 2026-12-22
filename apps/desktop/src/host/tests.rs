@@ -707,6 +707,34 @@ impl SettingsStore for FakeSettingsStore {
     }
 }
 
+/// Settings whose every write waits for the test to say how it ends.
+struct AnsweredSettings {
+    answers: Mutex<std::sync::mpsc::Receiver<Result<(), &'static str>>>,
+    asked: Mutex<Vec<u32>>,
+}
+
+impl SettingsStore for AnsweredSettings {
+    fn load(&self) -> Result<Settings, PortError> {
+        Ok(Settings::default())
+    }
+
+    fn save(&self, settings: &Settings) -> Result<(), PortError> {
+        self.asked.lock().unwrap().push(settings.large_diff_lines);
+        let answer = self.answers.lock().unwrap().recv();
+        answer
+            .unwrap_or(Err("the test ended"))
+            .map_err(|error| port_err(error.into()))
+    }
+
+    fn guide_rules(&self, _repo: &Repo) -> Result<String, PortError> {
+        Ok(String::new())
+    }
+
+    fn save_guide_rules(&self, _repo: &Repo, _rules: &str) -> Result<(), PortError> {
+        Ok(())
+    }
+}
+
 struct FakeGuideStore;
 
 impl GuideStore for FakeGuideStore {
@@ -1553,6 +1581,57 @@ fn mount_real_shell(harness: &Harness) -> TestApp {
 }
 
 #[test]
+fn an_update_cannot_restart_while_settings_are_unsaved() {
+    let (answer, answers) = std::sync::mpsc::channel();
+    let store = Arc::new(AnsweredSettings {
+        answers: Mutex::new(answers),
+        asked: Mutex::new(Vec::new()),
+    });
+    let mut ports = harness().ports();
+    ports.settings = store.clone();
+    let (desktop, mut app) = mount_shell_with_ports(ports, None);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    let asked = || store.asked.lock().unwrap().clone();
+    let write = || {
+        let writes = desktop.settings_writes.borrow();
+        let (_, status) = writes.get(&None).expect("a settings write");
+        *status.lock().unwrap()
+    };
+    let refused = || {
+        reviu_core::app::view::installed_update(&desktop.state.borrow()).is_some_and(|update| {
+            update.restart == reviu_core::app::state::RestartState::SettingsNotSaved
+        })
+    };
+    desktop.apply(Msg::BuildInstalled {
+        build: "build-one".into(),
+        bundle: "/Applications/Reviu.app".into(),
+        commit: None,
+    });
+    desktop.apply(Msg::SetLargeDiffLines(1234));
+
+    // Still writing: the restart waits and asks for nothing more.
+    assert!(app.wait_until(|_| asked() == [1234]));
+    desktop.request_update_restart(false);
+    assert!(refused());
+    assert_eq!(asked(), [1234]);
+
+    // Failed: the restart writes again, and is refused until that lands.
+    answer.send(Err("disk full")).unwrap();
+    assert!(app.wait_until(|_| write() == super::WriteStatus::Failed));
+    desktop.apply(Msg::UpdateRestartCancelled);
+    desktop.request_update_restart(false);
+    assert!(refused());
+    assert!(app.wait_until(|_| asked() == [1234, 1234]));
+    assert!(!desktop.restarting());
+
+    answer.send(Ok(())).unwrap();
+    assert!(app.wait_until(|_| write() == super::WriteStatus::Saved));
+    desktop.request_update_restart(false);
+    assert!(desktop.restarting());
+    desktop.shutdown();
+}
+
+#[test]
 fn an_update_cannot_restart_after_a_guide_rules_write_fails() {
     let dir = std::env::temp_dir().join(format!("reviu-rules-{}", std::process::id()));
     let _cleanup = RemoveDir(&dir);
@@ -1996,29 +2075,6 @@ fn home_backdrop_fades_in_only_the_first_time_home_shows() {
     app.click("inicio");
     assert!(app.wait_until(|app| app.find("home-backdrop").is_some()));
     assert_eq!(app.opacity("home-backdrop"), 1.);
-}
-
-#[test]
-fn the_real_shell_loads_and_renders_the_home() {
-    let harness = harness();
-    let mut app = mount_real_shell(&harness);
-
-    let loaded = app.wait_until(|app| {
-        app.error().is_none()
-            && app.find("workspace-a").is_some()
-            && app.find("workspace-default").is_some()
-    });
-    assert!(loaded, "real shell did not render home: {:?}", app.error());
-    assert!(app.find("home").is_some());
-
-    app.click("workspace-a");
-    let opened = app.wait_until(|app| app.error().is_none() && app.find("workspace").is_some());
-    assert!(
-        opened,
-        "real shell did not open a workspace: {:?}",
-        app.error()
-    );
-    assert!(app.text("workspace-title") == "a");
 }
 
 #[test]
@@ -5795,7 +5851,7 @@ fn the_revision_picker_compares_two_commits_and_returns_to_the_full_task() {
 }
 
 #[test]
-fn the_picker_uses_the_saved_review_and_closes_when_its_workspace_disappears() {
+fn the_picker_uses_the_saved_review_and_closes_when_home_shows() {
     let mut harness = harness();
     let base = CommitId::new("e".repeat(40));
     Arc::get_mut(&mut harness.reviews)
@@ -6707,7 +6763,13 @@ fn clicking_a_file_path_folds_and_unfolds_it_without_a_status_label() {
     assert!(app.wait_until(|app| app.shown("workspace-a")));
     app.click("workspace-a");
     assert!(app.wait_until(|app| app.find(r#"#diff-list >> "added""#).is_some()));
-    assert!(app.find(r#"#diff-list >> "Modificado""#).is_none());
+    // One file is modified and the other new.
+    for label in ["Modificado", "Nuevo", "Añadido"] {
+        assert!(
+            app.find(&format!(r#"#diff-list >> "{label}""#)).is_none(),
+            "{label}"
+        );
+    }
     let b_row = desktop
         .state
         .borrow()

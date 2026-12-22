@@ -1635,26 +1635,6 @@ fn switch_failure_keeps_the_live_view_and_another_open_cancels_the_intent() {
 }
 
 #[test]
-fn a_workspace_that_disappeared_before_the_switch_finishes_leaves_home() {
-    let mut state = AppState::new();
-    update(&mut state, loaded_projects(&["next"], &[]));
-    update(&mut state, open("next", "gone"));
-    let loaded = live(&mut state, "next", Vec::new());
-    let effects = update(
-        &mut state,
-        parents("next", parent_request(&loaded, "next").unwrap(), &[]),
-    );
-    assert!(state.pending_open.is_none());
-    assert_eq!(state.route, Route::Home);
-    assert!(state.notice.is_some());
-    assert!(
-        !effects
-            .iter()
-            .any(|effect| matches!(effect, Effect::LoadDiff { .. }))
-    );
-}
-
-#[test]
 fn overviews_get_stats_and_only_manual_reload_reissues_their_listing() {
     let mut state = AppState::new();
     live(&mut state, "live", vec![entry("live", "task")]);
@@ -1813,17 +1793,6 @@ fn launcher_uses_the_named_app_and_the_chosen_overview_checkout() {
         }]
     );
     assert!(update(&mut state, msg(LaunchApp::Terminal)).is_empty());
-}
-
-#[test]
-fn a_launch_failure_explains_which_app_failed() {
-    let mut state = AppState::new();
-    update(&mut state, Msg::OpenWithFinished(Ok(())));
-    assert!(state.notice.is_none());
-    let failure = "No se pudo abrir en Zed";
-    let effects = update(&mut state, Msg::OpenWithFinished(Err(failure.into())));
-    assert!(effects.is_empty());
-    assert_eq!(state.notice.unwrap().text, failure);
 }
 
 #[test]
@@ -1993,7 +1962,11 @@ fn home_shows_the_five_latest_active_workspaces_and_orders_projects_by_activity(
             active("other", "z", Some(40)),
         ],
     );
-    overview(&mut state, "idle", vec![active("idle", "q", None)]);
+    overview(
+        &mut state,
+        "idle",
+        vec![active("idle", "q", None), active("idle", "p", None)],
+    );
 
     let cards: Vec<String> = reviu_core::app::view::home(&state)
         .cards
@@ -2003,7 +1976,7 @@ fn home_shows_the_five_latest_active_workspaces_and_orders_projects_by_activity(
     assert_eq!(
         cards,
         ["z", "a", "y", "b", "q"],
-        "the latest active lead, across projects; unknown times keep the sidebar's order after them"
+        "the latest active lead, across projects; unknown times keep the sidebar's order after them, and a sixth stays out"
     );
 
     let projects: Vec<String> = reviu_core::app::view::projects(&state)

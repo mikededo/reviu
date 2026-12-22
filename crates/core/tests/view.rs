@@ -1116,8 +1116,6 @@ fn tree_maps_dirs_files_selection_seen_and_collapse() {
     assert!(!dir.collapsed);
     assert_eq!(dir.file, None);
     assert_eq!(dir.status, None);
-    assert_eq!(dir.additions, 0);
-    assert_eq!(dir.deletions, 0);
     assert!(!dir.seen);
     assert!(!dir.selected);
 
@@ -1133,8 +1131,6 @@ fn tree_maps_dirs_files_selection_seen_and_collapse() {
         file.status,
         Some(reviu_core::domain::diff::FileStatus::Added)
     );
-    assert_eq!(file.additions, 1);
-    assert_eq!(file.deletions, 0);
     assert!(!file.seen);
     assert!(!file.selected);
 

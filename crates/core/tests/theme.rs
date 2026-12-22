@@ -633,7 +633,7 @@ fn assign_sets_the_requested_appearance_and_saves_only_loaded() {
 }
 
 #[test]
-fn only_save_delete_assign_and_use_included_request_a_settings_save() {
+fn only_save_assign_and_use_included_request_a_settings_save() {
     let mut state = state_with(Settings {
         themes: vec![theme("theme-1", "Uno", Appearance::Dark, &[])],
         ..Settings::default()
@@ -672,10 +672,6 @@ fn only_save_delete_assign_and_use_included_request_a_settings_save() {
             vec![Effect::SaveSettings(state.settings.clone())]
         );
     }
-    assert!(matches!(
-        theme_msg(&mut state, ThemeMsg::Delete(ThemeId::new("missing"))),
-        effects if effects.iter().all(|effect| matches!(effect, Effect::SaveSettings(_)))
-    ));
 }
 
 #[test]

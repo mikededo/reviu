@@ -1863,12 +1863,15 @@ diff --git a/src/comment.rs b/src/comment.rs
             ));
             let highlight = highlighted(&file);
             let hunk = &file.hunks[0];
-            for (line, name) in [(0, "match"), (1, "path")] {
+            for (line, name, value) in [(0, "match", "/}/"), (1, "path", "\"C:\\\"")] {
                 let tokens = fragments(&hunk.lines[line].text, highlight.new_spans(0, line));
-                assert!(
-                    has_fragment(&tokens, name, SyntaxToken::Attribute),
-                    "{extension}: {tokens:?}"
-                );
+                for (text, token) in [(name, SyntaxToken::Attribute), (value, SyntaxToken::String)]
+                {
+                    assert!(
+                        has_fragment(&tokens, text, token),
+                        "{extension}: {tokens:?}"
+                    );
+                }
             }
         }
     }

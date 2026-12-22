@@ -1004,7 +1004,7 @@ mod tests {
     }
 
     #[test]
-    fn check_reports_a_wrong_line_a_past_end_line_and_several_problems() {
+    fn check_lists_every_problem_with_its_place_and_exits_one() {
         if !git_available() {
             return;
         }
@@ -1068,22 +1068,13 @@ mod tests {
         assert_eq!(code, ExitCode::from(1), "stderr: {err}");
         assert!(err.is_empty(), "stderr: {err}");
         let decoded = out.replace("\\\"", "\"").replace("\\\\", "\\");
-        assert!(
-            decoded.contains("- stops[0] \"parada\" · changes[0].code[0].start:"),
-            "{out}"
-        );
-        assert!(decoded.contains("const b = 3;"), "{out}");
-        assert!(decoded.contains("const b = 999;"), "{out}");
-        assert!(
-            decoded.contains("- stops[0] \"parada\" · changes[0].code[1].end:"),
-            "{out}"
-        );
-        assert!(
-            decoded.contains("line 90") || decoded.contains("90"),
-            "{out}"
-        );
-        assert!(decoded.contains("- set_aside[0].path:"), "{out}");
-        assert!(decoded.contains("not a changed file"), "{out}");
+        for line in [
+            "- set_aside[0].path: `src/other.ts` is not a changed file",
+            "- stops[0] \"parada\" · changes[0].code[0].start: line 2 is `const b = 3;`, not `const b = 999;`",
+            "- stops[0] \"parada\" · changes[0].code[1].end: range ends at line 90, past the end of the file (3 lines)",
+        ] {
+            assert!(decoded.lines().any(|shown| shown == line), "{line}\n{out}");
+        }
     }
 
     #[test]

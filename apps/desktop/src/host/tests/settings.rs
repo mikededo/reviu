@@ -1367,7 +1367,7 @@ fn both_dialogs_zoom_and_fade_out_before_unmounting() {
 }
 
 #[test]
-fn sidebar_search_and_workspace_labels_start_on_one_line() {
+fn sidebar_search_lines_up_with_projects_and_workspaces_are_indented_under_them() {
     let harness = harness();
     let (_, mut app) = ready_shell(&harness);
     let search = app.bounds(r#"#sidebar-search >> "Buscar…""#);

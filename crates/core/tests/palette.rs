@@ -1071,7 +1071,7 @@ fn confirming_file_jump_from_guide_switches_to_code_before_selecting() {
 }
 
 #[test]
-fn confirm_maps_every_command_to_the_same_state_and_effects_as_the_message() {
+fn confirming_a_command_does_what_its_message_does() {
     let plain = state_with_workspaces(&["a", "b"]);
     assert_confirm_matches(
         &plain,
@@ -1116,6 +1116,12 @@ fn confirm_maps_every_command_to_the_same_state_and_effects_as_the_message() {
         "",
         &Command::SetLayout(DiffLayout::Split),
         Msg::SetLayout(DiffLayout::Split),
+    );
+    assert_confirm_matches(
+        &workspace,
+        "",
+        &Command::SetWrapCode(false),
+        Msg::SetWrapCode(false),
     );
     assert_confirm_matches(
         &workspace,

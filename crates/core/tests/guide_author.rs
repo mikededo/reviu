@@ -545,7 +545,9 @@ fn brief_has_rules_files_and_the_stale_or_current_guide() {
     assert!(output.contains("- src/a.test.ts +5 −0\n"));
     assert!(output.contains("- package-lock.json +2 −2 (lockfile, set apart)"));
     assert!(output.contains("## The current guide"));
-    assert!(output.contains("stale"));
+    assert!(output.contains(
+        "The current guide is stale for this change (it was written for base old-base and head old-head)."
+    ));
     assert!(output.contains("- parada: Un título"));
     assert!(output.contains("reviu guide show --workspace /ws"));
 
@@ -571,7 +573,7 @@ fn brief_has_rules_files_and_the_stale_or_current_guide() {
         ))),
     });
     assert!(!current.contains("## The reviewer's rules"));
-    assert!(current.contains("not stale"));
+    assert!(current.contains("The current guide is up to date (not stale)."));
 }
 
 #[test]

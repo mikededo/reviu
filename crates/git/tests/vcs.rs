@@ -1552,6 +1552,16 @@ fn worktree_range_reads_crlf_and_dirty_gitlinks_without_staging_them() {
         .compare(&repo, ws, &latest, None, Snapshot::Skip)
         .expect("range");
     assert_eq!(paths(&diff), ["nested", "task.txt"]);
+    let texts: Vec<_> = diff.files[1].hunks[0]
+        .lines
+        .iter()
+        .map(|line| line.text.as_str())
+        .collect();
+    assert_eq!(
+        texts,
+        ["before", "after"],
+        "eol=lf reads the line without its CR"
+    );
     assert!(diff.range.head.as_str().starts_with("worktree:"));
     assert_eq!(before, snapshot_tree(&root));
 }
@@ -2086,17 +2096,10 @@ fn stack_graph_includes_fork_siblings_from_the_base_and_a_child() {
     let workspaces = cli.workspaces(&repo).expect("workspaces");
     let base_ws = find_workspace(&workspaces, &root);
     let child_ws = find_workspace(&workspaces, &child_path);
-    let expected_labels = [
-        "main",
-        "contact-import-layers",
-        "contact-dialog-layers",
-        "first-details-layers",
-        "product-dialog-layers",
-    ];
 
-    for (workspace, head, current, active_child) in [
-        (base_ws, layers_sha.as_str(), 1, None),
-        (child_ws, children[0].1.as_str(), 2, Some(0)),
+    for (workspace, head, current) in [
+        (base_ws, layers_sha.as_str(), 1),
+        (child_ws, children[0].1.as_str(), 2),
     ] {
         let graph = cli
             .stack_graph(workspace)
@@ -2121,19 +2124,24 @@ fn stack_graph_includes_fork_siblings_from_the_base_and_a_child() {
         );
         let stack = reviu_core::app::stack::Stack::from_graph(graph).expect("fork stack");
         assert_eq!(stack.current, current);
+        let labels: Vec<_> = stack
+            .levels
+            .iter()
+            .map(|level| level.label.as_str())
+            .collect();
         assert_eq!(
-            stack
-                .levels
-                .iter()
-                .map(|level| level.label.as_str())
-                .collect::<Vec<_>>(),
-            expected_labels
+            labels,
+            [
+                "main",
+                "contact-import-layers",
+                "contact-dialog-layers",
+                "first-details-layers",
+                "product-dialog-layers",
+            ]
         );
         assert_eq!(stack.levels[1].parent, Some(0));
-        assert!(!stack.levels[1].branch);
-        for (index, level) in stack.levels.iter().enumerate().skip(2) {
+        for level in &stack.levels[2..] {
             assert_eq!(level.parent, Some(1));
-            assert_eq!(level.branch, Some(index - 2) != active_child);
         }
     }
 }

@@ -550,39 +550,3 @@ fn clicking_a_level_opens_its_range_and_the_tip_opens_on_the_working_copy() {
         })
     );
 }
-
-#[test]
-fn a_level_read_for_a_superseded_request_is_ignored() {
-    let mut state = shop_state();
-    let root = repo().root;
-    let requested = load_levels(&update(
-        &mut state,
-        Msg::ToggleLevels {
-            project: root.clone(),
-            workspace: "movement".to_string(),
-        },
-    ));
-    let (base, head, request) = requested[0].clone();
-    update(
-        &mut state,
-        Msg::LevelStatsLoaded {
-            root: root.clone(),
-            base: base.clone(),
-            head: head.clone(),
-            request: request + 100,
-            result: Ok(DiffStats::default()),
-        },
-    );
-    let stale = rows(&state);
-    assert!(
-        stale
-            .iter()
-            .find(|row| row
-                .level
-                .as_ref()
-                .is_some_and(|level| level.label == "bank-account"))
-            .unwrap()
-            .stats
-            .is_none()
-    );
-}

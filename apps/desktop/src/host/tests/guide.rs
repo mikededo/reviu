@@ -1147,6 +1147,10 @@ fn folded_code_opens_below_its_row() {
         app.wait_until(|app| app.find("guide-line:tests|uno||0:old:1").is_some()),
         "the folded code did not open"
     );
+    app.frames(16);
+    let row = app.bounds(&format!("{fold}-toggle"));
+    let line = app.bounds("guide-line:tests|uno||0:old:1");
+    assert!(line.y >= row.y + row.height, "{line:?} under {row:?}");
     // A new width only lays the decisions and questions out again.
     app.ui.scene.borrow_mut().resize(2000., 720.);
     app.frames(4);
