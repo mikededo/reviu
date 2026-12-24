@@ -2,6 +2,87 @@
 @import "fumadocs-ui/css/neutral.css";
 @import "fumadocs-ui/css/preset.css";
 
+@theme inline {
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
+  /* Menlo and DejaVu draw the box characters the web font lacks at its width. */
+  --font-mono:
+    var(--font-jetbrains), Menlo, "DejaVu Sans Mono", ui-monospace, monospace;
+}
+
+/* The app's palette: apps/desktop/ui/ds/theme.luau. */
+@theme {
+  --color-fd-background: #ffffff;
+  --color-fd-foreground: #1f2328;
+  --color-fd-muted: #f6f8fa;
+  --color-fd-muted-foreground: #59636e;
+  --color-fd-popover: #fefefe;
+  --color-fd-popover-foreground: #1f2328;
+  --color-fd-card: #f6f8fa;
+  --color-fd-card-foreground: #1f2328;
+  --color-fd-border: #1f232824;
+  --color-fd-primary: #8250df;
+  --color-fd-primary-foreground: #ffffff;
+  --color-fd-secondary: #f6f8fa;
+  --color-fd-secondary-foreground: #1f2328;
+  --color-fd-accent: #1f232814;
+  --color-fd-accent-foreground: #1f2328;
+  --color-fd-ring: #8250df99;
+  --color-fd-overlay: #0000002e;
+  --color-brand: #9a6700;
+}
+
+.dark {
+  --color-fd-background: #161617;
+  --color-fd-foreground: #ededef;
+  --color-fd-muted: #1c1c1e;
+  --color-fd-muted-foreground: #ededef99;
+  --color-fd-popover: #1c1c1f;
+  --color-fd-popover-foreground: #ededef;
+  --color-fd-card: #0e0e10;
+  --color-fd-card-foreground: #ededef;
+  --color-fd-border: #ffffff17;
+  --color-fd-primary: #c6bbfe;
+  --color-fd-primary-foreground: #0b0b0c;
+  --color-fd-secondary: #1c1c1e;
+  --color-fd-secondary-foreground: #ededef;
+  --color-fd-accent: #ffffff17;
+  --color-fd-accent-foreground: #ededef;
+  --color-fd-ring: #9277b099;
+  --color-fd-overlay: #00000059;
+  --color-brand: #e9a64b;
+}
+
+/* The neutral preset sets its own greys on the dark sidebar. */
+.dark #nd-sidebar {
+  --color-fd-muted: #1c1c1e;
+  --color-fd-secondary: #1c1c1e;
+  --color-fd-muted-foreground: #ededef99;
+}
+
+.prose {
+  --tw-prose-links: var(--color-fd-primary);
+}
+
+code,
+pre {
+  font-variant-ligatures: none;
+}
+
+#nd-sidebar {
+  font-size: 13px;
+}
+
+#nd-sidebar [data-active] {
+  padding-block: 5px;
+  border-radius: 5px;
+}
+
+#nd-sidebar a[data-active="true"] {
+  background: var(--color-fd-accent);
+  color: var(--color-fd-foreground);
+  font-weight: 500;
+}
+
 html {
   scrollbar-gutter: stable;
 }

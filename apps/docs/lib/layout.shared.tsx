@@ -1,6 +1,7 @@
 import type { BaseLayoutProps } from "fumadocs-ui/layouts/shared";
-import { appName, repository } from "./shared";
+import { Brand } from "@/components/brand";
+import { repository } from "./shared";
 
 export function baseOptions(): BaseLayoutProps {
-  return { nav: { title: appName }, githubUrl: repository };
+  return { nav: { title: <Brand /> }, githubUrl: repository };
 }
