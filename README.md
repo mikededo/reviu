@@ -12,7 +12,7 @@ A macOS app to review what a coding agent changed in a jj workspace or a Git wor
 
 Reviu reads the repository on your disk. You open the workspace the agent worked in, read the diff, comment on the lines that need it and send everything back in one message. There is nothing to push first.
 
-**[Documentation](https://mikededo.github.io/reviu/)** · [Install](https://mikededo.github.io/reviu/docs/install/) · [How it works](https://mikededo.github.io/reviu/docs/internals/architecture/) · [Decisions](https://mikededo.github.io/reviu/docs/decisions/)
+**[Documentation](https://mikededo.github.io/reviu/docs/)** · [Install](https://mikededo.github.io/reviu/docs/install/) · [How it works](https://mikededo.github.io/reviu/docs/internals/architecture/) · [Decisions](https://mikededo.github.io/reviu/docs/decisions/)
 
 ## What you can do
 
