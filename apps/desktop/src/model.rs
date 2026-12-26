@@ -1099,8 +1099,24 @@ fn move_link_value(link: Option<&view::MoveLink>) -> Value {
     let Some(link) = link else {
         return Value::Nil;
     };
+    let (path, side, line) = &link.destination;
     Value::record([
+        (
+            "destination",
+            Value::record([
+                ("path", Value::from(path.as_str())),
+                (
+                    "side",
+                    Value::from(match side {
+                        reviu_core::domain::review::Side::Old => "old",
+                        reviu_core::domain::review::Side::New => "new",
+                    }),
+                ),
+                ("line", number(*line)),
+            ]),
+        ),
         ("label", Value::from(link.label.as_str())),
+        ("description", Value::from(link.description.as_str())),
         ("path", Value::from(link.path.as_str())),
         (
             "side",

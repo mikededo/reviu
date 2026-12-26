@@ -910,7 +910,7 @@ pub(crate) enum PendingReveal {
         path: RepoPath,
         side: Side,
         line: u32,
-        label: String,
+        destination: (RepoPath, Side, u32),
     },
 }
 

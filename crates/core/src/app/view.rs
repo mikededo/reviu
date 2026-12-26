@@ -1779,7 +1779,9 @@ pub enum LineTreatment {
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct MoveLink {
+    pub destination: (RepoPath, Side, u32),
     pub label: String,
+    pub description: String,
     pub path: String,
     pub side: Side,
     pub line: u32,
@@ -2933,16 +2935,20 @@ fn gutter_digits(file: &FileDiff) -> u32 {
     line_digits(last)
 }
 
-pub(crate) fn move_label(source_path: &str, side: Side, target: &MoveTarget) -> String {
+fn move_label(source_path: &str, target: &MoveTarget, short_path: &str) -> String {
+    if target.path.as_str() == source_path {
+        format!("L{}", target.line)
+    } else {
+        format!("{short_path}:{}", target.line)
+    }
+}
+
+fn move_description(side: Side, target: &MoveTarget) -> String {
     let prefix = match side {
         Side::Old => "Movido a",
         Side::New => "Movido desde",
     };
-    if target.path.as_str() == source_path {
-        format!("{prefix} L{}", target.line)
-    } else {
-        format!("{prefix} {}:L{}", target.path.as_str(), target.line)
-    }
+    format!("{prefix} {}:L{}", target.path, target.line)
 }
 
 fn line_state(
@@ -2970,7 +2976,16 @@ fn line_state(
         LineTreatment::Plain
     };
     let move_link = detail.move_link(side, number).map(|target| MoveLink {
-        label: move_label(source_path, side, target),
+        destination: (target.path.clone(), target.side, target.line),
+        label: move_label(
+            source_path,
+            target,
+            open.displayed_detail()
+                .map_or(target.path.as_str(), |detail| {
+                    detail.short_path(&target.path)
+                }),
+        ),
+        description: move_description(side, target),
         path: source_path.to_string(),
         side,
         line: number,
@@ -2989,6 +3004,8 @@ fn hash_line_detail(hasher: &mut DefaultHasher, treatment: LineTreatment, link: 
     if let Some(link) = link {
         1u8.hash(hasher);
         link.label.hash(hasher);
+        link.destination.hash(hasher);
+        link.description.hash(hasher);
         link.path.hash(hasher);
         link.side.hash(hasher);
         link.line.hash(hasher);

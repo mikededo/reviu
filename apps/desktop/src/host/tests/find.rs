@@ -823,6 +823,48 @@ fn unwrapped_jump_reveals_the_columns_of_the_match() {
 }
 
 #[test]
+fn unwrapped_jump_keeps_the_match_clear_of_the_note_of_a_moved_line() {
+    let prefix = "offset ".repeat(9);
+    let suffix = " trailing".repeat(30);
+    let end = prefix.len() + "needle".len() + suffix.len() + 1;
+    let moved = [
+        format!("{prefix}needle{suffix} needle"),
+        "let second_moved_line = 2;".to_owned(),
+        "let third_moved_line = 3;".to_owned(),
+    ];
+    let block = |sign: char| {
+        moved
+            .iter()
+            .map(|line| format!("{sign}{line}\n"))
+            .collect::<String>()
+    };
+    let patch = format!(
+        "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,4 +1,1 @@\n ctx\n{}\
+         diff --git a/b.rs b/b.rs\nnew file mode 100644\n--- /dev/null\n+++ b/b.rs\n@@ -0,0 +1,3 @@\n{}",
+        block('-'),
+        block('+')
+    );
+    let (desktop, mut app) = open_shell(&harness_with(&patch));
+    desktop.apply(Msg::SetWrapCode(false));
+    let note = r#"#diff-list >> role:button "Movido a b.rs:L1""#;
+    assert!(app.wait_until(|app| app.shown(note)), "{}", app.tree());
+    app.keys("cmd+f");
+    assert!(app.wait_until(|app| app.shown("diff-find-input")));
+    app.fill("diff-find-input", "needle");
+    wait_count(&mut app, "1 de 4");
+    for (count, start) in [("1 de 4", prefix.len()), ("2 de 4", end)] {
+        wait_count(&mut app, count);
+        let rect = assert_landed(&mut app, &desktop, "find-code-unified-4", start);
+        let note = app.bounds(note);
+        assert!(
+            rect.x + rect.width <= note.x,
+            "{rect:?} under the note {note:?}"
+        );
+        app.keys("Enter");
+    }
+}
+
+#[test]
 fn unwrapped_jump_shows_the_leading_edge_of_a_match_wider_than_the_viewport() {
     let prefix = "offset ".repeat(120);
     let needle = "n".repeat(200);

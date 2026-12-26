@@ -387,9 +387,193 @@ fn a_move_label_opens_a_collapsed_target_file_and_goes_to_the_line() {
         }
     });
     assert_eq!(open.name, "a");
-    assert_eq!(landed.as_deref(), Some("Movido desde src/a.rs:L2"));
+    assert_eq!(landed.as_deref(), Some("a.rs:2"));
     drop(state);
     assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_move_label_is_a_short_quiet_margin_note_with_the_full_description() {
+    let after = diff(&moved_lines_patch("let tail = 2;"));
+    let harness = harness_with_moved_diff(after, WorkspaceReview::default());
+    let (_desktop, mut app) = open_shell(&harness);
+    let button = r#"#diff-list >> role:button "Movido a src/b.rs:L1""#;
+    assert!(
+        app.wait_until(|app| app.shown(button)),
+        "move note did not render: {}",
+        app.tree()
+    );
+    let texts = app.texts();
+    assert!(texts.iter().any(|text| text == "b.rs:1"), "{texts:?}");
+    assert!(
+        !texts.iter().any(|text| text.contains("Movido a")),
+        "the visible note keeps just the name and line: {texts:?}"
+    );
+    let node = app.find(button).unwrap();
+    let (label, description) = {
+        let semantics = app.ui.semantics.borrow();
+        let node = semantics.get(node).unwrap();
+        (node.label.clone(), node.description.clone())
+    };
+    assert_eq!(label, "Movido a src/b.rs:L1");
+    assert_eq!(description.as_deref(), Some("Movido a src/b.rs:L1"));
+    let bounds = app.bounds("move-label-4-unified");
+    let list = app.bounds("diff-list");
+    assert!(bounds.height <= 20.);
+    assert!(
+        bounds.width <= list.width * 0.4 + 0.5,
+        "{bounds:?} in {list:?}"
+    );
+    app.hover("move-label-4-unified");
+    app.frames(2);
+    let hovered = {
+        let semantics = app.ui.semantics.borrow();
+        semantics.get(node).unwrap().description.clone()
+    };
+    assert_eq!(hovered.as_deref(), Some("Movido a src/b.rs:L1"));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_split_move_label_reserves_code_width_when_wrapped() {
+    use zgx::scene::NodeKind;
+
+    let line = format!("    fn moved_one() {{ let body = {}; }}", "a".repeat(125));
+    let patch = moved_lines_patch("let tail = 2;").replace("fn moved_one() {}", &line);
+    let harness = harness_with_moved_diff(diff(&patch), WorkspaceReview::default());
+    let (_, mut app) = open_shell(&harness);
+    app.ui.scene.borrow_mut().resize(800., 600.);
+    app.click("view-split");
+    let target = r#"#diff-list >> role:button "Movido a src/b.rs:L1""#;
+    assert!(app.wait_until(|app| app.shown(target)));
+    let label = app.bounds(target);
+    let scene = app.ui.scene.borrow();
+    let mut pending = vec![scene.root()];
+    let mut body = None;
+    while let Some(node) = pending.pop() {
+        let bounds = scene.bounds(node);
+        if (bounds.y - label.y).abs() <= 2.
+            && match scene.kind(node) {
+                NodeKind::Text { text, .. } => text.contains("fn moved_one()"),
+                NodeKind::RichText { text } => text.text().contains("fn moved_one()"),
+                _ => false,
+            }
+        {
+            body = Some(bounds);
+            break;
+        }
+        pending.extend(scene.children(node).iter().copied());
+    }
+    let body = body.expect("moved code on the label's row");
+    assert!(body.height > 25., "the code did not wrap: {body:?}");
+    assert!(
+        body.x + body.width <= label.x + 0.1,
+        "{body:?} under {label:?}"
+    );
+}
+
+#[test]
+fn move_caption_and_arrow_contrast_with_the_painted_row_in_each_theme() {
+    use reviu_core::domain::settings::ThemeChoice;
+    use reviu_core::domain::theme::{Appearance, included_themes};
+    use zgx::scene::{Color, NodeKind};
+
+    fn luminance([r, g, b]: [f32; 3]) -> f32 {
+        let linear = |c: f32| {
+            if c <= 0.04045 {
+                c / 12.92
+            } else {
+                ((c + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        0.2126 * linear(r) + 0.7152 * linear(g) + 0.0722 * linear(b)
+    }
+
+    fn contrast(ink: Color, fill: Color) -> f32 {
+        let rgb = |Color(r, g, b, _)| [r, g, b].map(|c| f32::from(c) / 255.);
+        let background = rgb(fill);
+        let foreground = rgb(ink);
+        let alpha = f32::from(ink.3) / 255.;
+        let visible = std::array::from_fn(|i| foreground[i] * alpha + background[i] * (1. - alpha));
+        let (a, b) = (luminance(visible) + 0.05, luminance(background) + 0.05);
+        a.max(b) / a.min(b)
+    }
+
+    for theme in included_themes() {
+        let settings = match theme.base {
+            Appearance::Dark => Settings {
+                theme: ThemeChoice::Dark,
+                dark_theme: Some(theme.id.clone()),
+                ..Settings::default()
+            },
+            Appearance::Light => Settings {
+                theme: ThemeChoice::Light,
+                light_theme: Some(theme.id.clone()),
+                ..Settings::default()
+            },
+        };
+        let after = diff(&moved_lines_patch("let tail = 2;"));
+        let mut harness = harness_with_moved_diff(after, WorkspaceReview::default());
+        Arc::get_mut(&mut harness.settings).unwrap().load = Ok(settings);
+        let (_, mut app) = open_shell(&harness);
+        for target in [
+            r#"role:button "Movido a src/b.rs:L1""#,
+            r#"role:button "Movido desde src/a.rs:L2""#,
+        ] {
+            assert!(
+                app.wait_until(|app| app.shown(target)),
+                "{target}: {}",
+                app.tree()
+            );
+            let root = app.find(target).unwrap();
+            for state in ["rest", "hover", "focus"] {
+                if state == "hover" {
+                    app.hover(target);
+                    app.frames(2);
+                } else if state == "focus" {
+                    app.hover("diff-list");
+                    app.ui.input.focus(&app.ui.scene, Some(root));
+                    app.frames(2);
+                }
+                let scene = app.ui.scene.borrow();
+                let NodeKind::Panel { quad, .. } = scene.kind(root) else {
+                    panic!("missing move fill");
+                };
+                assert_eq!(
+                    quad.fill.3, 255,
+                    "the move fill must be composited over the row"
+                );
+                let mut pending = scene.children(root).to_vec();
+                let (mut text, mut icon) = (false, false);
+                while let Some(node) = pending.pop() {
+                    let color = match scene.kind(node) {
+                        NodeKind::Text { color, .. } => {
+                            text = true;
+                            Some(*color)
+                        }
+                        NodeKind::Svg(svg) => {
+                            icon = true;
+                            svg.color()
+                        }
+                        _ => None,
+                    };
+                    if let Some(color) = color {
+                        assert!(
+                            contrast(color, quad.fill) >= 4.5,
+                            "{} {target} {state}: {color:?} on {:?}",
+                            theme.id.as_str(),
+                            quad.fill
+                        );
+                    } else if matches!(scene.kind(node), NodeKind::Svg(_)) {
+                        panic!("arrow did not inherit caption ink");
+                    }
+                    pending.extend(scene.children(node).iter().copied());
+                }
+                assert!(text && icon, "{target}: missing move caption or arrow");
+            }
+        }
+        assert_eq!(app.error(), None);
+    }
 }
 
 #[test]
@@ -641,7 +825,11 @@ fn a_stale_move_click_after_changing_the_comparison_does_nothing() {
         path: reviu_core::domain::workspace::RepoPath::new("src/a.rs"),
         side: Side::Old,
         line: 2,
-        label: "Movido a src/b.rs:L21".into(),
+        destination: (
+            reviu_core::domain::workspace::RepoPath::new("src/b.rs"),
+            Side::New,
+            21,
+        ),
     });
     app.frames(2);
     let state = desktop.state.borrow();

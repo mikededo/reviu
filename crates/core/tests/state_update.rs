@@ -6799,19 +6799,19 @@ new file mode 100644
             result: Ok(diff),
         },
     );
-    let click = |label: &str| Msg::RevealMove {
+    let click = |path: &str, line| Msg::RevealMove {
         workspace: "a".into(),
         path: RepoPath::new("a.rs"),
         side: Side::Old,
         line: 1,
-        label: label.into(),
+        destination: (RepoPath::new(path), Side::New, line),
     };
-    update(&mut state, click("Movido a c.rs:L9"));
+    update(&mut state, click("c.rs", 9));
     assert!(
         open(&state).scroll_to.is_none(),
         "a label from an earlier diff does not follow the new link"
     );
-    update(&mut state, click("Movido a b.test.ts:L2"));
+    update(&mut state, click("b.test.ts", 2));
     finish_added_outlines(&mut state, effects);
     let scroll = open(&state)
         .scroll_to

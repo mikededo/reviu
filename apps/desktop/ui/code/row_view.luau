@@ -25,7 +25,9 @@ export type FindMark = {
 export type Treatment = "plain" | "whitespace" | "moved"
 
 export type MoveLink = {
+	destination: { path: string, side: "old" | "new", line: number },
 	label: string,
+	description: string,
 	path: string,
 	side: "old" | "new",
 	line: number,

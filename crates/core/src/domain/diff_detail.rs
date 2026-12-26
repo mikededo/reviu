@@ -75,6 +75,7 @@ impl FileDetail {
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct DiffDetail {
     files: Vec<FileDetail>,
+    qualified_names: BTreeMap<RepoPath, String>,
 }
 
 impl DiffDetail {
@@ -89,7 +90,11 @@ impl DiffDetail {
             })
             .collect();
         compute_moves(diff, &mut files);
-        DiffDetail { files }
+        let qualified_names = qualified_names(diff);
+        DiffDetail {
+            files,
+            qualified_names,
+        }
     }
 
     pub fn file(&self, index: usize) -> Option<&FileDetail> {
@@ -99,6 +104,40 @@ impl DiffDetail {
     pub fn file_for_path(&self, path: &str) -> Option<&FileDetail> {
         self.files.iter().find(|file| file.path.as_str() == path)
     }
+
+    pub(crate) fn short_path<'a>(&'a self, path: &'a RepoPath) -> &'a str {
+        self.qualified_names
+            .get(path)
+            .map(String::as_str)
+            .unwrap_or_else(|| path.as_str().rsplit('/').next().unwrap_or(path.as_str()))
+    }
+}
+
+fn path_suffixes(path: &str) -> impl Iterator<Item = &str> {
+    path.rmatch_indices('/')
+        .map(|(index, _)| &path[index + 1..])
+        .chain(std::iter::once(path))
+}
+
+fn qualified_names(diff: &Diff) -> BTreeMap<RepoPath, String> {
+    let mut counts = HashMap::new();
+    for file in &diff.files {
+        for suffix in path_suffixes(file.path.as_str()) {
+            *counts.entry(suffix).or_insert(0usize) += 1;
+        }
+    }
+    diff.files
+        .iter()
+        .filter_map(|file| {
+            let path = file.path.as_str();
+            let mut suffixes = path_suffixes(path);
+            let name = suffixes.next()?;
+            (counts[name] > 1).then(|| {
+                let shortest = suffixes.find(|suffix| counts[suffix] == 1).unwrap_or(path);
+                (file.path.clone(), shortest.to_owned())
+            })
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

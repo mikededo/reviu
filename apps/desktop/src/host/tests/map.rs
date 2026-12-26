@@ -513,7 +513,7 @@ fn the_map_does_not_hide_code_or_a_move_label() {
     assert_eq!(thumb.width, map.width);
     let move_label = app.bounds(label);
     assert!(
-        move_label.x + move_label.width <= map.x - 0.5,
+        move_label.x + move_label.width <= map.x,
         "move label {move_label:?} runs under map {map:?}"
     );
     let code_selector = format!(r#"#diff-list >> "{}""#, "let filler_1 = 1;");

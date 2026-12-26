@@ -5,6 +5,8 @@ local Metrics = require("../ds/metrics")
 local Button = require("../ds/button")
 local Hatch = require("../ds/hatch")
 local Icon = require("../ds/icon")
+local Color = require("../ds/color")
+local Tooltip = require("../ds/tooltip")
 local rv = require("./row_view")
 local Comments = require("./comments")
 
@@ -589,6 +591,18 @@ local function code_text(
 	end)
 end
 
+local function body_width(row: Line | SplitLine, env: Env): number?
+	local viewport = if env.viewport_width then env.viewport_width() else nil
+	if not viewport or viewport <= 0 then
+		return nil
+	end
+	if row.type == "split_line" then
+		return viewport / 2 - Metrics.gutter(row.digits)
+	end
+	local gutters = if row.one_sided then 1 else 2
+	return viewport - gutters * Metrics.gutter(row.digits) - length_px("$reviu.size.sign", 0)
+end
+
 local function row_code(
 	text: string,
 	spans: { rv.SyntaxSpan }?,
@@ -598,20 +612,14 @@ local function row_code(
 	side: string?,
 	env: Env,
 	kind: rv.LineKind,
-	treatment: rv.Treatment
+	treatment: rv.Treatment,
+	reserved: (() -> number)?
 ): Node
 	local across = row.across
 	local slot = side or "unified"
-	local function body_width(): number?
-		local viewport = if env.viewport_width then env.viewport_width() else nil
-		if not viewport or viewport <= 0 then
-			return nil
-		end
-		if row.type == "split_line" then
-			return viewport / 2 - Metrics.gutter(row.digits)
-		end
-		local gutters = if row.one_sided then 1 else 2
-		return viewport - gutters * Metrics.gutter(row.digits) - length_px("$reviu.size.sign", 0)
+	local function width(): number?
+		local cell = body_width(row, env)
+		return if cell then cell - (if reserved then reserved() else 0) else nil
 	end
 	local function build(found: { rv.FindMark }?): Node
 		local target: string? = nil
@@ -625,7 +633,7 @@ local function row_code(
 		end
 		local code = code_text(
 			text, spans, marks, found, if target then `find-code-{target}` else nil,
-			pl, row, side, env, across == nil, mark_background(kind), treatment_opacity(treatment), body_width
+			pl, row, side, env, across == nil, mark_background(kind), treatment_opacity(treatment), width
 		)
 		if across == nil then
 			return code
@@ -675,6 +683,10 @@ local function match_box(row: number, marks: any, visible_right: number, payload
 		local _, _, columns = rv.code_parts(if source then source.text else "", payload.across == nil)
 		return columns
 	end
+	local function has_note(slot: string): boolean
+		local source: any = if payload.type == "split_line" then (payload :: any)[slot] else payload
+		return source ~= nil and source.move_link ~= nil
+	end
 	local reachable: any = nil
 	local partial: any = nil
 	local fallback: any = nil
@@ -691,6 +703,11 @@ local function match_box(row: number, marks: any, visible_right: number, payload
 				})
 				if type(box) == "table" then
 					local left = box.left or -math.huge
+					if box.left and box.right and has_note(slot) then
+						-- The note of a moved line lies over the end of its cell.
+						box = table.clone(box)
+						box.right -= math.floor((box.right - left) * NOTE_SHARE)
+					end
 					local right = math.min(box.right or visible_right, visible_right)
 					local available = right - left
 					if box.x >= left and (box.x + box.width <= right or (box.width > available and box.x < right)) then
@@ -1002,58 +1019,249 @@ local function newline_marker(indent: () -> number): Node
 	}
 end
 
-local function move_label(link: rv.MoveLink, row: Line | SplitLine, side: string, env: Env): Node
-	local props: { [any]: any } = {
-		absolute = true,
-		right = 8,
-		top = 0,
+local MOVE_FADE = 8
+
+local function rgba(value: any): Color.Rgba
+	local parsed = if type(value) == "string" then Color.parse(value) else nil
+	return parsed or { r = 0, g = 0, b = 0, a = 1 }
+end
+
+local function composite(top: Color.Rgba, bottom: Color.Rgba): Color.Rgba
+	local alpha = top.a
+	return {
+		r = top.r * alpha + bottom.r * (1 - alpha),
+		g = top.g * alpha + bottom.g * (1 - alpha),
+		b = top.b * alpha + bottom.b * (1 - alpha),
+		a = 1,
+	}
+end
+
+local function move_colors(kind: rv.LineKind, treatment: rv.Treatment): (string, string)
+	local surface = rgba(ui.theme.get("surface.base"))
+	local tint_token = if kind == "added" then "reviu.add.bg"
+		elseif kind == "removed" then "reviu.del.bg"
+		else nil
+	local base = surface
+	if tint_token then
+		local tint = rgba(ui.theme.get(tint_token))
+		local opacity = treatment_opacity(treatment) or 1
+		base = composite({ r = tint.r, g = tint.g, b = tint.b, a = tint.a * opacity }, surface)
+	end
+	local hover = composite(rgba(ui.theme.get("hover")), base)
+	return Color.format(base.r, base.g, base.b, 1), Color.format(hover.r, hover.g, hover.b, 1)
+end
+
+local function luminance(color: Color.Rgba): number
+	local function linear(channel: number): number
+		return if channel <= 0.04045 then channel / 12.92 else ((channel + 0.055) / 1.055) ^ 2.4
+	end
+	return 0.2126 * linear(color.r) + 0.7152 * linear(color.g) + 0.0722 * linear(color.b)
+end
+
+local function move_ink(hot: boolean, background: string): string
+	local base = rgba(background)
+	local luma = luminance(base) + 0.05
+	for _, token in { if hot then "text.secondary" else "text.tertiary", "text.secondary", "text.primary" } do
+		local ink = ui.theme.get(token) :: string
+		local foreground = luminance(composite(rgba(ink), base)) + 0.05
+		if math.max(foreground, luma) / math.min(foreground, luma) >= 4.5 then
+			return ink
+		end
+	end
+	return if luma / 0.05 >= 1.05 / luma then Color.black() else Color.white()
+end
+
+local MOVE_ICON_W = 12
+local MOVE_TEXT_GAP = 4
+local MOVE_PAD = 6
+local MOVE_END = 8
+
+type MoveSize = { width: () -> number, padding: () -> number, caption: () -> string }
+
+local function move_size(link: rv.MoveLink, row: Line | SplitLine, env: Env): MoveSize
+	local name, number = string.match(link.label, "^(.*)(:%d+)$")
+	local suffix = number or link.label
+	local function measure(text: string): number
+		return math.ceil(ui.measure_text(text, {
+			font = ui.theme.get("font.sans") :: string,
+			size = ui.theme.get("font.size.xs") :: number,
+		}).w)
+	end
+	local suffix_width = ui.computed(function(): number return measure(suffix) end)
+	local available = ui.computed(function(): number
+		local cell = body_width(row, env) or 0
+		return if row.across then math.max(0, math.floor(cell * NOTE_SHARE) - MOVE_FADE - MOVE_END)
+			else math.max(0, cell - math.min(cell / 2, 6 * char_w:get()))
+	end)
+	local caption = ui.computed(function(): string
+		local space = available:get() - MOVE_ICON_W - MOVE_TEXT_GAP
+		if space < suffix_width:get() then
+			return ""
+		end
+		local full = link.label
+		if not name or measure(full) <= space - 2 * MOVE_PAD then
+			return full
+		end
+		local budget = space - 2 * MOVE_PAD
+		if measure(`…{suffix}`) > budget then
+			return suffix
+		end
+		local starts: { number } = {}
+		for at = 1, #name do
+			local byte = string.byte(name, at)
+			if byte < 0x80 or byte >= 0xC0 then
+				table.insert(starts, at)
+			end
+		end
+		local low, high = 1, #starts
+		while low < high do
+			local middle = math.ceil((low + high) / 2)
+			if measure(string.sub(name, 1, starts[middle] - 1) .. "…" .. suffix) <= budget then
+				low = middle
+			else
+				high = middle - 1
+			end
+		end
+		return if low > 1 then string.sub(name, 1, starts[low] - 1) .. "…" .. suffix else suffix
+	end)
+	local ink_width = ui.computed(function(): number
+		local value = caption:get()
+		return MOVE_ICON_W + (if value == "" then 0 else MOVE_TEXT_GAP + measure(value))
+	end)
+	local function width(): number
+		return math.min(available:get(), ink_width:get() + 2 * MOVE_PAD)
+	end
+	return {
+		width = width,
+		padding = function(): number return math.clamp((width() - ink_width:get()) / 2, 0, MOVE_PAD) end,
+		caption = function(): string return caption:get() end,
+	}
+end
+
+local MoveLabel = ui.component(function(props: {
+	link: rv.MoveLink,
+	kind: rv.LineKind,
+	treatment: rv.Treatment,
+	id: string?,
+	interactive: boolean,
+	preview: boolean?,
+	across: boolean,
+	size: MoveSize,
+	on_click: (() -> ())?,
+}): Node
+	local link = props.link
+	local hovered = ui.use_state(false)
+	local focused = ui.use_state(false)
+	local function hot(): boolean
+		return props.interactive and (hovered:get() or focused:get())
+	end
+	local function background(active: boolean): string
+		local base, hover = move_colors(props.kind, props.treatment)
+		return if active then hover else base
+	end
+	-- Keyed by the ink, theme changes included: a drawn icon keeps its colour
+	-- until its row is rebuilt (docs/ZGX-PATTERNS.md).
+	local caption = ui.presence(function(): string
+		return move_ink(hot(), background(hot()))
+	end, function(ink: string): Node
+		return ui.row {
+			grow = 1,
+			basis = 0,
+			min_w = 0,
+			items = "center",
+			gap = MOVE_TEXT_GAP,
+			Icon.view(if link.side == "new" then "arrow-left" else "arrow-right", MOVE_ICON_W, ink),
+			ui.show(function(): boolean return props.size.caption() ~= "" end, ui.text {
+				props.size.caption,
+				literal = true,
+				selectable = false,
+				shrink = 0,
+				color = ink,
+			}),
+		}
+	end)
+	local control: { [any]: any } = {
+		id = props.id,
+		w_full = true,
 		h = LINE_H,
-		max_w = "50%",
-		min_w = 0,
 		items = "center",
-		px = "$space.3",
-		bg = "$surface.raised",
-		border = 1,
-		border_color = "$reviu.line",
-		rounded = "$radius.sm",
-		color = "$text.secondary",
+		px = props.size.padding,
+		bg = function(): string return background(hot()) end,
+		border = 0,
+		rounded = 0,
 		font = "$font.sans",
 		text_size = "$font.size.xs",
+		label = link.description,
+		description = link.description,
+		tooltip = Tooltip.view(link.description),
+		tooltip_delay = Tooltip.delay,
 		selectable = false,
+		pointer_events = if props.preview then "none" else nil,
+		caption,
+	}
+	if props.interactive then
+		control.cursor = "pointer"
+		-- The reactive fill above is also the surface used for contrast.
+		control.hover = {}
+		control.active = {}
+		control.focus = { outline = 2, outline_offset = 0, outline_color = "$focus.ring" }
+		control.on_hover = function(inside: boolean) hovered:set(inside) end
+		control.on_focus = function() focused:set(true) end
+		control.on_blur = function() focused:set(false) end
+		control.on_click = props.on_click
+	end
+	return ui.column {
+		absolute = props.across,
+		right = if props.across then MOVE_END else nil,
+		top = if props.across then 0 else nil,
+		w = props.size.width,
+		shrink = 0,
 		z = 1,
+		if props.across then ui.div {
+			absolute = true,
+			left = -MOVE_FADE,
+			w = MOVE_FADE,
+			top = 0,
+			h = LINE_H,
+			bg = function(): string return background(hot()) end,
+			mask_gradient = { angle = 90, stops = { Color.black(0), Color.black(1) } },
+			pointer_events = "none",
+		} else nil,
+		if props.interactive then ui.button(control) else ui.row(control),
 	}
-	props[1] = ui.text {
-		link.label,
-		literal = true,
-		selectable = false,
-		truncate = true,
-		min_w = 0,
-		shrink = 1,
-		font = "$font.sans",
-		text_size = "$font.size.xs",
-		color = "$text.secondary",
-	}
-	if env.preview or not link.clickable then
-		if env.preview then
-			props.pointer_events = "none"
-		end
-		return ui.row(props)
+end)
+
+local function move_label(link: rv.MoveLink, row: Line | SplitLine, side: string, env: Env, size: MoveSize): Node
+	local across = row.across
+	if across and not env.preview then
+		local room = note_room(env.scope, across.path)
+		ui.effect(function()
+			local covered = math.ceil((body_width(row, env) or 0) * NOTE_SHARE)
+			if room:peek() ~= covered then
+				room:set(covered)
+			end
+		end)
 	end
+	local side_line = if row.type == "split_line" then (if side == "left" then row.left else row.right) else row
 	local at = row.row
-	props.id = if at ~= nil then `move-label-{at}-{side}` else nil
-	props.label = link.label
-	props.cursor = "pointer"
-	props.hover = { bg = "$hover" }
-	props.active = { bg = "$pressed" }
-	props.focus = { outline = 2, outline_offset = 0, outline_color = "$focus.ring" }
-	props.on_click = function()
-		if env.dispatch then
-			env.dispatch("reveal_move", {
-				path = link.path, side = link.side, line = link.line, label = link.label,
-			})
-		end
-	end
-	return ui.button(props)
+	local interactive = not env.preview and link.clickable
+	return MoveLabel {
+		link = link,
+		kind = if side_line then side_line.kind else "context",
+		treatment = if side_line then side_line.treatment else "plain",
+		id = if interactive and at ~= nil then `move-label-{at}-{side}` else nil,
+		interactive = interactive,
+		preview = env.preview,
+		across = row.across ~= nil,
+		size = size,
+		on_click = if interactive then function()
+			if env.dispatch then
+				env.dispatch("reveal_move", {
+					path = link.path, side = link.side, line = link.line, destination = link.destination,
+				})
+			end
+		end else nil,
+	}
 end
 
 local function underlay(bg: string?, opacity: number?): Node?
@@ -1103,6 +1311,8 @@ local function line(row: Line, env: Env): Node
 	end
 	local fade = treatment_opacity(row.treatment)
 	local styled = fade ~= nil
+	local link = row.move_link
+	local size = if link then move_size(link, row, env) else nil
 	local code = row_code(
 		row.text,
 		row.spans,
@@ -1112,7 +1322,8 @@ local function line(row: Line, env: Env): Node
 		nil,
 		env,
 		row.kind,
-		row.treatment
+		row.treatment,
+		if size and not row.across then size.width else nil
 	)
 	local body: Node = code
 	if styled or row.move_link ~= nil then
@@ -1125,7 +1336,7 @@ local function line(row: Line, env: Env): Node
 			items = "stretch",
 			underlay(bg, fade),
 			code,
-			if row.move_link then move_label(row.move_link, row, "unified", env) else nil,
+			if link and size then move_label(link, row, "unified", env, size) else nil,
 		}
 	end
 	local content = ui.row {
@@ -1191,6 +1402,8 @@ local function side_code(side: SideLine?, row: SplitLine, side_name: string, env
 	local bg = kind_colors(side.kind)
 	local fade = treatment_opacity(side.treatment)
 	local styled = fade ~= nil
+	local link = side.move_link
+	local size = if link then move_size(link, row, env) else nil
 	local code = row_code(
 		side.text,
 		side.spans,
@@ -1200,7 +1413,8 @@ local function side_code(side: SideLine?, row: SplitLine, side_name: string, env
 		side_name,
 		env,
 		side.kind,
-		side.treatment
+		side.treatment,
+		if size and not row.across then size.width else nil
 	)
 	local selected = if side_name == "left" then env.old_selected else env.new_selected
 	return ui.row {
@@ -1215,7 +1429,7 @@ local function side_code(side: SideLine?, row: SplitLine, side_name: string, env
 		description = if side.treatment == "whitespace" then "Solo cambian los espacios" else nil,
 		underlay(bg, fade),
 		code,
-		if side.move_link then move_label(side.move_link, row, side_name, env) else nil,
+		if link and size then move_label(link, row, side_name, env, size) else nil,
 		if selected then selection_overlay(`range-{side_name}-{row.row}`, selected) else nil,
 	}
 end

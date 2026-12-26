@@ -1535,13 +1535,12 @@ pub enum Msg {
         workspace: String,
         id: String,
     },
-    /// `label` is what the reader clicked: a link that now says otherwise stays put.
     RevealMove {
         workspace: String,
         path: RepoPath,
         side: Side,
         line: u32,
-        label: String,
+        destination: (RepoPath, Side, u32),
     },
     ScrollToComposer {
         row: usize,
@@ -2820,8 +2819,8 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                             path,
                             side,
                             line,
-                            label,
-                        } => reveal_move(state, &name, path, side, line, label),
+                            destination,
+                        } => reveal_move(state, &name, path, side, line, destination),
                     });
                 }
             }
@@ -3020,8 +3019,8 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             path,
             side,
             line,
-            label,
-        } => reveal_move(state, &workspace, path, side, line, label),
+            destination,
+        } => reveal_move(state, &workspace, path, side, line, destination),
         Msg::ScrollToComposer {
             row,
             session,
@@ -6109,7 +6108,7 @@ fn reveal_move(
     path: RepoPath,
     side: Side,
     line: u32,
-    label: String,
+    destination: (RepoPath, Side, u32),
 ) -> Vec<Effect> {
     if !matches!(&state.route, Route::Workspace { name, .. } if name == workspace) {
         return Vec::new();
@@ -6118,11 +6117,14 @@ fn reveal_move(
         .open
         .as_ref()
         .filter(|open| open.name == workspace)
-        .and_then(|open| open.displayed_detail())
-        .and_then(|detail| detail.file_for_path(path.as_str()))
-        .and_then(|file| file.move_link(side, line))
-        .filter(|target| crate::app::view::move_label(path.as_str(), side, target) == label)
-        .cloned()
+        .and_then(|open| {
+            let detail = open.displayed_detail()?;
+            let target = detail.file_for_path(path.as_str())?.move_link(side, line)?;
+            (target.path == destination.0
+                && target.side == destination.1
+                && target.line == destination.2)
+                .then(|| target.clone())
+        })
     else {
         return Vec::new();
     };
@@ -6137,7 +6139,7 @@ fn reveal_move(
             path,
             side,
             line,
-            label,
+            destination,
         },
     )
 }

@@ -1969,7 +1969,8 @@ fn row_view_exposes_word_marks_whitespace_lines_and_move_links_in_both_layouts()
         panic!("moved removed line");
     };
     assert_eq!(treatment, LineTreatment::Moved);
-    assert_eq!(link.label, "Movido a L3");
+    assert_eq!(link.label, "L3");
+    assert_eq!(link.description, "Movido a a.rs:L3");
     assert_eq!(link.path, "a.rs");
     assert_eq!(link.side, Side::Old);
     assert_eq!(link.line, 1);
@@ -1983,9 +1984,57 @@ fn row_view_exposes_word_marks_whitespace_lines_and_move_links_in_both_layouts()
         panic!("moved added line");
     };
     assert_eq!(treatment, LineTreatment::Moved);
-    assert_eq!(link.label, "Movido desde L1");
+    assert_eq!(link.label, "L1");
+    assert_eq!(link.description, "Movido desde a.rs:L1");
     assert_eq!(link.side, Side::New);
     assert_eq!(link.line, 3);
+}
+
+#[test]
+fn move_labels_add_the_parent_folder_only_when_the_name_repeats_in_the_diff() {
+    let patch = "diff --git a/src/a/index.ts b/src/a/index.ts
+--- a/src/a/index.ts
++++ b/src/a/index.ts
+@@ -1,3 +0,0 @@
+-one()
+-two()
+-three()
+diff --git a/src/b/index.ts b/src/b/index.ts
+new file mode 100644
+--- /dev/null
++++ b/src/b/index.ts
+@@ -0,0 +1,3 @@
++one()
++two()
++three()
+diff --git a/src/c/index.ts b/src/c/index.ts
+--- a/src/c/index.ts
++++ b/src/c/index.ts
+@@ -1 +1 @@
+-old
++new
+";
+    let mut state = state_with_workspaces(&["a"]);
+    let mut diff = diff_of(&[], "a-head");
+    diff.files = parse_git_patch(patch).expect("fixture patch parses");
+    open_diff(&mut state, "a", diff);
+    let mut removed = None;
+    let mut added = None;
+    for row in 0..reviu_core::app::view::row_count(&state) {
+        match row_view(&state, row) {
+            Some(RowView::Line {
+                move_link: Some(link),
+                ..
+            }) if link.side == Side::Old => removed = Some(link.label),
+            Some(RowView::Line {
+                move_link: Some(link),
+                ..
+            }) if link.side == Side::New => added = Some(link.label),
+            _ => {}
+        }
+    }
+    assert_eq!(removed.as_deref(), Some("b/index.ts:1"));
+    assert_eq!(added.as_deref(), Some("a/index.ts:1"));
 }
 
 #[test]
@@ -2020,6 +2069,7 @@ new file mode 100644
         panic!("moved removed line");
     };
     assert_eq!(treatment, LineTreatment::Moved);
-    assert_eq!(link.label, "Movido a Cargo.lock:L1");
+    assert_eq!(link.label, "Cargo.lock:1");
+    assert_eq!(link.description, "Movido a Cargo.lock:L1");
     assert!(!link.clickable);
 }

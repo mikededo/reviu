@@ -7,6 +7,7 @@ export type Name =
 	"arrow-clockwise"
 	| "arrow-counter-clockwise"
 	| "arrow-down"
+	| "arrow-left"
 	| "arrow-right"
 	| "arrow-square-out"
 	| "arrow-u-down-left"

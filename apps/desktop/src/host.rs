@@ -3336,26 +3336,28 @@ fn parse_fold_click(value: &Value) -> Option<reviu_core::app::state::FoldClick> 
     })
 }
 
-fn parse_reveal_move(state: &AppState, value: &Value) -> Option<Msg> {
-    let Route::Workspace { name, .. } = &state.route else {
-        return None;
-    };
-    let path = as_text(value.field("path")?)?;
-    if path.is_empty() {
-        return None;
-    }
+fn parse_move_position(value: &Value) -> Option<(RepoPath, Side, u32)> {
+    let path = as_text(value.field("path")?).filter(|path| !path.is_empty())?;
     let side = match as_text(value.field("side")?)? {
         "old" => Side::Old,
         "new" => Side::New,
         _ => return None,
     };
     let line = u32::try_from(as_u64(value.field("line")?)?).ok()?;
+    Some((RepoPath::new(path), side, line))
+}
+
+fn parse_reveal_move(state: &AppState, value: &Value) -> Option<Msg> {
+    let Route::Workspace { name, .. } = &state.route else {
+        return None;
+    };
+    let (path, side, line) = parse_move_position(value)?;
     Some(Msg::RevealMove {
         workspace: name.clone(),
-        path: RepoPath::new(path),
+        path,
         side,
         line,
-        label: as_text(value.field("label")?)?.to_string(),
+        destination: parse_move_position(value.field("destination")?)?,
     })
 }
 
