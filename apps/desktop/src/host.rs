@@ -43,6 +43,7 @@ const FILE_SYNTAX_WORKERS: usize = 2;
 mod drafts;
 mod feedback;
 mod images;
+mod names;
 mod refresh;
 mod update;
 mod watch;
@@ -183,6 +184,7 @@ pub(crate) fn install(
         blame_version: Cell::new(0),
         blame_signal: host.shared("app.files.blame.version", Value::Num(0.)),
         longest_lines: RefCell::default(),
+        names: names::Host::new(host),
     });
     // Settings pick the theme of the first frame, so they are applied before
     // the script mounts rather than after an async read; reading them takes
@@ -207,6 +209,12 @@ pub(crate) fn install(
         dispatch(arg);
     });
     host.function("diff.row", call(Desktop::row));
+    host.function("names.pointer", call(Desktop::name_pointer));
+    host.function("names.clear_pointer", call(Desktop::name_clear_pointer));
+    host.function("names.cursor", call(Desktop::name_cursor));
+    host.function("names.paint", call(Desktop::name_paint));
+    host.function("names.site", call(Desktop::name_site));
+    host.function("names.line", call(Desktop::name_line));
     host.function("files.line", call(Desktop::files_line));
     host.function("files.blame", call(Desktop::files_blame));
     host.function("guide.syntax", |arg| guide_syntax(&arg));
@@ -318,6 +326,7 @@ pub(crate) struct Desktop {
     file_syntax_jobs: Cell<u64>,
     pub(crate) blame_version: Cell<u64>,
     blame_signal: Shared,
+    names: names::Host,
     longest_lines: RefCell<LongestLines>,
 }
 
@@ -723,6 +732,7 @@ impl Desktop {
                 self.apply_reply(reply);
             }
             self.defer_publish.set(false);
+            self.publish_names();
             if self.publish_pending.replace(false) {
                 self.publish();
             }
@@ -937,6 +947,7 @@ impl Desktop {
     fn dispatch(&self, arg: Value) {
         match arg.field("kind").and_then(as_text) {
             Some("palette_click") => return self.click_palette_item(&arg),
+            Some("names_ask") => return self.ask_name(&arg),
             Some("install_update") => return self.apply(Msg::UpdateRequested),
             Some("update_details") => return self.open_update_details(),
             Some("open_update_log") => return self.open_update_log(),
@@ -998,7 +1009,7 @@ impl Desktop {
         let Some(line_index) = arg.field("line").and_then(one_based_index) else {
             return Value::Nil;
         };
-        let (line_text, key, source) = {
+        let source = {
             let state = self.state.borrow();
             let Some(browser) = state.file_browser() else {
                 return Value::Nil;
@@ -1009,7 +1020,14 @@ impl Desktop {
             let Load::Ready(content) = &tab.content else {
                 return Value::Nil;
             };
-            let FileContent::Text(text) = content.as_ref() else {
+            Arc::clone(content)
+        };
+        self.file_line_value(path, line_index, source)
+    }
+
+    fn file_line_value(&self, path: &str, line_index: usize, source: Arc<FileContent>) -> Value {
+        let (line_text, key) = {
+            let FileContent::Text(text) = source.as_ref() else {
                 return Value::Nil;
             };
             let Some(line) = text.line(line_index) else {
@@ -1026,7 +1044,7 @@ impl Desktop {
             if self.file_syntax_in_flight.borrow().contains_key(&key) {
                 return Value::record([("text", Value::from(line)), ("spans", Value::Nil)]);
             }
-            (line.to_string(), key, Arc::clone(content))
+            (line.to_string(), key)
         };
         self.schedule_file_highlight(key, source);
         Value::record([
@@ -1707,6 +1725,12 @@ impl Desktop {
     }
 
     fn apply_message(&self, mut msg: Msg, reading_row: Option<usize>) {
+        if let Msg::Names(message) = msg {
+            if !self.shutting_down.get() {
+                self.apply_names(*message);
+            }
+            return;
+        }
         if self.shutting_down.get() && matches!(msg, Msg::Feedback(_)) {
             return;
         }
@@ -1779,7 +1803,12 @@ impl Desktop {
                 }
                 _ => BTreeSet::new(),
             };
+            let had_names = state.name_reading().is_some();
             let mut effects = update(&mut state, msg);
+            self.names.reconcile_trees(&state);
+            if had_names && state.name_reading().is_none() {
+                self.names.dirty.set(true);
+            }
             extend_repaired_review_saves(&state, repaired, &mut effects);
             if let Some((key, anchor)) = task
                 && key != model::reading_key(&state)
@@ -1819,6 +1848,7 @@ impl Desktop {
             self.overview_reads.borrow_mut().forget(&root);
         }
         self.settle_checkouts(outcomes);
+        self.publish_names();
         self.publish();
         if blame_bumped {
             let version = self.blame_version.get().saturating_add(1);
@@ -1937,6 +1967,10 @@ impl Desktop {
     fn spawn_effects(&self, effects: Vec<Effect>) {
         let mut stats_tickets = HashMap::new();
         for effect in effects {
+            if let Effect::Names(work) = effect {
+                self.spawn_name_work(*work);
+                continue;
+            }
             if let Effect::LoadUpdateDetails(target) = effect {
                 self.load_update_details(target);
                 continue;
@@ -2566,6 +2600,8 @@ impl Desktop {
         }
         self.drain_deliveries();
         self.shutting_down.set(true);
+        self.names.stop();
+        self.names.clear_trees();
         self.delivery_waiters.borrow_mut().clear();
         self.stats_fanout.borrow_mut().pending.clear();
         self.saver.borrow_mut().take()
@@ -2822,6 +2858,15 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         ))),
         "palette_move" => Some(Msg::Palette(PaletteMsg::Move(as_i32(value?)?))),
         "palette_confirm" => Some(Msg::Palette(PaletteMsg::Confirm)),
+        "names_move" => Some(Msg::Names(Box::new(
+            reviu_core::app::state::names::Message::Move(as_i32(value?)?),
+        ))),
+        "names_open" => Some(Msg::Names(Box::new(
+            reviu_core::app::state::names::Message::Open(one_based_index(value?)?),
+        ))),
+        "names_escape" => Some(Msg::Names(Box::new(
+            reviu_core::app::state::names::Message::Escape,
+        ))),
         "files_filter" => Some(Msg::Files(FilesMsg::Filter(as_text(value?)?.to_string()))),
         "files_toggle_dir" => {
             let path = as_text(value?)?;

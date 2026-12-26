@@ -54,6 +54,32 @@ pub enum DiffTarget<'a> {
     },
 }
 
+/// Names one file's content, the same wherever that content is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub struct ContentId(pub u128);
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SourceFile {
+    pub path: RepoPath,
+    /// `None` when the content is only on disk.
+    pub content: Option<ContentId>,
+}
+
+/// The files of one version of the code, to read many of them from several
+/// threads without holding the repository.
+pub trait SourceTree: Send + Sync {
+    /// Sorted by path.
+    fn files(&self) -> &[SourceFile];
+    /// One per thread.
+    fn reader(&self) -> Result<Box<dyn SourceReader + '_>, PortError>;
+}
+
+pub trait SourceReader {
+    /// The bytes of `files()[index]`, or `None` when it is gone or past
+    /// `MAX_FILE_BYTES`.
+    fn read(&mut self, index: usize) -> Result<Option<&[u8]>, PortError>;
+}
+
 pub trait Vcs: Send + Sync {
     fn repo(&self, cwd: &Path) -> Result<Repo, PortError>;
     fn checkout_root(&self, cwd: &Path) -> Result<PathBuf, PortError> {
@@ -106,6 +132,16 @@ pub trait Vcs: Send + Sync {
     }
     fn read_file(&self, _ws: &Workspace, _path: &RepoPath) -> Result<FileContent, PortError> {
         Err(PortError::InvalidData("file content unavailable".into()))
+    }
+    /// The regular files of `revision` whose path is `wanted`. `revision` is a
+    /// side of a diff's range, so it can be a checkout with local changes.
+    fn source_tree(
+        &self,
+        _ws: &Workspace,
+        _revision: &CommitId,
+        _wanted: &dyn Fn(&str) -> bool,
+    ) -> Result<Arc<dyn SourceTree>, PortError> {
+        Err(PortError::InvalidData("source tree unavailable".into()))
     }
     fn blame(
         &self,

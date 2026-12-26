@@ -4,6 +4,7 @@ pub mod diff_detail;
 pub mod files;
 pub mod guide;
 pub use diff::fnv1a_64;
+pub mod names;
 pub mod review;
 pub mod settings;
 pub mod theme;

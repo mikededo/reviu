@@ -17,6 +17,7 @@ workspace = true
 reviu-core = { path = "../../crates/core" }
 reviu-git = { path = "../../crates/git" }
 reviu-jj = { path = "../../crates/jj" }
+reviu-names = { path = "../../crates/names" }
 reviu-store = { path = "../../crates/store" }
 reviu-t3 = { path = "../../crates/t3" }
 zgx = { git = "https://github.com/zeronsh/zgx", rev = "c968d019a086c375b345ebcec71b0d2d85b5cc93" }

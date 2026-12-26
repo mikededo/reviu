@@ -30,6 +30,7 @@ export type Env = {
 	dispatch: ((string, any?) -> ())?,
 	on_expand: (() -> ())?,
 	on_visible: ((boolean, Element) -> ())?,
+	line_ref: any?,
 	on_gutter: ((row: number?, side: string, shift: boolean) -> ())?,
 	old_selected: (() -> boolean)?,
 	new_selected: (() -> boolean)?,
@@ -793,6 +794,7 @@ local function line(row: Line, env: Env): Node
 		}
 	end
 	local content = ui.row {
+		ref = env.line_ref,
 		relative = true,
 		w_full = true,
 		min_h = LINE_H,
@@ -884,6 +886,7 @@ end
 
 local function split(row: SplitLine, env: Env): Node
 	local content = ui.row {
+		ref = env.line_ref,
 		w_full = true,
 		min_h = LINE_H,
 		items = "stretch",

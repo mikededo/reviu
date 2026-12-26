@@ -439,6 +439,7 @@ struct FakeVcs {
     diff: DiffFn,
     preview: Option<Diff>,
     base_file: Option<String>,
+    source_trees: names::FakeSources,
     file_at_gate: Option<Arc<Gate>>,
     files: Vec<RepoPath>,
     list_error: Mutex<Option<String>>,
@@ -568,6 +569,17 @@ impl Vcs for FakeVcs {
         self.base_file
             .clone()
             .ok_or_else(|| port_err("missing base".into()))
+    }
+
+    fn source_tree(
+        &self,
+        workspace: &Workspace,
+        revision: &CommitId,
+        wanted: &dyn Fn(&str) -> bool,
+    ) -> Result<Arc<dyn reviu_core::ports::SourceTree>, PortError> {
+        self.log
+            .push(format!("source:{}:{revision}", workspace.name));
+        self.source_trees.tree(revision, wanted)
     }
 
     fn list_files(&self, ws: &Workspace, snapshot: Snapshot) -> Result<Vec<RepoPath>, PortError> {
@@ -977,6 +989,7 @@ fn harness() -> Harness {
             refs: Mutex::new(None),
             stack: None,
             base_file: None,
+            source_trees: names::FakeSources::default(),
             file_at_gate: None,
             files: Vec::new(),
             list_error: Mutex::new(None),
@@ -1632,6 +1645,7 @@ fn mount_shell_with_ports(ports: Ports, size: Option<(f32, f32)>) -> (Rc<Desktop
         host
     });
     let desktop = slot.borrow().clone().expect("desktop installed");
+    desktop.attach_name_scene(&app.ui.scene);
     app.executor.borrow_mut().spawn(desktop.clone().run());
     desktop.start();
     app.frames(1);
@@ -3942,6 +3956,10 @@ fn painted_diff(app: &TestApp) -> Vec<(String, i32)> {
 
 /// The app showing the task of `patch` in a short window.
 fn reading_patch(patch: &str) -> (Harness, Rc<Desktop>, TestApp) {
+    reading_patch_with(patch, harness())
+}
+
+fn reading_patch_with(patch: &str, mut fixture: Harness) -> (Harness, Rc<Desktop>, TestApp) {
     let diff = Diff {
         range: DiffRange {
             base: CommitId::new("aaaaaaaaaaaa1111"),
@@ -3949,7 +3967,6 @@ fn reading_patch(patch: &str) -> (Harness, Rc<Desktop>, TestApp) {
         },
         files: parse_git_patch(patch).expect("fixture patch parses"),
     };
-    let mut fixture = harness();
     Arc::get_mut(&mut fixture.vcs).expect("unique vcs").diff =
         Box::new(move |_, _| Ok(diff.clone()));
     let (desktop, mut app) = mount_shell_at(&fixture, Some((1000., 420.)));
@@ -5751,6 +5768,7 @@ mod guide;
 mod home;
 #[path = "tests/model.rs"]
 mod model;
+mod names;
 #[path = "tests/seen.rs"]
 mod seen;
 #[path = "tests/settings.rs"]

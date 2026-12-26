@@ -10,6 +10,7 @@ local rv = require("./row_view")
 local Comments = require("./comments")
 local Shortcuts = require("../shortcuts")
 local CollapseMotion = require("./collapse_motion")
+local NamePointing = require("./name_pointing")
 
 type Layout = "split" | "unified"
 type Dispatch = (string, any) -> ()
@@ -176,6 +177,7 @@ local function view(
 		paint_top:set(row)
 	end
 	local list_ref = ui.ref()
+	local diff_ref = ui.ref()
 	ui.effect(function()
 		local width = list_ref.width
 		Comments.set_list_width(if type(width) == "number" and width > 0 then width else nil)
@@ -373,10 +375,41 @@ local function view(
 		end)
 	end)
 
+	local function name_row_at(y: number): number?
+		local list = list_ref:peek()
+		if not list or not list.y or not list.height or y < list.y + header_height() or y >= list.y + list.height then return nil end
+		for entry in built_rows do
+			local line = if entry.line_ref then entry.line_ref:peek() else nil
+			if line and line.y and line.height and y >= line.y and y < line.y + line.height then
+				return math.floor(entry.index:peek())
+			end
+		end
+		return nil
+	end
+	local function name_row_box(index: number, side: string?): any
+		for entry in built_rows do
+			if entry.index:peek() == index and entry.line_ref then
+				local line = entry.line_ref:get()
+				if line and line.x and line.y and line.width and line.height then
+					local width = if side then line.width / 2 else line.width
+					return { x = line.x + (if side == "new" then width else 0), y = line.y, w = width, h = line.height }
+				end
+			end
+		end
+		return nil
+	end
+	local name_pointing = NamePointing.attach(read, dispatch, diff_ref, list_ref, name_row_at, name_row_box, function()
+		local _ = scroll_offset:get()
+		local _ = layout_pass:get()
+	end, current_row)
+	ui.on_cleanup(name_pointing.clear)
+
 	local anchor: string? = nil
 	local focus: string? = nil
 	local function perform(action: string): boolean
-		if action == "comment_line" then
+		if action == "point_name" then
+			return name_pointing.start()
+		elseif action == "comment_line" then
 			Comments.compose_at_cursor(read(), current_row())
 		elseif action == "grow_comment" or action == "shrink_comment" then
 			return Comments.resize_range(action == "grow_comment")
@@ -397,6 +430,7 @@ local function view(
 		if e.editing then
 			return false
 		end
+		if name_pointing.on_key(e) then return true end
 		-- The native keyboard selection can move across columns without
 		-- another pointer event. Let zgx copy those extended ranges.
 		if e.shift and (string.sub(e.key, 1, 5) == "Arrow" or e.key == "Home" or e.key == "End") then
@@ -595,6 +629,7 @@ local function view(
 			live = nil :: (() -> any)?,
 			inline_drafts = nil :: (() -> { any })?,
 			syntax = nil :: rows.SyntaxPaint?,
+			line_ref = nil :: any,
 		}
 		built_rows[entry] = true
 		-- zgx can deliver a queued visibility change after recycling the row.
@@ -703,6 +738,7 @@ local function view(
 					new = if right then right.no else nil
 				end
 				local line_ref = ui.ref()
+				entry.line_ref = line_ref
 				local syntax: rows.SyntaxPaint = {}
 				entry.syntax = syntax
 				local node = rows.render(current_payload, {
@@ -1052,6 +1088,7 @@ local function view(
 	local last_offset = scroll_offset:peek()
 	local function heard_wheel()
 		Comments.cancel_composer_reveal()
+		name_pointing.clear()
 		wheeled = true
 	end
 	ui.effect(function()
@@ -1573,6 +1610,8 @@ local function view(
 	}
 
 	return ui.row {
+		id = "diff-surface",
+		ref = diff_ref,
 		w_full = true,
 		h_full = true,
 		grow = 1,
@@ -1587,7 +1626,15 @@ local function view(
 		-- text node, and each code line is its own: rounded, every line would
 		-- notch where it meets the next. Square, they read as one block.
 		selection_radius = 0,
+		on_pointer_move = name_pointing.on_move,
+		on_hover = function(inside: boolean)
+			if not inside then name_pointing.clear() end
+		end,
+		on_key_up = function(key: string)
+			if key == "Meta" or key == "Control" then name_pointing.clear() end
+		end,
 		on_press = function(e: PointerEvent)
+			name_pointing.on_press(e)
 			if current_layout() ~= "split" then
 				return
 			end
@@ -1597,6 +1644,7 @@ local function view(
 			focus = column(e)
 		end,
 		on_release = function(e: PointerEvent)
+			name_pointing.on_release(e)
 			if current_layout() ~= "split" then
 				return
 			end
@@ -1612,6 +1660,7 @@ local function view(
 		focus = { outline = 0 },
 		on_key = on_key,
 		on_resize = function()
+			name_pointing.clear()
 			fold:set(nil)
 			unfold_live:set(nil)
 			-- The measured list adjusts its offset after the resize callback
@@ -1681,6 +1730,7 @@ local function view(
 			end,
 			pointer_events = "none",
 		},
+		table.unpack(name_pointing.layers()),
 	}
 end
 

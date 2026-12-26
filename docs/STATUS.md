@@ -13,6 +13,7 @@ What is still unchecked and what Reviu knowingly does not do. How a check was do
 - **Installed app.** The Dock icon with the app running.
 - **Theme picker.** The grid of previews has been seen offscreen only. Reaching a card's actions with the keyboard alone, VoiceOver, and a long theme name at the minimum width are untried.
 - **File viewer wrap and scroll.** We reproduced a [geometry race](ZGX-PATTERNS.md) in `wrapped_and_unwrapped_lines_follow_the_wrap_setting`, which now waits for the syntax reply before measuring. The original panic was not recorded, so we cannot prove it was the same failure. Two other viewer tests and nine diff tests still call `TestApp::bounds` on code text while highlighting may be pending.
+- **Names in the diff.** Pointing, going back and the list of uses have been driven offscreen only. Holding `⌘` with a real pointer and VoiceOver are untried.
 
 ## Next
 
@@ -33,6 +34,8 @@ What is still unchecked and what Reviu knowingly does not do. How a check was do
 - A refresh waits up to 30 s for another jj command to release the working copy, then reports it and tries again on the next refresh. jj-lib's own lock has no deadline, so a command that takes the lock between Reviu's wait and jj-lib's is waited for without limit.
 - The refresh watcher reads ignore rules inside the checkout only. A path ignored only by a linked worktree's `info/exclude` or Git's global excludes file still wakes the watcher; the minimum pause limits how often that triggers a refresh.
 - `./check.sh` fails on a known vulnerability in the locked dependencies and needs `cargo-audit` installed. It does not report advisories that only call a crate unmaintained or unsound (`.cargo/audit.toml`); today those are `heapless`, `lru`, `bincode`, `ttf-parser` and three `zbus` crates, none a direct dependency.
+- A definition is certain only when the code proves it: a local, a relative import, or a declaration of the same file. Members, package imports, path aliases, and Rust, Swift and Luau across files match by name and say so.
+- In a Git checkout, a question about names reads files with local changes as they are on disk then. If they changed after the diff loaded, a line can be off until the refresh. Files stored in another encoding are not searched.
 
 ## Installed builds
 

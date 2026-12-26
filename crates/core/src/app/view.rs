@@ -2436,7 +2436,7 @@ fn one_sided(file: &FileDiff) -> bool {
     matches!(file.status, FileStatus::Added | FileStatus::Deleted)
 }
 
-fn test_indent(state: &AppState, file: usize, hunk: usize, side: Side) -> &str {
+pub(super) fn test_indent(state: &AppState, file: usize, hunk: usize, side: Side) -> &str {
     if !state.settings.strip_test_indent {
         return "";
     }
@@ -2457,6 +2457,10 @@ pub const CODE_TAB_WIDTH: usize = 2;
 pub struct DisplayOffset(usize);
 
 impl DisplayOffset {
+    pub(super) fn stripped(self) -> usize {
+        self.0
+    }
+
     pub fn span(self, start: usize, end: usize) -> Option<(usize, usize)> {
         let start = start.saturating_sub(self.0);
         let end = end.saturating_sub(self.0);
@@ -2464,7 +2468,7 @@ impl DisplayOffset {
     }
 }
 
-fn display_line(line: &Line, indent: &str) -> (String, DisplayOffset) {
+pub(super) fn display_line(line: &Line, indent: &str) -> (String, DisplayOffset) {
     let text = line.text.as_str();
     let prefix = text.chars().zip(indent.chars()).take_while(|(a, b)| a == b);
     let mut column = 0;

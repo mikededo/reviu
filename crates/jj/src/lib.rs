@@ -3,6 +3,7 @@
 mod copies;
 mod library;
 mod patches;
+mod source_tree;
 
 use std::collections::{HashMap, VecDeque};
 use std::fs;
@@ -151,6 +152,15 @@ impl Vcs for JjCli {
             Some(root) => read_worktree_content(root, path),
             None => self.library.read_committed_file(ws, path),
         }
+    }
+
+    fn source_tree(
+        &self,
+        ws: &Workspace,
+        revision: &CommitId,
+        wanted: &dyn Fn(&str) -> bool,
+    ) -> Result<Arc<dyn reviu_core::ports::SourceTree>, PortError> {
+        self.library.source_tree(ws, revision, wanted)
     }
 
     fn blame(&self, ws: &Workspace, path: &RepoPath, text: &str) -> Result<FileBlame, PortError> {

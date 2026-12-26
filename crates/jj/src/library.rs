@@ -366,6 +366,19 @@ impl Library {
         })
     }
 
+    pub(super) fn source_tree(
+        &self,
+        workspace: &ReviewWorkspace,
+        revision: &CommitId,
+        wanted: &dyn Fn(&str) -> bool,
+    ) -> Result<Arc<dyn reviu_core::ports::SourceTree>, PortError> {
+        super::validated_oid(revision, "revision")?;
+        let (repo, commit) = self.with_repo(&workspace.path, Snapshot::Skip, |session| {
+            Ok((Arc::clone(&session.repo), session.commit_hex(revision)?))
+        })?;
+        super::source_tree::build(&repo, &commit, wanted)
+    }
+
     pub(super) fn revisions(
         &self,
         workspace: &ReviewWorkspace,

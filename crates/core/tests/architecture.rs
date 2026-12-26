@@ -37,7 +37,7 @@ fn workspace_dependencies_point_inward() {
             );
             if owner == "reviu-core" && dependency["kind"] != "dev" {
                 assert!(
-                    matches!(name, "serde" | "serde_json" | "thiserror"),
+                    matches!(name, "serde" | "serde_json" | "thiserror" | "unicode-ident"),
                     "review {name} for IO and runtime dependencies before admitting it to core"
                 );
             }

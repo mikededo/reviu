@@ -75,6 +75,10 @@ const BINDINGS: &[Binding] = &[
     bare(Surface::Code, "k", "prev_file", "Archivo anterior"),
     bare(Surface::Code, "n", "next_change", "Cambio siguiente"),
     bare(Surface::Code, "p", "prev_change", "Cambio anterior"),
+    Binding {
+        repeat: false,
+        ..bare(Surface::Code, "s", "point_name", "Señalar un nombre")
+    },
     bare(
         Surface::Code,
         "v",
@@ -398,7 +402,7 @@ fn can_run(state: &AppState, surface: Surface, action: &str, row: usize) -> bool
                 return false;
             };
             match action {
-                "focus_file_search" | "toggle_layout" => true,
+                "focus_file_search" | "toggle_layout" | "point_name" => true,
                 "next_tree_item" | "prev_tree_item" => !open.tree.is_empty(),
                 "next_file" => open
                     .rows

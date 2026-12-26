@@ -3839,6 +3839,9 @@ name = "lru"
 version = "0.16.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7f66e8d5d03f609abc3a39e6f08e4164ebf1447a732906d39eb9b99b7919ef39"
+dependencies = [
+ "hashbrown 0.16.1",
+]
 
 [[package]]
 name = "lru"
@@ -5498,6 +5501,7 @@ dependencies = [
  "serde",
  "serde_json",
  "thiserror 2.0.21",
+ "unicode-ident",
 ]
 
 [[package]]
@@ -5511,6 +5515,7 @@ dependencies = [
  "reviu-core",
  "reviu-git",
  "reviu-jj",
+ "reviu-names",
  "reviu-store",
  "reviu-t3",
  "tempfile",
@@ -5525,6 +5530,7 @@ dependencies = [
 name = "reviu-git"
 version = "0.1.0"
 dependencies = [
+ "gix",
  "reviu-core",
  "rustix 1.1.6",
  "tempfile",
@@ -5541,6 +5547,22 @@ dependencies = [
  "pollster 0.4.0",
  "reviu-core",
  "tempfile",
+]
+
+[[package]]
+name = "reviu-names"
+version = "0.1.0"
+dependencies = [
+ "lru 0.16.4",
+ "memchr",
+ "reviu-core",
+ "tree-sitter",
+ "tree-sitter-javascript",
+ "tree-sitter-luau",
+ "tree-sitter-rust",
+ "tree-sitter-swift",
+ "tree-sitter-typescript",
+ "unicode-ident",
 ]
 
 [[package]]

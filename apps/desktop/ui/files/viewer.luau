@@ -4,6 +4,7 @@
 local Action = require("../ds/action")
 local Empty = require("../ds/empty")
 local Rows = require("../code/rows")
+local Line = require("./line")
 local RowView = require("../code/row_view")
 local CodePane = require("../code/pane")
 local Shortcuts = require("../shortcuts")
@@ -15,7 +16,6 @@ local LOADING_DELAY = 250
 local BLAME_DELAY = 300
 local INK_Y = 1
 local POSITIONS: { [string]: number } = {}
-local syntax_version = ui.shared("app.syntax.version", 0)
 local blame_version = ui.shared("app.files.blame.version", 0)
 
 local function snapshot_of(read: () -> any): any
@@ -329,9 +329,6 @@ local FileText = ui.component(function(props: {
 
 	local function build_line(index: number): Node
 		local payload = fetch_line(path, index)
-		local text = tostring(payload.text or "")
-		local resolved = payload.spans
-		local is_resolved = resolved ~= nil
 		local across = if wrap then nil else { offset = across_offset, columns = columns }
 		local note = ui.use_state<<BlameNote?>>(nil)
 		row_notes[index] = note
@@ -382,51 +379,9 @@ local FileText = ui.component(function(props: {
 					leave_row(index)
 				end
 			end,
-			ui.presence(function(): string
-				local _ = syntax_version:get()
-				if not is_resolved then
-					local next_payload = fetch_line(path, index)
-					text = tostring(next_payload.text or "")
-					if next_payload.spans ~= nil then
-						resolved = next_payload.spans
-						is_resolved = true
-					end
-				end
-				if not is_resolved then
-					return "pending"
-				end
-				local spans = resolved
-				if type(spans) == "table" and #spans > 0 then
-					return "colored"
-				end
-				return "plain"
-			end, function(mode: string): Node
-				local spans = if mode == "colored" then resolved else nil
-				local code = Rows.render_code(text, spans, "$reviu.space.5", across)
-				local number = ui.text {
-					tostring(index),
-					id = `files-line-number-{index}`,
-					w = Rows.GUTTER_W,
-					shrink = 0,
-					align = "right",
-					y = INK_Y,
-					pr = if index >= 10000 then "$space.1" else "$space.3",
-					font = "$font.mono",
-					weight = "$font.weight.light",
-					text_size = "$font.size.sm",
-					line_height = Rows.LINE_H,
-					tabular = true,
-					selectable = false,
-					color = "$text.disabled",
-				}
-				return ui.row {
-					w_full = true,
-					min_h = Rows.LINE_H,
-					items = "stretch",
-					number,
-					code,
-				}
-			end),
+			Line.view(index, "files", payload, function(): any
+				return fetch_line(path, index)
+			end, across),
 			ui.presence(function(): any
 				local entry = note:get()
 				local x_offset = if wrap then 0 else across_offset:get()

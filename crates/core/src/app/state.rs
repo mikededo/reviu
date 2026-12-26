@@ -5,6 +5,7 @@ pub mod feedback;
 pub mod files;
 pub mod guide;
 mod guide_rules;
+pub mod names;
 mod projects;
 mod refresh;
 use feedback::{Feedback, FeedbackEffect, FeedbackMsg, SentEdit};
@@ -822,6 +823,7 @@ pub struct AppState {
     pending_checkout: Option<checkout::PendingCheckout>,
     prefetch: Option<Prefetch>,
     checkout_outcomes: Vec<(u64, CheckoutOutcome)>,
+    names: Option<Box<names::Reading>>,
 }
 
 impl AppState {
@@ -901,6 +903,7 @@ impl AppState {
             pending_checkout: None,
             prefetch: None,
             checkout_outcomes: Vec::new(),
+            names: None,
         }
     }
 
@@ -1210,6 +1213,7 @@ impl Default for AppState {
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum Msg {
+    Names(Box<names::Message>),
     UpdateChecked {
         current: CommitId,
         remote: CommitId,
@@ -1614,6 +1618,7 @@ pub enum Msg {
 #[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
+    Names(Box<names::Work>),
     InstallUpdate,
     LoadUpdateDetails(CommitId),
     Feedback(FeedbackEffect),
@@ -1806,6 +1811,7 @@ pub fn run_effect_with_preview(
     preview: Option<&mut dyn FnMut(Msg)>,
 ) -> Msg {
     match effect {
+        Effect::Names(_) => unreachable!("the host runs name searches"),
         Effect::InstallUpdate => Msg::UpdateBuildFinished { succeeded: false },
         Effect::LoadUpdateDetails(target) => Msg::UpdateDetailsLoaded {
             target,
@@ -2110,7 +2116,11 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         .palette
         .as_ref()
         .map(|_| palette::shortcut_actions(state).collect::<Vec<_>>());
+    if let Msg::Names(msg) = msg {
+        return names::update(state, *msg);
+    }
     let mut effects = reduce(state, msg);
+    names::reconcile(state, &mut effects);
     if let Some(open) = &mut state.open
         && let Some(preview) = &open.preview
         && (preview.request != open.request
@@ -2145,6 +2155,7 @@ fn list_repo(ports: &Ports, cwd: &Path) -> Result<(Repo, Vec<WorkspaceEntry>), P
 
 fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     match msg {
+        Msg::Names(msg) => names::update(state, *msg),
         Msg::UpdateChecked { current, remote } => {
             if state.installed_update.is_none() {
                 state.update_notice = match state.update_notice {

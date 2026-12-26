@@ -1,5 +1,7 @@
 //! Driven adapter: the read-only `git` CLI behind the `Vcs` port.
 
+mod source_tree;
+
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
 use std::ffi::OsStr;
 use std::fs;
@@ -1201,6 +1203,15 @@ impl Vcs for GitCli {
 
     fn read_file(&self, ws: &Workspace, path: &RepoPath) -> Result<FileContent, PortError> {
         read_worktree_content(&ws.path, path)
+    }
+
+    fn source_tree(
+        &self,
+        ws: &Workspace,
+        revision: &CommitId,
+        wanted: &dyn Fn(&str) -> bool,
+    ) -> Result<Arc<dyn reviu_core::ports::SourceTree>, PortError> {
+        source_tree::build(self, ws, revision, wanted)
     }
 
     fn blame(&self, ws: &Workspace, path: &RepoPath, text: &str) -> Result<FileBlame, PortError> {
