@@ -116,6 +116,29 @@ fn a_manual_install_preserves_the_running_update_and_its_later_failure() {
 }
 
 #[test]
+fn a_restart_goes_back_to_the_open_checkout_but_not_to_home_or_a_loose_bookmark() {
+    use reviu_core::app::updates::reopen_after_restart;
+
+    let mut state = state_with_workspaces(&["first", "second"]);
+    state.route = Route::Home;
+    assert_eq!(reopen_after_restart(&state), None);
+
+    state.route = Route::Workspace {
+        name: "second".into(),
+        tab: Tab::Guide,
+    };
+    let checkout = state.workspaces[1]
+        .workspace
+        .checkout_path()
+        .expect("a checkout")
+        .to_path_buf();
+    assert_eq!(reopen_after_restart(&state), Some((checkout, Tab::Guide)));
+
+    state.workspaces[1].workspace.kind = reviu_core::domain::workspace::WorkspaceKind::Bookmark;
+    assert_eq!(reopen_after_restart(&state), None);
+}
+
+#[test]
 fn a_resumed_build_blocks_a_second_update_and_can_fail_without_an_install() {
     use reviu_core::app::{
         state::UpdateNotice,

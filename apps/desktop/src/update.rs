@@ -1,6 +1,9 @@
 use nix::sys::signal::{Signal, killpg};
 use nix::unistd::Pid;
-use reviu_core::{app::updates::UpdateCommits, domain::workspace::CommitId};
+use reviu_core::{
+    app::{state::Tab, updates::UpdateCommits},
+    domain::workspace::CommitId,
+};
 use std::cell::Cell;
 use std::fs::{self, File, TryLockError};
 use std::io::{self, Read, Seek, Write};
@@ -13,7 +16,10 @@ use std::time::{Duration, Instant};
 
 const MAIN: &str = "refs/heads/main";
 const TRACKED_MAIN: &str = "refs/remotes/origin/main";
-const CHECK_INTERVAL: Duration = Duration::from_secs(10 * 60);
+pub(crate) const FOCUS_CHECK_INTERVAL: Duration = Duration::from_secs(10 * 60);
+/// Opening the details asks for the version they are about to offer. Its answer
+/// can change the target, which asks again: that one must not reach the network.
+pub(crate) const DETAILS_CHECK_INTERVAL: Duration = Duration::from_secs(15);
 pub(crate) const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 const CHECK_POLL_INTERVAL: Duration = Duration::from_millis(50);
 const CHECK_OUTPUT_LIMIT: u64 = 1024;
@@ -60,12 +66,12 @@ impl Drop for CheckInFlight {
 }
 
 impl CheckSchedule {
-    pub(crate) fn start(&self, now: Instant) -> Option<CheckInFlight> {
+    pub(crate) fn start(&self, now: Instant, interval: Duration) -> Option<CheckInFlight> {
         if self.running.load(Ordering::Relaxed)
             || self
                 .last
                 .get()
-                .is_some_and(|last| now.duration_since(last) < CHECK_INTERVAL)
+                .is_some_and(|last| now.duration_since(last) < interval)
         {
             return None;
         }
@@ -461,7 +467,14 @@ pub(crate) fn installed_bundle(executable: &Path) -> Option<PathBuf> {
     .then(|| bundle.to_path_buf())
 }
 
-pub(crate) fn relaunch_after_exit(bundle: &Path) -> io::Result<()> {
+pub(crate) fn relaunch_after_exit(
+    bundle: &Path,
+    reopen: Option<&(PathBuf, Tab)>,
+) -> io::Result<()> {
+    relaunch_command(bundle, reopen).spawn().map(drop)
+}
+
+fn relaunch_command(bundle: &Path, reopen: Option<&(PathBuf, Tab)>) -> Command {
     let mut helper = Command::new("/bin/sh");
     helper.args([
         "-c",
@@ -469,16 +482,27 @@ pub(crate) fn relaunch_after_exit(bundle: &Path) -> io::Result<()> {
         "reviu-relaunch",
         &std::process::id().to_string(),
     ]);
+    match reopen {
+        Some((checkout, tab)) => {
+            helper
+                .arg(bundle.join("Contents/MacOS/reviu"))
+                .args(["open", "--workspace"])
+                .arg(checkout);
+            if *tab == Tab::Guide {
+                helper.arg("--guide");
+            }
+        }
+        None => {
+            helper.arg("/usr/bin/open").arg(bundle);
+        }
+    }
     helper
-        .arg("/usr/bin/open")
-        .arg(bundle)
         .env_remove("T3CODE_THREAD_ID")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .process_group(0)
-        .spawn()
-        .map(drop)
+        .process_group(0);
+    helper
 }
 
 #[cfg(test)]
@@ -489,24 +513,30 @@ mod tests {
     const COMMIT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
 
     #[test]
-    fn focus_checks_are_throttled_even_after_a_failed_lookup() {
+    fn checks_are_throttled_even_after_a_failed_lookup_and_sooner_for_open_details() {
         use std::os::unix::process::ExitStatusExt;
         use std::process::{ExitStatus, Output};
 
         let schedule = CheckSchedule::default();
         let launch = Instant::now();
-        let _launch = schedule.start(launch).unwrap();
+        let _launch = schedule.start(launch, FOCUS_CHECK_INTERVAL).unwrap();
         assert_eq!(
             check_remote(REMOTE, |_| Err(io::Error::other("offline"))),
             None
         );
         drop(_launch);
 
-        assert!(schedule.start(launch).is_none());
-        assert!(schedule.start(launch + Duration::from_secs(599)).is_none());
-        let next = launch + Duration::from_secs(600);
-        let _focus = schedule.start(next).unwrap();
-        assert!(schedule.start(next + Duration::from_secs(600)).is_none());
+        let focus = |at| schedule.start(at, FOCUS_CHECK_INTERVAL);
+        let details = |at| schedule.start(at, DETAILS_CHECK_INTERVAL);
+        assert!(focus(launch).is_none());
+        assert!(focus(launch + Duration::from_secs(599)).is_none());
+        assert!(details(launch + Duration::from_secs(14)).is_none());
+        let opened = launch + Duration::from_secs(15);
+        drop(details(opened).unwrap());
+        let next = opened + Duration::from_secs(600);
+        let _focus = focus(next).unwrap();
+        assert!(focus(next + Duration::from_secs(600)).is_none());
+        assert!(details(next + Duration::from_secs(600)).is_none());
         assert_eq!(
             check_remote(REMOTE, |command| {
                 assert!(command.get_args().eq([
@@ -536,7 +566,7 @@ mod tests {
         let schedule = CheckSchedule::default();
         let now = Instant::now();
         {
-            let _check = schedule.start(now).unwrap();
+            let _check = schedule.start(now, FOCUS_CHECK_INTERVAL).unwrap();
             assert_eq!(
                 check_remote(REMOTE, |_| {
                     let mut fake = Command::new("/bin/sh");
@@ -561,7 +591,11 @@ mod tests {
             assert!(Instant::now() < deadline, "the check's subprocess survived");
             std::thread::sleep(CHECK_POLL_INTERVAL);
         }
-        assert!(schedule.start(now + CHECK_INTERVAL).is_some());
+        assert!(
+            schedule
+                .start(now + FOCUS_CHECK_INTERVAL, FOCUS_CHECK_INTERVAL)
+                .is_some()
+        );
     }
 
     fn git_ok(dir: &Path, args: &[&str]) -> String {
@@ -764,6 +798,31 @@ mod tests {
         fs::remove_file(path).unwrap();
         assert_eq!(saved, b"12345678");
         assert_eq!(remaining, 0);
+    }
+
+    #[test]
+    fn a_relaunch_goes_back_to_the_open_checkout_and_otherwise_opens_the_app() {
+        let bundle = Path::new("/Applications/Reviu.app");
+        let target = |reopen: Option<(&str, Tab)>| {
+            let reopen = reopen.map(|(path, tab)| (PathBuf::from(path), tab));
+            relaunch_command(bundle, reopen.as_ref())
+                .get_args()
+                .skip(4)
+                .map(|arg| arg.to_str().unwrap().to_owned())
+                .collect::<Vec<_>>()
+        };
+        let binary = "/Applications/Reviu.app/Contents/MacOS/reviu";
+        assert_eq!(target(None), ["/usr/bin/open", "/Applications/Reviu.app"]);
+        for tab in [Tab::Code, Tab::Files] {
+            assert_eq!(
+                target(Some(("/work/a b", tab))),
+                [binary, "open", "--workspace", "/work/a b"]
+            );
+        }
+        assert_eq!(
+            target(Some(("/work/a", Tab::Guide))),
+            [binary, "open", "--workspace", "/work/a", "--guide"]
+        );
     }
 
     #[test]

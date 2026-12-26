@@ -931,12 +931,7 @@ impl Desktop {
         match arg.field("kind").and_then(as_text) {
             Some("palette_click") => return self.click_palette_item(&arg),
             Some("install_update") => return self.apply(Msg::UpdateRequested),
-            Some("update_details") => {
-                let now = std::time::UNIX_EPOCH
-                    .elapsed()
-                    .map_or(0, |time| time.as_secs() as i64);
-                return self.apply(Msg::UpdateDetailsRequested(now));
-            }
+            Some("update_details") => return self.open_update_details(),
             Some("open_update_log") => return self.open_update_log(),
             Some("restart_for_update") => {
                 let discard = matches!(arg.field("value"), Some(Value::Bool(true)));

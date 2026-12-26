@@ -28,6 +28,7 @@ local SMALL = "$font.size.sm"
 local STAGE_ICON = 16
 local TURN_MS = 1100
 local AROUND_LIST = 290
+local PANEL_WIDTH = 348
 
 -- Turns only while its panel is open: a build takes minutes, and a spinner
 -- left in the sidebar would keep the window painting all along.
@@ -72,6 +73,7 @@ return function(opts: {
 }): Node
 	local open = ui.use_state(false)
 	local read = opts.read
+	local inset = if opts.rail then 0 else Metrics.sidebar_inset()
 	local function field(select: (Details) -> string?): () -> string
 		return function(): string
 			local value = read()
@@ -133,15 +135,16 @@ return function(opts: {
 			},
 		},
 		placement = { side = if opts.rail then "right" else "top", align = "end", offset = 6 },
-		w = ui.raw(348, "update details width"),
+		-- Wider than the sidebar, it is held at the window's edge, where zgx
+		-- leaves no margin: the panel sits inside, on the sidebar's own inset.
+		w = PANEL_WIDTH + inset,
 		max_w = "100%",
 		max_h = "100%",
-		p = "$space.6",
-		bg = Menu.STYLE.bg,
-		border = Menu.STYLE.border,
-		border_color = Menu.STYLE.border_color,
-		rounded = Menu.STYLE.rounded,
-		shadow = Menu.STYLE.shadow,
+		p = 0,
+		pl = inset,
+		bg = "transparent",
+		border = 0,
+		shadow = false,
 		build = function(): Node
 			local refusal = field(function(value) return value.refusal end)
 			local action = field(function(value) return value.action end)
@@ -179,21 +182,15 @@ return function(opts: {
 				id = "update-details-panel",
 				w_full = true,
 				gap = "$space.5",
+				p = "$space.6",
+				bg = Menu.STYLE.bg,
+				border = Menu.STYLE.border,
+				border_color = Menu.STYLE.border_color,
+				rounded = Menu.STYLE.rounded,
+				shadow = Menu.STYLE.shadow,
 				ui.row {
 					items = "start",
 					gap = "$space.4",
-					ui.div {
-						size = ui.raw(18, "the title's line"),
-						shrink = 0,
-						items = "center",
-						justify = "center",
-						ui.switch(stage, {
-							available = function(): Node return Icon.view("down", STAGE_ICON, "$accent") end,
-							updating = spinner,
-							ready = function(): Node return Icon.view("checkCircle", STAGE_ICON, "$success") end,
-							failed = function(): Node return Icon.view("warning", STAGE_ICON, "$danger") end,
-						}),
-					},
 					ui.column {
 						grow = 1,
 						basis = 0,
@@ -201,6 +198,17 @@ return function(opts: {
 						gap = "$space.1",
 						ui.text { field(function(value) return value.title end), id = "update-details-title", literal = true, weight = "$font.weight.semibold" },
 						caption(function(value) return value.hint end),
+					},
+					ui.div {
+						size = ui.raw(18, "the title's line"),
+						shrink = 0,
+						items = "center",
+						justify = "center",
+						ui.switch(stage, {
+							updating = spinner,
+							ready = function(): Node return Icon.view("checkCircle", STAGE_ICON, "$success") end,
+							failed = function(): Node return Icon.view("warning", STAGE_ICON, "$danger") end,
+						}),
 					},
 				},
 				ui.scroll {
@@ -212,7 +220,10 @@ return function(opts: {
 						w_full = true,
 						gap = "$space.5",
 						caption(function(value) return value.message end),
-						ui.each(sections, section_view, { gap = "$space.5", w_full = true }),
+						-- An empty list would still take a gap above what follows it.
+						ui.show(function(): boolean return #sections:get() > 0 end, function(): Node
+							return ui.each(sections, section_view, { gap = "$space.5", w_full = true })
+						end),
 						ui.show(function(): boolean
 							return expanded:get() or expand() == ""
 						end, function(): Node

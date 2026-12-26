@@ -55,6 +55,10 @@ return {
 	inset = function(): number
 		return measure("reviu.size.contentInset")
 	end,
+	-- From the window's edge to the sidebar's rows.
+	sidebar_inset = function(): number
+		return measure("space.4")
+	end,
 	icon_gap = function(): number
 		return measure("reviu.space.3")
 	end,

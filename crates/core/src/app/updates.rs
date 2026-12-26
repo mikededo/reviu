@@ -1,8 +1,8 @@
-use std::{collections::BTreeMap, sync::Arc};
+use std::{collections::BTreeMap, path::PathBuf, sync::Arc};
 
 use crate::domain::{files::relative_time, workspace::CommitId};
 
-use super::state::{AppState, Effect, Load, RestartState, UpdateNotice};
+use super::state::{AppState, Effect, Load, RestartState, Route, Tab, UpdateNotice};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct UpdateCommits {
@@ -62,6 +62,7 @@ impl From<UpdateCommits> for ReleaseNotes {
             (false, 0) => None,
             (false, 1) => Some("y 1 cambio interno más".into()),
             (false, n) => Some(format!("y {n} cambios internos más")),
+            (true, 0) => Some("Sin cambios nuevos".into()),
             (true, 1) => Some("1 cambio interno".into()),
             (true, n) => Some(format!("{n} cambios internos")),
         };
@@ -172,7 +173,7 @@ pub fn details(state: &AppState) -> Option<UpdateDetails> {
         (false, Some(UpdateNotice::Available)) => (
             UpdateStage::Available,
             "Nueva versión disponible",
-            "Se prepara en segundo plano",
+            "Puedes seguir trabajando mientras se instala",
             Some(("Actualizar", UpdateIntent::Install)),
         ),
         (false, Some(UpdateNotice::Updating)) => (
@@ -233,6 +234,19 @@ pub fn details(state: &AppState) -> Option<UpdateDetails> {
     })
 }
 
+/// The checkout on screen, for the window that replaces this one after an update.
+/// Home and a bookmark without a checkout have none: that window starts on Home.
+pub fn reopen_after_restart(state: &AppState) -> Option<(PathBuf, Tab)> {
+    let Route::Workspace { name, tab } = &state.route else {
+        return None;
+    };
+    let entry = state
+        .workspaces
+        .iter()
+        .find(|entry| &entry.workspace.name == name)?;
+    Some((entry.workspace.checkout_path()?.to_path_buf(), *tab))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -282,6 +296,7 @@ mod tests {
                 &["feat: add", "docs: explain"],
                 Some("y 1 cambio interno más"),
             ),
+            (&[], Some("Sin cambios nuevos")),
             (&["docs: explain"], Some("1 cambio interno")),
             (
                 &["docs: explain", "chore: tidy"],

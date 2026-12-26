@@ -1,9 +1,13 @@
 use std::{
     path::PathBuf,
     sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
-use reviu_core::app::state::{RestartState, UpdateNotice};
+use reviu_core::app::{
+    state::{RestartState, Tab, UpdateNotice},
+    updates,
+};
 use reviu_core::domain::workspace::CommitId;
 
 use super::{Desktop, Effect, LatestReceiver, Msg, Reply, Value, WriteStatus, lock, view};
@@ -11,11 +15,11 @@ use crate::instance::{Incoming, Installed};
 use crate::update::{self, Stamp};
 
 impl Desktop {
-    pub(crate) fn check_for_updates(&self, stamp: Stamp<'static>) {
+    pub(crate) fn check_for_updates(&self, stamp: Stamp<'static>, interval: Duration) {
         if view::update_notice(&self.state.borrow()) == Some(UpdateNotice::Updating) {
             return;
         }
-        let Some(check) = self.update_checks.start(std::time::Instant::now()) else {
+        let Some(check) = self.update_checks.start(Instant::now(), interval) else {
             return;
         };
         let results = self.results.clone();
@@ -30,6 +34,16 @@ impl Desktop {
                 }));
             }
         });
+    }
+
+    pub(super) fn open_update_details(&self) {
+        let now = std::time::UNIX_EPOCH
+            .elapsed()
+            .map_or(0, |time| time.as_secs() as i64);
+        self.apply(Msg::UpdateDetailsRequested(now));
+        if let Some(stamp) = Stamp::embedded() {
+            self.check_for_updates(stamp, update::DETAILS_CHECK_INTERVAL);
+        }
     }
 
     pub(super) fn load_update_details(&self, target: CommitId) {
@@ -63,7 +77,7 @@ impl Desktop {
             && view::installed_update(&self.state.borrow()).is_none()
             && let Some(stamp) = Stamp::embedded()
         {
-            self.check_for_updates(stamp);
+            self.check_for_updates(stamp, update::FOCUS_CHECK_INTERVAL);
         }
     }
 
@@ -172,6 +186,10 @@ impl Desktop {
         view::installed_update(&self.state.borrow())
             .filter(|notice| notice.restart == RestartState::Requested)
             .map(|notice| notice.bundle.clone())
+    }
+
+    pub(crate) fn reopen_after_restart(&self) -> Option<(PathBuf, Tab)> {
+        updates::reopen_after_restart(&self.state.borrow())
     }
 
     pub(crate) fn close_requested(&self) -> bool {

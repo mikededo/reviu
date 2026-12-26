@@ -143,14 +143,14 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
             cx.on_close_requested(move || closing.close_requested());
             let activation = update::Stamp::embedded().map(|stamp| {
                 desktop.resume_update_build();
-                desktop.check_for_updates(stamp);
+                desktop.check_for_updates(stamp, update::FOCUS_CHECK_INTERVAL);
                 let active = cx.ui.observe_window_active();
                 let desktop = Rc::downgrade(&desktop);
                 cx.ui.runtime.effect(move || {
                     if active.get()
                         && let Some(desktop) = desktop.upgrade()
                     {
-                        desktop.check_for_updates(stamp);
+                        desktop.check_for_updates(stamp, update::FOCUS_CHECK_INTERVAL);
                     }
                 })
             });
@@ -159,7 +159,10 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 drop(activation);
                 shutdown.shutdown();
                 if let Some(bundle) = shutdown.restart_bundle()
-                    && let Err(error) = update::relaunch_after_exit(&bundle)
+                    && let Err(error) = update::relaunch_after_exit(
+                        &bundle,
+                        shutdown.reopen_after_restart().as_ref(),
+                    )
                 {
                     eprintln!("reviu: cannot restart Reviu: {error}");
                 }

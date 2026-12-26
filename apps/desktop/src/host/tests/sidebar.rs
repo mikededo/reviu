@@ -39,6 +39,12 @@ fn short_update_notes_still_count_the_internal_changes() {
             .any(|text| text == "y 1 cambio interno más")
     }));
     assert!(!app.shown("update-expand"));
+    app.frames(16);
+    assert_eq!(
+        app.bounds("update-details-panel").x,
+        app.bounds("sidebar-search").x,
+        "the panel starts where the sidebar's rows do"
+    );
     assert_eq!(app.error(), None);
 }
 
