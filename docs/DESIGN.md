@@ -8,6 +8,8 @@
 
 Reserve amber for the guide and blue for the reviewer’s own notes. Keep additions and deletions distinct from both. Use the same meanings in light and dark themes. Choose roles from [the theme](../apps/desktop/ui/ds/theme.luau), not literal colours. Green marks additions and completed states, red marks deletions and errors, the accent marks controls and selection, and warnings are neutral.
 
+An included theme maps its own palette onto these roles: its amber for the guide, its blue for notes, and a third hue for the accent. Show a theme with its own colours wherever it is offered, never with the applied ones.
+
 ## Typography
 
 Use monospace for code and identifiers. Let names lead; truncate them before displacing actions. Prefer a short Spanish label or a count over a sentence explaining the interface.

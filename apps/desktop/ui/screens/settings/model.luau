@@ -50,6 +50,14 @@ function M.custom(read: () -> any): { CustomTheme }
 	return {}
 end
 
+function M.included(read: () -> any): { CustomTheme }
+	local themes = M.themes(read)
+	if type(themes.included) == "table" then
+		return themes.included
+	end
+	return {}
+end
+
 function M.draft(read: () -> any): Draft?
 	local themes = M.themes(read)
 	local draft = themes.draft
@@ -59,7 +67,7 @@ function M.draft(read: () -> any): Draft?
 	return nil
 end
 
-function M.included_name(base: string): string
+function M.base_name(base: string): string
 	return if base == "light" then "GitHub Light" else "Zeron Dark"
 end
 
@@ -118,16 +126,21 @@ function M.worn_name(snapshot: any): string
 		end
 		local kind = snapshot.theme == "light" and "light" or "dark"
 		local assigned = if kind == "light" then themes.light else themes.dark
-		if type(assigned) == "string" and type(themes.custom) == "table" then
-			for _, theme in themes.custom do
-				if type(theme) == "table" and theme.id == assigned and type(theme.name) == "string" then
-					return theme.name
+		if type(assigned) == "string" then
+			for _, key in { "custom", "included" } do
+				local list = themes[key]
+				if type(list) == "table" then
+					for _, theme in list do
+						if type(theme) == "table" and theme.id == assigned and type(theme.name) == "string" then
+							return theme.name
+						end
+					end
 				end
 			end
 		end
-		return M.included_name(kind)
+		return M.base_name(kind)
 	end
-	return M.included_name(if snapshot.theme == "light" then "light" else "dark")
+	return M.base_name(if snapshot.theme == "light" then "light" else "dark")
 end
 
 return M

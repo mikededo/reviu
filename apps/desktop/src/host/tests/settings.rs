@@ -379,6 +379,49 @@ fn ensure_code(app: &mut TestApp) {
     );
 }
 
+fn scroll_card_into_view(app: &mut TestApp, row_id: &str) {
+    let row = format!("settings-theme-row-{row_id}");
+    let content = app.bounds("settings-content");
+    let bounds = app.bounds(&row);
+    let top = content.y;
+    let bottom = content.y + content.height;
+    if bounds.y + bounds.height > bottom {
+        app.scroll("settings-content", bounds.y + bounds.height - bottom + 24.);
+        app.frames(2);
+    } else if bounds.y < top {
+        app.scroll("settings-content", bounds.y - top - 24.);
+        app.frames(2);
+    }
+}
+
+fn reveal_theme_actions(app: &mut TestApp, row_id: &str) {
+    scroll_card_into_view(app, row_id);
+    let row = format!("settings-theme-row-{row_id}");
+    let action = format!("settings-theme-duplicate-{row_id}");
+    app.hover(&row);
+    assert!(
+        app.wait_until(|app| app.shown(&action)),
+        "actions did not reveal for {row_id}"
+    );
+    app.frames(10);
+}
+
+fn click_theme_tile(app: &mut TestApp, row_id: &str) {
+    scroll_card_into_view(app, row_id);
+    app.click(&format!("settings-theme-use-{row_id}"));
+}
+
+fn theme_checked(app: &mut TestApp, row_id: &str) -> Option<bool> {
+    let node = app
+        .find(&format!("settings-theme-use-{row_id}"))
+        .unwrap_or_else(|| panic!("missing theme card {row_id}"));
+    app.ui
+        .semantics
+        .borrow()
+        .get(node)
+        .and_then(|node| node.checked)
+}
+
 fn wait_saved(app: &mut TestApp, harness: &Harness, check: impl Fn(&Settings) -> bool) {
     let ok = app.wait_until(|_| harness.saved().last().is_some_and(&check));
     assert!(
@@ -1738,6 +1781,7 @@ fn untouched_new_drafts_and_clean_existing_drafts_leave_without_asking() {
         app.find(&format!("settings-theme-edit-{saved_id}"))
             .is_some()
     }));
+    reveal_theme_actions(&mut app, &saved_id);
     app.click(&format!("settings-theme-edit-{saved_id}"));
     assert!(app.wait_until(|app| app.find("settings-editor").is_some()));
     assert!(
@@ -1758,13 +1802,10 @@ fn themes_list_duplicates_edits_and_confirms_delete_in_place() {
     app.click("settings-btn");
     wait_settings_open(&mut app);
 
-    assert!(app.find("settings-theme-duplicate-included-dark").is_some());
-    assert!(
-        app.find("settings-theme-duplicate-included-light")
-            .is_some()
-    );
-    assert!(app.find("settings-theme-edit-included-dark").is_none());
-    assert!(app.find("settings-theme-delete-included-light").is_none());
+    assert!(app.find("settings-theme-duplicate-base-dark").is_some());
+    assert!(app.find("settings-theme-duplicate-base-light").is_some());
+    assert!(app.find("settings-theme-edit-base-dark").is_none());
+    assert!(app.find("settings-theme-delete-base-light").is_none());
 
     // Save a first custom theme with the default generated name.
     app.click("settings-theme-new-dark");
@@ -1782,8 +1823,9 @@ fn themes_list_duplicates_edits_and_confirms_delete_in_place() {
     assert!(app.find("settings-theme-edit-theme-1").is_some());
     assert!(app.find("settings-theme-delete-theme-1").is_some());
 
-    // Duplicate an included theme into a second custom theme and rename it.
-    app.click("settings-theme-duplicate-included-dark");
+    // Duplicate the base theme into a second custom theme and rename it.
+    reveal_theme_actions(&mut app, "base-dark");
+    app.click("settings-theme-duplicate-base-dark");
     assert!(app.wait_until(|app| app.find("settings-editor").is_some()));
     assert_eq!(app.text("settings-theme-name"), "Zeron Dark copia 2");
     app.fill("settings-theme-name", "Duplicado");
@@ -1803,6 +1845,7 @@ fn themes_list_duplicates_edits_and_confirms_delete_in_place() {
     }
 
     // Duplicating a custom theme copies its tokens and opens a new draft.
+    reveal_theme_actions(&mut app, "theme-1");
     app.click("settings-theme-duplicate-theme-1");
     assert!(app.wait_until(|app| app.find("settings-editor").is_some()));
     assert_eq!(app.text("settings-theme-name"), "Zeron Dark copia copia");
@@ -1814,6 +1857,7 @@ fn themes_list_duplicates_edits_and_confirms_delete_in_place() {
     // Edit an existing theme: saving keeps assignments and updates its tokens.
     app.keys("cmd+,");
     wait_settings_open(&mut app);
+    reveal_theme_actions(&mut app, "theme-1");
     app.click("settings-theme-edit-theme-1");
     assert!(app.wait_until(|app| app.find("settings-editor").is_some()));
     assert_eq!(app.text("settings-theme-name"), "Zeron Dark copia");
@@ -1835,6 +1879,7 @@ fn themes_list_duplicates_edits_and_confirms_delete_in_place() {
     }
 
     // Delete confirms in place, and cancelling restores the normal actions.
+    reveal_theme_actions(&mut app, "theme-2");
     app.click("settings-theme-delete-theme-2");
     assert!(app.wait_until(|app| app.find("settings-theme-confirm-theme-2").is_some()));
     assert!(app.find("settings-theme-cancel-delete-theme-2").is_some());
@@ -1844,6 +1889,7 @@ fn themes_list_duplicates_edits_and_confirms_delete_in_place() {
         app.find("settings-theme-confirm-theme-2").is_none()
             && app.find("settings-theme-delete-theme-2").is_some()
     }));
+    reveal_theme_actions(&mut app, "theme-2");
     app.click("settings-theme-delete-theme-2");
     assert!(app.wait_until(|app| app.find("settings-theme-confirm-theme-2").is_some()));
     app.click("settings-theme-confirm-theme-2");
@@ -1881,8 +1927,9 @@ fn system_mode_uses_assigned_dark_and_light_themes_and_follows_appearance() {
     }));
     assert_eq!(main_panel_fill(&mut app), Color(0x11, 0x22, 0x33, 255));
 
-    // Light custom theme from the included light theme, surface #445566.
-    app.click("settings-theme-duplicate-included-light");
+    // Light custom theme from the base light theme, surface #445566.
+    reveal_theme_actions(&mut app, "base-light");
+    app.click("settings-theme-duplicate-base-light");
     assert!(app.wait_until(|app| app.find("settings-editor").is_some()));
     filter_tokens(&mut app, "Superficie base");
     assert!(app.wait_until(|app| app.find("settings-token-reviu-surface-hex").is_some()));
@@ -2574,15 +2621,15 @@ fn editor_token_controls_validate_keep_focus_caret_and_reset_space() {
 }
 
 #[test]
-fn menu_use_included_works_while_settings_is_open_and_when_a_theme_is_unreadable() {
+fn menu_use_base_works_while_settings_is_open_and_when_a_theme_is_unreadable() {
     let harness = harness();
     let (desktop, mut app) = ready_shell(&harness);
     let commands = app.host.commands().get();
     let command = commands
         .iter()
-        .find(|command| command.id == "theme_use_included")
+        .find(|command| command.id == "theme_use_base")
         .expect("menu command missing");
-    assert_eq!(command.title, "Usar temas incluidos");
+    assert_eq!(command.title, "Usar temas por defecto");
     assert_eq!(command.menu, "Reviu");
     assert!(command.key.is_none());
 
@@ -2604,7 +2651,7 @@ fn menu_use_included_works_while_settings_is_open_and_when_a_theme_is_unreadable
     assert!(app.wait_until(|app| app.find("settings-token-reviu-surface-hex").is_some()));
     app.fill("settings-token-reviu-surface-hex", "#223344");
     assert!(app.wait_until(|app| main_panel_fill(app) == Color(0x22, 0x33, 0x44, 255)));
-    assert!(app.host.run_command("theme_use_included"));
+    assert!(app.host.run_command("theme_use_base"));
     app.settle();
     app.frames(2);
     assert!(
@@ -2615,7 +2662,7 @@ fn menu_use_included_works_while_settings_is_open_and_when_a_theme_is_unreadable
                 && app.find("settings-appearance").is_some()
                 && app.shown("settings-modal")
         }),
-        "use included did not clear draft and assignments in settings: {}",
+        "use base did not clear draft and assignments in settings: {}",
         app.tree()
     );
     {
@@ -2623,7 +2670,7 @@ fn menu_use_included_works_while_settings_is_open_and_when_a_theme_is_unreadable
         assert_eq!(
             state.settings.themes.len(),
             1,
-            "use included deleted saved themes"
+            "use base deleted saved themes"
         );
         assert_eq!(state.settings.themes[0].id.as_str(), "theme-1");
     }
@@ -2658,7 +2705,7 @@ fn menu_use_included_works_while_settings_is_open_and_when_a_theme_is_unreadable
     assert_eq!(main_panel_fill(&mut app), Color(0x10, 0x20, 0x30, 255));
     app.click("settings-btn");
     wait_settings_open(&mut app);
-    assert!(app.host.run_command("theme_use_included"));
+    assert!(app.host.run_command("theme_use_base"));
     app.settle();
     app.frames(2);
     assert!(app.wait_until(|_| {
@@ -2709,7 +2756,7 @@ fn sidebar_theme_tooltip_names_the_worn_theme_and_draft_button_is_inert() {
 
     let harness = harness();
     let (desktop, mut app) = ready_shell(&harness);
-    desktop.apply(Msg::Theme(ThemeMsg::Create(ThemeSource::Included(
+    desktop.apply(Msg::Theme(ThemeMsg::Create(ThemeSource::Base(
         Appearance::Dark,
     ))));
     app.frames(2);
@@ -2757,14 +2804,13 @@ fn arrows_move_between_themes_and_never_reach_their_actions() {
     };
     app.click("settings-btn");
     wait_settings_open(&mut app);
-    let first = app
-        .find("settings-theme-use-included-dark")
-        .expect("first row");
+    let first = app.find("settings-theme-use-base-dark").expect("first row");
     app.ui.input.focus(&app.ui.scene, Some(first));
     app.keys("ArrowDown");
-    assert_eq!(assigned(&desktop).as_deref(), Some("theme-1"));
+    assert_eq!(assigned(&desktop).as_deref(), Some("catppuccin-mocha"));
     assert!(desktop.state.borrow().theme_draft.is_none());
 
+    reveal_theme_actions(&mut app, "theme-2");
     app.click("settings-theme-delete-theme-2");
     assert!(app.wait_until(|app| app.find("settings-theme-confirm-theme-2").is_some()));
     let row = app.find("settings-theme-use-theme-1");
@@ -2786,12 +2832,15 @@ fn themes_cannot_change_until_settings_load() {
     wait_settings_open(&mut app);
     for id in [
         "settings-theme-new-dark",
-        "settings-theme-duplicate-included-light",
+        "settings-theme-duplicate-base-light",
+        "settings-theme-use-tokyo-night",
     ] {
         assert!(node_disabled(&mut app, id), "{id} is enabled");
         app.click(id);
     }
+    app.click("settings-theme-name-tokyo-night");
     assert!(desktop.state.borrow().theme_draft.is_none());
+    assert!(desktop.state.borrow().settings.dark_theme.is_none());
     assert!(harness.saved().is_empty());
     assert_eq!(app.error(), None);
 }
@@ -2834,18 +2883,18 @@ fn choosing_a_theme_row_assigns_it_to_its_appearance() {
             .get(node)
             .and_then(|node| node.checked)
     };
-    assert_eq!(checked(&mut app, "included-dark"), Some(true));
+    assert_eq!(checked(&mut app, "base-dark"), Some(true));
     assert_eq!(checked(&mut app, "theme-1"), Some(false));
 
-    app.click("settings-theme-use-theme-1");
+    click_theme_tile(&mut app, "theme-1");
     assert!(app.wait_until(|app| main_panel_fill(app) == Color(0x11, 0x22, 0x33, 255)));
     wait_saved(&mut app, &harness, |s| {
         s.dark_theme.as_ref().map(|id| id.as_str()) == Some("theme-1") && s.light_theme.is_none()
     });
     assert_eq!(checked(&mut app, "theme-1"), Some(true));
-    assert_eq!(checked(&mut app, "included-dark"), Some(false));
+    assert_eq!(checked(&mut app, "base-dark"), Some(false));
 
-    app.click("settings-theme-use-theme-2");
+    click_theme_tile(&mut app, "theme-2");
     assert!(app.wait_until(|_| {
         desktop
             .state
@@ -2857,10 +2906,10 @@ fn choosing_a_theme_row_assigns_it_to_its_appearance() {
             == Some("theme-2")
     }));
 
-    app.click("settings-theme-use-included-dark");
+    click_theme_tile(&mut app, "base-dark");
     assert!(app.wait_until(|_| desktop.state.borrow().settings.dark_theme.is_none()));
     assert!(app.wait_until(|app| main_panel_fill(app) == Color(0x16, 0x16, 0x17, 255)));
-    app.click("settings-theme-use-included-light");
+    click_theme_tile(&mut app, "base-light");
     assert!(app.wait_until(|_| desktop.state.borrow().settings.light_theme.is_none()));
     assert_eq!(app.error(), None);
 }
@@ -3529,4 +3578,331 @@ fn settings_rows_keep_their_insets() {
     let mono = format!("{:?}", scene.font(patterns).family);
     assert!(mono.contains("JetBrains"), "{mono}");
     assert_eq!(scene.font(patterns).weight, 300);
+}
+
+#[test]
+fn appearance_grid_shows_base_included_and_custom_cards_for_each_appearance() {
+    use reviu_core::domain::theme::{Appearance, CustomTheme, ThemeId, included_themes};
+    let initial = Settings {
+        themes: vec![
+            CustomTheme {
+                id: ThemeId::new("theme-1"),
+                name: "Oscuro propio".to_string(),
+                base: Appearance::Dark,
+                tokens: std::collections::BTreeMap::new(),
+            },
+            CustomTheme {
+                id: ThemeId::new("theme-2"),
+                name: "Claro propio".to_string(),
+                base: Appearance::Light,
+                tokens: std::collections::BTreeMap::new(),
+            },
+        ],
+        ..Settings::default()
+    };
+    let harness = harness_with(initial);
+    let (_, mut app) = ready_shell(&harness);
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    assert!(app.find("settings-themes-dark").is_some());
+    assert!(app.find("settings-themes-light").is_some());
+    assert!(app.find("settings-theme-row-base-dark").is_some());
+    assert!(app.find("settings-theme-row-base-light").is_some());
+    assert!(app.find("settings-theme-row-theme-1").is_some());
+    assert!(app.find("settings-theme-row-theme-2").is_some());
+    for theme in included_themes() {
+        let row = format!("settings-theme-row-{}", theme.id);
+        assert!(app.find(&row).is_some(), "missing {row}");
+        assert!(
+            app.find(&format!("settings-theme-duplicate-{}", theme.id))
+                .is_some()
+        );
+        assert!(
+            app.find(&format!("settings-theme-edit-{}", theme.id))
+                .is_none()
+        );
+        assert!(
+            app.find(&format!("settings-theme-delete-{}", theme.id))
+                .is_none()
+        );
+    }
+    assert!(app.find("settings-theme-duplicate-base-dark").is_some());
+    assert!(app.find("settings-theme-edit-base-dark").is_none());
+    assert!(app.find("settings-theme-edit-theme-1").is_some());
+    assert!(app.find("settings-theme-delete-theme-1").is_some());
+    assert!(app.find("settings-theme-edit-theme-2").is_some());
+    assert!(app.find("settings-theme-delete-theme-2").is_some());
+    assert_eq!(theme_checked(&mut app, "base-dark"), Some(true));
+    assert_eq!(theme_checked(&mut app, "base-light"), Some(true));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn choosing_an_included_card_assigns_it_and_only_that_card_reads_checked() {
+    use reviu_core::domain::theme::{Appearance, included_themes};
+    let harness = harness();
+    let (desktop, mut app) = ready_shell(&harness);
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    assert_eq!(theme_checked(&mut app, "base-dark"), Some(true));
+    assert_eq!(theme_checked(&mut app, "tokyo-night"), Some(false));
+
+    click_theme_tile(&mut app, "tokyo-night");
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .settings
+            .dark_theme
+            .as_ref()
+            .map(|id| id.as_str())
+            == Some("tokyo-night")
+    }));
+    wait_saved(&mut app, &harness, |s| {
+        s.dark_theme.as_ref().map(|id| id.as_str()) == Some("tokyo-night")
+            && s.light_theme.is_none()
+    });
+    assert!(app.wait_until(|app| theme_checked(app, "tokyo-night") == Some(true)));
+    assert!(app.wait_until(|app| main_panel_fill(app) == Color(0x1a, 0x1b, 0x26, 255)));
+    assert_eq!(theme_checked(&mut app, "base-dark"), Some(false));
+    for theme in included_themes()
+        .iter()
+        .filter(|theme| theme.base == Appearance::Dark && theme.id.as_str() != "tokyo-night")
+    {
+        assert_eq!(
+            theme_checked(&mut app, theme.id.as_str()),
+            Some(false),
+            "{} should be unchecked",
+            theme.id
+        );
+    }
+    assert_eq!(theme_checked(&mut app, "base-light"), Some(true));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn the_name_under_a_preview_chooses_the_theme_too() {
+    let harness = harness();
+    let (desktop, mut app) = ready_shell(&harness);
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    scroll_card_into_view(&mut app, "tokyo-night");
+    app.click("settings-theme-name-tokyo-night");
+    wait_saved(&mut app, &harness, |s| {
+        s.dark_theme.as_ref().map(|id| id.as_str()) == Some("tokyo-night")
+    });
+    assert!(app.wait_until(|app| theme_checked(app, "tokyo-night") == Some(true)));
+    assert_eq!(
+        desktop.state.borrow().settings.light_theme,
+        None,
+        "the name chose for the other appearance"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_custom_theme_holding_an_included_id_takes_its_place_in_the_grid() {
+    use reviu_core::domain::theme::{Appearance, CustomTheme, ThemeId};
+    let custom = |base: Appearance| CustomTheme {
+        id: ThemeId::new("tokyo-night"),
+        name: "Mío".to_string(),
+        base,
+        tokens: Default::default(),
+    };
+    let names =
+        |app: &mut TestApp, name: &str| app.texts().iter().filter(|text| *text == name).count();
+
+    // Same appearance: one card, the custom one, and choosing it wears it.
+    let harness = harness_with(Settings {
+        themes: vec![custom(Appearance::Dark)],
+        ..Settings::default()
+    });
+    let (_, mut app) = ready_shell(&harness);
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    assert_eq!(names(&mut app, "Mío"), 1);
+    assert_eq!(names(&mut app, "Tokyo Night"), 0);
+    assert!(app.find("settings-theme-edit-tokyo-night").is_some());
+    click_theme_tile(&mut app, "tokyo-night");
+    wait_saved(&mut app, &harness, |s| {
+        s.dark_theme.as_ref().map(|id| id.as_str()) == Some("tokyo-night")
+    });
+    assert!(app.wait_until(|app| theme_checked(app, "tokyo-night") == Some(true)));
+    assert_eq!(theme_checked(&mut app, "base-dark"), Some(false));
+    assert_eq!(app.error(), None);
+
+    // Other appearance: no dark card is left to save an id that would not
+    // resolve, and the card sits among the light themes.
+    let harness = harness_with(Settings {
+        themes: vec![custom(Appearance::Light)],
+        ..Settings::default()
+    });
+    let (_, mut app) = ready_shell(&harness);
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    assert_eq!(names(&mut app, "Mío"), 1);
+    assert_eq!(names(&mut app, "Tokyo Night"), 0);
+    let light = app.bounds("settings-themes-light");
+    let card = app.bounds("settings-theme-row-tokyo-night");
+    assert!(
+        card.y >= light.y - 0.01,
+        "the card is not among the light themes: {card:?} vs {light:?}"
+    );
+    click_theme_tile(&mut app, "tokyo-night");
+    wait_saved(&mut app, &harness, |s| {
+        s.light_theme.as_ref().map(|id| id.as_str()) == Some("tokyo-night")
+            && s.dark_theme.is_none()
+    });
+    assert_eq!(theme_checked(&mut app, "base-dark"), Some(true));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_delete_question_at_the_edge_of_the_page_is_answered_with_one_click() {
+    use reviu_core::domain::theme::{Appearance, CustomTheme, ThemeId};
+    let harness = harness_with(Settings {
+        themes: vec![CustomTheme {
+            id: ThemeId::new("theme-1"),
+            name: "Uno".to_string(),
+            base: Appearance::Dark,
+            tokens: Default::default(),
+        }],
+        ..Settings::default()
+    });
+    let (desktop, mut app) = ready_shell(&harness);
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    // The card's name sits 4 pt above the bottom of the scrolled page, where
+    // focusing a button scrolls it into view.
+    let content = app.bounds("settings-content");
+    let row = app.bounds("settings-theme-row-theme-1");
+    app.scroll(
+        "settings-content",
+        row.y + row.height - (content.y + content.height) + 4.,
+    );
+    app.frames(2);
+    app.hover("settings-theme-row-theme-1");
+    assert!(app.wait_until(|app| app.shown("settings-theme-delete-theme-1")));
+    app.frames(10);
+    app.click("settings-theme-delete-theme-1");
+    assert!(app.wait_until(|app| app.find("settings-theme-confirm-theme-1").is_some()));
+    let cancel = app.find("settings-theme-cancel-delete-theme-1");
+    assert_eq!(
+        app.ui.input.focused(),
+        cancel,
+        "focus did not move to the safe answer"
+    );
+    app.click("settings-theme-cancel-delete-theme-1");
+    assert!(
+        app.wait_until(|app| app.find("settings-theme-confirm-theme-1").is_none()),
+        "one click did not close the question"
+    );
+    assert_eq!(desktop.state.borrow().settings.themes.len(), 1);
+
+    // Cancelled from the keyboard with the pointer elsewhere, focus returns
+    // to the button that asked.
+    app.hover("settings-theme-row-theme-1");
+    assert!(app.wait_until(|app| app.shown("settings-theme-delete-theme-1")));
+    app.click("settings-theme-delete-theme-1");
+    assert!(app.wait_until(|app| app.find("settings-theme-confirm-theme-1").is_some()));
+    app.hover("settings-theme");
+    app.frames(20);
+    app.keys("Enter");
+    assert!(app.wait_until(|app| app.find("settings-theme-confirm-theme-1").is_none()));
+    assert_eq!(
+        app.ui.input.focused(),
+        app.find("settings-theme-delete-theme-1"),
+        "focus did not return to the delete button"
+    );
+    assert!(app.wait_until(|app| app.shown("settings-theme-delete-theme-1")));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn duplicating_an_included_card_opens_the_editor_named_after_it() {
+    use reviu_core::domain::theme::{Appearance, included_themes};
+    let harness = harness();
+    let (desktop, mut app) = ready_shell(&harness);
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    reveal_theme_actions(&mut app, "tokyo-night");
+    app.click("settings-theme-duplicate-tokyo-night");
+    assert!(app.wait_until(|app| app.find("settings-editor").is_some()));
+    assert_eq!(app.text("settings-theme-name"), "Tokyo Night copia");
+    {
+        let state = desktop.state.borrow();
+        let draft = state.theme_draft.as_ref().expect("draft");
+        let included = included_themes()
+            .iter()
+            .find(|theme| theme.id.as_str() == "tokyo-night")
+            .expect("tokyo-night included");
+        assert_eq!(draft.theme.base, Appearance::Dark);
+        assert_eq!(draft.theme.tokens, included.tokens);
+    }
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn appearance_grid_has_four_equal_cards_per_row_inside_the_page() {
+    use reviu_core::domain::theme::{Appearance, included_themes};
+    let harness = harness();
+    let (_, mut app) = ready_shell(&harness);
+    app.click("settings-btn");
+    wait_settings_open(&mut app);
+    let page = app.bounds("settings-page");
+    let first_row = ["base-dark", "catppuccin-mocha", "dracula", "github-dark"];
+    let mut cards = Vec::new();
+    for row_id in first_row {
+        let row = app.bounds(&format!("settings-theme-row-{row_id}"));
+        let tile = app.bounds(&format!("settings-theme-use-{row_id}"));
+        cards.push((row, tile));
+    }
+    let y = cards[0].0.y;
+    let width = cards[0].0.width;
+    for (row, tile) in &cards {
+        assert!((row.y - y).abs() < 0.01, "card {row:?} not on first row");
+        assert!(
+            (row.width - width).abs() < 0.01,
+            "card widths differ: {} vs {width}",
+            row.width
+        );
+        assert!(
+            (tile.height - 84.).abs() < 0.01,
+            "tile height is {}",
+            tile.height
+        );
+    }
+    assert!(
+        (cards[0].1.x - page.x).abs() < 0.01,
+        "tiles do not line up with the page"
+    );
+    let last = cards[3].1;
+    assert!(
+        ((last.x + last.width) - (page.x + page.width)).abs() < 0.01,
+        "last tile does not reach the page edge"
+    );
+    for appearance in [Appearance::Dark, Appearance::Light] {
+        let base = match appearance {
+            Appearance::Dark => "base-dark",
+            Appearance::Light => "base-light",
+        };
+        let ids = std::iter::once(base.to_string()).chain(
+            included_themes()
+                .iter()
+                .filter(|theme| theme.base == appearance)
+                .map(|theme| theme.id.to_string()),
+        );
+        for id in ids {
+            let tile = app.bounds(&format!("settings-theme-use-{id}"));
+            assert!(
+                tile.x >= page.x - 0.01 && tile.x + tile.width <= page.x + page.width + 0.01,
+                "{id} extends past the page horizontally: {tile:?} vs {page:?}"
+            );
+            assert!(
+                tile.y >= page.y - 0.01 && tile.y + tile.height <= page.y + page.height + 0.01,
+                "{id} extends past the page vertically: {tile:?} vs {page:?}"
+            );
+        }
+    }
+    assert_eq!(app.error(), None);
 }

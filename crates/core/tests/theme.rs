@@ -6,7 +6,8 @@ use reviu_core::app::state::{
 };
 use reviu_core::app::view;
 use reviu_core::domain::theme::{
-    Appearance, CustomTheme, ThemeId, TokenGroup, TokenKind, catalog, next_theme_id, parse_token,
+    Appearance, CustomTheme, ThemeId, ThemeNameError, TokenGroup, TokenKind, catalog,
+    check_theme_name, included_themes, next_theme_id, offered_included_themes, parse_token,
     token_spec,
 };
 use reviu_core::domain::workspace::Repo;
@@ -70,6 +71,45 @@ fn catalog_groups_labels_and_kinds_are_consistent() {
     assert!(!names.contains("background"));
     assert!(!names.contains("scrollbar.track"));
     assert!(!names.contains("backdrop"));
+}
+
+#[test]
+fn included_themes_hold_canonical_colours_under_unique_ids_and_names() {
+    let mut ids = BTreeSet::new();
+    let mut names = BTreeSet::from([
+        Appearance::Dark.base_name().to_lowercase(),
+        Appearance::Light.base_name().to_lowercase(),
+    ]);
+    for theme in included_themes() {
+        assert!(ids.insert(theme.id.as_str()), "duplicate id {}", theme.id);
+        assert!(
+            names.insert(theme.name.to_lowercase()),
+            "duplicate name {}",
+            theme.name
+        );
+        assert!(
+            !theme.id.as_str().starts_with("theme-"),
+            "{} reads as a custom theme's id",
+            theme.id
+        );
+        for (name, value) in &theme.tokens {
+            let token = spec(name);
+            assert_eq!(token.kind, TokenKind::Color, "{name} in {}", theme.id);
+            assert_eq!(
+                parse_token(token, value).as_deref(),
+                Some(value.as_str()),
+                "{name} in {}",
+                theme.id
+            );
+        }
+    }
+    for base in [Appearance::Dark, Appearance::Light] {
+        let count = included_themes()
+            .iter()
+            .filter(|theme| theme.base == base)
+            .count();
+        assert!(count >= 5, "{count} included {} themes", base.id());
+    }
 }
 
 #[test]
@@ -252,7 +292,7 @@ fn create_copies_source_and_picks_a_free_name_and_next_id() {
     assert!(
         theme_msg(
             &mut state,
-            ThemeMsg::Create(ThemeSource::Included(Appearance::Dark))
+            ThemeMsg::Create(ThemeSource::Base(Appearance::Dark))
         )
         .is_empty()
     );
@@ -324,7 +364,7 @@ fn edit_opens_theme_and_create_edit_respect_unsaved_draft() {
     let before = state.theme_draft.clone();
     theme_msg(
         &mut state,
-        ThemeMsg::Create(ThemeSource::Included(Appearance::Light)),
+        ThemeMsg::Create(ThemeSource::Base(Appearance::Light)),
     );
     assert_eq!(state.theme_draft, before);
     theme_msg(&mut state, ThemeMsg::Edit(ThemeId::new("theme-2")));
@@ -348,7 +388,7 @@ fn before_settings_load_only_discard_acts() {
     state.theme_draft = Some(draft.clone());
     let settings = state.settings.clone();
     for message in [
-        ThemeMsg::Create(ThemeSource::Included(Appearance::Dark)),
+        ThemeMsg::Create(ThemeSource::Base(Appearance::Dark)),
         ThemeMsg::Edit(ThemeId::new("theme-1")),
         ThemeMsg::Rename("Otro".to_string()),
         ThemeMsg::SetToken {
@@ -363,7 +403,7 @@ fn before_settings_load_only_discard_acts() {
             appearance: Appearance::Dark,
             theme: Some(ThemeId::new("theme-1")),
         },
-        ThemeMsg::UseIncluded,
+        ThemeMsg::UseBase,
     ] {
         let effects = theme_msg(&mut state, message);
         assert!(effects.is_empty());
@@ -388,7 +428,7 @@ fn set_token_validates_canonicalizes_and_reset_removes_overrides() {
     let mut state = state_with(Settings::default());
     theme_msg(
         &mut state,
-        ThemeMsg::Create(ThemeSource::Included(Appearance::Dark)),
+        ThemeMsg::Create(ThemeSource::Base(Appearance::Dark)),
     );
     assert_eq!(draft(&state).theme.tokens.len(), 0);
 
@@ -465,7 +505,7 @@ fn save_validates_trims_assigns_new_and_preserves_existing_assignments() {
     let mut state = state_with(settings.clone());
     theme_msg(
         &mut state,
-        ThemeMsg::Create(ThemeSource::Included(Appearance::Light)),
+        ThemeMsg::Create(ThemeSource::Base(Appearance::Light)),
     );
     let draft = state.theme_draft.clone().expect("draft");
 
@@ -528,14 +568,14 @@ fn save_validates_trims_assigns_new_and_preserves_existing_assignments() {
 
     theme_msg(
         &mut state,
-        ThemeMsg::Create(ThemeSource::Included(Appearance::Dark)),
+        ThemeMsg::Create(ThemeSource::Base(Appearance::Dark)),
     );
     theme_msg(&mut state, ThemeMsg::Rename("uno renombrado".to_string()));
     assert!(theme_msg(&mut state, ThemeMsg::Save).is_empty());
 }
 
 #[test]
-fn delete_clears_assignments_and_draft_use_included_clears_both() {
+fn delete_clears_assignments_and_draft_use_base_clears_both() {
     let settings = Settings {
         themes: vec![
             theme("theme-1", "Uno", Appearance::Dark, &[]),
@@ -570,9 +610,9 @@ fn delete_clears_assignments_and_draft_use_included_clears_both() {
     });
     theme_msg(
         &mut state,
-        ThemeMsg::Create(ThemeSource::Included(Appearance::Dark)),
+        ThemeMsg::Create(ThemeSource::Base(Appearance::Dark)),
     );
-    let effects = theme_msg(&mut state, ThemeMsg::UseIncluded);
+    let effects = theme_msg(&mut state, ThemeMsg::UseBase);
     assert!(state.theme_draft.is_none());
     assert!(state.settings.dark_theme.is_none());
     assert!(state.settings.light_theme.is_none());
@@ -633,13 +673,13 @@ fn assign_sets_the_requested_appearance_and_saves_only_loaded() {
 }
 
 #[test]
-fn only_save_assign_and_use_included_request_a_settings_save() {
+fn only_save_assign_and_use_base_request_a_settings_save() {
     let mut state = state_with(Settings {
         themes: vec![theme("theme-1", "Uno", Appearance::Dark, &[])],
         ..Settings::default()
     });
     for message in [
-        ThemeMsg::Create(ThemeSource::Included(Appearance::Dark)),
+        ThemeMsg::Create(ThemeSource::Base(Appearance::Dark)),
         ThemeMsg::Rename("Nombre".to_string()),
         ThemeMsg::SetToken {
             token: "reviu.accent".to_string(),
@@ -660,11 +700,11 @@ fn only_save_assign_and_use_included_request_a_settings_save() {
             appearance: Appearance::Dark,
             theme: Some(ThemeId::new("theme-1")),
         },
-        ThemeMsg::UseIncluded,
+        ThemeMsg::UseBase,
     ] {
         theme_msg(
             &mut state,
-            ThemeMsg::Create(ThemeSource::Included(Appearance::Dark)),
+            ThemeMsg::Create(ThemeSource::Base(Appearance::Dark)),
         );
         theme_msg(&mut state, ThemeMsg::Rename("Guardable".to_string()));
         assert_eq!(
@@ -679,7 +719,7 @@ fn draft_survives_a_project_load() {
     let mut state = state_with(Settings::default());
     theme_msg(
         &mut state,
-        ThemeMsg::Create(ThemeSource::Included(Appearance::Light)),
+        ThemeMsg::Create(ThemeSource::Base(Appearance::Light)),
     );
     theme_msg(
         &mut state,
@@ -712,7 +752,7 @@ fn draft_survives_a_project_load() {
 }
 
 #[test]
-fn resolution_falls_back_to_included_and_first_duplicate_wins() {
+fn resolution_falls_back_to_the_base_and_first_duplicate_wins() {
     let settings = Settings {
         themes: vec![
             theme("theme-1", "Uno", Appearance::Dark, &[]),
@@ -799,7 +839,7 @@ fn filter_is_case_and_accent_insensitive_over_label_group_and_name() {
     let mut state = state_with(Settings::default());
     theme_msg(
         &mut state,
-        ThemeMsg::Create(ThemeSource::Included(Appearance::Dark)),
+        ThemeMsg::Create(ThemeSource::Base(Appearance::Dark)),
     );
     theme_msg(&mut state, ThemeMsg::Filter("TIPOGRAFIA".to_string()));
     let view = view::themes(&state);
@@ -866,7 +906,7 @@ fn draft_view_reports_name_errors_and_dirty_state() {
     theme_msg(&mut state, ThemeMsg::Discard);
     theme_msg(
         &mut state,
-        ThemeMsg::Create(ThemeSource::Included(Appearance::Light)),
+        ThemeMsg::Create(ThemeSource::Base(Appearance::Light)),
     );
     let view = view::themes(&state);
     let draft = view.draft.expect("draft");
@@ -881,4 +921,142 @@ fn draft_view_reports_name_errors_and_dirty_state() {
         Some("Ya existe un tema con ese nombre")
     );
     assert!(!draft.can_save);
+}
+
+#[test]
+fn create_from_an_included_theme_copies_its_base_tokens_and_free_name() {
+    let included = included_themes()
+        .iter()
+        .find(|theme| theme.id.as_str() == "tokyo-night")
+        .expect("tokyo-night included");
+    let mut state = state_with(Settings {
+        themes: vec![theme("theme-1", "Tokyo Night copia", Appearance::Dark, &[])],
+        ..Settings::default()
+    });
+    assert!(
+        theme_msg(
+            &mut state,
+            ThemeMsg::Create(ThemeSource::Included(included.id.clone()))
+        )
+        .is_empty()
+    );
+    let draft = draft(&state);
+    assert_eq!(draft.theme.base, included.base);
+    assert_eq!(draft.theme.tokens, included.tokens);
+    assert_eq!(draft.theme.name, "Tokyo Night copia 2");
+    assert!(draft.saved.is_none());
+
+    theme_msg(&mut state, ThemeMsg::Discard);
+    theme_msg(
+        &mut state,
+        ThemeMsg::Create(ThemeSource::Included(ThemeId::new("missing"))),
+    );
+    assert!(state.theme_draft.is_none());
+
+    // An included theme a custom one stands in for is not a source either.
+    let mut state = state_with(Settings {
+        themes: vec![theme("tokyo-night", "Mine", Appearance::Dark, &[])],
+        ..Settings::default()
+    });
+    theme_msg(
+        &mut state,
+        ThemeMsg::Create(ThemeSource::Included(ThemeId::new("tokyo-night"))),
+    );
+    assert!(state.theme_draft.is_none());
+}
+
+#[test]
+fn an_assigned_included_id_resolves_for_its_appearance_and_custom_same_id_wins() {
+    let included = included_themes()
+        .iter()
+        .find(|theme| theme.id.as_str() == "tokyo-night")
+        .expect("tokyo-night included");
+    assert_eq!(included.base, Appearance::Dark);
+    let state = state_with(Settings {
+        dark_theme: Some(included.id.clone()),
+        light_theme: Some(included.id.clone()),
+        ..Settings::default()
+    });
+    let view = view::themes(&state);
+    assert_eq!(view.dark, Some(included.id.clone()));
+    assert_eq!(view.light, None);
+
+    let state = state_with(Settings {
+        themes: vec![theme("tokyo-night", "Mine", Appearance::Light, &[])],
+        dark_theme: Some(ThemeId::new("tokyo-night")),
+        light_theme: Some(ThemeId::new("tokyo-night")),
+        ..Settings::default()
+    });
+    let view = view::themes(&state);
+    assert_eq!(view.dark, None, "the custom theme with the same id decides");
+    assert_eq!(view.light, Some(ThemeId::new("tokyo-night")));
+    // The picker offers one theme under an id, so the included one steps aside.
+    assert!(offered_included_themes(&state.settings.themes).all(|theme| theme.id != included.id));
+    assert_eq!(
+        offered_included_themes(&state.settings.themes).count(),
+        included_themes().len() - 1
+    );
+    assert_eq!(
+        offered_included_themes(&[]).count(),
+        included_themes().len()
+    );
+}
+
+#[test]
+fn included_theme_names_are_rejected_as_custom_names() {
+    let included = included_themes()
+        .iter()
+        .find(|theme| theme.id.as_str() == "tokyo-night")
+        .expect("tokyo-night included");
+    assert_eq!(
+        check_theme_name(included.name, &[], None),
+        Err(ThemeNameError::Duplicate)
+    );
+    assert_eq!(
+        check_theme_name(&included.name.to_uppercase(), &[], None),
+        Err(ThemeNameError::Duplicate)
+    );
+}
+
+#[test]
+fn a_theme_saved_under_an_included_name_keeps_it_while_its_tokens_change() {
+    let saved = ThemeId::new("theme-1");
+    let themes = vec![
+        theme("theme-1", "Tokyo Night", Appearance::Dark, &[]),
+        theme("theme-2", "Otro", Appearance::Dark, &[]),
+    ];
+    assert_eq!(
+        check_theme_name(" tokyo night ", &themes, Some(&saved)),
+        Ok("tokyo night".to_string())
+    );
+    assert_eq!(
+        check_theme_name("Nord", &themes, Some(&saved)),
+        Err(ThemeNameError::Duplicate),
+        "renaming to another included name stays refused"
+    );
+    assert_eq!(
+        check_theme_name("Tokyo Night", &themes, Some(&ThemeId::new("theme-2"))),
+        Err(ThemeNameError::Duplicate),
+        "another theme cannot take it"
+    );
+
+    let mut state = state_with(Settings {
+        themes,
+        ..Settings::default()
+    });
+    theme_msg(&mut state, ThemeMsg::Edit(saved));
+    theme_msg(
+        &mut state,
+        ThemeMsg::SetToken {
+            token: "reviu.accent".to_string(),
+            value: "#ff0000".to_string(),
+        },
+    );
+    let draft_view = view::themes(&state).draft.expect("draft");
+    assert_eq!(draft_view.name_error, None);
+    assert!(draft_view.can_save);
+    let effects = theme_msg(&mut state, ThemeMsg::Save);
+    assert_eq!(effects, vec![Effect::SaveSettings(state.settings.clone())]);
+    assert_eq!(state.settings.themes[0].name, "Tokyo Night");
+    assert_eq!(state.settings.themes[0].tokens["reviu.accent"], "#ff0000");
 }

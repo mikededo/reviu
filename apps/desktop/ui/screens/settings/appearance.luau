@@ -1,10 +1,11 @@
 --!strict
--- Apariencia: the mode, then the themes of each appearance. Choosing a row
--- puts that theme on its appearance.
+-- Apariencia: the mode, then the themes of each appearance as preview cards.
+-- Choosing a card puts that theme on its appearance.
 
 require("../../ds/theme")
 local Action = require("../../ds/action")
 local Button = require("../../ds/button")
+local Hover = require("../../ds/hover")
 local Icon = require("../../ds/icon")
 local IconAction = require("../../ds/icon_action")
 local Segmented = require("../../ds/segmented")
@@ -17,129 +18,130 @@ export type Props = {
 	dispatch: (string, any?) -> (),
 }
 
-type RowProps = {
+type Card = {
 	row_id: string,
+	kind: "base" | "included" | "custom",
+	id: string?,
+	name: string,
 	base: string,
-	theme: Model.CustomTheme?,
+	tokens: { [string]: string }?,
+}
+
+type CardProps = {
+	card: Card,
 	worn: () -> boolean,
 	locked: () -> boolean,
 	dispatch: (string, any?) -> (),
 }
 
-local ACTIONS_W = 88
-local INCLUDED = "included"
-
-local ThemeRow = ui.component(function(props: RowProps): Node
+local ThemeCard = ui.component(function(props: CardProps): Node
+	local card = props.card
 	local confirming = ui.use_state(false)
-	local theme = props.theme
-	local name = if theme then theme.name else Model.included_name(props.base)
+	local hovered = ui.use_state(false)
+	local focused = ui.use_state(false)
+	local function focus_on()
+		focused:set(true)
+	end
+	local function focus_off()
+		focused:set(false)
+	end
 
 	local function choose()
-		if not props.worn() then
-			props.dispatch("theme_assign", { base = props.base, id = if theme then theme.id else nil })
+		if not props.locked() and not props.worn() then
+			props.dispatch("theme_assign", { base = card.base, id = card.id })
 		end
 	end
 	local function duplicate()
-		props.dispatch(
-			"theme_create",
-			if theme then { source = "custom", id = theme.id } else { source = INCLUDED, base = props.base }
-		)
+		if card.kind == "base" then
+			props.dispatch("theme_create", { source = "base", base = card.base })
+		elseif card.kind == "included" then
+			props.dispatch("theme_create", { source = "included", id = card.id })
+		else
+			props.dispatch("theme_create", { source = "custom", id = card.id })
+		end
 	end
 
-	-- A radio group's arrows choose whatever they reach. A group of their own
-	-- keeps them off these buttons.
-	local function toolbar(w: number?, children: { Node }): Node
-		return ui.row {
-			role = "toolbar",
-			label = `Acciones de {name}`,
-			focus_group = "horizontal",
-			w = w,
-			shrink = 0,
-			gap = "$space.1",
-			items = "center",
-			justify = "end",
-			table.unpack(children),
-		}
-	end
 	local function icon_action(kind: string, label: string, icon: Icon.Name, run: () -> ()): Node
 		return IconAction {
-			id = `settings-theme-{kind}-{props.row_id}`,
-			label = `{label} {name}`,
+			id = `settings-theme-{kind}-{card.row_id}`,
+			label = `{label} {card.name}`,
 			tooltip = label,
-			size = 28,
-			icon = Icon.view(icon, 14),
+			size = 22,
+			icon = Icon.view(icon, 13),
 			disabled = props.locked,
+			on_focus = focus_on,
+			on_blur = focus_off,
 			on_click = run,
 		}
 	end
-	local function actions(): Node
-		local items: { Node } = { icon_action("duplicate", "Duplicar", "copy", duplicate) }
-		local custom = theme
-		if custom then
-			table.insert(items, 1, icon_action("edit", "Editar", "pencil-simple", function()
-				props.dispatch("theme_edit", custom.id)
-			end))
-			table.insert(items, icon_action("delete", "Eliminar", "trash", function()
-				confirming:set(true)
-			end))
+
+	-- Where focus returns when the delete question is cancelled.
+	local delete_ref = ui.ref()
+	local reveal = ui.computed(function(): boolean
+		return hovered:get() or focused:get()
+	end)
+	local actions_ref = ui.ref()
+	local fade = Hover.motion(actions_ref, { opacity = { 0, 1 } })
+	local revealed = false
+	ui.effect(function()
+		local on = reveal:get()
+		if on ~= revealed then
+			revealed = on
+			fade(on)
 		end
-		return toolbar(ACTIONS_W, items)
-	end
-	local function confirmation(): Node
-		return toolbar(nil, {
-			Action {
-				id = `settings-theme-cancel-delete-{props.row_id}`,
-				text = "Cancelar",
-				tone = "inline",
-				on_click = function()
-					confirming:set(false)
-				end,
-			},
-			Action {
-				id = `settings-theme-confirm-{props.row_id}`,
-				text = "Eliminar",
-				tone = "inline",
-				color = "$danger",
-				on_click = function()
-					confirming:set(false)
-					props.dispatch("theme_delete", (theme :: Model.CustomTheme).id)
-				end,
-			},
-		})
+	end)
+	local function pill_opacity(): number
+		return if reveal:get() then 1 else 0
 	end
 
-	return ui.row {
-		id = `settings-theme-row-{props.row_id}`,
-		w_full = true,
-		h = Layout.ROW_H,
-		relative = true,
-		items = "center",
-		pr = "$space.4",
-		gap = "$space.2",
-		Button {
-			id = `settings-theme-use-{props.row_id}`,
-			role = "radio",
-			label = name,
-			checked = props.worn,
-			grow = 1,
-			shrink = 1,
-			min_w = 0,
-			h_full = true,
-			px = "$space.5",
-			py = 0,
-			gap = "$space.5",
+	local function actions(): Node
+		local items: { Node } = { icon_action("duplicate", "Duplicar", "copy", duplicate) }
+		if card.kind == "custom" then
+			table.insert(items, 1, icon_action("edit", "Editar", "pencil-simple", function()
+				props.dispatch("theme_edit", card.id)
+			end))
+			table.insert(items, ui.row {
+				ref = delete_ref,
+				icon_action("delete", "Eliminar", "trash", function()
+					confirming:set(true)
+				end),
+			})
+		end
+		return ui.row {
+			role = "toolbar",
+			label = `Acciones de {card.name}`,
+			focus_group = "horizontal",
+			ref = actions_ref,
+			absolute = true,
+			top = 10,
+			right = 10,
+			p = 2,
+			gap = 0,
 			items = "center",
-			justify = "start",
-			rounded = 0,
-			bg = "transparent",
-			color = "$text.primary",
+			rounded = "$radius.md",
+			border = 1,
+			border_color = "$border",
+			bg = "$surface.overlay",
+			opacity = pill_opacity,
+			table.unpack(items),
+		}
+	end
+
+	-- The name chooses the theme as the preview does. It adds no Tab stop:
+	-- the preview is the radio.
+	local function caption(): Node
+		return ui.row {
+			id = `settings-theme-name-{card.row_id}`,
+			w_full = true,
+			h = 24,
+			shrink = 0,
+			px = 4,
+			gap = "$space.2",
+			items = "center",
 			cursor = "pointer",
-			hover = { bg = "$hover" },
-			active = { bg = "$pressed" },
-			focus = Layout.FOCUS,
+			focusable = false,
 			on_click = choose,
-			Thumb { base = props.base, tokens = if theme then theme.tokens else nil },
-			Layout.label(name),
+			Layout.label(card.name),
 			ui.row {
 				w = 16,
 				h = 16,
@@ -151,19 +153,135 @@ local ThemeRow = ui.component(function(props: RowProps): Node
 				end,
 				Icon.view("check", 14, "$reviu.accent.ink"),
 			},
+		}
+	end
+
+	local function confirmation(): Node
+		return ui.row {
+			role = "toolbar",
+			label = `Acciones de {card.name}`,
+			focus_group = "horizontal",
+			w_full = true,
+			h = 24,
+			shrink = 0,
+			px = 4,
+			gap = "$space.1",
+			items = "center",
+			justify = "end",
+			-- Focus goes to «Cancelar» as the question appears, which also
+			-- scrolls it into view: zgx scrolls to a control it focuses on a
+			-- press, and a press that moved its button is no click.
+			on_mount = function(el: any)
+				el:focus()
+			end,
+			Action {
+				id = `settings-theme-cancel-delete-{card.row_id}`,
+				text = "Cancelar",
+				tone = "inline",
+				on_click = function()
+					confirming:set(false)
+					local trigger = delete_ref:get()
+					if trigger ~= nil then
+						trigger:focus()
+					end
+				end,
+			},
+			Action {
+				id = `settings-theme-confirm-{card.row_id}`,
+				text = "Eliminar",
+				tone = "inline",
+				color = "$danger",
+				on_click = function()
+					confirming:set(false)
+					if card.id ~= nil then
+						props.dispatch("theme_delete", card.id)
+					end
+				end,
+			},
+		}
+	end
+
+	return ui.column {
+		id = `settings-theme-row-{card.row_id}`,
+		relative = true,
+		w_full = true,
+		gap = "$space.2",
+		items = "stretch",
+		on_hover = function(inside: boolean)
+			hovered:set(inside)
+		end,
+		ui.column {
+			w_full = true,
+			p = 2,
+			border = 2,
+			rounded = 11,
+			border_color = function(): string
+				return if props.worn() then "$accent" else "transparent"
+			end,
+			items = "stretch",
+			Button {
+				id = `settings-theme-use-{card.row_id}`,
+				role = "radio",
+				label = card.name,
+				checked = props.worn,
+				disabled = props.locked,
+				w_full = true,
+				h = 84,
+				p = 0,
+				gap = 0,
+				rounded = "$radius.lg",
+				overflow = "hidden",
+				border = 1,
+				border_color = "$border",
+				hover = { border_color = "$border.strong" },
+				bg = "transparent",
+				cursor = "pointer",
+				focus = Layout.FOCUS,
+				on_click = choose,
+				Thumb { base = card.base, tokens = card.tokens },
+			},
+			actions(),
 		},
 		ui.show(function(): boolean
 			return confirming:get()
-		end, confirmation, actions),
+		end, confirmation, caption),
 	}
 end)
 
 local function theme_group(title: string, base: string, props: Props): Node
-	local custom = ui.computed(function(): { Model.CustomTheme }
-		local out = {}
+	local cards = ui.computed(function(): { Card }
+		local out: { Card } = {
+			{
+				row_id = `base-{base}`,
+				kind = "base",
+				name = Model.base_name(base),
+				base = base,
+			},
+		}
+		for _, theme in Model.included(props.read) do
+			if theme.base == base then
+				local card: Card = {
+					row_id = theme.id,
+					kind = "included",
+					id = theme.id,
+					name = theme.name,
+					base = theme.base,
+					tokens = theme.tokens,
+				}
+				table.insert(out, card)
+			end
+		end
 		for _, theme in Model.custom(props.read) do
 			if theme.base == base then
-				table.insert(out, theme)
+				local card: Card = {
+					row_id = theme.id,
+					kind = "custom",
+					id = theme.id,
+					name = theme.name,
+					base = theme.base,
+					tokens = theme.tokens,
+				}
+				table.insert(out, card)
 			end
 		end
 		return out
@@ -181,43 +299,27 @@ local function theme_group(title: string, base: string, props: Props): Node
 			id = `settings-themes-{base}`,
 			role = "radiogroup",
 			label = title,
-			w_full = true,
+			grid = true,
+			cols = "repeat(auto-fill, minmax(132, 1fr))",
+			gap_x = "$space.2",
+			gap_y = "$space.4",
+			mx = -4,
 			items = "stretch",
-			Layout.card {
-				ThemeRow {
-					row_id = `{INCLUDED}-{base}`,
-					base = base,
+			ui.each(cards, function(card: Card): Node
+				return ThemeCard {
+					card = card,
 					worn = function(): boolean
-						return worn_id() == nil
+						return worn_id() == card.id
 					end,
 					locked = locked,
 					dispatch = props.dispatch,
-				},
-				ui.each(custom, function(theme: Model.CustomTheme): Node
-					return ui.column {
-						w_full = true,
-						gap = 0,
-						items = "stretch",
-						Layout.rule(),
-						ThemeRow {
-							row_id = theme.id,
-							base = base,
-							theme = theme,
-							worn = function(): boolean
-								return worn_id() == theme.id
-							end,
-							locked = locked,
-							dispatch = props.dispatch,
-						},
-					}
-				end, {
-					key = function(theme: Model.CustomTheme): string
-						return theme.id
-					end,
-					w_full = true,
-					gap = 0,
-				}),
-			},
+				}
+			end, {
+				key = function(card: Card): string
+					return card.row_id
+				end,
+				display = "contents",
+			}),
 		},
 		Action {
 			id = `settings-theme-new-{base}`,
@@ -225,7 +327,7 @@ local function theme_group(title: string, base: string, props: Props): Node
 			tone = "ghost",
 			disabled = locked,
 			on_click = function()
-				props.dispatch("theme_create", { source = INCLUDED, base = base })
+				props.dispatch("theme_create", { source = "base", base = base })
 			end,
 		}
 	)

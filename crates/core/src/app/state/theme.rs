@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::domain::theme::{
     Appearance, CustomTheme, ThemeId, check_theme_name, free_theme_name, next_theme_id,
-    parse_token, token_spec,
+    offered_included_themes, parse_token, token_spec,
 };
 
 use super::{AppState, Effect, save_settings_if_loaded};
@@ -29,7 +29,8 @@ impl AppState {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ThemeSource {
-    Included(Appearance),
+    Base(Appearance),
+    Included(ThemeId),
     Custom(ThemeId),
 }
 
@@ -51,7 +52,7 @@ pub enum ThemeMsg {
         appearance: Appearance,
         theme: Option<ThemeId>,
     },
-    UseIncluded,
+    UseBase,
 }
 
 pub(super) fn theme_update(state: &mut AppState, msg: ThemeMsg) -> Vec<Effect> {
@@ -105,7 +106,7 @@ pub(super) fn theme_update(state: &mut AppState, msg: ThemeMsg) -> Vec<Effect> {
             }
             save_settings_if_loaded(state)
         }
-        ThemeMsg::UseIncluded => {
+        ThemeMsg::UseBase => {
             state.theme_draft = None;
             state.settings.dark_theme = None;
             state.settings.light_theme = None;
@@ -119,11 +120,19 @@ fn create(state: &mut AppState, source: ThemeSource) -> Vec<Effect> {
         return Vec::new();
     }
     let (base, source_name, tokens) = match source {
-        ThemeSource::Included(appearance) => (
+        ThemeSource::Base(appearance) => (
             appearance,
-            appearance.included_name().to_string(),
+            appearance.base_name().to_string(),
             BTreeMap::new(),
         ),
+        ThemeSource::Included(id) => {
+            let Some(theme) =
+                offered_included_themes(&state.settings.themes).find(|theme| theme.id == id)
+            else {
+                return Vec::new();
+            };
+            (theme.base, theme.name.to_string(), theme.tokens.clone())
+        }
         ThemeSource::Custom(id) => {
             let Some(theme) = state.settings.themes.iter().find(|theme| theme.id == id) else {
                 return Vec::new();

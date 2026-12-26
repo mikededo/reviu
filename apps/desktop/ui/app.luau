@@ -301,11 +301,11 @@ ui.command {
 }
 
 ui.command {
-	id = "theme_use_included",
-	title = "Usar temas incluidos",
+	id = "theme_use_base",
+	title = "Usar temas por defecto",
 	menu = "Reviu",
 	run = function()
-		host_dispatch("theme_use_included")
+		host_dispatch("theme_use_base")
 	end,
 }
 
@@ -366,13 +366,16 @@ ui.effect(function()
 	end
 	local themes = if type(snapshot.themes) == "table" then snapshot.themes else {}
 	local custom = if type(themes.custom) == "table" then themes.custom else {}
-	local function find_custom(id: any): any
+	local included = if type(themes.included) == "table" then themes.included else {}
+	local function find_theme(id: any): any
 		if type(id) ~= "string" then
 			return nil
 		end
-		for _, theme in custom do
-			if type(theme) == "table" and theme.id == id then
-				return theme
+		for _, list in { custom, included } do
+			for _, theme in list do
+				if type(theme) == "table" and theme.id == id then
+					return theme
+				end
 			end
 		end
 		return nil
@@ -387,7 +390,7 @@ ui.effect(function()
 	end
 	local function assigned_name(appearance: "dark" | "light"): string
 		local id = if appearance == "dark" then themes.dark else themes.light
-		local theme = find_custom(id)
+		local theme = find_theme(id)
 		if theme ~= nil and (theme.base == "dark" or theme.base == "light") then
 			local name = register_tracked(appearance, theme.base, theme.tokens)
 			if name ~= nil then

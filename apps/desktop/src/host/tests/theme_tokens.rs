@@ -327,3 +327,58 @@ return ui.column {
     assert_eq!(app.text("values"), "320|100|24|150|330|88|100|15.5");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn every_included_theme_registers_through_the_theme_module() {
+    use reviu_core::domain::theme::{Appearance, included_themes};
+
+    let dir = std::env::temp_dir().join(format!("reviu-included-themes-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(dir.join("ds")).expect("temp dir");
+    std::fs::copy(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/ds/theme.luau"),
+        dir.join("ds/theme.luau"),
+    )
+    .expect("copy theme module");
+
+    let mut cases = String::new();
+    for theme in included_themes() {
+        let base = match theme.base {
+            Appearance::Dark => "dark",
+            Appearance::Light => "light",
+        };
+        let mut tokens = String::new();
+        for (name, value) in &theme.tokens {
+            tokens.push_str(&format!("[{name:?}] = {value:?},"));
+        }
+        cases.push_str(&format!(
+            "{{ id = {:?}, base = {:?}, tokens = {{ {tokens} }} }},\n",
+            theme.id.as_str(),
+            base
+        ));
+    }
+    std::fs::write(
+        dir.join("probe.luau"),
+        format!(
+            r#"
+local Theme = require("./ds/theme")
+local cases = {{
+{cases}}}
+local failed = {{}}
+for _, case in cases do
+	local ok = pcall(Theme.register_custom, case.id, case.base, case.tokens)
+	if not ok then
+		table.insert(failed, case.id)
+	end
+end
+return ui.text {{ id = "failed", table.concat(failed, ",") }}
+"#
+        ),
+    )
+    .expect("write probe");
+
+    let mut app = TestApp::new(|runtime| ScriptHost::new(runtime, dir.join("probe.luau")));
+    app.frames(1);
+    assert_eq!(app.error(), None);
+    assert_eq!(app.text("failed"), "");
+}

@@ -11,7 +11,7 @@ use reviu_core::app::state::{
 use reviu_core::domain::diff::Diff;
 use reviu_core::domain::review::WorkspaceReview;
 use reviu_core::domain::settings::FileRules;
-use reviu_core::domain::theme::{CustomTheme, ThemeId, resolve_custom, valid_tokens};
+use reviu_core::domain::theme::{CustomTheme, ThemeId, resolve_theme, valid_tokens};
 use reviu_core::domain::workspace::{
     CommitId, HistoryCommit, Repo, WorkspaceBookmarks, WorkspaceParent,
 };
@@ -100,6 +100,7 @@ struct CachedModel {
 
 #[derive(Default)]
 struct ThemeCache {
+    included: Option<Value>,
     custom: Option<Cached<Vec<CustomTheme>>>,
     draft_tokens: Option<Cached<std::collections::BTreeMap<String, String>>>,
     draft_groups: Option<Cached<DraftGroupsInput>>,
@@ -162,18 +163,16 @@ fn custom_themes_value(themes: &[CustomTheme]) -> Value {
 
 impl ThemeCache {
     fn build(&mut self, state: &AppState) -> Value {
-        let dark = resolve_custom(
+        let dark = resolve_theme(
             &state.settings.themes,
             state.settings.dark_theme.as_ref(),
             Appearance::Dark,
-        )
-        .map(|theme| theme.id.clone());
-        let light = resolve_custom(
+        );
+        let light = resolve_theme(
             &state.settings.themes,
             state.settings.light_theme.as_ref(),
             Appearance::Light,
-        )
-        .map(|theme| theme.id.clone());
+        );
         let custom = if self
             .custom
             .as_ref()
@@ -181,6 +180,8 @@ impl ThemeCache {
         {
             self.custom.as_ref().expect("cached custom").value.clone()
         } else {
+            // Which included themes are offered depends on the custom ids.
+            self.included = Some(included_themes_value(&state.settings.themes));
             let value = custom_themes_value(&state.settings.themes);
             match &mut self.custom {
                 Some(cached) => cached.replace(state.settings.themes.clone(), value.clone()),
@@ -199,10 +200,15 @@ impl ThemeCache {
             .as_ref()
             .map(|draft| self.draft_value(state, draft))
             .unwrap_or(Value::Nil);
+        let included = self
+            .included
+            .get_or_insert_with(|| included_themes_value(&state.settings.themes))
+            .clone();
         theme_themes_record(
             state.can_edit_themes(),
             dark.as_ref(),
             light.as_ref(),
+            included,
             custom,
             draft,
         )

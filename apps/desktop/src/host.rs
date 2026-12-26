@@ -2939,14 +2939,15 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "theme_discard" => Some(Msg::Theme(ThemeMsg::Discard)),
         "theme_delete" => Some(Msg::Theme(ThemeMsg::Delete(theme_id_arg(value?)?))),
         "theme_assign" => parse_theme_assign(value?),
-        "theme_use_included" => Some(Msg::Theme(ThemeMsg::UseIncluded)),
+        "theme_use_base" => Some(Msg::Theme(ThemeMsg::UseBase)),
         _ => feedback::parse(kind, value),
     }
 }
 
 fn parse_theme_create(value: &Value) -> Option<Msg> {
     let source = match as_text(value.field("source")?)? {
-        "included" => ThemeSource::Included(parse_appearance(as_text(value.field("base")?)?)?),
+        "base" => ThemeSource::Base(parse_appearance(as_text(value.field("base")?)?)?),
+        "included" => ThemeSource::Included(theme_id_arg(value.field("id")?)?),
         "custom" => ThemeSource::Custom(theme_id_arg(value.field("id")?)?),
         _ => return None,
     };

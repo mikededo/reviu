@@ -609,7 +609,7 @@ fn themes_section_rebuilds_only_for_its_inputs_and_caches_groups_and_tokens() {
 
     let initial = build_counts(&desktop);
     let before_cache = desktop.model_publisher.borrow().theme_build_counts();
-    desktop.apply(Msg::Theme(ThemeMsg::Create(ThemeSource::Included(
+    desktop.apply(Msg::Theme(ThemeMsg::Create(ThemeSource::Base(
         Appearance::Dark,
     ))));
     assert_matches_full(&desktop, true);
@@ -703,7 +703,7 @@ fn themes_section_rebuilds_only_for_its_inputs_and_caches_groups_and_tokens() {
     assert_eq!(after_discard_cache.1, renamed_cache.1);
     assert_eq!(after_discard_cache.2, renamed_cache.2);
 
-    desktop.apply(Msg::Theme(ThemeMsg::Create(ThemeSource::Included(
+    desktop.apply(Msg::Theme(ThemeMsg::Create(ThemeSource::Base(
         Appearance::Dark,
     ))));
     desktop.apply(Msg::Theme(ThemeMsg::Rename("Guardable".to_string())));
@@ -877,5 +877,39 @@ fn home_publishes_an_overview_card_whose_stats_arrive() {
             result: Ok(diff),
         });
         assert_matches_full(&desktop, true);
+    }
+}
+
+#[test]
+fn themes_record_carries_included_themes_in_order_with_their_tokens() {
+    use reviu_core::domain::theme::{Appearance, included_themes};
+
+    let harness = code_diff_harness();
+    let (desktop, mut app) = mount(&harness);
+    wait_repo_ready(&desktop, &mut app);
+    let model = published(&desktop);
+    let themes = model.field("themes").expect("themes record");
+    let included = themes.field("included").expect("included list");
+    let expected = included_themes();
+    let items = included.list();
+    assert_eq!(items.len(), expected.len());
+    for (item, theme) in items.iter().zip(expected) {
+        assert_eq!(
+            item.field("id"),
+            Some(&zgx_script::Value::from(theme.id.as_str()))
+        );
+        assert_eq!(
+            item.field("name"),
+            Some(&zgx_script::Value::from(theme.name))
+        );
+        let base = match theme.base {
+            Appearance::Dark => "dark",
+            Appearance::Light => "light",
+        };
+        assert_eq!(item.field("base"), Some(&zgx_script::Value::from(base)));
+        assert_eq!(
+            item.field("tokens"),
+            Some(&crate::model::theme_token_map_value(&theme.tokens))
+        );
     }
 }

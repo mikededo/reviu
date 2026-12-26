@@ -11,6 +11,7 @@ What is still unchecked and what Reviu knowingly does not do. How a check was do
 - **Real threads.** Neither feedback nor a guide request has been sent to a real T3 thread; tests use a fake `t3`.
 - **Large repositories.** The cost of the background pass has not been measured.
 - **Installed app.** The Dock icon with the app running.
+- **Theme picker.** The grid of previews has been seen offscreen only. Reaching a card's actions with the keyboard alone, VoiceOver, and a long theme name at the minimum width are untried.
 - **File viewer wrap and scroll.** We reproduced a [geometry race](ZGX-PATTERNS.md) in `wrapped_and_unwrapped_lines_follow_the_wrap_setting`, which now waits for the syntax reply before measuring. The original panic was not recorded, so we cannot prove it was the same failure. Two other viewer tests and nine diff tests still call `TestApp::bounds` on code text while highlighting may be pending.
 
 ## Next
@@ -26,6 +27,8 @@ What is still unchecked and what Reviu knowingly does not do. How a check was do
 - Until the first context expansion reads the base file, the tail control may show without a count.
 - A comment range stays on one side of a single hunk.
 - In the light theme tertiary text reaches 4.5:1 on resting surfaces only. Over a hover or pressed fill it falls to between 3.9:1 and 4.4:1; secondary text stays above 4.9:1 on every fill.
+- The contrast of the included themes other than Zeron Dark and GitHub Light has not been measured.
+- A hand-edited settings file can give two cards of the theme picker the same key: two custom themes under one id, or a custom theme whose id is `base-dark` or `base-light`. What the picker does then is untested.
 - Inactive jj workspaces show only recorded changes; opening one snapshots it.
 - A refresh waits up to 30 s for another jj command to release the working copy, then reports it and tries again on the next refresh. jj-lib's own lock has no deadline, so a command that takes the lock between Reviu's wait and jj-lib's is waited for without limit.
 - The refresh watcher reads ignore rules inside the checkout only. A path ignored only by a linked worktree's `info/exclude` or Git's global excludes file still wakes the watcher; the minimum pause limits how often that triggers a refresh.

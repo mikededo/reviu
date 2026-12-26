@@ -3,6 +3,10 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+mod included;
+
+pub use included::{IncludedTheme, included_themes};
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Appearance {
@@ -18,7 +22,7 @@ impl Appearance {
         }
     }
 
-    pub fn included_name(self) -> &'static str {
+    pub fn base_name(self) -> &'static str {
         match self {
             Appearance::Dark => "Zeron Dark",
             Appearance::Light => "GitHub Light",
@@ -1147,16 +1151,18 @@ pub fn check_theme_name(
         return Err(ThemeNameError::TooLong);
     }
     let folded = trimmed.to_lowercase();
-    let clashes_with_included = [
-        Appearance::Dark.included_name(),
-        Appearance::Light.included_name(),
-    ]
-    .iter()
-    .any(|included| included.to_lowercase() == folded);
+    let clashes_with_included = [Appearance::Dark.base_name(), Appearance::Light.base_name()]
+        .into_iter()
+        .chain(included_themes().iter().map(|theme| theme.name))
+        .any(|included| included.to_lowercase() == folded);
     let clashes_with_custom = themes
         .iter()
         .any(|theme| editing != Some(&theme.id) && theme.name.trim().to_lowercase() == folded);
-    if clashes_with_included || clashes_with_custom {
+    // A theme saved before its name was included keeps that name.
+    let keeps_saved_name = themes
+        .iter()
+        .any(|theme| editing == Some(&theme.id) && theme.name.trim().to_lowercase() == folded);
+    if (clashes_with_included && !keeps_saved_name) || clashes_with_custom {
         Err(ThemeNameError::Duplicate)
     } else {
         Ok(trimmed.to_string())
@@ -1213,14 +1219,31 @@ pub fn next_theme_id(themes: &[CustomTheme]) -> ThemeId {
     ThemeId::new(format!("theme-{number}"))
 }
 
-pub fn resolve_custom<'a>(
-    themes: &'a [CustomTheme],
+pub fn resolve_theme(
+    themes: &[CustomTheme],
     id: Option<&ThemeId>,
     appearance: Appearance,
-) -> Option<&'a CustomTheme> {
+) -> Option<ThemeId> {
     let id = id?;
-    let theme = themes.iter().find(|theme| &theme.id == id)?;
-    (theme.base == appearance).then_some(theme)
+    if let Some(theme) = themes.iter().find(|theme| &theme.id == id) {
+        return (theme.base == appearance).then(|| theme.id.clone());
+    }
+    included_themes()
+        .iter()
+        .find(|theme| &theme.id == id)
+        .filter(|theme| theme.base == appearance)
+        .map(|theme| theme.id.clone())
+}
+
+/// The included themes the picker offers. Only a hand-edited file gives a
+/// custom theme the id of an included one, and then the custom theme stands
+/// in for it.
+pub fn offered_included_themes(
+    themes: &[CustomTheme],
+) -> impl Iterator<Item = &'static IncludedTheme> {
+    included_themes()
+        .iter()
+        .filter(|included| !themes.iter().any(|theme| theme.id == included.id))
 }
 
 pub fn valid_tokens(theme: &CustomTheme) -> BTreeMap<String, String> {

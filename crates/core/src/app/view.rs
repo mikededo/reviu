@@ -26,7 +26,7 @@ use crate::domain::review::{
 };
 use crate::domain::theme::{
     Appearance, CustomTheme, ThemeId, ThemeNameError, TokenGroup, TokenKind, catalog,
-    check_theme_name, resolve_custom, valid_tokens,
+    check_theme_name, resolve_theme, valid_tokens,
 };
 use crate::domain::workspace::{
     CommitId, DiffRange, Repo, RepoPath, WorkspaceBookmarks, WorkspaceParent,
@@ -2312,7 +2312,7 @@ pub fn themes(state: &AppState) -> ThemesView {
             Appearance::Dark => state.settings.dark_theme.as_ref(),
             Appearance::Light => state.settings.light_theme.as_ref(),
         };
-        resolve_custom(&state.settings.themes, assigned, appearance).map(|theme| theme.id.clone())
+        resolve_theme(&state.settings.themes, assigned, appearance)
     };
     let custom = state
         .settings

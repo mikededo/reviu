@@ -23,21 +23,33 @@ fn theme_dispatch_parses_every_kind_and_rejects_invalid_payloads() {
         parse(
             "theme_create",
             Some(Value::record([
-                ("source", Value::from("included")),
+                ("source", Value::from("base")),
                 ("base", Value::from("dark")),
             ]))
         ),
-        theme(ThemeMsg::Create(ThemeSource::Included(Appearance::Dark)))
+        theme(ThemeMsg::Create(ThemeSource::Base(Appearance::Dark)))
+    );
+    assert_eq!(
+        parse(
+            "theme_create",
+            Some(Value::record([
+                ("source", Value::from("base")),
+                ("base", Value::from("light")),
+            ]))
+        ),
+        theme(ThemeMsg::Create(ThemeSource::Base(Appearance::Light)))
     );
     assert_eq!(
         parse(
             "theme_create",
             Some(Value::record([
                 ("source", Value::from("included")),
-                ("base", Value::from("light")),
+                ("id", Value::from("tokyo-night")),
             ]))
         ),
-        theme(ThemeMsg::Create(ThemeSource::Included(Appearance::Light)))
+        theme(ThemeMsg::Create(ThemeSource::Included(ThemeId::new(
+            "tokyo-night"
+        ))))
     );
     assert_eq!(
         parse(
@@ -126,15 +138,23 @@ fn theme_dispatch_parses_every_kind_and_rejects_invalid_payloads() {
             theme: None,
         })
     );
-    assert_eq!(
-        parse("theme_use_included", None),
-        theme(ThemeMsg::UseIncluded)
-    );
+    assert_eq!(parse("theme_use_base", None), theme(ThemeMsg::UseBase));
 
     for (kind, value) in [
         (
             "theme_create",
             Some(Value::record([("source", Value::from("other"))])),
+        ),
+        (
+            "theme_create",
+            Some(Value::record([("source", Value::from("base"))])),
+        ),
+        (
+            "theme_create",
+            Some(Value::record([
+                ("source", Value::from("base")),
+                ("base", Value::from("system")),
+            ])),
         ),
         (
             "theme_create",
@@ -144,7 +164,7 @@ fn theme_dispatch_parses_every_kind_and_rejects_invalid_payloads() {
             "theme_create",
             Some(Value::record([
                 ("source", Value::from("included")),
-                ("base", Value::from("system")),
+                ("id", Value::from("   ")),
             ])),
         ),
         (

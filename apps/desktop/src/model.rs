@@ -20,7 +20,7 @@ use reviu_core::domain::config::LaunchApp;
 use reviu_core::domain::diff::{FileStatus, LineKind};
 use reviu_core::domain::review::ReviewStatus;
 use reviu_core::domain::settings::FileRules;
-use reviu_core::domain::theme::{Appearance, TokenKind};
+use reviu_core::domain::theme::{Appearance, CustomTheme, TokenKind, offered_included_themes};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -1194,6 +1194,7 @@ fn header_value(state: &AppState) -> Value {
 #[cfg(test)]
 pub(crate) fn themes_value(state: &AppState) -> Value {
     let view = view::themes(state);
+    let included = included_themes_value(&state.settings.themes);
     let custom = theme_custom_views_value(&view.custom);
     let draft = view
         .draft
@@ -1218,9 +1219,24 @@ pub(crate) fn themes_value(state: &AppState) -> Value {
         view.can_edit,
         view.dark.as_ref(),
         view.light.as_ref(),
+        included,
         custom,
         draft,
     )
+}
+
+pub(crate) fn included_themes_value(custom: &[CustomTheme]) -> Value {
+    let items: Vec<Value> = offered_included_themes(custom)
+        .map(|theme| {
+            theme_custom_theme_value(
+                theme.id.as_str(),
+                theme.name,
+                theme.base,
+                theme_token_map_value(&theme.tokens),
+            )
+        })
+        .collect();
+    Value::List(items.into())
 }
 
 pub(crate) fn theme_custom_theme_value(
@@ -1332,6 +1348,7 @@ pub(crate) fn theme_themes_record(
     can_edit: bool,
     dark: Option<&reviu_core::domain::theme::ThemeId>,
     light: Option<&reviu_core::domain::theme::ThemeId>,
+    included: Value,
     custom: Value,
     draft: Value,
 ) -> Value {
@@ -1345,6 +1362,7 @@ pub(crate) fn theme_themes_record(
             "light",
             light.map_or(Value::Nil, |id| Value::from(id.as_str())),
         ),
+        ("included", included),
         ("custom", custom),
         ("draft", draft),
     ])
