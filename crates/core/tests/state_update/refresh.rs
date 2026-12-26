@@ -452,6 +452,8 @@ fn sized_diff(key: &str, bytes: usize) -> Diff {
             deletions: 0,
             fingerprint: 0,
             content_fingerprint: 0,
+            old_mode: None,
+            new_mode: None,
         }],
     }
 }

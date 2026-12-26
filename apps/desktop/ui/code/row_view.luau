@@ -43,6 +43,9 @@ export type FileHeader = {
 	selected: boolean,
 	-- Its body waits behind the size note.
 	held: boolean,
+	-- Lines changed since the file was last seen: summary and view toggle.
+	seen_label: string?,
+	seen_toggle: string?,
 }
 
 export type HunkHeader = {
@@ -53,6 +56,8 @@ export type HunkHeader = {
 }
 
 export type Tail = { type: "tail", row: number, omitted: number? }
+
+export type SeenGap = { type: "seen_gap", row: number?, omitted: number }
 
 export type Line = {
 	type: "line",
@@ -88,7 +93,7 @@ export type Note = {
 
 export type TestHeader = { type: "test_header", row: number, sort: string }
 export type Test = { type: "test", row: number, title: string, status: string, extra: string?, open: boolean }
-export type RowView = TestHeader | Test | FileHeader | HunkHeader | Tail | Line | SplitLine | Note
+export type RowView = TestHeader | Test | FileHeader | HunkHeader | Tail | SeenGap | Line | SplitLine | Note
 
 local TAB = 2
 
@@ -142,7 +147,7 @@ local function row_text(row: RowView): string
 		return row.title
 	elseif row.type == "hunk_header" then
 		return row.text
-	elseif row.type == "tail" then
+	elseif row.type == "tail" or row.type == "seen_gap" then
 		return ""
 	elseif row.type == "line" then
 		return row.text

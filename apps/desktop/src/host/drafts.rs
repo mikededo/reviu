@@ -143,8 +143,12 @@ pub(super) fn target(desktop: &Desktop, arg: Value) -> Value {
             return Value::Nil;
         };
         match arg.field("origin") {
-            Some(origin) => as_index(origin)
+            Some(origin @ Value::Num(_)) => as_index(origin)
                 .and_then(|index| index.checked_sub(1))
+                .and_then(|index| view::range_target(&state, index, row, side)),
+            Some(origin) => composer_anchor(origin)
+                .filter(|anchor| anchor.side == side)
+                .and_then(|anchor| view::composer_row(&state, anchor))
                 .and_then(|index| view::range_target(&state, index, row, side)),
             None => view::diff_target(&state, row, side),
         }

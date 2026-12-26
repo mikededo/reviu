@@ -4634,3 +4634,77 @@ fn a_sent_comment_reveals_its_place_from_the_panel() {
     ));
     assert_eq!(app.error(), None);
 }
+
+#[test]
+fn shift_click_resolves_the_composer_line_after_a_file_above_collapses() {
+    let before_lines: Vec<String> = (0..30).map(|i| format!("l{i}")).collect();
+    let mut after_lines = before_lines.clone();
+    after_lines.insert(5, "newA".into());
+    after_lines.insert(25, "newB".into());
+    let patch = |lines: &[String]| {
+        let mut patch = format!(
+            "diff --git a/f.rs b/f.rs\nnew file mode 100644\n--- /dev/null\n+++ b/f.rs\n@@ -0,0 +1,{} @@\n",
+            lines.len()
+        );
+        for line in lines {
+            patch.push('+');
+            patch.push_str(line);
+            patch.push('\n');
+        }
+        patch
+    };
+    let before_file = parse_git_patch(&patch(&before_lines))
+        .expect("before patch")
+        .remove(0);
+    let after = Diff {
+        range: DiffRange {
+            base: CommitId::new("aaaaaaaaaaaa1111"),
+            head: CommitId::new("bbbbbbbbbbbb2222"),
+        },
+        files: parse_git_patch(
+            &("diff --git a/a.rs b/a.rs\nnew file mode 100644\n--- /dev/null\n+++ b/a.rs\n@@ -0,0 +1 @@\n+above\n".to_string()
+                + &patch(&after_lines)),
+        )
+        .expect("after patch"),
+    };
+    let mut review = WorkspaceReview::default();
+    review.mark_seen(&before_file);
+    let mut harness = base_harness(Settings::default(), move |_, _| Ok(after.clone()));
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(review);
+    let (desktop, mut app) = open_shell(&harness);
+    let gutter = |line| {
+        let state = desktop.state.borrow();
+        let rows = &state.open.as_ref()?.rows.rows;
+        let row = (0..rows.len()).find(|&row| {
+            reviu_core::app::view::diff_target(&state, row, Side::New)
+                .is_some_and(|target| target.path == "f.rs" && target.line == line)
+        })?;
+        Some(format!("line-gutter-new-{}", row + 1))
+    };
+    assert!(app.wait_until(|app| gutter(9).is_some_and(|id| app.shown(&id))));
+    let original = gutter(9).unwrap();
+    app.click(&original);
+    wait_composer(&mut app, "Nuevo comentario · f.rs · L9");
+    settle_motion(&mut app);
+
+    desktop.apply(Msg::ToggleCollapsed(0));
+    assert!(app.wait_until(|app| gutter(8).is_some_and(|id| app.shown(&id))));
+    settle_motion(&mut app);
+    assert_ne!(gutter(9).unwrap(), original);
+    shift_click(&mut app, &gutter(8).unwrap());
+    wait_composer(&mut app, "Nuevo comentario · f.rs · L8–L9");
+    settle_motion(&mut app);
+
+    let across_gap = gutter(23).unwrap();
+    assert!(app.shown(&across_gap));
+    shift_click(&mut app, &across_gap);
+    settle_motion(&mut app);
+    assert_eq!(
+        composer_target(&mut app),
+        "Nuevo comentario · f.rs · L8–L9",
+        "shift-click across the gap must not extend the range"
+    );
+    assert_eq!(app.error(), None);
+}

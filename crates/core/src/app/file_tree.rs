@@ -47,6 +47,17 @@ pub fn file_tree_filtered(
     collapsed_dirs: &BTreeSet<RepoPath>,
     visible: impl Fn(&FileDiff) -> bool,
 ) -> Vec<TreeRow> {
+    file_tree_filtered_seen(diff, review, true, filter, collapsed_dirs, visible)
+}
+
+pub fn file_tree_filtered_seen(
+    diff: &Diff,
+    review: &WorkspaceReview,
+    task: bool,
+    filter: &str,
+    collapsed_dirs: &BTreeSet<RepoPath>,
+    visible: impl Fn(&FileDiff) -> bool,
+) -> Vec<TreeRow> {
     let mut root = DirNode::default();
     let filtering = !filter.is_empty();
     let needle = filter.to_lowercase();
@@ -62,6 +73,7 @@ pub fn file_tree_filtered(
     let context = Emit {
         diff,
         review,
+        task,
         filtering,
         collapsed_dirs,
     };
@@ -73,6 +85,7 @@ pub fn file_tree_filtered(
 struct Emit<'a> {
     diff: &'a Diff,
     review: &'a WorkspaceReview,
+    task: bool,
     filtering: bool,
     collapsed_dirs: &'a BTreeSet<RepoPath>,
 }
@@ -143,7 +156,7 @@ fn emit_children(
             kind: TreeKind::File {
                 file: index,
                 status: file.status,
-                seen: context.review.is_seen(file),
+                seen: context.review.is_seen_in(file, context.task),
             },
         });
     }

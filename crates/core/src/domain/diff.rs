@@ -36,6 +36,10 @@ pub struct FileDiff {
     pub fingerprint: u64,
     /// Section hash that survives a rebase shifting its line numbers and index line.
     pub content_fingerprint: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub old_mode: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub new_mode: Option<u32>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -57,6 +61,31 @@ pub enum LineKind {
 }
 
 impl FileDiff {
+    pub fn facts_fingerprint(&self) -> u64 {
+        let mut hash = fnv1a_64(b"file-facts");
+        let status = match self.status {
+            FileStatus::Added => 1,
+            FileStatus::Modified => 2,
+            FileStatus::Deleted => 3,
+            FileStatus::Renamed => 4,
+            FileStatus::Copied => 5,
+        };
+        hash = fnv1a_64_update(hash, &[status]);
+        let path = self.old_path.as_ref().map_or("", |path| path.as_str());
+        hash = fnv1a_64_update(hash, &(path.len() as u32).to_be_bytes());
+        hash = fnv1a_64_update(hash, path.as_bytes());
+        for mode in [self.old_mode, self.new_mode] {
+            match mode {
+                Some(mode) => {
+                    hash = fnv1a_64_update(hash, &[1]);
+                    hash = fnv1a_64_update(hash, &mode.to_be_bytes());
+                }
+                None => hash = fnv1a_64_update(hash, &[0]),
+            }
+        }
+        hash
+    }
+
     /// Raw patch section backing this file's parsed lines.
     ///
     /// Only canonical parser output can be reused. Context expansion, replacement
@@ -287,6 +316,8 @@ pub fn parse_git_patch_with_fingerprints(
         let mut hunks: Vec<Hunk> = Vec::new();
         let mut additions = 0u32;
         let mut deletions = 0u32;
+        let mut old_mode: Option<u32> = None;
+        let mut new_mode: Option<u32> = None;
 
         while let Some(line) = lines.next_if(|line| !line.text.starts_with("diff --git ")) {
             let text = line.text;
@@ -403,21 +434,35 @@ pub fn parse_git_patch_with_fingerprints(
             if text.is_empty() {
                 continue;
             }
-            if text.starts_with("new file mode ") {
+            if let Some(mode) = text.strip_prefix("new file mode ") {
                 new_file = true;
+                new_mode = parse_file_mode(mode);
                 continue;
             }
-            if text.starts_with("deleted file mode ") {
+            if let Some(mode) = text.strip_prefix("deleted file mode ") {
                 deleted_file = true;
+                old_mode = parse_file_mode(mode);
                 continue;
             }
-            if text.starts_with("old mode ") || text.starts_with("new mode ") {
+            if let Some(mode) = text.strip_prefix("old mode ") {
+                old_mode = parse_file_mode(mode);
                 continue;
             }
-            if text.starts_with("similarity index ")
-                || text.starts_with("dissimilarity index ")
-                || text.starts_with("index ")
-            {
+            if let Some(mode) = text.strip_prefix("new mode ") {
+                new_mode = parse_file_mode(mode);
+                continue;
+            }
+            if let Some(rest) = text.strip_prefix("index ") {
+                if old_mode.is_none()
+                    && new_mode.is_none()
+                    && let Some(mode) = rest.split_whitespace().nth(1).and_then(parse_file_mode)
+                {
+                    old_mode = Some(mode);
+                    new_mode = Some(mode);
+                }
+                continue;
+            }
+            if text.starts_with("similarity index ") || text.starts_with("dissimilarity index ") {
                 continue;
             }
             if let Some(rest) = text.strip_prefix("rename from ") {
@@ -522,6 +567,8 @@ pub fn parse_git_patch_with_fingerprints(
             deletions,
             fingerprint,
             content_fingerprint,
+            old_mode,
+            new_mode,
         });
     }
 
@@ -561,7 +608,7 @@ pub fn fnv1a_64(bytes: &[u8]) -> u64 {
     hash
 }
 
-fn fnv1a_64_update(mut hash: u64, bytes: &[u8]) -> u64 {
+pub(crate) fn fnv1a_64_update(mut hash: u64, bytes: &[u8]) -> u64 {
     for &byte in bytes {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
@@ -604,12 +651,25 @@ fn content_fingerprint(section: &str, hunks: &[Hunk], binary: bool, fallback: u6
             }
             continue;
         }
-        if line.starts_with("index ") {
+        if let Some(rest) = line.strip_prefix("index ") {
+            hash = fnv1a_64_update(hash, b"index");
+            if let Some(mode) = rest.split_whitespace().nth(1) {
+                hash = fnv1a_64_update(hash, b" ");
+                hash = fnv1a_64_update(hash, mode.as_bytes());
+            }
+            if raw.ends_with('\n') {
+                hash = fnv1a_64_update(hash, b"\n");
+            }
             continue;
         }
         hash = fnv1a_64_update(hash, raw.as_bytes());
     }
     hash
+}
+
+fn parse_file_mode(text: &str) -> Option<u32> {
+    let text = text.trim();
+    u32::from_str_radix(text, 8).ok()
 }
 
 fn mark_no_newline(

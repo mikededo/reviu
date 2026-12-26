@@ -1365,9 +1365,7 @@ pub fn range_target(state: &AppState, start: usize, end: usize, side: Side) -> O
         _ => None,
     };
     let origin = location(start)?;
-    if origin != location(end)?
-        || (projection.outlines.contains_key(&origin.0) && rows.crosses_test_gap(start, end))
-    {
+    if origin != location(end)? || rows.crosses_gap(start, end) {
         return None;
     }
     diff_target(state, start, side)?;
@@ -1455,6 +1453,7 @@ pub fn diff_target(state: &AppState, row: usize, side: Side) -> Option<DiffTarge
         | Row::FileHeader { .. }
         | Row::HunkHeader { .. }
         | Row::TestGap { .. }
+        | Row::SeenGap { .. }
         | Row::Note { .. } => {
             return None;
         }
@@ -1499,6 +1498,10 @@ pub enum RowView {
         selected: bool,
         /// Its body waits behind the size note: the header offers to show it.
         held: bool,
+        /// Lines changed since the reader marked the file seen.
+        seen_label: Option<String>,
+        /// Action that switches between the whole diff and only what is new.
+        seen_toggle: Option<&'static str>,
     },
     Tail {
         omitted: Option<u32>,
@@ -1506,6 +1509,9 @@ pub enum RowView {
     HunkHeader {
         text: String,
         omitted: Option<u32>,
+    },
+    SeenGap {
+        omitted: u32,
     },
     Line {
         kind: LineKind,
@@ -1596,7 +1602,11 @@ pub fn seen_count(state: &AppState) -> usize {
     };
     diff.files
         .iter()
-        .filter(|file| entry.review.is_seen(file))
+        .filter(|file| {
+            entry
+                .review
+                .is_seen_in(file, open.comparison == Comparison::Task)
+        })
         .count()
 }
 
@@ -1633,7 +1643,11 @@ pub fn tree_progress(state: &AppState) -> TreeProgress {
             continue;
         }
         files += 1;
-        if entry.is_some_and(|entry| entry.review.is_seen(file)) {
+        if entry.is_some_and(|entry| {
+            entry
+                .review
+                .is_seen_in(file, open.comparison == Comparison::Task)
+        }) {
             seen += 1;
         }
     }
@@ -1934,8 +1948,22 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
                     .workspaces
                     .iter()
                     .find(|entry| entry.workspace.name == open.name)
-                    .is_some_and(|entry| entry.review.is_seen(file_diff));
+                    .is_some_and(|entry| {
+                        entry
+                            .review
+                            .is_seen_in(file_diff, open.comparison == Comparison::Task)
+                    });
             let collapsed = open.collapsed.contains(&file_diff.path);
+            let seen_info = open.rows.seen.get(&file);
+            let seen_label =
+                seen_info.and_then(|info| seen_change_label(info.new_count, info.gone_count));
+            let seen_toggle = seen_info.filter(|info| info.can_toggle).map(|info| {
+                if info.show_all {
+                    "Ver solo lo nuevo"
+                } else {
+                    "Ver todo"
+                }
+            });
             Some(RowView::FileHeader {
                 file,
                 path: file_diff.path.as_str().to_string(),
@@ -1955,6 +1983,8 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
                         state.settings.large_diff_lines,
                         &open.shown_large,
                     ),
+                seen_label,
+                seen_toggle,
             })
         }
         Row::Tail { file } => Some(RowView::Tail {
@@ -1964,6 +1994,7 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
             omitted: Some((end - start) as u32),
             text: String::new(),
         }),
+        Row::SeenGap { omitted, .. } => Some(RowView::SeenGap { omitted }),
         Row::HunkHeader { file, hunk } => {
             let original = diff.files.get(file)?.hunks.get(hunk)?;
             Some(RowView::HunkHeader {
@@ -2146,6 +2177,25 @@ fn card_title(entry: &WorkspaceEntry) -> String {
         entry.workspace.name.clone()
     } else {
         first.to_string()
+    }
+}
+
+fn seen_change_label(new_count: u32, gone_count: u32) -> Option<String> {
+    let new_lines = match new_count {
+        0 => None,
+        1 => Some("1 línea nueva".to_string()),
+        count => Some(format!("{count} líneas nuevas")),
+    };
+    let gone_lines = match gone_count {
+        0 => None,
+        1 => Some("1 quitada".to_string()),
+        count => Some(format!("{count} quitadas")),
+    };
+    match (new_lines, gone_lines) {
+        (Some(new_lines), Some(gone_lines)) => Some(format!("{new_lines} · {gone_lines}")),
+        (Some(new_lines), None) => Some(new_lines),
+        (None, Some(gone_lines)) => Some(gone_lines),
+        (None, None) => None,
     }
 }
 

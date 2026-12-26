@@ -25,6 +25,7 @@ The sidebar lists each project and its workspaces, with the lines added and remo
 A workspace opens on **Cambios** with the whole task: everything between the trunk and the workspace, including edits that are not committed yet. The file tree is on the left and all the files scroll together on the right.
 
 - **Expandir contexto** shows the unchanged lines above a change, and can continue to the end of the file.
+- When a file you marked as seen changes, it opens to show what is new, even if a setting normally folds it. Lines you already read fold into a gap you can open with a click, keeping three lines of context around each new line. A line with a comment is never folded. A refresh that leaves the file unchanged keeps your open gaps and your choice to fold or unfold the file.
 - `d` switches between unified and split.
 - Generated files, lockfiles and vendored code are set apart, so they do not count as reading left to do. [Settings](/docs/reference/configuration) decide which kinds.
 - Test files show an outline of the tests that changed. Open the ones you want to read.
@@ -35,7 +36,7 @@ A workspace opens on **Cambios** with the whole task: everything between the tru
 
 Reviu keeps two marks apart on purpose.
 
-- **Visto** (`v`) belongs to a file. It is how you keep your place. If the agent changes that file, the mark disappears and only that file comes back.
+- **Visto** (`v`) belongs to a file. It is how you keep your place. A rebase that only moves line numbers keeps the mark. If the agent really changes that file, the mark disappears and only that file comes back, with a short label such as «12 líneas nuevas» or «3 quitadas». Its header control switches between only what is new and the whole change; that choice lasts while the file is open.
 - **Marcar como revisada** belongs to the task. It is your verdict on the revision you are looking at. If the code moves, the workspace shows new changes.
 
 Reading every file does not mark the task as reviewed, and neither does reading its guide.
@@ -45,3 +46,5 @@ Reading every file does not mark the task as reviewed, and neither does reading 
 The revision IDs in the header open the comparison. **Tarea completa** is the default. The since option compares from whichever came later: your last review or your last feedback. The picker says which one it uses, **Desde mi última revisión** or **Desde el último feedback**. You can also compare between any two of the recent commits. Two fixed commits keep the diff still while the agent goes on working.
 
 Otherwise the diff follows the files on disk. While you are writing a comment, updates wait until you save or cancel.
+
+`u` jumps to the next file that changed since you marked it as seen, wrapping around the list.

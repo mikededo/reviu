@@ -354,7 +354,7 @@ local function target_label(target: any): string
 	return range
 end
 
-local function target_at(row: any, side: string?, origin: number?): Target?
+local function target_at(row: any, side: string?, origin: (number | Target)?): Target?
 	if type(row) ~= "number" then
 		return nil
 	end
@@ -2257,10 +2257,19 @@ end
 
 function M.gutter_click(row: number, side: string, shift: boolean)
 	local target = target_at(row, side)
-	if target then
-		local first = anchor:peek()
-		compose(target, if shift and same_target(first, target) then first else nil)
+	if not target then
+		return
 	end
+	local first = anchor:peek()
+	if shift and same_target(first, target) then
+		local ranged = target_at(row, side, first)
+		if not ranged then
+			return
+		end
+		compose(ranged, first)
+		return
+	end
+	compose(target, nil)
 end
 
 function M.compose_at_cursor(snapshot: any, row: number?)

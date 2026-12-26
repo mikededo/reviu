@@ -208,6 +208,8 @@ fn file(path: &str, old_path: Option<&str>, additions: u32, deletions: u32) -> F
         deletions,
         fingerprint: 0,
         content_fingerprint: 0,
+        old_mode: None,
+        new_mode: None,
     }
 }
 

@@ -1,14 +1,18 @@
 use crate::app::context::{self, ExpandedFile};
 use crate::app::file_tree::file_display_order;
 use crate::app::test_outline::{Body, Key, Outline, Outlines, Session, TestSort};
-use crate::domain::review::{Comment, Side};
+use crate::domain::review::{
+    Anchor, AnchorState, ChangedSinceSeen, Comment, SeenMark, Side, Target, WorkspaceReview,
+    file_lines,
+};
 use std::collections::{BTreeMap, BTreeSet};
+use std::hash::{DefaultHasher, Hash, Hasher};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use serde::Serialize;
 
-use crate::domain::diff::{Diff, FileDiff, FileStatus, Line, LineKind};
+use crate::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
 use crate::domain::settings::{DiffLayout, TestBody};
 use crate::domain::workspace::{DiffRange, RepoPath, Workspace};
 
@@ -38,6 +42,13 @@ pub enum Row {
         hunk: usize,
         start: usize,
         end: usize,
+    },
+    SeenGap {
+        file: usize,
+        hunk: usize,
+        start: usize,
+        end: usize,
+        omitted: u32,
     },
     Line {
         file: usize,
@@ -107,6 +118,13 @@ enum RowKind {
         start: usize,
         end: usize,
     },
+    SeenGap {
+        file: usize,
+        hunk: usize,
+        start: usize,
+        end: usize,
+        omitted: u32,
+    },
     Unified {
         file: usize,
         hunk: usize,
@@ -149,6 +167,19 @@ impl RowChunk {
                 hunk,
                 start,
                 end,
+            },
+            RowKind::SeenGap {
+                file,
+                hunk,
+                start,
+                end,
+                omitted,
+            } => Row::SeenGap {
+                file,
+                hunk,
+                start,
+                end,
+                omitted,
             },
             RowKind::Unified { file, hunk, start } => Row::Line {
                 file,
@@ -261,13 +292,16 @@ impl RowIndex {
         (row >= chunk.start && row < end).then_some(chunk)
     }
 
-    pub(crate) fn crosses_test_gap(&self, start: usize, end: usize) -> bool {
+    pub(crate) fn crosses_gap(&self, start: usize, end: usize) -> bool {
         let first = self.chunk_at(start.min(end));
         let last = self.chunk_at(start.max(end));
         first.zip(last).is_some_and(|(first, last)| {
-            self.chunks[first..last]
-                .iter()
-                .any(|chunk| matches!(chunk.kind, RowKind::TestGap { .. }))
+            self.chunks[first..last].iter().any(|chunk| {
+                matches!(
+                    chunk.kind,
+                    RowKind::TestGap { .. } | RowKind::SeenGap { .. }
+                )
+            })
         })
     }
 
@@ -405,6 +439,91 @@ pub struct DiffRows {
     pub file_starts: Vec<usize>,
     file_indices: Vec<usize>,
     pub expanded: BTreeMap<usize, ExpandedFile>,
+    pub(crate) seen: BTreeMap<usize, SeenFile>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct SeenFile {
+    pub new_count: u32,
+    pub gone_count: u32,
+    pub can_toggle: bool,
+    pub show_all: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct SeenGapKey {
+    hunk: usize,
+    start: usize,
+    end: usize,
+}
+
+fn context_prefix(patch: &[Line], displayed: &[Line]) -> Option<usize> {
+    let first = patch.first()?;
+    displayed.iter().position(|line| line == first)
+}
+
+impl SeenGapKey {
+    fn from_display(hunk: usize, prefix: usize, start: usize, end: usize) -> Option<Self> {
+        Some(Self {
+            hunk,
+            start: start.checked_sub(prefix)?,
+            end: end.checked_sub(prefix)?,
+        })
+    }
+
+    fn covers(self, gap: Self) -> bool {
+        self.hunk == gap.hunk && self.start <= gap.start && gap.end <= self.end
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub(crate) struct SeenCache {
+    entries: BTreeMap<RepoPath, SeenCacheEntry>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct SeenCacheEntry {
+    content_fingerprint: u64,
+    mark: SeenMark,
+    changed: Option<ChangedSinceSeen>,
+}
+
+impl SeenCache {
+    fn changed(&mut self, review: &WorkspaceReview, file: &FileDiff) -> Option<ChangedSinceSeen> {
+        let Some(mark) = review.seen.get(&file.path) else {
+            self.entries.remove(&file.path);
+            return None;
+        };
+        if let Some(entry) = self.entries.get(&file.path)
+            && entry.content_fingerprint == file.content_fingerprint
+            && entry.mark == *mark
+        {
+            return entry.changed.clone();
+        }
+        let changed = review.changed_since_seen(file);
+        self.entries.insert(
+            file.path.clone(),
+            SeenCacheEntry {
+                content_fingerprint: file.content_fingerprint,
+                mark: mark.clone(),
+                changed: changed.clone(),
+            },
+        );
+        changed
+    }
+}
+
+pub(crate) struct SeenView<'a> {
+    pub review: &'a WorkspaceReview,
+    pub composer: Option<&'a ComposerLines>,
+    pub revealed: &'a BTreeMap<RepoPath, BTreeSet<SeenGapKey>>,
+    pub show_all: &'a BTreeSet<RepoPath>,
+    pub cache: &'a mut SeenCache,
+}
+
+pub(crate) struct ContextViews<'a> {
+    pub outline: Option<OutlineView<'a>>,
+    pub seen: Option<SeenView<'a>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -581,6 +700,7 @@ impl DiffRows {
             file_starts: Vec::new(),
             file_indices: Vec::new(),
             expanded: BTreeMap::new(),
+            seen: BTreeMap::new(),
         }
     }
 
@@ -601,7 +721,10 @@ impl DiffRows {
             visible,
             |_| false,
             BTreeMap::new(),
-            None,
+            ContextViews {
+                outline: None,
+                seen: None,
+            },
         )
     }
 
@@ -666,10 +789,15 @@ impl DiffRows {
         visible: impl Fn(&FileDiff) -> bool,
         held: impl Fn(&FileDiff) -> bool,
         expanded: BTreeMap<usize, ExpandedFile>,
-        mut view: Option<OutlineView<'_>>,
+        views: ContextViews<'_>,
     ) -> DiffRows {
+        let ContextViews {
+            mut outline,
+            seen: mut seen_view,
+        } = views;
         let mut outlines = BTreeMap::new();
         let mut waiting = BTreeSet::new();
+        let mut seen_files = BTreeMap::new();
         let mut rows = RowIndex::empty();
         let mut file_starts = Vec::with_capacity(diff.files.len());
         let mut file_indices = Vec::with_capacity(diff.files.len());
@@ -681,7 +809,28 @@ impl DiffRows {
             file_starts.push(rows.len());
             file_indices.push(file_index);
             rows.push(1, RowKind::FileHeader { file: file_index });
+            let changed = seen_view
+                .as_mut()
+                .and_then(|view| {
+                    let SeenView { review, cache, .. } = view;
+                    cache.changed(review, file)
+                })
+                .filter(|changed| changed.new_count > 0 || changed.gone_count > 0);
+            let mut seen_info = changed.as_ref().map(|changed| SeenFile {
+                new_count: changed.new_count,
+                gone_count: changed.gone_count,
+                can_toggle: false,
+                show_all: seen_view
+                    .as_ref()
+                    .is_some_and(|view| view.show_all.contains(&file.path)),
+            });
+            let mut remember_seen = |seen_info: Option<SeenFile>| {
+                if let Some(info) = seen_info {
+                    seen_files.insert(file_index, info);
+                }
+            };
             if collapsed.contains(&file.path) {
+                remember_seen(seen_info);
                 continue;
             }
             if held(file) {
@@ -694,6 +843,7 @@ impl DiffRows {
                         },
                     },
                 );
+                remember_seen(seen_info);
                 continue;
             }
             if file.hunks.is_empty() {
@@ -704,24 +854,39 @@ impl DiffRows {
                         note: file_note(file),
                     },
                 );
+                remember_seen(seen_info);
                 continue;
             }
             let projection = expanded.get(&file_index);
-            if let Some(view) = view.as_mut() {
+            if let Some(view) = outline.as_mut() {
                 match view.outlines.body(file_index, file) {
                     Body::Waiting => {
                         waiting.insert(file_index);
+                        remember_seen(seen_info);
                         continue;
                     }
                     Body::Normal => {}
                     Body::Tests(outline) => {
                         let outline = view.push_tests(&mut rows, layout, file_index, &outline);
                         outlines.insert(file_index, outline);
+                        remember_seen(seen_info);
                         continue;
                     }
                 }
             }
+            if let Some(info) = seen_info.as_mut() {
+                info.can_toggle = true;
+            }
+            let fold = seen_view.as_ref().is_some()
+                && seen_info.as_ref().is_some_and(|info| !info.show_all)
+                && changed.is_some();
+            remember_seen(seen_info);
+            let patch_file = file;
             let file = projection.map_or(file, |entry| entry.file.as_ref());
+            let seen = seen_view.as_ref().filter(|_| fold);
+            let unseen = seen.map(|_| changed_line_map(patch_file, changed.as_ref()));
+            let anchors = seen.map(|view| valid_draft_anchors(file, view.review));
+            let composer = seen.and_then(|view| view.composer.filter(|c| c.path == file.path));
             for (hunk_index, hunk) in file.hunks.iter().enumerate() {
                 rows.push(
                     1,
@@ -730,7 +895,23 @@ impl DiffRows {
                         hunk: hunk_index,
                     },
                 );
-                push_lines(&mut rows, layout, file_index, hunk_index, &hunk.lines, 0);
+                if let (Some(view), Some(unseen), Some(anchors)) =
+                    (seen, unseen.as_ref(), anchors.as_ref())
+                {
+                    let visible = seen_visibility(&hunk.lines, unseen, anchors, composer);
+                    let revealed = view.revealed.get(&file.path);
+                    push_seen_lines(
+                        &mut rows,
+                        layout,
+                        file_index,
+                        (hunk_index, &patch_file.hunks[hunk_index].lines),
+                        &hunk.lines,
+                        &visible,
+                        revealed,
+                    );
+                } else {
+                    push_lines(&mut rows, layout, file_index, hunk_index, &hunk.lines, 0);
+                }
             }
             if context::tail(file, projection.map(|entry| entry.total)) {
                 rows.push(1, RowKind::Tail { file: file_index });
@@ -744,7 +925,62 @@ impl DiffRows {
             rows,
             file_starts,
             file_indices,
+            seen: seen_files,
         }
+    }
+
+    pub(crate) fn seen_gap_key<'a>(
+        &self,
+        diff: &'a Diff,
+        row: usize,
+    ) -> Option<(&'a RepoPath, SeenGapKey)> {
+        let Row::SeenGap {
+            file,
+            hunk,
+            start,
+            end,
+            ..
+        } = self.rows.get(row)?
+        else {
+            return None;
+        };
+        let patch = diff.files.get(file)?;
+        let original = &patch.hunks.get(hunk)?.lines;
+        let displayed = &self.file(diff, file)?.hunks.get(hunk)?.lines;
+        let prefix = context_prefix(original, displayed)?;
+        Some((
+            &patch.path,
+            SeenGapKey::from_display(hunk, prefix, start, end)?,
+        ))
+    }
+
+    /// The fold of already seen lines that hides this line of a file.
+    pub(crate) fn seen_gap_hiding(
+        &self,
+        diff: &Diff,
+        file: usize,
+        side: Side,
+        number: u32,
+    ) -> Option<usize> {
+        let source = self.file(diff, file)?;
+        let first = self.row_of_file(file)?;
+        (first..self.rows.len())
+            .take_while(|&row| self.file_at(row) == Some(file))
+            .find(|&row| {
+                let Some(Row::SeenGap {
+                    hunk, start, end, ..
+                }) = self.rows.get(row)
+                else {
+                    return false;
+                };
+                source.hunks[hunk].lines[start..end].iter().any(|line| {
+                    let shown = match side {
+                        Side::Old => line.old_no,
+                        Side::New => line.new_no,
+                    };
+                    shown == Some(number)
+                })
+            })
     }
 
     pub fn file_at(&self, row: usize) -> Option<usize> {
@@ -792,8 +1028,11 @@ impl DiffRows {
             {
                 return Some(RowRestore {
                     row: mapped,
-                    keep_inset: matches!(old, Row::TestGap { .. })
-                        == matches!(self.rows.get(mapped), Some(Row::TestGap { .. })),
+                    keep_inset: matches!(old, Row::TestGap { .. } | Row::SeenGap { .. })
+                        == matches!(
+                            self.rows.get(mapped),
+                            Some(Row::TestGap { .. } | Row::SeenGap { .. })
+                        ),
                 });
             }
             if let Row::Line { hunk, .. } | Row::SplitLine { hunk, .. } = old
@@ -840,6 +1079,15 @@ impl DiffRows {
                 keep_inset: !folded,
             });
         }
+        if let Some(mapped) = before
+            .source_anchor(diff, row)
+            .and_then(|anchor| self.locate(diff, &anchor))
+        {
+            return Some(RowRestore {
+                row: mapped,
+                keep_inset: false,
+            });
+        }
         let (path, local) = before.reading_anchor(diff, row)?;
         let mapped = self.row_for_anchor(diff, &path, local)?;
         Some(RowRestore {
@@ -862,18 +1110,20 @@ impl DiffRows {
         current: &Diff,
         row: usize,
     ) -> Option<RowRestore> {
-        let outline = before
-            .file_at(row)
-            .is_some_and(|i| before.outlines.contains_key(&i));
-        outline
-            .then(|| before.source_anchor(previous, row))
-            .flatten()
-            .and_then(|anchor| self.locate(current, &anchor))
-            .or_else(|| self.row_after_refresh(before, previous, current, row))
-            .map(|row| RowRestore {
-                row,
-                keep_inset: true,
-            })
+        let mapped = match before.refresh_anchor(previous, row) {
+            Some(anchor) => self.locate_after_refresh(current, &anchor).or_else(|| {
+                let file = current
+                    .files
+                    .iter()
+                    .position(|file| file.path == anchor.path)?;
+                self.row_of_file(file)
+            }),
+            None => self.row_after_refresh(before, previous, current, row),
+        };
+        mapped.map(|row| RowRestore {
+            row,
+            keep_inset: true,
+        })
     }
 
     pub fn restore_after_context(
@@ -882,11 +1132,14 @@ impl DiffRows {
         diff: &Diff,
         row: usize,
     ) -> Option<RowRestore> {
-        self.row_after_context(before, diff, row)
-            .map(|row| RowRestore {
-                row,
-                keep_inset: true,
-            })
+        let mapped = before
+            .source_anchor(diff, row)
+            .and_then(|anchor| self.locate(diff, &anchor))
+            .or_else(|| self.row_after_context(before, diff, row));
+        mapped.map(|row| RowRestore {
+            row,
+            keep_inset: true,
+        })
     }
 
     /// Keep a reader in the same file when a working-copy edit adds or
@@ -930,7 +1183,9 @@ impl DiffRows {
         let old = before.file(diff, file)?;
         let new = self.file(diff, file)?;
         let (hunk, inside) = match before.rows.get(row)? {
-            Row::Line { hunk, .. } | Row::SplitLine { hunk, .. } => (hunk, true),
+            Row::Line { hunk, .. } | Row::SplitLine { hunk, .. } | Row::SeenGap { hunk, .. } => {
+                (hunk, true)
+            }
             Row::HunkHeader { hunk, .. } => (hunk, false),
             // The first appended line takes the place of the tail control.
             // Count insertions before the last hunk, but not its new suffix.
@@ -963,6 +1218,10 @@ impl DiffRows {
         position
             .checked_sub(1)
             .and_then(|position| self.file_indices.get(position).copied())
+    }
+
+    pub fn ordered_files(&self) -> &[usize] {
+        &self.file_indices
     }
 
     pub fn next_change(&self, diff: &Diff, from_row: usize) -> Option<usize> {
@@ -1018,11 +1277,87 @@ pub struct SourceAnchor {
     path: RepoPath,
     old: Option<u32>,
     new: Option<u32>,
+    patch: Option<PatchAnchor>,
     test: Option<Option<Key>>,
     /// The outline section a code row sat in. A renamed test shows its
     /// unchanged lines in two sections, so a line number alone can land in
     /// the wrong copy.
     section: Option<Option<Key>>,
+}
+
+#[derive(Debug, Clone)]
+struct PatchAnchor {
+    hunk: usize,
+    old_start: u32,
+    signature: u64,
+    old: Option<usize>,
+    new: Option<usize>,
+}
+
+fn hunk_signature(hunk: &Hunk) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    for line in &hunk.lines {
+        (line.kind, line.text.as_str(), line.no_newline).hash(&mut hasher);
+    }
+    hasher.finish()
+}
+
+impl PatchAnchor {
+    fn from_source(file: &FileDiff, anchor: &SourceAnchor) -> Option<Self> {
+        let covers = |number: Option<u32>, start, len| {
+            number
+                .and_then(|number| number.checked_sub(start))
+                .is_some_and(|offset| offset < len)
+        };
+        let (index, hunk) = file.hunks.iter().enumerate().find(|(_, hunk)| {
+            covers(anchor.new, hunk.new_start, hunk.new_len)
+                || covers(anchor.old, hunk.old_start, hunk.old_len)
+        })?;
+        let old = anchor.old.and_then(|number| {
+            hunk.lines
+                .iter()
+                .position(|line| line.old_no == Some(number))
+        });
+        let new = anchor.new.and_then(|number| {
+            hunk.lines
+                .iter()
+                .position(|line| line.new_no == Some(number))
+        });
+        Some(Self {
+            hunk: index,
+            old_start: hunk.old_start,
+            signature: hunk_signature(hunk),
+            old,
+            new,
+        })
+    }
+
+    fn translated(&self, file: &FileDiff, source: &SourceAnchor) -> Option<SourceAnchor> {
+        // Identical hunks: an edit elsewhere in the task leaves the base's numbers alone.
+        let hunk = file
+            .hunks
+            .iter()
+            .enumerate()
+            .filter(|(_, hunk)| hunk_signature(hunk) == self.signature)
+            .min_by_key(|&(index, hunk)| {
+                let line = source.new.or(source.old).unwrap_or_default();
+                let start = if source.new.is_some() {
+                    hunk.new_start
+                } else {
+                    hunk.old_start
+                };
+                (
+                    hunk.old_start != self.old_start,
+                    index != self.hunk,
+                    start.abs_diff(line),
+                )
+            })
+            .map(|(_, hunk)| hunk)?;
+        let mut anchor = source.clone();
+        anchor.old = self.old.and_then(|index| hunk.lines.get(index)?.old_no);
+        anchor.new = self.new.and_then(|index| hunk.lines.get(index)?.new_no);
+        Some(anchor)
+    }
 }
 
 impl DiffRows {
@@ -1041,6 +1376,7 @@ impl DiffRows {
             path: source.path.clone(),
             old: None,
             new: None,
+            patch: None,
             test: None,
             section: None,
         };
@@ -1057,6 +1393,7 @@ impl DiffRows {
             | Row::TestGap {
                 hunk, start: line, ..
             } => &source.hunks[hunk].lines[line],
+            Row::SeenGap { hunk, start, .. } => source.hunks.get(hunk)?.lines.get(start)?,
             Row::SplitLine {
                 hunk, left, right, ..
             } => {
@@ -1078,6 +1415,23 @@ impl DiffRows {
         anchor.old = line.old_no;
         anchor.new = line.new_no;
         Some(anchor)
+    }
+
+    fn refresh_anchor(&self, diff: &Diff, row: usize) -> Option<SourceAnchor> {
+        let mut anchor = self.source_anchor(diff, row)?;
+        let file = diff.files.get(self.file_at(row)?)?;
+        anchor.patch = PatchAnchor::from_source(file, &anchor);
+        Some(anchor)
+    }
+
+    fn locate_after_refresh(&self, diff: &Diff, anchor: &SourceAnchor) -> Option<usize> {
+        let file = diff.files.iter().find(|file| file.path == anchor.path)?;
+        anchor
+            .patch
+            .as_ref()
+            .and_then(|patch| patch.translated(file, anchor))
+            .and_then(|translated| self.locate(diff, &translated))
+            .or_else(|| self.locate(diff, anchor))
     }
 
     fn locate(&self, diff: &Diff, anchor: &SourceAnchor) -> Option<usize> {
@@ -1112,6 +1466,9 @@ impl DiffRows {
                     )
                 }
                 Row::TestGap {
+                    hunk, start, end, ..
+                }
+                | Row::SeenGap {
                     hunk, start, end, ..
                 } => {
                     let lines = &source.hunks[hunk].lines[start..end];
@@ -1173,9 +1530,9 @@ impl DiffRows {
             let destination = current.files.iter().position(|f| {
                 f.status == FileStatus::Renamed && f.old_path.as_ref() == Some(path)
             })?;
-            let line = before.source_anchor(previous, row).and_then(|mut anchor| {
+            let line = before.refresh_anchor(previous, row).and_then(|mut anchor| {
                 anchor.path = current.files[destination].path.clone();
-                self.locate(current, &anchor)
+                self.locate_after_refresh(current, &anchor)
             });
             return Some(RowRestore {
                 row: line.or_else(|| self.row_of_file(destination))?,
@@ -1184,14 +1541,14 @@ impl DiffRows {
         };
         let carried = saved.filter(|anchor| before.waiting.contains(&old) && &anchor.path == path);
         if self.waiting.contains(&file) {
-            *pending = carried.or_else(|| before.source_anchor(previous, row));
+            *pending = carried.or_else(|| before.refresh_anchor(previous, row));
             return Some(RowRestore {
                 row: self.row_of_file(file)?,
                 keep_inset: true,
             });
         }
         if let Some(anchor) = carried
-            && let Some(row) = self.locate(current, &anchor)
+            && let Some(row) = self.locate_after_refresh(current, &anchor)
         {
             return Some(RowRestore {
                 row,
@@ -1248,6 +1605,136 @@ fn shares_line(a: Row, b: Row) -> bool {
         return false;
     };
     file_a == file_b && hunk_a == hunk_b && a.iter().flatten().any(|line| b.contains(&Some(*line)))
+}
+
+fn valid_draft_anchors<'a>(file: &FileDiff, review: &'a WorkspaceReview) -> Vec<&'a Anchor> {
+    let candidates: Vec<&Anchor> = review
+        .drafts
+        .iter()
+        .filter_map(|draft| match &draft.target {
+            Target::Lines(anchor) if anchor.path == file.path => Some(anchor),
+            _ => None,
+        })
+        .collect();
+    if candidates.is_empty() {
+        return Vec::new();
+    }
+    let lines = file_lines(Some(file));
+    candidates
+        .into_iter()
+        .filter(|anchor| lines.state(anchor) == Some(AnchorState::Valid))
+        .collect()
+}
+
+fn anchor_contains(anchor: &Anchor, line: &Line) -> bool {
+    let number = match anchor.side {
+        Side::Old => line.old_no,
+        Side::New => line.new_no,
+    };
+    number.is_some_and(|number| anchor.start <= number && number <= anchor.end)
+}
+
+fn changed_line_map(
+    patch: &FileDiff,
+    changed: Option<&ChangedSinceSeen>,
+) -> BTreeMap<(Option<u32>, Option<u32>), bool> {
+    let mut map = BTreeMap::new();
+    let Some(changed) = changed else {
+        return map;
+    };
+    for (offset, line) in patch.hunks.iter().flat_map(|hunk| &hunk.lines).enumerate() {
+        let unseen = changed.new_lines.get(offset).copied().unwrap_or(true);
+        map.insert((line.old_no, line.new_no), unseen);
+    }
+    map
+}
+
+fn seen_visibility(
+    hunk_lines: &[Line],
+    unseen: &BTreeMap<(Option<u32>, Option<u32>), bool>,
+    anchors: &[&Anchor],
+    composer: Option<&ComposerLines>,
+) -> Vec<bool> {
+    const CONTEXT: usize = 3;
+    let mut visible = vec![false; hunk_lines.len()];
+    for (index, line) in hunk_lines.iter().enumerate() {
+        match unseen.get(&(line.old_no, line.new_no)) {
+            Some(true) => {
+                visible[index.saturating_sub(CONTEXT)..(index + CONTEXT + 1).min(hunk_lines.len())]
+                    .fill(true);
+            }
+            Some(false) => {}
+            None => visible[index] = true,
+        }
+    }
+    for (index, line) in hunk_lines.iter().enumerate() {
+        if anchors.iter().any(|anchor| anchor_contains(anchor, line))
+            || composer.is_some_and(|composer| composer.contains(line))
+        {
+            visible[index] = true;
+        }
+    }
+    let mut index = 0;
+    while index < hunk_lines.len() {
+        if hunk_lines[index].kind == LineKind::Context {
+            index += 1;
+            continue;
+        }
+        let start = index;
+        let mut removed = false;
+        let mut added = false;
+        while index < hunk_lines.len() && hunk_lines[index].kind != LineKind::Context {
+            match hunk_lines[index].kind {
+                LineKind::Removed => removed = true,
+                LineKind::Added => added = true,
+                LineKind::Context => {}
+            }
+            index += 1;
+        }
+        if removed && added && visible[start..index].iter().any(|&shown| shown) {
+            visible[start..index].fill(true);
+        }
+    }
+    visible
+}
+
+const MIN_FOLD: usize = 4;
+
+fn push_seen_lines(
+    rows: &mut RowIndex,
+    layout: DiffLayout,
+    file: usize,
+    (hunk, patch): (usize, &[Line]),
+    lines: &[Line],
+    visible: &[bool],
+    revealed: Option<&BTreeSet<SeenGapKey>>,
+) {
+    let prefix = revealed.and_then(|_| context_prefix(patch, lines));
+    let mut start = 0;
+    for run in visible.chunk_by(|a, b| a == b) {
+        let end = start + run.len();
+        let show = run[0]
+            || end - start < MIN_FOLD
+            || revealed.zip(prefix).is_some_and(|(set, prefix)| {
+                SeenGapKey::from_display(hunk, prefix, start, end)
+                    .is_some_and(|gap| set.iter().any(|key| key.covers(gap)))
+            });
+        if show {
+            push_lines(rows, layout, file, hunk, &lines[start..end], start);
+        } else {
+            rows.push(
+                1,
+                RowKind::SeenGap {
+                    file,
+                    hunk,
+                    start,
+                    end,
+                    omitted: (end - start) as u32,
+                },
+            );
+        }
+        start = end;
+    }
 }
 
 fn push_lines(
@@ -1381,6 +1868,7 @@ fn row_is_change(rows: &DiffRows, diff: &Diff, row: Row) -> bool {
         } => true,
         Row::TestHeader { .. }
         | Row::TestGap { .. }
+        | Row::SeenGap { .. }
         | Row::Tail { .. }
         | Row::FileHeader { .. }
         | Row::HunkHeader { .. }
@@ -1431,6 +1919,8 @@ mod tests {
                 deletions: 0,
                 fingerprint: 0,
                 content_fingerprint: 0,
+                old_mode: None,
+                new_mode: None,
             }],
         }
     }
@@ -1572,6 +2062,939 @@ mod tests {
                 left: Some(2 * pairs - 2),
                 right: Some(2 * pairs - 1),
             })
+        );
+    }
+    fn added_file_patch(lines: &[&str]) -> String {
+        let mut patch = format!(
+            "diff --git a/f.rs b/f.rs\nnew file mode 100644\n--- /dev/null\n+++ b/f.rs\n@@ -0,0 +1,{} @@\n",
+            lines.len()
+        );
+        for line in lines {
+            patch.push('+');
+            patch.push_str(line);
+            patch.push('\n');
+        }
+        patch
+    }
+
+    fn parsed_diff(patch: &str) -> Diff {
+        Diff {
+            range: DiffRange {
+                base: CommitId::new("base"),
+                head: CommitId::new("head"),
+            },
+            files: crate::domain::diff::parse_git_patch(patch).expect("fixture patch parses"),
+        }
+    }
+
+    fn seen_rows(
+        diff: &Diff,
+        review: &WorkspaceReview,
+        layout: DiffLayout,
+        show_all: &BTreeSet<RepoPath>,
+        revealed: &BTreeMap<RepoPath, BTreeSet<SeenGapKey>>,
+        composer: Option<&ComposerLines>,
+    ) -> DiffRows {
+        let mut cache = SeenCache::default();
+        DiffRows::with_context(
+            diff,
+            layout,
+            &BTreeSet::new(),
+            |_| true,
+            |_| false,
+            BTreeMap::new(),
+            ContextViews {
+                outline: None,
+                seen: Some(SeenView {
+                    review,
+                    composer,
+                    revealed,
+                    show_all,
+                    cache: &mut cache,
+                }),
+            },
+        )
+    }
+
+    fn gaps(rows: &DiffRows) -> Vec<(usize, usize, u32)> {
+        rows.rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::SeenGap {
+                    start,
+                    end,
+                    omitted,
+                    ..
+                } => Some((start, end, omitted)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn visible_rows(rows: &DiffRows) -> Vec<Row> {
+        rows.rows
+            .iter()
+            .filter(|row| matches!(row, Row::Line { .. } | Row::SplitLine { .. }))
+            .collect()
+    }
+
+    fn seen_gaps(rows: &DiffRows) -> Vec<(usize, usize, usize, u32)> {
+        rows.rows
+            .iter()
+            .filter_map(|row| match row {
+                Row::SeenGap {
+                    hunk,
+                    start,
+                    end,
+                    omitted,
+                    ..
+                } => Some((hunk, start, end, omitted)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn line_of(kind: LineKind, text: &str, old_no: Option<u32>, new_no: Option<u32>) -> Line {
+        Line {
+            kind,
+            old_no,
+            new_no,
+            text: text.to_owned().into(),
+            no_newline: false,
+        }
+    }
+
+    fn file_from_hunks(hunks: Vec<Vec<(LineKind, String)>>, content_fp: u64) -> Diff {
+        let mut old_base = 1u32;
+        let mut new_base = 1u32;
+        let mut built = Vec::new();
+        for lines in hunks {
+            let mut old_no = old_base;
+            let mut new_no = new_base;
+            let mut old_len = 0;
+            let mut new_len = 0;
+            let mut out = Vec::new();
+            for (kind, text) in lines {
+                let line = match kind {
+                    LineKind::Context => {
+                        let line = line_of(kind, &text, Some(old_no), Some(new_no));
+                        old_no += 1;
+                        new_no += 1;
+                        old_len += 1;
+                        new_len += 1;
+                        line
+                    }
+                    LineKind::Added => {
+                        let line = line_of(kind, &text, None, Some(new_no));
+                        new_no += 1;
+                        new_len += 1;
+                        line
+                    }
+                    LineKind::Removed => {
+                        let line = line_of(kind, &text, Some(old_no), None);
+                        old_no += 1;
+                        old_len += 1;
+                        line
+                    }
+                };
+                out.push(line);
+            }
+            old_base = old_no + 5;
+            new_base = new_no + 5;
+            built.push(Hunk {
+                old_start: old_base,
+                old_len,
+                new_start: new_base,
+                new_len,
+                heading: String::new(),
+                lines: out,
+            });
+        }
+        Diff {
+            range: DiffRange {
+                base: CommitId::new("base"),
+                head: CommitId::new("head"),
+            },
+            files: vec![FileDiff {
+                path: RepoPath::new("f.rs"),
+                old_path: None,
+                status: FileStatus::Modified,
+                binary: false,
+                hunks: built,
+                additions: 0,
+                deletions: 0,
+                fingerprint: content_fp,
+                content_fingerprint: content_fp,
+                old_mode: None,
+                new_mode: None,
+            }],
+        }
+    }
+
+    fn test_line_hash(line: &Line) -> u64 {
+        let mut bytes = vec![match line.kind {
+            LineKind::Context => 0,
+            LineKind::Added => 1,
+            LineKind::Removed => 2,
+        }];
+        bytes.extend_from_slice(line.text.as_bytes());
+        bytes.push(u8::from(line.no_newline));
+        crate::domain::diff::fnv1a_64(&bytes)
+    }
+
+    #[test]
+    fn a_new_line_in_an_added_file_keeps_three_lines_and_folds_the_rest_in_both_layouts() {
+        let before = parsed_diff(&added_file_patch(&[
+            "l0", "l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9",
+        ]));
+        let after = parsed_diff(&added_file_patch(&[
+            "l0", "l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9", "l10",
+        ]));
+        let mut review = WorkspaceReview::default();
+        review.mark_seen(&before.files[0]);
+        assert!(!review.is_seen(&after.files[0]));
+        let empty_revealed = BTreeMap::new();
+        let empty_show_all = BTreeSet::new();
+        for layout in [DiffLayout::Unified, DiffLayout::Split] {
+            let rows = seen_rows(
+                &after,
+                &review,
+                layout,
+                &empty_show_all,
+                &empty_revealed,
+                None,
+            );
+            assert_eq!(gaps(&rows), vec![(0, 7, 7)], "{layout:?}");
+            assert_eq!(visible_rows(&rows).len(), 4, "{layout:?}");
+            let info = rows.seen.get(&0).expect("seen summary");
+            assert_eq!(info.new_count, 1);
+            assert_eq!(info.gone_count, 0);
+            assert!(info.can_toggle);
+            assert!(!info.show_all);
+        }
+    }
+
+    #[test]
+    fn a_file_with_only_removed_lines_folds_with_a_summary_and_can_show_all() {
+        let before = parsed_diff(&added_file_patch(&[
+            "l0", "l1", "l2", "l3", "l4", "l5", "l6", "l7",
+        ]));
+        let after = parsed_diff(&added_file_patch(&["l0", "l1", "l4", "l5", "l6", "l7"]));
+        let mut review = WorkspaceReview::default();
+        review.mark_seen(&before.files[0]);
+        let revealed = BTreeMap::new();
+        let folded = seen_rows(
+            &after,
+            &review,
+            DiffLayout::Unified,
+            &BTreeSet::new(),
+            &revealed,
+            None,
+        );
+        let info = folded.seen.get(&0).expect("seen summary");
+        assert_eq!(info.new_count, 0);
+        assert_eq!(info.gone_count, 2);
+        assert!(info.can_toggle);
+        assert_eq!(gaps(&folded), vec![(0, 6, 6)]);
+        assert!(visible_rows(&folded).is_empty());
+
+        let show_all = BTreeSet::from([RepoPath::new("f.rs")]);
+        let all = seen_rows(
+            &after,
+            &review,
+            DiffLayout::Unified,
+            &show_all,
+            &revealed,
+            None,
+        );
+        assert!(gaps(&all).is_empty());
+        assert_eq!(visible_rows(&all).len(), 6);
+        assert!(all.seen.get(&0).expect("seen summary").show_all);
+    }
+
+    #[test]
+    fn drafts_and_an_open_comment_editor_are_never_folded() {
+        let before = parsed_diff(&added_file_patch(&[
+            "l0", "l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9",
+        ]));
+        let after = parsed_diff(&added_file_patch(&[
+            "l0", "l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9", "l10",
+        ]));
+        let mut review = WorkspaceReview::default();
+        review.mark_seen(&before.files[0]);
+        review.drafts.push(Comment {
+            id: "d1".into(),
+            target: Target::Lines(Anchor {
+                path: RepoPath::new("f.rs"),
+                side: Side::New,
+                start: 1,
+                end: 1,
+                excerpt: "l0".into(),
+                following_lines: Vec::new(),
+                context_base: None,
+                old_path: None,
+            }),
+            body: "review".into(),
+            made_at: CommitId::new("head"),
+        });
+        let revealed = BTreeMap::new();
+        let drafted = seen_rows(
+            &after,
+            &review,
+            DiffLayout::Unified,
+            &BTreeSet::new(),
+            &revealed,
+            None,
+        );
+        assert_eq!(gaps(&drafted), vec![(1, 7, 6)]);
+        assert!(visible_rows(&drafted).contains(&Row::Line {
+            file: 0,
+            hunk: 0,
+            line: 0,
+        }));
+
+        let composer = ComposerLines {
+            range: after.range.clone(),
+            path: RepoPath::new("f.rs"),
+            side: Side::New,
+            lines: 2..=2,
+        };
+        let edited = seen_rows(
+            &after,
+            &review,
+            DiffLayout::Unified,
+            &BTreeSet::new(),
+            &revealed,
+            Some(&composer),
+        );
+        assert_eq!(gaps(&edited), vec![(2, 7, 5)]);
+        assert_eq!(visible_rows(&edited).len(), 6);
+    }
+
+    #[test]
+    fn runs_shorter_than_four_lines_are_not_folded() {
+        let before = parsed_diff(&added_file_patch(&["l0", "l1", "l2", "l3", "l4", "l5"]));
+        let after = parsed_diff(&added_file_patch(&[
+            "l0", "l1", "l2", "new", "l3", "l4", "l5",
+        ]));
+        let mut review = WorkspaceReview::default();
+        review.mark_seen(&before.files[0]);
+        for layout in [DiffLayout::Unified, DiffLayout::Split] {
+            let rows = seen_rows(
+                &after,
+                &review,
+                layout,
+                &BTreeSet::new(),
+                &BTreeMap::new(),
+                None,
+            );
+            assert!(gaps(&rows).is_empty(), "{layout:?}");
+            assert_eq!(visible_rows(&rows).len(), 7, "{layout:?}");
+        }
+    }
+
+    #[test]
+    fn a_visible_line_in_a_mixed_block_keeps_the_whole_block() {
+        let old: Vec<(LineKind, String)> = std::iter::once((LineKind::Context, "top".into()))
+            .chain((0..10).map(|i| (LineKind::Removed, format!("old{i}"))))
+            .chain((0..10).map(|i| (LineKind::Added, format!("same{i}"))))
+            .chain(std::iter::once((LineKind::Context, "bottom".into())))
+            .collect();
+        let mut new = old.clone();
+        new[12] = (LineKind::Added, "changed".into());
+        let before = file_from_hunks(vec![old], 1);
+        let after = file_from_hunks(vec![new], 2);
+        let mut review = WorkspaceReview::default();
+        review.mark_seen(&before.files[0]);
+        let changed = review.changed_since_seen(&after.files[0]).expect("changed");
+        assert_eq!(changed.new_count, 1);
+        assert_eq!(changed.gone_count, 1);
+        for layout in [DiffLayout::Unified, DiffLayout::Split] {
+            let rows = seen_rows(
+                &after,
+                &review,
+                layout,
+                &BTreeSet::new(),
+                &BTreeMap::new(),
+                None,
+            );
+            assert!(gaps(&rows).is_empty(), "{layout:?}");
+            let expected = if layout == DiffLayout::Unified {
+                22
+            } else {
+                12
+            };
+            assert_eq!(visible_rows(&rows).len(), expected, "{layout:?}");
+        }
+    }
+
+    #[test]
+    fn an_unmatched_context_line_is_visible_with_three_lines_around_it() {
+        let mut old = Vec::new();
+        for i in 0..10 {
+            old.push((LineKind::Context, format!("c{i}")));
+        }
+        old.push((LineKind::Removed, "old".into()));
+        old.push((LineKind::Added, "new".into()));
+        for i in 10..20 {
+            old.push((LineKind::Context, format!("c{i}")));
+        }
+        let mut new = old.clone();
+        new[5] = (LineKind::Context, "c5 changed".into());
+        new.insert(12, (LineKind::Added, "extra".into()));
+        let before = file_from_hunks(vec![old], 1);
+        let after = file_from_hunks(vec![new], 2);
+        let mut review = WorkspaceReview::default();
+        review.mark_seen(&before.files[0]);
+        let changed = review.changed_since_seen(&after.files[0]).expect("changed");
+        assert!(changed.new_lines[5]);
+        assert_eq!(changed.new_count, 1);
+        assert_eq!(changed.gone_count, 0);
+        for layout in [DiffLayout::Unified, DiffLayout::Split] {
+            let rows = seen_rows(
+                &after,
+                &review,
+                layout,
+                &BTreeSet::new(),
+                &BTreeMap::new(),
+                None,
+            );
+            assert_eq!(gaps(&rows), vec![(16, 23, 7)], "{layout:?}");
+            for line in 2..=8 {
+                let row = if layout == DiffLayout::Unified {
+                    Row::Line {
+                        file: 0,
+                        hunk: 0,
+                        line,
+                    }
+                } else {
+                    Row::SplitLine {
+                        file: 0,
+                        hunk: 0,
+                        left: Some(line),
+                        right: Some(line),
+                    }
+                };
+                assert!(rows.rows.iter().any(|candidate| candidate == row));
+            }
+        }
+    }
+
+    #[test]
+    fn the_64_bit_line_hash_does_not_collide_on_the_known_pair() {
+        let before = parsed_diff(&added_file_patch(&["const n = 0x32962731e26db35f;"]));
+        let after = parsed_diff(&added_file_patch(&["const n = 0x2ceeb213681b5335;"]));
+        let mut review = WorkspaceReview::default();
+        review.mark_seen(&before.files[0]);
+        let changed = review.changed_since_seen(&after.files[0]).expect("changed");
+        assert_eq!(changed.new_count, 1);
+        assert_eq!(changed.gone_count, 1);
+        assert_eq!(changed.new_lines, vec![true]);
+        let rows = seen_rows(
+            &after,
+            &review,
+            DiffLayout::Unified,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            None,
+        );
+        assert!(gaps(&rows).is_empty());
+        assert_eq!(visible_rows(&rows).len(), 1);
+    }
+
+    #[test]
+    fn opening_a_seen_gap_reveals_its_lines_after_a_rebuild() {
+        let before = parsed_diff(&added_file_patch(&[
+            "l0", "l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9",
+        ]));
+        let after = parsed_diff(&added_file_patch(&[
+            "l0", "l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9", "l10",
+        ]));
+        let mut review = WorkspaceReview::default();
+        review.mark_seen(&before.files[0]);
+        let empty = seen_rows(
+            &after,
+            &review,
+            DiffLayout::Unified,
+            &BTreeSet::new(),
+            &BTreeMap::new(),
+            None,
+        );
+        assert_eq!(gaps(&empty), vec![(0, 7, 7)]);
+        let (_, key) = empty.seen_gap_key(&after, 2).unwrap();
+        let revealed = BTreeMap::from([(RepoPath::new("f.rs"), BTreeSet::from([key]))]);
+        for layout in [DiffLayout::Unified, DiffLayout::Split] {
+            let opened = seen_rows(&after, &review, layout, &BTreeSet::new(), &revealed, None);
+            assert!(gaps(&opened).is_empty(), "{layout:?}");
+            assert_eq!(visible_rows(&opened).len(), 11, "{layout:?}");
+        }
+    }
+
+    #[test]
+    fn generated_sequences_never_fold_unseen_lines_and_agree_across_layouts() {
+        let alphabet = ["a", "b", "}", "", "else {", "return;"];
+        let mut seed = 0x1234_5678_9abc_def0_u64;
+        let mut next = || {
+            seed = seed
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1_442_695_040_888_963_407);
+            seed
+        };
+        for case in 0..40 {
+            let hunk_count = 1 + (next() % 3) as usize;
+            let mut old_hunks = Vec::new();
+            for _ in 0..hunk_count {
+                let len = 8 + (next() % 24) as usize;
+                let mut lines = Vec::new();
+                for _ in 0..len {
+                    let kind = match next() % 5 {
+                        0 => LineKind::Removed,
+                        1 | 2 => LineKind::Added,
+                        _ => LineKind::Context,
+                    };
+                    lines.push((
+                        kind,
+                        alphabet[(next() % alphabet.len() as u64) as usize].to_string(),
+                    ));
+                }
+                old_hunks.push(lines);
+            }
+            let mut new_hunks = old_hunks.clone();
+            for (index, hunk) in new_hunks.iter_mut().enumerate() {
+                match (next() + index as u64) % 5 {
+                    0 => {
+                        let at = (next() as usize) % hunk.len().max(1);
+                        let at = at.min(hunk.len());
+                        hunk.insert(at.min(hunk.len()), (LineKind::Added, "inserted".into()));
+                    }
+                    1 if hunk.len() > 2 => {
+                        let at = (next() as usize) % hunk.len();
+                        hunk.remove(at);
+                    }
+                    2 if hunk.len() > 4 => {
+                        let at = (next() as usize) % (hunk.len() - 2);
+                        hunk.swap(at, at + 2);
+                    }
+                    3 => {
+                        if let Some((kind, text)) =
+                            hunk.iter_mut().find(|(kind, _)| *kind == LineKind::Context)
+                        {
+                            *text = format!("{text} changed");
+                            let _ = kind;
+                        }
+                        hunk.push((LineKind::Added, format!("extra{case}")));
+                    }
+                    _ => {
+                        hunk.push((LineKind::Added, "tail".into()));
+                    }
+                }
+            }
+            let before = file_from_hunks(old_hunks, 10 + case as u64);
+            let after = file_from_hunks(new_hunks, 1000 + case as u64);
+            let recorded: Vec<u64> = before.files[0]
+                .hunks
+                .iter()
+                .flat_map(|hunk| &hunk.lines)
+                .map(test_line_hash)
+                .collect();
+            let mut review = WorkspaceReview::default();
+            review.mark_seen(&before.files[0]);
+            let mut layout_gaps = Vec::new();
+            for layout in [DiffLayout::Unified, DiffLayout::Split] {
+                let rows = seen_rows(
+                    &after,
+                    &review,
+                    layout,
+                    &BTreeSet::new(),
+                    &BTreeMap::new(),
+                    None,
+                );
+                let found = seen_gaps(&rows);
+                for &(_, start, end, _) in &found {
+                    assert!(end - start >= 4, "case {case}: short gap in {layout:?}");
+                }
+                let hidden: Vec<u64> = found
+                    .iter()
+                    .flat_map(|&(hunk, start, end, _)| {
+                        after.files[0].hunks[hunk].lines[start..end]
+                            .iter()
+                            .map(test_line_hash)
+                    })
+                    .collect();
+                let mut cursor = 0;
+                for hash in hidden {
+                    while cursor < recorded.len() && recorded[cursor] != hash {
+                        cursor += 1;
+                    }
+                    assert!(
+                        cursor < recorded.len(),
+                        "case {case}: folded an unseen line in {layout:?}"
+                    );
+                    cursor += 1;
+                }
+                layout_gaps.push((found, rows));
+            }
+            assert_eq!(
+                layout_gaps[0].0, layout_gaps[1].0,
+                "case {case}: layouts disagree"
+            );
+            let _ = layout_gaps[0].1.rows.len();
+        }
+        let prefix: Vec<(LineKind, String)> = (0..20)
+            .map(|i| (LineKind::Added, format!("prefix{i}")))
+            .collect();
+        let suffix: Vec<(LineKind, String)> = (0..20)
+            .map(|i| (LineKind::Added, format!("suffix{i}")))
+            .collect();
+        let mut old = prefix.clone();
+        old.extend((0..1101).map(|i| (LineKind::Added, format!("old{i}"))));
+        old.extend(suffix.clone());
+        let mut new = prefix;
+        new.extend((0..1101).map(|i| (LineKind::Added, format!("new{i}"))));
+        new.extend(suffix);
+        let before = file_from_hunks(vec![old], 7);
+        let after = file_from_hunks(vec![new], 8);
+        let recorded: Vec<u64> = before.files[0]
+            .hunks
+            .iter()
+            .flat_map(|hunk| &hunk.lines)
+            .map(test_line_hash)
+            .collect();
+        let mut review = WorkspaceReview::default();
+        review.mark_seen(&before.files[0]);
+        let mut unified_gaps = None;
+        for layout in [DiffLayout::Unified, DiffLayout::Split] {
+            let rows = seen_rows(
+                &after,
+                &review,
+                layout,
+                &BTreeSet::new(),
+                &BTreeMap::new(),
+                None,
+            );
+            let found = seen_gaps(&rows);
+            if let Some(previous) = &unified_gaps {
+                assert_eq!(previous, &found);
+            } else {
+                unified_gaps = Some(found.clone());
+            }
+            let hidden: Vec<u64> = found
+                .iter()
+                .flat_map(|&(hunk, start, end, _)| {
+                    after.files[0].hunks[hunk].lines[start..end]
+                        .iter()
+                        .map(test_line_hash)
+                })
+                .collect();
+            let mut cursor = 0;
+            for hash in hidden {
+                while cursor < recorded.len() && recorded[cursor] != hash {
+                    cursor += 1;
+                }
+                assert!(cursor < recorded.len());
+                cursor += 1;
+            }
+        }
+    }
+    fn seen_rows_projected(
+        diff: &Diff,
+        review: &WorkspaceReview,
+        layout: DiffLayout,
+        expanded: BTreeMap<usize, crate::app::context::ExpandedFile>,
+        revealed: &BTreeMap<RepoPath, BTreeSet<SeenGapKey>>,
+    ) -> DiffRows {
+        let mut cache = SeenCache::default();
+        DiffRows::with_context(
+            diff,
+            layout,
+            &BTreeSet::new(),
+            |_| true,
+            |_| false,
+            expanded,
+            ContextViews {
+                outline: None,
+                seen: Some(SeenView {
+                    review,
+                    composer: None,
+                    revealed,
+                    show_all: &BTreeSet::new(),
+                    cache: &mut cache,
+                }),
+            },
+        )
+    }
+
+    fn expanded_fixture() -> (Diff, Diff, String) {
+        let old_patch = "diff --git a/f.rs b/f.rs\n--- a/f.rs\n+++ b/f.rs\n@@ -2,13 +2,13 @@\n l2\n l3\n l4\n l5\n l6\n l7\n l8\n l9\n l10\n l11\n-old12\n+new12\n l13\n l14\n";
+        let new_patch = "diff --git a/f.rs b/f.rs\n--- a/f.rs\n+++ b/f.rs\n@@ -2,13 +2,14 @@\n l2\n l3\n l4\n l5\n l6\n l7\n l8\n l9\n l10\n l11\n-old12\n+new12\n+extra\n l13\n l14\n";
+        let source =
+            "l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8\nl9\nl10\nl11\nold12\nl13\nl14\nl15\nl16\n".to_string();
+        (parsed_diff(old_patch), parsed_diff(new_patch), source)
+    }
+
+    #[test]
+    fn expanded_context_is_visible_and_opened_gaps_survive_it() {
+        let (before, after, source) = expanded_fixture();
+        let mut review = WorkspaceReview::default();
+        review.mark_seen(&before.files[0]);
+        for layout in [DiffLayout::Unified, DiffLayout::Split] {
+            let rows = seen_rows(
+                &after,
+                &review,
+                layout,
+                &BTreeSet::new(),
+                &BTreeMap::new(),
+                None,
+            );
+            assert_eq!(gaps(&rows), vec![(0, 9, 9)], "{layout:?}");
+            let (_, key) = rows.seen_gap_key(&after, 2).unwrap();
+            let expanded =
+                crate::app::context::expand(&after.files[0], 0, &source).expect("context expands");
+            let with_context = seen_rows_projected(
+                &after,
+                &review,
+                layout,
+                BTreeMap::from([(0, expanded.clone())]),
+                &BTreeMap::new(),
+            );
+            assert_eq!(gaps(&with_context), vec![(1, 10, 9)], "{layout:?}");
+            assert!(with_context.rows.iter().any(|row| matches!(
+                row,
+                Row::Line {
+                    file: 0,
+                    line: 0,
+                    ..
+                } | Row::SplitLine {
+                    file: 0,
+                    left: Some(0),
+                    right: Some(0),
+                    ..
+                }
+            )));
+            let revealed = BTreeMap::from([(RepoPath::new("f.rs"), BTreeSet::from([key]))]);
+            let opened = seen_rows_projected(
+                &after,
+                &review,
+                layout,
+                BTreeMap::from([(0, expanded)]),
+                &revealed,
+            );
+            assert!(gaps(&opened).is_empty(), "{layout:?}");
+            let gap = rows
+                .rows
+                .iter()
+                .position(|row| matches!(row, Row::SeenGap { .. }))
+                .expect("gap row");
+            let restored = with_context
+                .restore_after_context(&rows, &after, gap)
+                .expect("gap survives context");
+            assert!(
+                matches!(
+                    with_context.rows.get(restored.row),
+                    Some(Row::SeenGap {
+                        start: 1,
+                        end: 10,
+                        ..
+                    })
+                ),
+                "{layout:?}"
+            );
+            let line = if layout == DiffLayout::Unified {
+                Row::Line {
+                    file: 0,
+                    hunk: 0,
+                    line: 13,
+                }
+            } else {
+                Row::SplitLine {
+                    file: 0,
+                    hunk: 0,
+                    left: Some(13),
+                    right: Some(13),
+                }
+            };
+            let reader = rows
+                .rows
+                .iter()
+                .position(|row| row == line)
+                .expect("line row");
+            let restored = with_context
+                .restore_after_context(&rows, &after, reader)
+                .expect("line survives context");
+            assert!(
+                matches!(
+                    with_context.rows.get(restored.row),
+                    Some(Row::Line { line: 14, .. } | Row::SplitLine { left: Some(14), .. })
+                ),
+                "{layout:?}: {:?}",
+                with_context.rows.get(restored.row)
+            );
+        }
+    }
+
+    #[test]
+    fn a_line_hidden_by_a_rebuild_lands_on_the_gap_that_holds_it() {
+        let before = parsed_diff(&added_file_patch(&[
+            "l0", "l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9",
+        ]));
+        let after = parsed_diff(&added_file_patch(&[
+            "l0", "l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9", "l10",
+        ]));
+        let mut review = WorkspaceReview::default();
+        review.mark_seen(&before.files[0]);
+        let composer = ComposerLines {
+            range: after.range.clone(),
+            path: RepoPath::new("f.rs"),
+            side: Side::New,
+            lines: 1..=1,
+        };
+        for layout in [DiffLayout::Unified, DiffLayout::Split] {
+            let shown = seen_rows(
+                &after,
+                &review,
+                layout,
+                &BTreeSet::new(),
+                &BTreeMap::new(),
+                Some(&composer),
+            );
+            let line0 = if layout == DiffLayout::Unified {
+                Row::Line {
+                    file: 0,
+                    hunk: 0,
+                    line: 0,
+                }
+            } else {
+                Row::SplitLine {
+                    file: 0,
+                    hunk: 0,
+                    left: None,
+                    right: Some(0),
+                }
+            };
+            let reader = shown
+                .rows
+                .iter()
+                .position(|row| row == line0)
+                .expect("line 0 visible");
+            let hidden = seen_rows(
+                &after,
+                &review,
+                layout,
+                &BTreeSet::new(),
+                &BTreeMap::new(),
+                None,
+            );
+            let restored = hidden
+                .restore_after_rebuild(&shown, &after, reader)
+                .expect("line maps to gap");
+            assert!(
+                matches!(
+                    hidden.rows.get(restored.row),
+                    Some(Row::SeenGap {
+                        start: 0,
+                        end: 7,
+                        ..
+                    })
+                ),
+                "{layout:?}: {:?}",
+                hidden.rows.get(restored.row)
+            );
+        }
+    }
+
+    #[test]
+    fn refresh_keeps_the_same_interior_line_when_its_hunk_shifts() {
+        let patch = |start| {
+            parsed_diff(&format!(
+                "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -{start},3 +{start},3 @@\n first\n-old\n+distinct\n last\n"
+            ))
+        };
+        let old = patch(10);
+        let new = patch(11);
+        for layout in [DiffLayout::Unified, DiffLayout::Split] {
+            let before = DiffRows::build(&old, layout, &BTreeSet::new());
+            let after = DiffRows::build(&new, layout, &BTreeSet::new());
+            let reader = before
+                .rows
+                .iter()
+                .position(|row| {
+                    matches!(
+                        row,
+                        Row::Line { line: 2, .. } | Row::SplitLine { right: Some(2), .. }
+                    )
+                })
+                .unwrap();
+            let restored = after
+                .restore_reading(&before, &old, &new, reader, &mut None)
+                .unwrap();
+            let line = match after.rows.get(restored.row).unwrap() {
+                Row::Line { line, .. }
+                | Row::SplitLine {
+                    right: Some(line), ..
+                } => line,
+                row => panic!("expected a line, got {row:?}"),
+            };
+            assert_eq!(
+                new.files[0].hunks[0].lines[line].text.as_str(),
+                "distinct",
+                "{layout:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_new_identical_hunk_above_does_not_take_the_reading_position() {
+        let hunk = |start| format!("@@ -{start},3 +{start},3 @@\n first\n-old\n+new\n last\n");
+        let patch = |hunks: String| {
+            parsed_diff(&format!(
+                "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n{hunks}"
+            ))
+        };
+        let old = patch(hunk(50));
+        let new = patch(hunk(10) + &hunk(50));
+        for layout in [DiffLayout::Unified, DiffLayout::Split] {
+            let before = DiffRows::build(&old, layout, &BTreeSet::new());
+            let after = DiffRows::build(&new, layout, &BTreeSet::new());
+            let reader = before
+                .rows
+                .iter()
+                .position(|row| matches!(row, Row::Line { .. } | Row::SplitLine { .. }))
+                .unwrap();
+            let restored = after
+                .restore_reading(&before, &old, &new, reader, &mut None)
+                .unwrap();
+            assert!(
+                matches!(
+                    after.rows.get(restored.row),
+                    Some(Row::Line { hunk: 1, .. } | Row::SplitLine { hunk: 1, .. })
+                ),
+                "{layout:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_refresh_never_moves_the_reader_to_another_file() {
+        let old = parsed_diff(
+            "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,3 @@\n a1\n-old\n+new\n a3\ndiff --git a/b.rs b/b.rs\n--- a/b.rs\n+++ b/b.rs\n@@ -1 +1 @@\n-b1\n+b2\n",
+        );
+        let new = parsed_diff(
+            "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,2 +1,2 @@\n a1\n-older\n+newer\ndiff --git a/b.rs b/b.rs\n--- a/b.rs\n+++ b/b.rs\n@@ -1 +1 @@\n-b1\n+b2\n",
+        );
+        let before = DiffRows::build(&old, DiffLayout::Unified, &BTreeSet::new());
+        let after = DiffRows::build(&new, DiffLayout::Unified, &BTreeSet::new());
+        let reader = before
+            .rows
+            .iter()
+            .position(|row| matches!(row, Row::Line { file: 0, .. }))
+            .expect("line in first file");
+        let restored = after
+            .restore_reading(&before, &old, &new, reader, &mut None)
+            .expect("stays in its file");
+        assert_eq!(
+            after.file_at(restored.row),
+            Some(0),
+            "line removed in the refresh lands on its file, not another"
         );
     }
 }

@@ -29,8 +29,10 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use crate::app::context::{self, ExpandedFile};
-use crate::app::diff_rows::{ComposerLines, DiffRows, OutlineView, Row, held_back};
-use crate::app::file_tree::{TreeKind, TreeRow, file_tree_filtered};
+use crate::app::diff_rows::{
+    ComposerLines, ContextViews, DiffRows, OutlineView, Row, SeenCache, SeenView, held_back,
+};
+use crate::app::file_tree::{TreeKind, TreeRow, file_tree_filtered_seen};
 use crate::app::palette::{self, Command, PaletteMsg, PaletteState};
 use crate::app::projects::ProjectSlot;
 use crate::app::stack::Stack;
@@ -135,6 +137,12 @@ enum ReviewEdit {
     Seen {
         path: RepoPath,
         mark: Option<SeenMark>,
+    },
+    SeenOutside {
+        path: RepoPath,
+        content_fingerprint: u64,
+        fingerprint: u64,
+        mark: bool,
     },
     DraftAdded(Comment),
     DraftEdited {
@@ -523,6 +531,9 @@ pub struct OpenWorkspace {
     /// the reader leaves the workspace: unlike the rest of the view, it is not
     /// cached, so no background read can bring an old reveal back.
     pub shown_large: BTreeMap<RepoPath, u64>,
+    pub seen_show_all: BTreeSet<RepoPath>,
+    seen_revealed: BTreeMap<RepoPath, BTreeSet<crate::app::diff_rows::SeenGapKey>>,
+    seen_cache: SeenCache,
     pub selected: BTreeSet<usize>,
     pub select_anchor: Option<usize>,
     outlines: Outlines,
@@ -584,6 +595,9 @@ impl OpenWorkspace {
             collapsed: BTreeSet::new(),
             collapsed_dirs: BTreeSet::new(),
             shown_large: BTreeMap::new(),
+            seen_show_all: BTreeSet::new(),
+            seen_revealed: BTreeMap::new(),
+            seen_cache: SeenCache::default(),
             selected: BTreeSet::new(),
             select_anchor: None,
             outlines: Outlines::default(),
@@ -1105,6 +1119,12 @@ impl AppState {
                     .entry(path.clone())
                     .or_insert_with(|| mark.clone());
             }
+            for (path, fingerprint) in &held.seen_outside {
+                review
+                    .seen_outside
+                    .entry(path.clone())
+                    .or_insert(*fingerprint);
+            }
             for (id, fingerprint) in &old.review.read_stops {
                 review.read_stops.entry(id.clone()).or_insert(*fingerprint);
             }
@@ -1374,7 +1394,11 @@ pub enum Msg {
         from_row: Option<usize>,
     },
     ToggleSeen(usize),
+    ToggleSeenView(usize),
     MarkSelectedSeen,
+    NextChangedFile {
+        from_row: usize,
+    },
     NextChange {
         from_row: usize,
     },
@@ -2315,7 +2339,17 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             if state.wants_diff_preview(request)
                 && let Some(open) = &mut state.open
             {
-                open.collapsed = folds_for(open, &[], &state.settings, &diff);
+                open.collapsed = folds_for(
+                    FoldState {
+                        previous_diff: open.diff.ready().map(Arc::as_ref),
+                        previous: &open.collapsed,
+                        task: open.comparison == Comparison::Task,
+                        preview_chosen: None,
+                    },
+                    None,
+                    &state.settings,
+                    &diff,
+                );
                 open.preview = Some(DiffPreview {
                     request,
                     diff: Arc::new(diff),
@@ -2576,7 +2610,16 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             Vec::new()
         }
         Msg::ToggleSeen(file) => toggle_seen(state, file),
+        Msg::ToggleSeenView(file) => {
+            toggle_seen_view(state, file);
+            Vec::new()
+        }
         Msg::MarkSelectedSeen => mark_selected_seen(state),
+        Msg::NextChangedFile { from_row } => {
+            let row = next_changed_file_row(state, from_row);
+            set_scroll(state, row);
+            Vec::new()
+        }
         Msg::NextChange { from_row } => {
             let row = state
                 .open
@@ -2876,6 +2919,24 @@ fn apply_review_edits(root: &Path, workspaces: &mut [WorkspaceEntry], edits: &[P
                     entry.review.seen.remove(path);
                 }
             },
+            ReviewEdit::SeenOutside {
+                path,
+                content_fingerprint,
+                fingerprint,
+                mark,
+            } => {
+                if *mark {
+                    entry
+                        .review
+                        .mark_seen_outside_values(path, *content_fingerprint);
+                } else {
+                    entry.review.unmark_seen_outside_values(
+                        path,
+                        *content_fingerprint,
+                        *fingerprint,
+                    );
+                }
+            }
             ReviewEdit::DraftAdded(comment) => {
                 if let Some(existing) = entry
                     .review
@@ -3209,6 +3270,13 @@ fn repo_loaded(
         state.guide_gone_retry = false;
         state.guide_watches.clear();
     }
+    let old_open_review = state.open.as_ref().and_then(|open| {
+        state
+            .workspaces
+            .iter()
+            .find(|entry| entry.workspace.name == open.name)
+            .map(|entry| entry.review.clone())
+    });
     state.workspaces = std::mem::take(workspaces);
     review_saves.extend(reconcile_deliveries(state, &repo));
     state.recovery = retained_recovery;
@@ -3276,6 +3344,22 @@ fn repo_loaded(
         state.open = None;
     }
     sync_open_displayed_head(state);
+    let open_review_changed = state
+        .open
+        .as_ref()
+        .map(|open| {
+            let current = state
+                .workspaces
+                .iter()
+                .find(|entry| entry.workspace.name == open.name)
+                .map(|entry| &entry.review);
+            old_open_review.as_ref() != current
+        })
+        .unwrap_or(false);
+    if open_review_changed {
+        rebuild_rows(state);
+        rebuild_tree(state);
+    }
     if review_failed {
         state.set_notice(NoticeKind::ReviewLoad, "No se pudo cargar la revisión");
     }
@@ -3828,6 +3912,7 @@ fn stats_loaded(
                     .comment_buffers
                     .refresh_diff(&scope, &Comparison::Task, &diff);
             }
+            let review = workspace_review(&state.workspaces, &workspace);
             if let Some(cached) = state
                 .ready_cache
                 .iter_mut()
@@ -3835,10 +3920,9 @@ fn stats_loaded(
             {
                 // A skipped snapshot's commit id already names the patch.
                 if cached.diff.range != diff.range {
-                    let view = cached
-                        .view
-                        .take()
-                        .map(|view| remap_view(&cached.diff, &diff, view));
+                    let view = cached.view.take().map(|view| {
+                        remap_task_view(&cached.diff, &diff, review, &state.settings, view)
+                    });
                     *cached = CachedWorkspace::new(key, workspace.clone(), Arc::new(diff), view);
                 }
             } else if !state.open.as_ref().is_some_and(|open| {
@@ -4071,7 +4155,7 @@ impl SinceComparison {
 }
 
 pub fn since_comparison(state: &AppState, name: &str) -> Option<SinceComparison> {
-    let (base, mark) = workspace_review(state, name)?.since_base()?;
+    let (base, mark) = workspace_review(&state.workspaces, name)?.since_base()?;
     let hint = base.as_str().chars().take(8).collect();
     Some(SinceComparison {
         base,
@@ -4087,7 +4171,7 @@ pub fn shown_since_label(state: &AppState) -> Option<&'static str> {
         return None;
     }
     let base = &open.diff.ready()?.range.base;
-    let review = workspace_review(state, &open.name)?;
+    let review = workspace_review(&state.workspaces, &open.name)?;
     let mark = match (
         review.reviewed_at.as_ref() == Some(base),
         review.feedback_sent_at.as_ref() == Some(base),
@@ -4098,14 +4182,6 @@ pub fn shown_since_label(state: &AppState) -> Option<&'static str> {
         (false, false) => None,
     };
     Some(mark.map_or("Desde una revisión anterior", since_label))
-}
-
-fn workspace_review<'a>(state: &'a AppState, name: &str) -> Option<&'a WorkspaceReview> {
-    state
-        .workspaces
-        .iter()
-        .find(|entry| entry.workspace.name == name)
-        .map(|entry| &entry.review)
 }
 
 fn since_label(mark: ReviewMark) -> &'static str {
@@ -4249,9 +4325,12 @@ fn prefetch_loaded(state: &mut AppState, result: Result<Diff, String>) -> Vec<Ef
             old
         }
         Some(old) if old.path == cached.path && old.kind == cached.kind => {
-            let view = old
-                .view
-                .map(|view| remap_view(&old.diff, &cached.diff, view));
+            let review = (state.repo_root.as_ref() == Some(&cached.root))
+                .then(|| workspace_review(&state.workspaces, &cached.name))
+                .flatten();
+            let view = old.view.map(|view| {
+                remap_task_view(&old.diff, &cached.diff, review, &state.settings, view)
+            });
             CachedWorkspace::new(
                 (cached.root, cached.path, cached.kind),
                 cached.name,
@@ -4396,12 +4475,16 @@ fn accept_task_diff(state: &mut AppState, diff: Diff) -> Vec<Effect> {
         restore_cached_open(state, cached, open.request);
     }
     state.stats_requests.remove(&name);
+    let comparison_changed = state
+        .open
+        .as_ref()
+        .is_some_and(|open| open.comparison != Comparison::Task);
     if let Some(open) = state.open.as_mut() {
         open.comparison = Comparison::Task;
         open.pending_comparison = None;
     }
     set_read_stats(state, &name, diff.range.head.clone(), &diff);
-    install_open_diff(state, diff, palette_selection);
+    install_open_diff(state, diff, palette_selection, comparison_changed);
     let mut effects = Vec::new();
     effects.extend(guide::settle_effect(state, &name));
     effects
@@ -4409,6 +4492,10 @@ fn accept_task_diff(state: &mut AppState, diff: Diff) -> Vec<Effect> {
 
 fn accept_comparison_diff(state: &mut AppState, diff: Diff, comparison: Comparison) {
     let palette_selection = selected_palette(state);
+    let comparison_changed = state
+        .open
+        .as_ref()
+        .is_some_and(|open| open.comparison != comparison);
     let preserve_task = state.open.as_ref().is_some_and(|open| {
         open.comparison == Comparison::Task && matches!(open.diff, Load::Ready(_))
     });
@@ -4419,51 +4506,84 @@ fn accept_comparison_diff(state: &mut AppState, diff: Diff, comparison: Comparis
         open.comparison = comparison;
         open.pending_comparison = None;
     }
-    install_open_diff(state, diff, palette_selection);
+    install_open_diff(state, diff, palette_selection, comparison_changed);
+}
+
+struct FoldState<'a> {
+    previous_diff: Option<&'a Diff>,
+    previous: &'a BTreeSet<RepoPath>,
+    task: bool,
+    preview_chosen: Option<&'a BTreeSet<RepoPath>>,
 }
 
 fn folds_for(
+    state: FoldState<'_>,
+    review: Option<&WorkspaceReview>,
+    settings: &Settings,
+    diff: &Diff,
+) -> BTreeSet<RepoPath> {
+    let previous_files: BTreeMap<_, _> = state
+        .previous_diff
+        .into_iter()
+        .flat_map(|diff| diff.files.iter().map(|file| (&file.path, file)))
+        .collect();
+    diff.files
+        .iter()
+        .filter(|file| {
+            if let Some(previous) = previous_files.get(&file.path) {
+                let changed = !same_file_content(previous, file);
+                let had_been_seen =
+                    state.task && review.is_some_and(|review| review.seen.contains_key(&file.path));
+                return state.previous.contains(&file.path) && !(changed && had_been_seen);
+            }
+            if state
+                .preview_chosen
+                .is_some_and(|chosen| chosen.contains(&file.path))
+            {
+                return state.previous.contains(&file.path);
+            }
+            let seen = review.is_some_and(|review| review.is_seen_in(file, state.task));
+            let changed_since_seen = state.task
+                && !seen
+                && review.is_some_and(|review| review.seen.contains_key(&file.path));
+            (settings.rule_for(file.path.as_str()) == FileRule::Fold && !changed_since_seen)
+                || (state.previous_diff.is_none() && seen)
+        })
+        .map(|file| file.path.clone())
+        .collect()
+}
+
+fn same_file_content(previous: &FileDiff, current: &FileDiff) -> bool {
+    previous.content_fingerprint == current.content_fingerprint
+        && previous.facts_fingerprint() == current.facts_fingerprint()
+}
+
+fn folds_for_open(
     open: &OpenWorkspace,
+    previous_diff: Option<&Diff>,
     workspaces: &[WorkspaceEntry],
     settings: &Settings,
     diff: &Diff,
 ) -> BTreeSet<RepoPath> {
-    // A provisional path has no saved review state yet. Apply the normal
-    // defaults when it becomes final, unless the reader already chose.
-    let existing: BTreeSet<_> = open
-        .diff
-        .ready()
-        .into_iter()
-        .flat_map(|diff| diff.files.iter().map(|file| &file.path))
-        .collect();
-    let review = workspaces
-        .iter()
-        .find(|entry| entry.workspace.name == open.name)
-        .filter(|_| open.diff.ready().is_none());
-    let mut collapsed = BTreeSet::new();
-    for file in &diff.files {
-        let keep = existing.contains(&file.path)
-            || open
-                .preview
-                .as_ref()
-                .is_some_and(|preview| preview.chosen_folds.contains(&file.path));
-        let fold = if keep {
-            open.collapsed.contains(&file.path)
-        } else {
-            settings.rule_for(file.path.as_str()) == FileRule::Fold
-                || review.is_some_and(|entry| entry.review.is_seen(file))
-        };
-        if fold {
-            collapsed.insert(file.path.clone());
-        }
-    }
-    collapsed
+    let review = workspace_review(workspaces, &open.name);
+    folds_for(
+        FoldState {
+            previous_diff,
+            previous: &open.collapsed,
+            task: open.comparison == Comparison::Task,
+            preview_chosen: open.preview.as_ref().map(|preview| &preview.chosen_folds),
+        },
+        review,
+        settings,
+        diff,
+    )
 }
 
 fn install_open_diff(
     state: &mut AppState,
     diff: Diff,
     palette_selection: Option<PaletteSelection>,
+    comparison_changed: bool,
 ) {
     let Some(open) = state.open.as_ref() else {
         return;
@@ -4495,18 +4615,24 @@ fn install_open_diff(
     if let Some(old) = &old_diff
         && old.files.eq(&diff.files)
     {
-        if old.range != diff.range {
+        let range_changed = old.range != diff.range;
+        if comparison_changed || range_changed {
             let measured = diff_bytes(&diff);
             let diff_arc = Arc::new(diff);
             if let Some(open) = state.open.as_mut() {
                 open.pending_context.clear();
-                open.outlines.refresh(old, &diff_arc);
-                open.diff = Load::Ready(diff_arc);
-                open.diff_bytes = measured;
-                open.expanded_bytes = 0;
+                if range_changed {
+                    open.outlines.refresh(old, &diff_arc);
+                    open.diff = Load::Ready(diff_arc);
+                    open.diff_bytes = measured;
+                    open.expanded_bytes = 0;
+                }
             }
             // Even equal patches can have different context, line targets and in-flight work.
             rebuild_with_context(state, BTreeMap::new());
+            if comparison_changed {
+                rebuild_tree(state);
+            }
         }
         refresh_palette_preserving(state, palette_selection);
         return;
@@ -4545,7 +4671,13 @@ fn install_open_diff(
     let settings = state.settings.clone();
     if let Some(open) = state.open.as_mut() {
         retain_visible_indices(open, &settings, &diff);
-        open.collapsed = folds_for(open, &state.workspaces, &settings, &diff);
+        open.collapsed = folds_for_open(
+            open,
+            old_diff.as_deref(),
+            &state.workspaces,
+            &settings,
+            &diff,
+        );
     }
     let measured = diff_bytes(&diff);
     let diff_arc = Arc::new(diff);
@@ -4556,9 +4688,10 @@ fn install_open_diff(
         .find(|entry| entry.workspace.name == name)
         .map(|entry| {
             let open = state.open.as_ref().expect("open workspace");
-            Arc::new(file_tree_filtered(
+            Arc::new(file_tree_filtered_seen(
                 &diff_arc,
                 &entry.review,
+                open.comparison == Comparison::Task,
                 &open.filter,
                 &open.collapsed_dirs,
                 |file| !settings.hides_file(file.path.as_str()),
@@ -4569,12 +4702,15 @@ fn install_open_diff(
     open.diff_bytes = measured;
     open.expanded_bytes = 0;
     open.pending_context.clear();
-    if let Some(old) = old_diff {
-        open.outlines.refresh(&old, &diff_arc);
+    if let Some(old) = &old_diff {
+        open.outlines.refresh(old, &diff_arc);
     } else {
         open.outlines = Outlines::default();
     }
     open.composer_scroll = None;
+    retain_seen_reveals(open, old_diff.as_deref(), &diff_arc);
+    open.seen_show_all
+        .retain(|path| diff_arc.files.iter().any(|file| &file.path == path));
     if let Some(tree) = tree {
         open.tree = tree;
     }
@@ -4630,7 +4766,8 @@ fn remember_open(state: &mut AppState) {
     };
     let (diff, view, measured_diff, measured_expanded) = match take_cached(state, &name) {
         Some(cached) if cached.diff != diff => {
-            let view = remap_view(diff.as_ref(), cached.diff.as_ref(), view);
+            let review = workspace_review(&state.workspaces, &name);
+            let view = remap_task_view(&diff, &cached.diff, review, &state.settings, view);
             (cached.diff, view, cached.diff_bytes, 0)
         }
         _ => (diff, view, measured_diff, measured_expanded),
@@ -4664,13 +4801,16 @@ fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64
         ..
     } = cached;
     let mut cleared_expanded = false;
+    let review = workspace_review(&state.workspaces, &name);
     if let Some(open) = state.open.as_mut()
-        && let Load::Ready(old) = &open.diff
-        && old != &diff
+        && let Some(old) = open.diff.ready().cloned()
+        && old != diff
     {
-        let view = remap_view(
-            old.as_ref(),
-            diff.as_ref(),
+        let view = remap_task_view(
+            &old,
+            &diff,
+            review,
+            &state.settings,
             CachedView {
                 expanded: open.rows.expanded.clone(),
                 revealed_test_gaps: RevealedTestGaps::new(),
@@ -4682,6 +4822,7 @@ fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64
                 guide_stop: open.guide_stop.clone(),
             },
         );
+        retain_seen_reveals(open, Some(&old), &diff);
         open.pending_context.clear();
         open.outlines = Outlines::default();
         open.rows_generation = open.rows_generation.wrapping_add(1);
@@ -4725,7 +4866,13 @@ fn restore_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u
         open.shown_large = std::mem::take(&mut previous.shown_large);
     }
     open.collapsed = if fresh {
-        folds_for(&open, &state.workspaces, &state.settings, &cached.diff)
+        folds_for_open(
+            &open,
+            None,
+            &state.workspaces,
+            &state.settings,
+            &cached.diff,
+        )
     } else {
         view.collapsed
     };
@@ -4758,7 +4905,44 @@ fn prune_shown_large(shown: &mut BTreeMap<RepoPath, u64>, diff: &Diff) {
     shown.retain(|path, fingerprint| current.get(path) == Some(fingerprint));
 }
 
-fn remap_view(old: &Diff, new: &Diff, mut view: CachedView) -> CachedView {
+fn workspace_review<'a>(
+    workspaces: &'a [WorkspaceEntry],
+    name: &str,
+) -> Option<&'a WorkspaceReview> {
+    workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == name)
+        .map(|entry| &entry.review)
+}
+
+fn retain_seen_reveals(open: &mut OpenWorkspace, old: Option<&Diff>, new: &Diff) {
+    open.seen_revealed.retain(|path, _| {
+        let previous = old.and_then(|diff| diff.files.iter().find(|file| &file.path == path));
+        let current = new.files.iter().find(|file| &file.path == path);
+        previous
+            .zip(current)
+            .is_some_and(|(previous, current)| same_file_content(previous, current))
+    });
+}
+
+fn remap_task_view(
+    old: &Diff,
+    new: &Diff,
+    review: Option<&WorkspaceReview>,
+    settings: &Settings,
+    mut view: CachedView,
+) -> CachedView {
+    view.collapsed = folds_for(
+        FoldState {
+            previous_diff: Some(old),
+            previous: &view.collapsed,
+            task: true,
+            preview_chosen: None,
+        },
+        review,
+        settings,
+        new,
+    );
     view.expanded.clear();
     view.revealed_test_gaps.clear();
     let new_indices: BTreeMap<&str, usize> = new
@@ -4902,14 +5086,22 @@ fn request_outlines(state: &mut AppState, effects: &mut Vec<Effect>) {
 }
 
 fn expand_context(state: &mut AppState, row: usize) -> Option<Effect> {
-    if matches!(&state.route, Route::Workspace {name,..} if state.recovery.contains(name)) {
-        return None;
-    }
     let Route::Workspace { name, .. } = &state.route else {
         return None;
     };
     let open = state.open.as_mut().filter(|open| &open.name == name)?;
     let diff = open.diff.ready()?;
+    if let Some((path, key)) = open.rows.seen_gap_key(diff, row) {
+        open.seen_revealed
+            .entry(path.clone())
+            .or_default()
+            .insert(key);
+        rebuild_rows(state);
+        return None;
+    }
+    if matches!(&state.route, Route::Workspace {name,..} if state.recovery.contains(name)) {
+        return None;
+    }
     let (file, gap) = match open.rows.rows.get(row)? {
         Row::HunkHeader { file, hunk } => {
             context::gap_before(open.rows.file(diff, file)?, hunk)?;
@@ -5077,15 +5269,93 @@ fn record_review_edit(state: &mut AppState, workspace: &str, edit: ReviewEdit) {
     });
 }
 
-fn store_seen(review: &mut WorkspaceReview, file: &FileDiff, comparison: &Comparison) -> SeenMark {
-    let mark = match comparison {
-        Comparison::Task => SeenMark::of(file),
-        Comparison::SinceReview { .. } | Comparison::Range { .. } => {
-            SeenMark::Legacy(file.fingerprint)
-        }
+pub(super) fn has_changed_since_seen(state: &AppState) -> bool {
+    let Some(open) = state.open.as_ref() else {
+        return false;
     };
-    review.seen.insert(file.path.clone(), mark.clone());
-    mark
+    if open.comparison != Comparison::Task || open.diff.ready().is_none() {
+        return false;
+    }
+    let Some(diff) = open.displayed_diff() else {
+        return false;
+    };
+    let Some(entry) = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == open.name)
+    else {
+        return false;
+    };
+    open.rows.ordered_files().iter().any(|&index| {
+        diff.files
+            .get(index)
+            .is_some_and(|file| entry.review.was_seen_and_changed(file))
+    })
+}
+
+pub(super) fn next_changed_file_row(state: &AppState, from_row: usize) -> Option<usize> {
+    let open = state.open.as_ref()?;
+    if open.comparison != Comparison::Task || open.diff.ready().is_none() {
+        return None;
+    }
+    let diff = open.displayed_diff()?;
+    let entry = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == open.name)?;
+    let files = open.rows.ordered_files();
+    if files.is_empty() {
+        return None;
+    }
+    let current = open
+        .rows
+        .file_at(from_row)
+        .and_then(|file| files.iter().position(|&index| index == file));
+    let (start, offsets): (usize, Box<dyn Iterator<Item = usize>>) = match current {
+        Some(position) => (position, Box::new(1..=files.len())),
+        None => (0, Box::new(0..files.len())),
+    };
+    for offset in offsets {
+        let index = files[(start + offset) % files.len()];
+        if diff
+            .files
+            .get(index)
+            .is_some_and(|file| entry.review.was_seen_and_changed(file))
+        {
+            return open.rows.row_of_file(index);
+        }
+    }
+    None
+}
+
+fn toggle_seen_view(state: &mut AppState, file_index: usize) {
+    let Some(open) = state.open.as_ref() else {
+        return;
+    };
+    let Some(diff) = open.diff.ready() else {
+        return;
+    };
+    let Some(file) = diff.files.get(file_index) else {
+        return;
+    };
+    if !open
+        .rows
+        .seen
+        .get(&file_index)
+        .is_some_and(|info| info.can_toggle)
+    {
+        return;
+    }
+    let path = file.path.clone();
+    let Some(open) = state.open.as_mut() else {
+        return;
+    };
+    if open.seen_show_all.remove(&path) {
+        open.seen_revealed.remove(&path);
+    } else {
+        open.seen_show_all.insert(path);
+    }
+    rebuild_rows(state);
 }
 
 fn toggle_seen(state: &mut AppState, file_index: usize) -> Vec<Effect> {
@@ -5113,6 +5383,7 @@ fn toggle_seen(state: &mut AppState, file_index: usize) -> Vec<Effect> {
         }
         let path = file.path.clone();
         let comparison = open.comparison.clone();
+        let task = comparison == Comparison::Task;
         let Some(entry) = workspaces
             .iter_mut()
             .find(|entry| entry.workspace.name == open.name)
@@ -5122,16 +5393,38 @@ fn toggle_seen(state: &mut AppState, file_index: usize) -> Vec<Effect> {
         if entry.review_error.is_some() {
             return Vec::new();
         }
-        let edit = if entry.review.is_seen(file) {
-            entry.review.unmark_seen(&path);
+        let seen = entry.review.is_seen_in(file, task);
+        let edit = if seen {
             open.collapsed.remove(&path);
-            ReviewEdit::Seen { path, mark: None }
+            if task {
+                entry.review.unmark_seen(&path);
+                ReviewEdit::Seen { path, mark: None }
+            } else {
+                entry.review.unmark_seen_outside(file);
+                ReviewEdit::SeenOutside {
+                    path,
+                    content_fingerprint: file.content_fingerprint,
+                    fingerprint: file.fingerprint,
+                    mark: false,
+                }
+            }
         } else {
-            let mark = store_seen(&mut entry.review, file, &comparison);
             open.collapsed.insert(path.clone());
-            ReviewEdit::Seen {
-                path,
-                mark: Some(mark),
+            if task {
+                let mark = SeenMark::of(file);
+                entry.review.seen.insert(path.clone(), mark.clone());
+                ReviewEdit::Seen {
+                    path,
+                    mark: Some(mark),
+                }
+            } else {
+                entry.review.mark_seen_outside(file);
+                ReviewEdit::SeenOutside {
+                    path,
+                    content_fingerprint: file.content_fingerprint,
+                    fingerprint: file.fingerprint,
+                    mark: true,
+                }
             }
         };
         (open.name.clone(), entry.review.clone(), edit)
@@ -5167,6 +5460,7 @@ fn mark_selected_seen(state: &mut AppState) -> Vec<Effect> {
             return Vec::new();
         };
         let comparison = open.comparison.clone();
+        let task = comparison == Comparison::Task;
         let Some(entry) = workspaces
             .iter_mut()
             .find(|entry| entry.workspace.name == open.name)
@@ -5182,12 +5476,23 @@ fn mark_selected_seen(state: &mut AppState) -> Vec<Effect> {
             if let Some(file) = diff.files.get(index)
                 && !settings.hides_file(file.path.as_str())
             {
-                let mark = store_seen(&mut entry.review, file, &comparison);
+                if task {
+                    let mark = SeenMark::of(file);
+                    entry.review.seen.insert(file.path.clone(), mark.clone());
+                    edits.push(ReviewEdit::Seen {
+                        path: file.path.clone(),
+                        mark: Some(mark),
+                    });
+                } else {
+                    entry.review.mark_seen_outside(file);
+                    edits.push(ReviewEdit::SeenOutside {
+                        path: file.path.clone(),
+                        content_fingerprint: file.content_fingerprint,
+                        fingerprint: file.fingerprint,
+                        mark: true,
+                    });
+                }
                 open.collapsed.insert(file.path.clone());
-                edits.push(ReviewEdit::Seen {
-                    path: file.path.clone(),
-                    mark: Some(mark),
-                });
                 marked = true;
             }
         }
@@ -5340,6 +5645,7 @@ fn reveal_at(
             );
         }
         rebuild_rows(state);
+        open_seen_gap_hiding(state, file, side, number);
     }
     let effects = update(state, Msg::SetTab(Tab::Code));
     let row = line
@@ -5367,6 +5673,27 @@ fn reveal_at(
         open.outlines.pending_reveal = Some((file, id.to_owned(), state.next_scroll));
     }
     effects
+}
+
+fn open_seen_gap_hiding(state: &mut AppState, file: usize, side: Side, number: u32) {
+    let Some(open) = state.open.as_mut() else {
+        return;
+    };
+    let Some(diff) = open.diff.ready() else {
+        return;
+    };
+    let Some((path, key)) = open
+        .rows
+        .seen_gap_hiding(diff, file, side, number)
+        .and_then(|row| open.rows.seen_gap_key(diff, row))
+    else {
+        return;
+    };
+    open.seen_revealed
+        .entry(path.clone())
+        .or_default()
+        .insert(key);
+    rebuild_rows(state);
 }
 
 fn resolve_sent(state: &mut AppState, workspace: &str, ids: Vec<String>) -> Vec<Effect> {
@@ -5436,6 +5763,7 @@ fn scroll_to_draft(state: &mut AppState, workspace: &str, id: &str) {
 }
 
 fn set_composer_session(state: &mut AppState, session: Option<u64>, lines: Option<ComposerLines>) {
+    let test_body = state.settings.test_body;
     let Some(open) = state.open.as_mut() else {
         return;
     };
@@ -5445,7 +5773,13 @@ fn set_composer_session(state: &mut AppState, session: Option<u64>, lines: Optio
         return;
     }
     let previous = std::mem::replace(&mut open.composer_lines, lines);
-    if state.settings.test_body == TestBody::Changes
+    let paths: BTreeSet<RepoPath> = previous
+        .iter()
+        .chain(&open.composer_lines)
+        .map(|target| target.path.clone())
+        .collect();
+    let folds = paths.iter().any(|path| file_has_folds(open, path));
+    let outline = test_body == TestBody::Changes
         && previous.iter().chain(&open.composer_lines).any(|target| {
             open.diff
                 .ready()
@@ -5455,8 +5789,8 @@ fn set_composer_session(state: &mut AppState, session: Option<u64>, lines: Optio
                     .outlines
                     .values()
                     .any(|outline| outline.source.path == target.path)
-        })
-    {
+        });
+    if folds || outline {
         rebuild_rows(state);
     }
 }
@@ -5858,9 +6192,11 @@ fn edit_draft(state: &mut AppState, workspace: String, id: String, body: String)
     if entry.review_error.is_some() {
         return Vec::new();
     }
-    let edit = if let Some(draft) = entry.review.drafts.iter_mut().find(|draft| draft.id == id) {
+    let (edit, target) = if let Some(draft) =
+        entry.review.drafts.iter_mut().find(|draft| draft.id == id)
+    {
         draft.body = body.clone();
-        ReviewEdit::DraftEdited { id, body }
+        (ReviewEdit::DraftEdited { id, body }, draft.target.clone())
     } else {
         let editor_open = state
             .open
@@ -5877,11 +6213,22 @@ fn edit_draft(state: &mut AppState, workspace: String, id: String, body: String)
         };
         draft.body = body;
         entry.review.drafts.push(draft.clone());
-        ReviewEdit::DraftAdded(draft)
+        let target = draft.target.clone();
+        (ReviewEdit::DraftAdded(draft), target)
     };
     let review = entry.review.clone();
-    if let ReviewEdit::DraftAdded(draft) = &edit {
-        rebuild_draft_rows(state, &workspace, [&draft.target]);
+    match &edit {
+        ReviewEdit::DraftEdited { .. } => {
+            if draft_target_path(&target).is_some_and(|path| {
+                state
+                    .open
+                    .as_ref()
+                    .is_some_and(|open| open.name == workspace && file_has_folds(open, path))
+            }) {
+                rebuild_rows(state);
+            }
+        }
+        _ => rebuild_draft_rows(state, &workspace, [&target]),
     }
     record_review_edit(state, &workspace, edit);
     vec![Effect::SaveReview {
@@ -6146,11 +6493,43 @@ pub(super) fn open_reviewed(state: &AppState) -> Option<(String, CommitId, bool)
     ))
 }
 
+fn file_has_folds(open: &OpenWorkspace, path: &RepoPath) -> bool {
+    let Some(diff) = open.displayed_diff() else {
+        return false;
+    };
+    let Some(index) = diff.files.iter().position(|file| &file.path == path) else {
+        return false;
+    };
+    open.rows
+        .seen
+        .get(&index)
+        .is_some_and(|info| info.can_toggle && !info.show_all)
+}
+
+fn draft_target_path(target: &Target) -> Option<&RepoPath> {
+    match target {
+        Target::Lines(anchor) => Some(&anchor.path),
+        Target::File(path) => Some(path),
+        Target::Guide { .. } => None,
+    }
+}
+
 fn rebuild_draft_rows<'a>(
     state: &mut AppState,
     workspace: &str,
     targets: impl IntoIterator<Item = &'a Target>,
 ) {
+    let paths: BTreeSet<RepoPath> = targets
+        .into_iter()
+        .filter_map(draft_target_path)
+        .cloned()
+        .collect();
+    if state.open.as_ref().is_some_and(|open| {
+        open.name == workspace && paths.iter().any(|path| file_has_folds(open, path))
+    }) {
+        rebuild_rows(state);
+        return;
+    }
     let Some(open) = state
         .open
         .as_mut()
@@ -6165,15 +6544,13 @@ fn rebuild_draft_rows<'a>(
     else {
         return;
     };
-    let files: BTreeSet<_> = targets
-        .into_iter()
-        .filter_map(|target| {
-            let Target::Lines(anchor) = target else {
-                return None;
-            };
-            open.rows.outlines.iter().find_map(|(&file, outline)| {
-                (outline.verified.file.path == anchor.path).then_some(file)
-            })
+    let files: BTreeSet<_> = paths
+        .iter()
+        .filter_map(|path| {
+            open.rows
+                .outlines
+                .iter()
+                .find_map(|(&file, outline)| (&outline.verified.file.path == path).then_some(file))
         })
         .collect();
     if files.is_empty() {
@@ -6218,8 +6595,34 @@ fn rebuild_with_context(state: &mut AppState, expanded: BTreeMap<usize, Expanded
         && let Some(diff) = open.displayed_diff().cloned()
     {
         open.outlines.needed.clear();
-        let entry = workspaces.iter().find(|e| e.workspace.name == open.name);
+        let workspace_name = open.name.clone();
+        let entry = workspaces
+            .iter()
+            .find(|e| e.workspace.name == workspace_name);
         let shown_large = &open.shown_large;
+        let composer = open
+            .composer_lines
+            .as_ref()
+            .filter(|target| diff.range == target.range);
+        let task = open.comparison == Comparison::Task;
+        let ready = open.diff.ready().is_some();
+        let seen = entry.filter(|_| ready && task).map(|entry| SeenView {
+            review: &entry.review,
+            composer,
+            revealed: &open.seen_revealed,
+            show_all: &open.seen_show_all,
+            cache: &mut open.seen_cache,
+        });
+        let outline = entry
+            .filter(|_| ready && settings.simplified_tests && !recovery.contains(&workspace_name))
+            .map(|entry| OutlineView {
+                workspace: &entry.workspace,
+                outlines: &mut open.outlines,
+                session: tests,
+                drafts: &entry.review.drafts,
+                test_body: settings.test_body,
+                composer,
+            });
         let rows = Arc::new(DiffRows::with_context(
             &diff,
             layout,
@@ -6227,23 +6630,7 @@ fn rebuild_with_context(state: &mut AppState, expanded: BTreeMap<usize, Expanded
             |file| !settings.hides_file(file.path.as_str()),
             |file| held_back(file, settings.large_diff_lines, shown_large),
             expanded,
-            entry
-                .filter(|_| {
-                    open.diff.ready().is_some()
-                        && settings.simplified_tests
-                        && !recovery.contains(&open.name)
-                })
-                .map(|entry| OutlineView {
-                    workspace: &entry.workspace,
-                    outlines: &mut open.outlines,
-                    session: tests,
-                    drafts: &entry.review.drafts,
-                    test_body: settings.test_body,
-                    composer: open
-                        .composer_lines
-                        .as_ref()
-                        .filter(|target| diff.range == target.range),
-                }),
+            ContextViews { outline, seen },
         ));
         open.replace_rows(rows);
     }
@@ -6274,9 +6661,10 @@ fn rebuild_tree(state: &mut AppState) {
     } else {
         &empty
     };
-    open.tree = Arc::new(file_tree_filtered(
+    open.tree = Arc::new(file_tree_filtered_seen(
         diff,
         review,
+        open.comparison == Comparison::Task,
         &open.filter,
         &open.collapsed_dirs,
         |file| !settings.hides_file(file.path.as_str()),

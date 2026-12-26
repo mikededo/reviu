@@ -5688,6 +5688,8 @@ mod guide;
 mod home;
 #[path = "tests/model.rs"]
 mod model;
+#[path = "tests/seen.rs"]
+mod seen;
 #[path = "tests/settings.rs"]
 mod settings;
 #[path = "tests/sidebar.rs"]

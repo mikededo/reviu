@@ -83,6 +83,12 @@ const BINDINGS: &[Binding] = &[
     ),
     bare(
         Surface::Code,
+        "u",
+        "next_changed_file",
+        "Siguiente archivo con cambios nuevos",
+    ),
+    bare(
+        Surface::Code,
         "d",
         "toggle_layout",
         "Alternar vista dividida",
@@ -409,6 +415,7 @@ fn can_run(state: &AppState, surface: Surface, action: &str, row: usize) -> bool
                 "toggle_seen" => {
                     editable && open.diff.ready().is_some() && open.rows.file_at(row).is_some()
                 }
+                "next_changed_file" => super::state::has_changed_since_seen(state),
                 "comment_line" => {
                     editable
                         && open.composer_session.is_none()

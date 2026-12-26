@@ -451,7 +451,7 @@ local Header = ui.component(function(props: { payload: FileHeader, current: (() 
 		return file_collapse_button(payload, live, dispatch)
 	end))
 	-- Give the metadata only the space remaining after both action groups.
-	table.insert(row_props, ui.row {
+	local metadata: { [any]: any } = {
 		grow = 1,
 		basis = 0,
 		min_w = 0,
@@ -484,7 +484,59 @@ local Header = ui.component(function(props: { payload: FileHeader, current: (() 
 			path_nodes(payload),
 		},
 		counts(payload),
-	})
+	}
+	table.insert(metadata, ui.show(function(): boolean
+		return live().seen_label ~= nil
+	end, function(): Node
+		return ui.text {
+			id = if env.preview then nil else `seen-label-{payload.file}`,
+			function(): string
+				return live().seen_label or ""
+			end,
+			literal = true,
+			shrink = 0,
+			font = "$font.sans",
+			text_size = "$font.size.sm",
+			color = "$text.secondary",
+		}
+	end))
+	table.insert(metadata, ui.show(function(): boolean
+		return live().seen_toggle ~= nil
+	end, function(): Node
+		local function toggle_label(): string
+			return live().seen_toggle or ""
+		end
+		local look: { [any]: any } = {
+			id = if env.preview then nil else `seen-toggle-{payload.file}`,
+			h = 20,
+			px = "$space.3",
+			py = 0,
+			shrink = 0,
+			items = "center",
+			border = 1,
+			border_color = "$border.strong",
+			color = "$text.secondary",
+			bg = "transparent",
+			rounded = "$radius.full",
+			label = toggle_label,
+			tooltip = Tooltip.view(toggle_label),
+			ui.text { toggle_label, text_size = "$font.size.sm" },
+		}
+		if env.preview then
+			return ui.row(look)
+		end
+		look.hover = { bg = "$hover" }
+		look.active = { bg = "$pressed" }
+		look.focus = { outline = 2, outline_offset = 0, outline_color = "$focus.ring" }
+		look.cursor = "pointer"
+		look.on_focus = focus_on
+		look.on_blur = focus_off
+		look.on_click = function()
+			dispatch("toggle_seen_view", payload.file)
+		end
+		return Button(look)
+	end))
+	table.insert(row_props, ui.row(metadata))
 	table.insert(row_props, ui.show(function(): boolean
 		return live().held == true
 	end, held_controls))

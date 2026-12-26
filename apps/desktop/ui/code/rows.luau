@@ -295,8 +295,9 @@ end
 -- Leave enough room after the context action for a meaningful range.
 local RANGE_MIN_WIDTH = 340
 
-local function hunk(row: HunkHeader | rv.Tail, env: Env): Node
+local function hunk(row: HunkHeader | rv.Tail | rv.SeenGap, env: Env): Node
 	local tail = row.type == "tail"
+	local seen = row.type == "seen_gap"
 	local expandable = tail or row.omitted ~= nil
 	local props: { [any]: any } = {
 		w_full = true,
@@ -318,11 +319,21 @@ local function hunk(row: HunkHeader | rv.Tail, env: Env): Node
 		end
 	end
 	if expandable then
-		local label = if tail then "Expandir contexto hasta el final" else "Expandir contexto"
+		local label = if tail
+			then "Expandir contexto hasta el final"
+			elseif seen then "Mostrar líneas ya vistas"
+			else "Expandir contexto"
 		local count = row.omitted
-		local detail = if count == nil then "" elseif count == 1 then "1 línea sin cambios" else `{count} líneas sin cambios`
+		local detail = if count == nil
+			then ""
+			elseif seen then `{count} líneas`
+			elseif count == 1 then "1 línea sin cambios"
+			else `{count} líneas sin cambios`
 		local control: Button.Props = {
-			id = if env.preview then nil else `expand-context-{row.row}`,
+			id = if env.preview
+				then nil
+				elseif seen then `expand-seen-{row.row}`
+				else `expand-context-{row.row}`,
 			label = if env.preview then nil else label,
 			description = if not env.preview and count then detail else nil,
 			h_full = true,
@@ -365,7 +376,7 @@ local function hunk(row: HunkHeader | rv.Tail, env: Env): Node
 		}
 		table.insert(props, if env.preview then ui.row(control) else Button(control))
 	end
-	if row.type == "tail" or row.text == "" then
+	if row.type == "tail" or row.type == "seen_gap" or row.text == "" then
 		return ui.row(props)
 	end
 	local ranges, heading = rv.hunk_parts(row.text)
@@ -678,7 +689,7 @@ local function code_start(row: rv.RowView, layout: Layout): () -> number
 end
 
 local function render(row: rv.RowView, env: Env): Node?
-	if row.type == "hunk_header" or row.type == "tail" then
+	if row.type == "hunk_header" or row.type == "tail" or row.type == "seen_gap" then
 		return hunk(row, env)
 	elseif row.type == "line" then
 		return line(row, env)

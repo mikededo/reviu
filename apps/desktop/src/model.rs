@@ -793,6 +793,8 @@ pub(crate) fn row_view_value(
             collapsed,
             selected,
             held,
+            seen_label,
+            seen_toggle,
         } => Value::record([
             ("type", Value::from("file_header")),
             row_field,
@@ -808,6 +810,8 @@ pub(crate) fn row_view_value(
             ("collapsed", Value::Bool(*collapsed)),
             ("selected", Value::Bool(*selected)),
             ("held", Value::Bool(*held)),
+            ("seen_label", optional_text(seen_label.as_deref())),
+            ("seen_toggle", optional_text(seen_toggle.as_deref())),
         ]),
         RowView::Tail { omitted } => Value::record([
             ("type", Value::from("tail")),
@@ -819,6 +823,11 @@ pub(crate) fn row_view_value(
             ("type", Value::from("hunk_header")),
             row_field,
             ("text", Value::from(text.as_str())),
+        ]),
+        RowView::SeenGap { omitted } => Value::record([
+            ("type", Value::from("seen_gap")),
+            row_field,
+            ("omitted", number(*omitted)),
         ]),
         RowView::Line {
             kind,

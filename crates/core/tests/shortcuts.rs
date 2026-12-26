@@ -11,6 +11,7 @@ fn bare_keys_resolve_by_surface_and_never_while_editing() {
         (Surface::Code, "n", false, "next_change"),
         (Surface::Code, "p", false, "prev_change"),
         (Surface::Code, "v", false, "toggle_seen"),
+        (Surface::Code, "u", false, "next_changed_file"),
         (Surface::Code, "d", false, "toggle_layout"),
         (Surface::CodeTree, "j", false, "next_tree_item"),
         (Surface::CodeTree, "k", false, "prev_tree_item"),

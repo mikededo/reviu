@@ -16,7 +16,7 @@ use reviu_core::app::state::{
 use reviu_core::app::view::{all_collapsed, hidden_files};
 use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::review::{
-    Comment, ReviewMark, ReviewStatus, SeenMark, Side, Target, WorkspaceReview,
+    Anchor, Comment, ReviewMark, ReviewStatus, SeenMark, SentComment, Side, Target, WorkspaceReview,
 };
 use reviu_core::domain::settings::FileRules;
 use reviu_core::domain::workspace::{
@@ -7454,4 +7454,962 @@ fn since_review_picks_the_later_usable_review_or_feedback_base() {
         ),
         Vec::new()
     );
+}
+
+fn added_file_with(path: &str, content: &str) -> String {
+    format!(
+        "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1 @@\n+{content}\n"
+    )
+}
+
+fn diff_from_patch(patch: &str) -> Diff {
+    Diff {
+        range: DiffRange {
+            base: CommitId::new("base"),
+            head: CommitId::new("head"),
+        },
+        files: parse_git_patch(patch).expect("fixture patch parses"),
+    }
+}
+
+fn added_lines_patch(lines: &[&str]) -> String {
+    let mut patch = format!(
+        "diff --git a/f.rs b/f.rs\nnew file mode 100644\n--- /dev/null\n+++ b/f.rs\n@@ -0,0 +1,{} @@\n",
+        lines.len()
+    );
+    for line in lines {
+        patch.push('+');
+        patch.push_str(line);
+        patch.push('\n');
+    }
+    patch
+}
+
+#[test]
+fn a_changed_seen_file_shows_its_label_toggle_gap_and_new_lines() {
+    let before = diff_from_patch(&added_lines_patch(&[
+        "l0", "l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9",
+    ]));
+    let after = diff_from_patch(&added_lines_patch(&[
+        "l0", "l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9", "l10",
+    ]));
+    let mut state = state_with_workspaces(&["a"]);
+    state.workspaces[0].review.mark_seen(&before.files[0]);
+    open_diff(&mut state, "a", after.clone());
+
+    let header = reviu_core::app::view::row_view(&state, 0).expect("file header");
+    match header {
+        reviu_core::app::view::RowView::FileHeader {
+            seen,
+            seen_label,
+            seen_toggle,
+            ..
+        } => {
+            assert!(!seen);
+            assert_eq!(seen_label.as_deref(), Some("1 línea nueva"));
+            assert_eq!(seen_toggle, Some("Ver todo"));
+        }
+        other => panic!("expected file header, got {other:?}"),
+    }
+    let gap_row = open(&state)
+        .rows
+        .rows
+        .iter()
+        .position(|row| matches!(row, Row::SeenGap { .. }))
+        .expect("seen gap row");
+    assert!(
+        !open(&state)
+            .rows
+            .rows
+            .iter()
+            .any(|row| { matches!(row, Row::Line { line, .. } if line < 7) })
+    );
+
+    update(&mut state, Msg::ExpandContext { row: gap_row });
+    assert!(
+        !open(&state)
+            .rows
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::SeenGap { .. }))
+    );
+    assert_eq!(
+        open(&state)
+            .rows
+            .rows
+            .iter()
+            .filter(|row| matches!(row, Row::Line { .. }))
+            .count(),
+        11
+    );
+
+    update(&mut state, Msg::ToggleSeenView(0));
+    assert!(
+        !open(&state)
+            .rows
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::SeenGap { .. }))
+    );
+    match reviu_core::app::view::row_view(&state, 0).expect("file header") {
+        reviu_core::app::view::RowView::FileHeader {
+            seen_label,
+            seen_toggle,
+            ..
+        } => {
+            assert_eq!(seen_label.as_deref(), Some("1 línea nueva"));
+            assert_eq!(seen_toggle, Some("Ver solo lo nuevo"));
+        }
+        other => panic!("expected file header, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_seen_file_with_only_removed_lines_says_so_in_the_header() {
+    let before = diff_from_patch(&added_lines_patch(&[
+        "l0", "l1", "l2", "l3", "l4", "l5", "l6", "l7",
+    ]));
+    let after = diff_from_patch(&added_lines_patch(&["l0", "l1", "l4", "l5", "l6", "l7"]));
+    let mut state = state_with_workspaces(&["a"]);
+    state.workspaces[0].review.mark_seen(&before.files[0]);
+    open_diff(&mut state, "a", after);
+    match reviu_core::app::view::row_view(&state, 0).expect("file header") {
+        reviu_core::app::view::RowView::FileHeader {
+            seen,
+            seen_label,
+            seen_toggle,
+            ..
+        } => {
+            assert!(!seen);
+            assert_eq!(seen_label.as_deref(), Some("2 quitadas"));
+            assert_eq!(seen_toggle, Some("Ver todo"));
+        }
+        other => panic!("expected file header, got {other:?}"),
+    }
+    assert!(
+        open(&state)
+            .rows
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::SeenGap { .. }))
+    );
+}
+
+#[test]
+fn next_changed_file_visits_only_changed_seen_files_and_wraps() {
+    let before_patch: String = ["a.rs", "b.rs", "c.rs", "d.rs"]
+        .iter()
+        .map(|path| added_file_with(path, "old"))
+        .collect();
+    let after_patch: String = ["a.rs", "b.rs", "c.rs", "d.rs"]
+        .iter()
+        .map(|path| added_file_with(path, "new"))
+        .collect();
+    let before = diff_from_patch(&before_patch);
+    let after = diff_from_patch(&after_patch);
+    let mut state = state_with_workspaces(&["a"]);
+    for file in &before.files {
+        if matches!(file.path.as_str(), "b.rs" | "d.rs") {
+            state.workspaces[0].review.mark_seen(file);
+        }
+    }
+    open_diff(&mut state, "a", after.clone());
+
+    let row_of = |state: &AppState, path: &str| {
+        let file = after
+            .files
+            .iter()
+            .position(|file| file.path.as_str() == path)
+            .expect("file index");
+        open(state).rows.row_of_file(file).expect("file row")
+    };
+    let a = row_of(&state, "a.rs");
+    let b = row_of(&state, "b.rs");
+    let d = row_of(&state, "d.rs");
+
+    update(&mut state, Msg::NextChangedFile { from_row: a });
+    assert_eq!(open(&state).scroll_to.expect("scroll").row, b);
+    update(&mut state, Msg::NextChangedFile { from_row: b });
+    assert_eq!(open(&state).scroll_to.expect("scroll").row, d);
+    update(&mut state, Msg::NextChangedFile { from_row: d });
+    assert_eq!(open(&state).scroll_to.expect("scroll").row, b);
+}
+
+#[test]
+fn next_changed_file_does_nothing_when_no_seen_file_changed() {
+    let after = diff_from_patch(&added_file_with("a.rs", "new"));
+    let mut state = state_with_workspaces(&["a"]);
+    open_diff(&mut state, "a", after);
+    update(&mut state, Msg::NextChangedFile { from_row: 0 });
+    assert_eq!(open(&state).scroll_to, None);
+}
+
+fn added_lines_file(path: &str, lines: &[&str]) -> String {
+    let mut patch = format!(
+        "diff --git a/{path} b/{path}\nnew file mode 100644\n--- /dev/null\n+++ b/{path}\n@@ -0,0 +1,{} @@\n",
+        lines.len()
+    );
+    for line in lines {
+        patch.push('+');
+        patch.push_str(line);
+        patch.push('\n');
+    }
+    patch
+}
+
+fn seen_fixture() -> (Diff, Diff) {
+    let before = diff_from_patch(&added_lines_file(
+        "f.rs",
+        &["l0", "l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9"],
+    ));
+    let mut after = diff_from_patch(&added_lines_file(
+        "f.rs",
+        &[
+            "l0", "l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9", "l10",
+        ],
+    ));
+    after.range.head = CommitId::new("after-head");
+    (before, after)
+}
+
+#[test]
+fn opened_seen_gaps_survive_layout_and_unrelated_refresh_and_refold_for_only_new() {
+    let before = diff_from_patch(&added_lines_file(
+        "f.rs",
+        &["l0", "l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9"],
+    ));
+    let after = diff_from_patch(
+        &(added_lines_file(
+            "f.rs",
+            &[
+                "l0", "l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9", "l10",
+            ],
+        ) + &added_lines_file("g.rs", &["g0"])),
+    );
+    let refreshed = diff_from_patch(
+        &(added_lines_file(
+            "f.rs",
+            &[
+                "l0", "l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9", "l10",
+            ],
+        ) + &added_lines_file("g.rs", &["g1"])),
+    );
+    let mut state = state_with_workspaces(&["a"]);
+    state.workspaces[0].review.mark_seen(&before.files[0]);
+    open_diff(&mut state, "a", after.clone());
+    let gap_row = open(&state)
+        .rows
+        .rows
+        .iter()
+        .position(|row| matches!(row, Row::SeenGap { file: 0, .. }))
+        .expect("seen gap");
+    assert!(update(&mut state, Msg::ExpandContext { row: gap_row }).is_empty());
+    assert!(
+        !open(&state)
+            .rows
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::SeenGap { .. }))
+    );
+
+    update(&mut state, Msg::SetLayout(DiffLayout::Split));
+    assert!(
+        !open(&state)
+            .rows
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::SeenGap { .. }))
+    );
+
+    update(&mut state, Msg::Reload);
+    let request = open(&state).request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(refreshed),
+        },
+    );
+    assert!(
+        !open(&state)
+            .rows
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::SeenGap { .. })),
+        "an opened gap survives a refresh that does not change its file"
+    );
+
+    update(&mut state, Msg::ToggleSeenView(0));
+    assert!(
+        !open(&state)
+            .rows
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::SeenGap { .. }))
+    );
+    update(&mut state, Msg::ToggleSeenView(0));
+    assert!(
+        open(&state)
+            .rows
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::SeenGap { file: 0, .. })),
+        "going back to only what is new folds everything again"
+    );
+}
+
+#[test]
+fn an_opened_seen_gap_stays_open_when_its_hunk_shifts_one_line() {
+    let patch = |start, count| {
+        let mut patch = format!(
+            "diff --git a/f.rs b/f.rs\n--- a/f.rs\n+++ b/f.rs\n@@ -{},0 +{start},{count} @@\n",
+            start - 1
+        );
+        for i in 0..count {
+            patch.push_str(&format!("+l{i}\n"));
+        }
+        diff_from_patch(&patch)
+    };
+    let before = patch(10, 10);
+    let after = patch(10, 11);
+    let mut state = state_with_workspaces(&["a"]);
+    state.workspaces[0].review.mark_seen(&before.files[0]);
+    open_diff(&mut state, "a", after);
+    let gap = open(&state)
+        .rows
+        .rows
+        .iter()
+        .position(|row| matches!(row, Row::SeenGap { .. }))
+        .unwrap();
+    update(&mut state, Msg::ExpandContext { row: gap });
+    refresh_seen_diff(&mut state, patch(11, 11));
+    assert!(
+        !open(&state)
+            .rows
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::SeenGap { .. }))
+    );
+}
+
+fn refresh_seen_diff(state: &mut AppState, diff: Diff) {
+    update(state, Msg::Reload);
+    let request = open(state).request;
+    update(
+        state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(diff),
+        },
+    );
+}
+
+#[test]
+fn opening_a_seen_gap_works_on_a_cached_recovery_view_without_a_read() {
+    let (before, after) = seen_fixture();
+    let mut state = state_with_entries(vec![entry("a"), entry("b")]);
+    state.workspaces[0].review.mark_seen(&before.files[0]);
+    open_diff(&mut state, "a", after.clone());
+    update(&mut state, Msg::GoHome);
+    update(&mut state, Msg::OpenWorkspace("b".into()));
+    update(&mut state, Msg::GoHome);
+    let mut entries = vec![entry("b")];
+    state.retain_compositions(&mut entries, |workspace| workspace.name == "a");
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), entries))));
+    let reopen = update(&mut state, Msg::OpenWorkspace("a".into()));
+    assert!(reopen.is_empty(), "recovery read: {reopen:?}");
+    let gap_row = open(&state)
+        .rows
+        .rows
+        .iter()
+        .position(|row| matches!(row, Row::SeenGap { .. }))
+        .expect("gap in cached recovery view");
+    let effects = update(&mut state, Msg::ExpandContext { row: gap_row });
+    assert!(effects.is_empty(), "opening a gap needs no read");
+    assert!(
+        !open(&state)
+            .rows
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::SeenGap { .. }))
+    );
+}
+
+#[test]
+fn outside_task_marks_keep_their_own_record_and_changing_comparison_rebuilds_rows() {
+    use reviu_core::app::state::Comparison;
+    use reviu_core::app::view::{RowView, row_view};
+
+    let (before, after) = seen_fixture();
+    let mut state = state_with_workspaces(&["a"]);
+    state.workspaces[0].review.mark_seen(&before.files[0]);
+    open_diff(&mut state, "a", after.clone());
+    let task_seen = state.workspaces[0].review.seen.clone();
+    assert!(!task_seen.is_empty());
+
+    let base = CommitId::new("a".repeat(40));
+    state.workspaces[0].review.reviewed_at = Some(base.clone());
+    update(
+        &mut state,
+        Msg::SelectComparison(Comparison::SinceReview {
+            base: base.clone(),
+            mark: ReviewMark::Reviewed,
+        }),
+    );
+    let request = open(&state).request;
+    let mut comparison = after.clone();
+    comparison.range.base = base;
+    let rows_before = open(&state).rows.clone();
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(comparison.clone()),
+        },
+    );
+    assert!(
+        !Arc::ptr_eq(&rows_before, &open(&state).rows),
+        "changing comparison rebuilt rows even with the same patch"
+    );
+    assert!(
+        !open(&state)
+            .rows
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::SeenGap { .. }))
+    );
+    match row_view(&state, 0).expect("file header") {
+        RowView::FileHeader {
+            seen,
+            seen_label,
+            seen_toggle,
+            ..
+        } => {
+            assert!(!seen);
+            assert_eq!(seen_label, None);
+            assert_eq!(seen_toggle, None);
+        }
+        other => panic!("expected file header, got {other:?}"),
+    }
+
+    update(&mut state, Msg::ToggleSeen(0));
+    let entry = &state.workspaces[0];
+    let path = RepoPath::new("f.rs");
+    assert_eq!(entry.review.seen, task_seen, "task record untouched");
+    assert_eq!(
+        entry.review.seen_outside.get(&path),
+        Some(&comparison.files[0].content_fingerprint)
+    );
+    assert!(entry.review.is_seen_outside(&comparison.files[0]));
+    match row_view(&state, 0).expect("file header") {
+        RowView::FileHeader {
+            seen,
+            seen_label,
+            seen_toggle,
+            ..
+        } => {
+            assert!(seen);
+            assert_eq!(seen_label, None);
+            assert_eq!(seen_toggle, None);
+        }
+        other => panic!("expected file header, got {other:?}"),
+    }
+
+    update(&mut state, Msg::ToggleSeen(0));
+    let entry = &state.workspaces[0];
+    assert!(!entry.review.seen_outside.contains_key(&path));
+    assert_eq!(entry.review.seen, task_seen);
+
+    update(
+        &mut state,
+        Msg::ClickFile {
+            file: 0,
+            shift: false,
+            toggle: true,
+        },
+    );
+    update(&mut state, Msg::MarkSelectedSeen);
+    assert_eq!(state.workspaces[0].review.seen, task_seen);
+    assert_eq!(
+        state.workspaces[0].review.seen_outside.get(&path),
+        Some(&comparison.files[0].content_fingerprint)
+    );
+
+    state.workspaces[0]
+        .review
+        .seen
+        .insert(path.clone(), SeenMark::of(&comparison.files[0]));
+    update(&mut state, Msg::ToggleSeen(0));
+    assert!(
+        !state.workspaces[0].review.seen.contains_key(&path),
+        "unmarking outside removes a task mark of the same content"
+    );
+}
+
+#[test]
+fn repairing_a_review_keeps_held_task_and_comparison_seen_marks() {
+    let (task, comparison) = seen_fixture();
+    let mut state = state_with_workspaces(&["a"]);
+    let held = &mut state.workspaces[0];
+    held.review_error = Some("unreadable".into());
+    held.review.mark_seen(&task.files[0]);
+    held.review.mark_seen_outside(&comparison.files[0]);
+
+    let mut listed = vec![entry("a")];
+    let saved = state.merge_repaired_reviews(&repo(), &mut listed, |name| name == "a");
+    assert!(saved.contains("a"));
+    assert!(listed[0].review.is_seen(&task.files[0]));
+    assert!(!listed[0].review.is_seen(&comparison.files[0]));
+    assert!(listed[0].review.is_seen_outside(&comparison.files[0]));
+}
+
+#[test]
+fn outside_marks_replay_over_a_review_reload_without_touching_the_task_record() {
+    use reviu_core::app::state::Comparison;
+    let (_before, after) = seen_fixture();
+    let mut state = state_with_entries(vec![entry("a"), entry("b")]);
+    open_diff(&mut state, "a", after.clone());
+    let task_seen = state.workspaces[0].review.seen.clone();
+    update(&mut state, Msg::GoHome);
+    let effects = update(&mut state, Msg::Reload);
+    assert!(matches!(effects.as_slice(), [Effect::LoadRepo { .. }]));
+    update(&mut state, Msg::OpenWorkspace("a".into()));
+    let base = CommitId::new("a".repeat(40));
+    state.open.as_mut().expect("open").comparison = Comparison::SinceReview {
+        base,
+        mark: ReviewMark::Reviewed,
+    };
+    update(&mut state, Msg::ToggleSeen(0));
+
+    let external = WorkspaceReview {
+        seen: task_seen.clone(),
+        ..WorkspaceReview::default()
+    };
+    let mut listed = vec![entry("a"), entry("b")];
+    listed[0].review = external.clone();
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), listed))));
+    let entry = &state.workspaces[0];
+    assert_eq!(entry.review.seen, task_seen);
+    assert_eq!(
+        entry.review.seen_outside.get(&RepoPath::new("f.rs")),
+        Some(&after.files[0].content_fingerprint)
+    );
+}
+
+#[test]
+fn a_review_reload_with_another_mark_rebuilds_rows_and_the_header() {
+    use reviu_core::app::view::{RowView, row_view};
+    let (before, after) = seen_fixture();
+    let mut state = state_with_entries(vec![entry("a")]);
+    open_diff(&mut state, "a", after.clone());
+    assert!(matches!(
+        row_view(&state, 0),
+        Some(RowView::FileHeader {
+            seen_label: None,
+            ..
+        })
+    ));
+    let rows_before = open(&state).rows.clone();
+    let mut listed = state.workspaces.clone();
+    listed[0].review.mark_seen(&before.files[0]);
+    update(&mut state, Msg::RepoLoaded(Ok((repo(), listed))));
+    assert!(!Arc::ptr_eq(&rows_before, &open(&state).rows));
+    match row_view(&state, 0).expect("file header") {
+        RowView::FileHeader {
+            seen_label,
+            seen_toggle,
+            ..
+        } => {
+            assert_eq!(seen_label.as_deref(), Some("1 línea nueva"));
+            assert_eq!(seen_toggle, Some("Ver todo"));
+        }
+        other => panic!("expected file header, got {other:?}"),
+    }
+    assert!(
+        open(&state)
+            .rows
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::SeenGap { .. }))
+    );
+}
+
+#[test]
+fn drafts_and_editors_rebuild_only_files_with_folds_and_reveal_their_lines() {
+    let before = diff_from_patch(&added_lines_file(
+        "f.rs",
+        &["l0", "l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9"],
+    ));
+    let after = diff_from_patch(
+        &(added_lines_file(
+            "f.rs",
+            &[
+                "l0", "l1", "l2", "l3", "l4", "l5", "l6", "l7", "l8", "l9", "l10",
+            ],
+        ) + &added_lines_file("g.rs", &["g0"])),
+    );
+    let mut state = state_with_workspaces(&["a"]);
+    state.workspaces[0].review.mark_seen(&before.files[0]);
+    open_diff(&mut state, "a", after.clone());
+    let add = |state: &mut AppState, id: &str, path: &str, line: u32| {
+        update(
+            state,
+            Msg::AddDraft {
+                workspace: "a".into(),
+                id: id.into(),
+                base: CommitId::new("base"),
+                head: CommitId::new("head"),
+                path: RepoPath::new(path),
+                side: Side::New,
+                start: line,
+                end: line,
+                body: "Check".into(),
+            },
+        );
+    };
+    let visible = |state: &AppState, line: u32| {
+        (0..open(state).rows.rows.len()).any(|row| {
+            reviu_core::app::view::diff_target(state, row, Side::New)
+                .is_some_and(|target| target.path == "f.rs" && target.line == line)
+        })
+    };
+
+    let before_g = open(&state).rows.clone();
+    add(&mut state, "g1", "g.rs", 1);
+    assert!(
+        Arc::ptr_eq(&before_g, &open(&state).rows),
+        "a draft on a file without folds does not rebuild"
+    );
+
+    add(&mut state, "f1", "f.rs", 1);
+    assert!(!Arc::ptr_eq(&before_g, &open(&state).rows));
+    assert!(visible(&state, 1), "the hidden drafted line is revealed");
+
+    let before_edit = open(&state).rows.clone();
+    update(
+        &mut state,
+        Msg::EditDraft {
+            workspace: "a".into(),
+            id: "f1".into(),
+            body: "Changed".into(),
+        },
+    );
+    assert!(!Arc::ptr_eq(&before_edit, &open(&state).rows));
+
+    update(
+        &mut state,
+        Msg::DeleteDraft {
+            workspace: "a".into(),
+            id: "f1".into(),
+        },
+    );
+    assert!(
+        !visible(&state, 1),
+        "deleting the draft folds the line again"
+    );
+    let token = state.draft_undo_token().expect("undo token");
+    update(&mut state, Msg::UndoDraftDelete(token));
+    assert!(visible(&state, 1), "undoing restores the revealed line");
+
+    let lines = reviu_core::app::diff_rows::ComposerLines {
+        range: after.range.clone(),
+        path: RepoPath::new("f.rs"),
+        side: Side::New,
+        lines: 2..=2,
+    };
+    let before_editor = open(&state).rows.clone();
+    update(
+        &mut state,
+        Msg::SetLineComposerSession {
+            session: 7,
+            lines: lines.clone(),
+        },
+    );
+    assert!(!Arc::ptr_eq(&before_editor, &open(&state).rows));
+    assert!(visible(&state, 2));
+    update(&mut state, Msg::SetComposerSession { session: None });
+    assert!(!visible(&state, 2));
+    let before_g_editor = open(&state).rows.clone();
+    update(
+        &mut state,
+        Msg::SetLineComposerSession {
+            session: 8,
+            lines: reviu_core::app::diff_rows::ComposerLines {
+                range: after.range.clone(),
+                path: RepoPath::new("g.rs"),
+                side: Side::New,
+                lines: 1..=1,
+            },
+        },
+    );
+    assert!(
+        Arc::ptr_eq(&before_g_editor, &open(&state).rows),
+        "an editor on a file without folds does not rebuild"
+    );
+    update(&mut state, Msg::SetComposerSession { session: None });
+}
+
+#[test]
+fn refreshing_an_unrelated_file_keeps_manual_collapse_and_expansion() {
+    let before = diff_from_patch(
+        &(added_lines_file("f.rs", &["f0", "f1", "f2", "f3", "f4"])
+            + &added_lines_file("g.rs", &["g0"])),
+    );
+    let after = diff_from_patch(
+        &(added_lines_file("f.rs", &["f0", "f1", "f2", "f3", "f4", "f5"])
+            + &added_lines_file("g.rs", &["g0"])),
+    );
+    let next = diff_from_patch(
+        &(added_lines_file("f.rs", &["f0", "f1", "f2", "f3", "f4", "f5", "f6"])
+            + &added_lines_file("g.rs", &["g0"])),
+    );
+    let mut state = state_with_workspaces(&["a"]);
+    state.workspaces[0].review.mark_seen(&before.files[0]);
+    open_diff(&mut state, "a", after);
+    let g = RepoPath::new("g.rs");
+    update(&mut state, Msg::ToggleCollapsed(1));
+    assert!(open(&state).collapsed.contains(&g));
+    update(&mut state, Msg::Reload);
+    let request = open(&state).request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(next.clone()),
+        },
+    );
+    assert!(
+        open(&state).collapsed.contains(&g),
+        "manual collapse survives an unrelated refresh"
+    );
+    update(&mut state, Msg::ToggleCollapsed(1));
+    assert!(!open(&state).collapsed.contains(&g));
+    update(&mut state, Msg::Reload);
+    let request = open(&state).request;
+    let mut next2 = next.clone();
+    next2.files[0] = parse_git_patch(&added_lines_file(
+        "f.rs",
+        &["f0", "f1", "f2", "f3", "f4", "f5", "f6", "f7"],
+    ))
+    .unwrap()
+    .remove(0);
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(next2),
+        },
+    );
+    assert!(
+        !open(&state).collapsed.contains(&g),
+        "manual expansion survives an unrelated refresh"
+    );
+}
+
+#[test]
+fn a_seen_file_whose_content_changed_opens_through_refresh_and_background() {
+    use reviu_core::app::view::{RowView, row_view};
+    let (before, after) = seen_fixture();
+    let f = RepoPath::new("f.rs");
+
+    let mut state = state_with_workspaces(&["a"]);
+    state.workspaces[0].review.mark_seen(&before.files[0]);
+    open_diff(&mut state, "a", before.clone());
+    assert!(open(&state).collapsed.contains(&f));
+    update(&mut state, Msg::Reload);
+    let request = open(&state).request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(after.clone()),
+        },
+    );
+    assert!(!open(&state).collapsed.contains(&f));
+    match row_view(&state, 0).expect("header") {
+        RowView::FileHeader { seen_label, .. } => {
+            assert_eq!(seen_label.as_deref(), Some("1 línea nueva"));
+        }
+        other => panic!("expected header, got {other:?}"),
+    }
+
+    let mut state = state_with_entries(vec![entry("a"), entry("b")]);
+    state.workspaces[0].review.mark_seen(&before.files[0]);
+    open_diff(&mut state, "a", before.clone());
+    assert!(open(&state).collapsed.contains(&f));
+    update(&mut state, Msg::GoHome);
+    let Some((_, request)) = stats_requests(&state.background_reads(0))
+        .into_iter()
+        .find(|(name, _)| name == "a")
+    else {
+        panic!("background read for a");
+    };
+    state
+        .accept_background(Msg::StatsLoaded {
+            workspace: "a".into(),
+            request,
+            result: Ok(after.clone()),
+        })
+        .expect("updated cached diff");
+    update(&mut state, Msg::OpenWorkspace("a".into()));
+    assert!(!open(&state).collapsed.contains(&f));
+    match row_view(&state, 0).expect("header") {
+        RowView::FileHeader { seen_label, .. } => {
+            assert_eq!(seen_label.as_deref(), Some("1 línea nueva"));
+        }
+        other => panic!("expected header, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_manually_collapsed_changed_seen_file_stays_closed_on_an_unrelated_refresh() {
+    let (before, mut after) = seen_fixture();
+    after
+        .files
+        .extend(parse_git_patch(&added_lines_file("g.rs", &["first"])).unwrap());
+    let mut state = state_with_workspaces(&["a"]);
+    state.workspaces[0].review.mark_seen(&before.files[0]);
+    open_diff(&mut state, "a", after.clone());
+    update(&mut state, Msg::ToggleCollapsed(0));
+    let path = RepoPath::new("f.rs");
+    assert!(open(&state).collapsed.contains(&path));
+    after.files[1] = parse_git_patch(&added_lines_file("g.rs", &["updated"]))
+        .unwrap()
+        .remove(0);
+    refresh_seen_diff(&mut state, after.clone());
+    assert!(open(&state).collapsed.contains(&path));
+    refresh_seen_diff(&mut state, after);
+    assert!(open(&state).collapsed.contains(&path));
+}
+
+#[test]
+fn a_seen_file_opens_on_change_even_under_a_fold_rule() {
+    let (mut before, mut after) = seen_fixture();
+    let path = RepoPath::new("Cargo.lock");
+    before.files[0].path = path.clone();
+    after.files[0].path = path.clone();
+    let mut state = state_with_workspaces(&["a"]);
+    update(&mut state, Msg::SetApart(false));
+    assert_eq!(
+        state.settings.rule_for(path.as_str()),
+        reviu_core::domain::settings::FileRule::Fold
+    );
+    state.workspaces[0].review.mark_seen(&before.files[0]);
+    open_diff(&mut state, "a", before);
+    assert!(open(&state).collapsed.contains(&path));
+    refresh_seen_diff(&mut state, after);
+    assert!(!open(&state).collapsed.contains(&path));
+    assert!(
+        open(&state)
+            .rows
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::SeenGap { .. }))
+    );
+}
+
+#[test]
+fn range_target_rejects_a_range_across_a_seen_gap_but_allows_it_within_a_run() {
+    use reviu_core::app::view::{diff_target, range_target};
+    let before_lines: Vec<String> = (0..30).map(|i| format!("l{i}")).collect();
+    let mut after_lines = before_lines.clone();
+    after_lines.insert(5, "newA".into());
+    after_lines.insert(25, "newB".into());
+    let before_refs: Vec<&str> = before_lines.iter().map(String::as_str).collect();
+    let after_refs: Vec<&str> = after_lines.iter().map(String::as_str).collect();
+    let before = diff_from_patch(&added_lines_file("f.rs", &before_refs));
+    let after = diff_from_patch(&added_lines_file("f.rs", &after_refs));
+    let mut state = state_with_workspaces(&["a"]);
+    state.workspaces[0].review.mark_seen(&before.files[0]);
+    open_diff(&mut state, "a", after);
+    assert!(
+        open(&state)
+            .rows
+            .rows
+            .iter()
+            .any(|row| matches!(row, Row::SeenGap { .. }))
+    );
+    let line_row = |line: u32| {
+        (0..open(&state).rows.rows.len())
+            .find(|&row| {
+                diff_target(&state, row, Side::New).is_some_and(|target| target.line == line)
+            })
+            .unwrap_or_else(|| panic!("line {line} is not visible"))
+    };
+    let before_gap = line_row(9);
+    let after_gap = line_row(23);
+    assert!(range_target(&state, before_gap, after_gap, Side::New).is_none());
+    assert!(range_target(&state, after_gap, before_gap, Side::New).is_none());
+    let run_start = line_row(8);
+    let run_end = line_row(9);
+    assert_eq!(
+        range_target(&state, run_start, run_end, Side::New)
+            .expect("range within a visible run")
+            .line,
+        9
+    );
+}
+
+#[test]
+fn a_changed_seen_file_is_open_on_the_first_read_even_under_a_fold_rule() {
+    let (mut before, mut after) = seen_fixture();
+    let path = RepoPath::new("Cargo.lock");
+    before.files[0].path = path.clone();
+    after.files[0].path = path.clone();
+    for (diff, folded) in [(before.clone(), true), (after, false)] {
+        let mut state = state_with_workspaces(&["a"]);
+        update(&mut state, Msg::SetApart(false));
+        state.workspaces[0].review.mark_seen(&before.files[0]);
+        open_diff(&mut state, "a", diff);
+        assert_eq!(open(&state).collapsed.contains(&path), folded);
+    }
+}
+
+#[test]
+fn revealing_a_sent_comment_opens_the_fold_that_hides_its_line() {
+    let (before, after) = seen_fixture();
+    for layout in [DiffLayout::Unified, DiffLayout::Split] {
+        let mut state = state_with_workspaces(&["a"]);
+        update(&mut state, Msg::SetLayout(layout));
+        let review = &mut state.workspaces[0].review;
+        review.mark_seen(&before.files[0]);
+        review.sent_comments.push(SentComment {
+            id: "sent".into(),
+            comment: Comment {
+                id: "draft".into(),
+                target: Target::Lines(Anchor {
+                    path: RepoPath::new("f.rs"),
+                    side: Side::New,
+                    start: 3,
+                    end: 3,
+                    excerpt: "l2".into(),
+                    following_lines: Vec::new(),
+                    context_base: None,
+                    old_path: None,
+                }),
+                body: "body".into(),
+                made_at: before.range.head.clone(),
+            },
+            head: before.range.head.clone(),
+            thread: "thread".into(),
+        });
+        state.workspaces[0].workspace.head.commit = after.range.head.clone();
+        open_diff(&mut state, "a", after.clone());
+        update(
+            &mut state,
+            Msg::RevealSent {
+                workspace: "a".into(),
+                id: "sent".into(),
+            },
+        );
+        let row = open(&state).scroll_to.expect("scrolls").row;
+        assert!(
+            matches!(
+                open(&state).rows.rows.get(row),
+                Some(Row::Line { line: 2, .. } | Row::SplitLine { right: Some(2), .. })
+            ),
+            "{layout:?}: {:?}",
+            open(&state).rows.rows.get(row)
+        );
+    }
 }

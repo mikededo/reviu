@@ -786,8 +786,8 @@ impl Desktop {
             Reply::ReloadReady {
                 generation,
                 ports,
-                effect,
-            } => self.advance_reload(generation, ports, effect),
+                cwd,
+            } => self.advance_reload(generation, ports, cwd),
             Reply::ProjectReady {
                 generation,
                 ports,
@@ -1197,6 +1197,7 @@ impl Desktop {
             | Row::TestHeader { .. }
             | Row::HunkHeader { .. }
             | Row::TestGap { .. }
+            | Row::SeenGap { .. }
             | Row::Note { .. } => None,
         }
     }
@@ -2030,7 +2031,7 @@ impl Desktop {
                     self.wait_for_save_barrier(move || Reply::ReloadReady {
                         generation,
                         ports,
-                        effect,
+                        cwd,
                     });
                     continue;
                 }
@@ -2059,7 +2060,7 @@ impl Desktop {
                                 results.push(Reply::ReloadReady {
                                     generation,
                                     ports,
-                                    effect,
+                                    cwd,
                                 });
                                 return;
                             };
@@ -2068,7 +2069,7 @@ impl Desktop {
                                 results.push(Reply::ReloadReady {
                                     generation,
                                     ports,
-                                    effect,
+                                    cwd,
                                 });
                                 return;
                             }
@@ -2079,7 +2080,7 @@ impl Desktop {
                             results.push(Reply::ReloadReady {
                                 generation,
                                 ports,
-                                effect,
+                                cwd,
                             });
                             return;
                         }
@@ -2254,23 +2255,19 @@ impl Desktop {
         None
     }
 
-    fn advance_reload(&self, generation: u64, ports: Arc<Ports>, effect: Effect) {
+    fn advance_reload(&self, generation: u64, ports: Arc<Ports>, cwd: PathBuf) {
         if generation != self.repo_generation.load(Ordering::SeqCst)
             || !self.state.borrow().repo_reload_pending()
         {
             return;
         }
-        let Effect::LoadRepo { cwd } = &effect else {
-            return;
-        };
-        let cwd = cwd.clone();
         let write_seq = self.feedback_seq.load(Ordering::SeqCst);
         let (pending, failed) = self.feedback_write_state();
         if pending {
             self.wait_for_save_barrier(move || Reply::ReloadReady {
                 generation,
                 ports,
-                effect,
+                cwd,
             });
             return;
         }
@@ -2280,7 +2277,7 @@ impl Desktop {
         }
         let results = self.results.clone();
         std::thread::spawn(move || {
-            let msg = run_effect(&ports, effect);
+            let msg = run_effect(&ports, Effect::LoadRepo { cwd: cwd.clone() });
             results.push(Reply::Repo {
                 generation,
                 msg,
@@ -2632,7 +2629,7 @@ enum Reply {
     ReloadReady {
         generation: u64,
         ports: Arc<Ports>,
-        effect: Effect,
+        cwd: PathBuf,
     },
     ProjectReady {
         generation: u64,
@@ -2667,6 +2664,7 @@ fn row_file(row: &Row) -> usize {
         | Row::TestHeader { file, .. }
         | Row::HunkHeader { file, .. }
         | Row::TestGap { file, .. }
+        | Row::SeenGap { file, .. }
         | Row::Line { file, .. }
         | Row::SplitLine { file, .. }
         | Row::Note { file, .. } => *file,
@@ -2842,6 +2840,10 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
             Some(Msg::Files(FilesMsg::Blame(RepoPath::new(path))))
         }
         "toggle_seen" => Some(Msg::ToggleSeen(file_arg(state, value?)?)),
+        "toggle_seen_view" => Some(Msg::ToggleSeenView(file_arg(state, value?)?)),
+        "next_changed_file" => Some(Msg::NextChangedFile {
+            from_row: row_arg(state, value?)?,
+        }),
         "toggle_collapsed" => Some(Msg::ToggleCollapsed(file_arg(state, value?)?)),
         "show_large_file" => Some(Msg::ShowLargeFile(file_arg(state, value?)?)),
         "set_all_collapsed" => {

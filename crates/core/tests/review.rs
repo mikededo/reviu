@@ -22,6 +22,8 @@ fn file(path: &str, fingerprint: u64) -> FileDiff {
         deletions: 0,
         fingerprint,
         content_fingerprint: fingerprint,
+        old_mode: None,
+        new_mode: None,
     }
 }
 
@@ -40,6 +42,8 @@ fn sample_diff() -> Diff {
             deletions: 1,
             fingerprint: 7,
             content_fingerprint: 7,
+            old_mode: None,
+            new_mode: None,
             hunks: vec![
                 Hunk {
                     old_start: 1,
@@ -595,6 +599,48 @@ fn a_changed_added_line_context_or_mode_unsees_the_file() {
         "diff --git a/src/a.rs b/src/a.rs\nold mode 100644\nnew mode 100755\nindex 1111111..2222222\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,3 +1,3 @@ fn main()\n context\n-old line\n+new line\n tail\n",
     );
     assert!(!review.is_seen(&mode));
+    assert!(review.changed_since_seen(&mode).is_none());
+    let index_mode = parsed_file(&BASE_PATCH.replace("100644", "100755"));
+    assert!(!review.is_seen(&index_mode));
+    assert!(review.changed_since_seen(&index_mode).is_none());
+    assert_ne!(
+        before.content_fingerprint, index_mode.content_fingerprint,
+        "the trailing index mode stays in the content fingerprint"
+    );
+}
+
+#[test]
+fn changed_file_facts_never_fold_or_count_lines() {
+    let before = parsed_file(BASE_PATCH);
+    let mut review = WorkspaceReview::default();
+    review.mark_seen(&before);
+    let renamed = parsed_file(
+        "diff --git a/src/a.rs b/src/b.rs\nsimilarity index 90%\nrename from src/a.rs\nrename to src/b.rs\n--- a/src/a.rs\n+++ b/src/b.rs\n@@ -1,3 +1,4 @@ fn main()\n context\n-old line\n+new line\n+another\n tail\n",
+    );
+    assert!(!review.is_seen(&renamed));
+    assert!(review.changed_since_seen(&renamed).is_none());
+    let deleted = parsed_file(
+        "diff --git a/src/a.rs b/src/a.rs\ndeleted file mode 100644\n--- a/src/a.rs\n+++ /dev/null\n@@ -1,3 +0,0 @@\n-context\n-old line\n-tail\n",
+    );
+    assert!(review.changed_since_seen(&deleted).is_none());
+}
+
+#[test]
+fn changing_only_the_rename_source_clears_the_seen_mark() {
+    let rename = |from| {
+        parsed_file(&format!(
+            "diff --git a/{from} b/dest.rs\nsimilarity index 70%\nrename from {from}\nrename to dest.rs\n--- a/{from}\n+++ b/dest.rs\n@@ -1 +1 @@\n-old\n+new\n"
+        ))
+    };
+    let first = rename("first.rs");
+    let second = rename("second.rs");
+    assert_eq!(first.path, second.path);
+    assert_eq!(first.hunks, second.hunks);
+    let mut review = WorkspaceReview::default();
+    review.mark_seen(&first);
+    assert!(review.is_seen(&first));
+    assert!(!review.is_seen(&second));
+    assert!(review.changed_since_seen(&second).is_none());
 }
 
 #[test]
@@ -641,7 +687,211 @@ fn a_new_seen_mark_round_trips_without_storing_line_text() {
     let json = serde_json::to_string(mark).expect("mark serializes");
     assert!(!json.contains("old line"));
     assert!(!json.contains("new line"));
+    assert!(!json.contains("context"));
     let parsed: SeenMark = serde_json::from_str(&json).expect("mark parses");
     assert_eq!(&parsed, mark);
     assert_eq!(parsed, SeenMark::of(&file));
+}
+
+fn added_file_patch(lines: &[String]) -> String {
+    let mut patch = format!(
+        "diff --git a/src/a.rs b/src/a.rs\nnew file mode 100644\n--- /dev/null\n+++ b/src/a.rs\n@@ -0,0 +1,{} @@\n",
+        lines.len()
+    );
+    for line in lines {
+        patch.push('+');
+        patch.push_str(line);
+        patch.push('\n');
+    }
+    patch
+}
+
+fn changed_lines(before: &[&str], after: &[&str]) -> reviu_core::domain::review::ChangedSinceSeen {
+    let before = parsed_file(&added_file_patch(
+        &before.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+    ));
+    let after = parsed_file(&added_file_patch(
+        &after.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+    ));
+    let mut review = WorkspaceReview::default();
+    review.mark_seen(&before);
+    review.changed_since_seen(&after).expect("changed mark")
+}
+
+#[test]
+fn changed_line_matching_keeps_repeated_lines_honest() {
+    let repeated = changed_lines(&["a", "}", "}", "b"], &["a", "}", "}", "}", "}", "b"]);
+    assert_eq!(repeated.new_count, 2);
+    assert_eq!(repeated.gone_count, 0);
+    assert_eq!(
+        repeated.new_lines,
+        vec![false, false, false, true, true, false]
+    );
+
+    let block = changed_lines(&["1", "2", "3"], &["1", "9", "9", "9", "2", "3"]);
+    assert_eq!(block.new_count, 3);
+    assert_eq!(block.new_lines, vec![false, true, true, true, false, false]);
+    assert_eq!(block.gone_count, 0);
+
+    let removed = changed_lines(&["1", "2", "3", "4"], &["1", "4"]);
+    assert_eq!(removed.new_count, 0);
+    assert_eq!(removed.gone_count, 2);
+    assert_eq!(removed.new_lines, vec![false, false]);
+
+    let changed = changed_lines(&["1", "2", "3"], &["1", "7", "3"]);
+    assert_eq!(changed.new_count, 1);
+    assert_eq!(changed.gone_count, 1);
+}
+
+#[test]
+fn changed_line_matching_handles_moved_blocks_in_order() {
+    let moved = changed_lines(&["a", "b", "c", "d"], &["c", "d", "a", "b"]);
+    assert_eq!(moved.new_count, 2);
+    assert_eq!(moved.gone_count, 2);
+    assert_eq!(moved.new_lines.iter().filter(|&&line| line).count(), 2);
+}
+
+#[test]
+fn changed_line_matching_falls_back_to_the_unmatched_middle_when_large() {
+    let old: Vec<String> = (0..1_001).map(|value| format!("old {value}")).collect();
+    let new: Vec<String> = (0..1_001).map(|value| format!("new {value}")).collect();
+    let before = parsed_file(&added_file_patch(&old));
+    let after = parsed_file(&added_file_patch(&new));
+    let mut review = WorkspaceReview::default();
+    review.mark_seen(&before);
+    let changed = review.changed_since_seen(&after).expect("changed mark");
+    assert_eq!(changed.new_count, 1_001);
+    assert_eq!(changed.gone_count, 1_001);
+    assert!(changed.new_lines.iter().all(|&line| line));
+}
+
+#[test]
+fn an_unmatched_context_line_is_marked_new_without_counting_as_a_changed_line() {
+    let before = parsed_file(BASE_PATCH);
+    let after = parsed_file(&BASE_PATCH.replace(" context", " other context"));
+    let mut review = WorkspaceReview::default();
+    review.mark_seen(&before);
+    let changed = review.changed_since_seen(&after).expect("changed mark");
+    assert_eq!(changed.new_count, 0);
+    assert_eq!(changed.gone_count, 0);
+    assert_eq!(changed.new_lines, vec![true, false, false, false]);
+}
+
+#[test]
+fn context_lines_and_missing_newline_flags_are_part_of_the_record() {
+    let before = parsed_file(BASE_PATCH);
+    let after = parsed_file(&BASE_PATCH.replace(" context", " other context"));
+    let mut review = WorkspaceReview::default();
+    review.mark_seen(&before);
+    let changed = review.changed_since_seen(&after).expect("changed mark");
+    assert!(changed.new_lines[0]);
+    let without_flag = parsed_file(
+        "diff --git a/src/a.rs b/src/a.rs\nnew file mode 100644\n--- /dev/null\n+++ b/src/a.rs\n@@ -0,0 +1 @@\n+a\n\\ No newline at end of file\n",
+    );
+    let with_flag = parsed_file(
+        "diff --git a/src/a.rs b/src/a.rs\nnew file mode 100644\n--- /dev/null\n+++ b/src/a.rs\n@@ -0,0 +1 @@\n+a\n",
+    );
+    assert_ne!(
+        with_flag.content_fingerprint,
+        without_flag.content_fingerprint
+    );
+    let mut review = WorkspaceReview::default();
+    review.mark_seen(&with_flag);
+    assert!(!review.is_seen(&without_flag));
+}
+
+#[test]
+fn a_seen_mark_can_report_what_changed_since_it_was_seen() {
+    let before = parsed_file(BASE_PATCH);
+    let mut review = WorkspaceReview::default();
+    review.mark_seen(&before);
+    let after = parsed_file(
+        &BASE_PATCH
+            .replace("@@ -1,3 +1,3 @@", "@@ -1,3 +1,4 @@")
+            .replace("+new line", "+new line\n+another line"),
+    );
+    let changed = review.changed_since_seen(&after).expect("changed mark");
+    assert_eq!(changed.new_count, 1);
+    assert_eq!(changed.gone_count, 0);
+    assert!(review.was_seen_and_changed(&after));
+    assert!(review.changed_since_seen(&before).is_none());
+}
+
+#[test]
+fn outside_marks_never_touch_the_task_record() {
+    let file = parsed_file(BASE_PATCH);
+    let path = RepoPath::new("src/a.rs");
+    let mut review = WorkspaceReview::default();
+    review.mark_seen_outside(&file);
+    assert!(review.is_seen_outside(&file));
+    assert!(!review.is_seen(&file));
+    assert!(review.seen.is_empty());
+    assert_eq!(
+        review.seen_outside.get(&path),
+        Some(&file.content_fingerprint)
+    );
+
+    review.mark_seen(&file);
+    review.unmark_seen_outside(&file);
+    assert!(!review.is_seen_outside(&file));
+    assert!(!review.seen.contains_key(&path));
+    assert!(!review.seen_outside.contains_key(&path));
+
+    let other = parsed_file(&BASE_PATCH.replace("+new line", "+other line"));
+    review.mark_seen(&other);
+    review.mark_seen_outside(&file);
+    review.unmark_seen_outside(&file);
+    assert!(review.seen.contains_key(&path));
+    assert!(!review.seen_outside.contains_key(&path));
+}
+
+#[test]
+fn outside_seen_accepts_a_matching_task_mark_or_legacy_mark() {
+    let file = parsed_file(BASE_PATCH);
+    let path = RepoPath::new("src/a.rs");
+    let mut review = WorkspaceReview::default();
+    review.mark_seen(&file);
+    assert!(review.is_seen_outside(&file));
+
+    let other = parsed_file(&BASE_PATCH.replace("+new line", "+other line"));
+    assert!(!review.is_seen_outside(&other));
+
+    let legacy = parsed_file(BASE_PATCH);
+    let mut review = WorkspaceReview::default();
+    review
+        .seen
+        .insert(path, SeenMark::Legacy(legacy.fingerprint));
+    assert!(review.is_seen_outside(&legacy));
+    let rebased = parsed_file(&BASE_PATCH.replace("1111111", "9999999"));
+    assert!(!review.is_seen_outside(&rebased));
+}
+
+#[test]
+fn outside_marks_round_trip_and_disappear_when_empty() {
+    let file = parsed_file(BASE_PATCH);
+    let empty = serde_json::to_string(&WorkspaceReview::default()).unwrap();
+    assert!(!empty.contains("seen_outside"));
+    let mut review = WorkspaceReview::default();
+    review.mark_seen_outside(&file);
+    let json = serde_json::to_string(&review).unwrap();
+    assert!(json.contains("seen_outside"));
+    let parsed: WorkspaceReview = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed, review);
+}
+
+#[test]
+fn an_inserted_block_of_repeated_braces_is_new_since_seen() {
+    let before = parsed_file(&added_file_patch(&["a", "}", "}", "b"].map(String::from)));
+    let after = parsed_file(&added_file_patch(
+        &["a", "}", "}", "}", "}", "b"].map(String::from),
+    ));
+    let mut review = WorkspaceReview::default();
+    review.mark_seen(&before);
+    let changed = review.changed_since_seen(&after).expect("changed mark");
+    assert_eq!(changed.new_count, 2);
+    assert_eq!(changed.gone_count, 0);
+    assert_eq!(
+        changed.new_lines,
+        vec![false, false, false, true, true, false]
+    );
 }

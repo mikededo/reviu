@@ -1637,7 +1637,10 @@ fn a_seen_file_stays_seen_after_rebasing_over_main_that_edited_the_same_file() {
     assert!(review.is_seen(before_file));
 
     run_jj(&root, &["new", "main"]);
-    let main_content = base.replace("line 2\n", "line two changed on main\n");
+    let main_content = base.replace(
+        "line 2\n",
+        "line two changed on main\nline inserted on main\n",
+    );
     fs::write(root.join("file.txt"), &main_content).expect("write main");
     run_jj(&root, &["commit", "-m", "main edits another part"]);
     run_jj(&root, &["bookmark", "set", "main", "-r", "@-"]);
@@ -1659,6 +1662,11 @@ fn a_seen_file_stays_seen_after_rebasing_over_main_that_edited_the_same_file() {
     assert_ne!(
         before_file.fingerprint, after_file.fingerprint,
         "the rebase moved the hunk numbers and index line"
+    );
+    assert_eq!(
+        after_file.hunks[0].new_start,
+        before_file.hunks[0].new_start + 1,
+        "the inserted line moved the hunk"
     );
     assert_eq!(
         before_file.content_fingerprint,

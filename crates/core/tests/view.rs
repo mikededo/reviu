@@ -787,6 +787,8 @@ fn row_view_maps_every_unified_variant_and_handles_missing_states() {
             collapsed: false,
             selected: false,
             held: false,
+            seen_label: None,
+            seen_toggle: None,
         })
     );
     assert_eq!(
@@ -868,6 +870,8 @@ fn row_view_maps_every_unified_variant_and_handles_missing_states() {
             collapsed: false,
             selected: false,
             held: false,
+            seen_label: None,
+            seen_toggle: None,
         })
     );
     assert_eq!(
