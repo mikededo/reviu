@@ -8,7 +8,8 @@ use reviu_core::domain::guide::{
     GUIDE_SCHEMA, Guide, GuideDraft, GuideImage, GuideSource, ImagesVisual, Stop, Visual,
 };
 use reviu_core::domain::review::{
-    Anchor, Comment, FeedbackThread, Side, StopFingerprint, StopMark, Target, WorkspaceReview,
+    Anchor, Comment, FeedbackThread, SeenMark, Side, StopFingerprint, StopMark, Target,
+    WorkspaceReview,
 };
 use reviu_core::domain::settings::{DiffLayout, FileRules, Settings, ThemeChoice};
 use reviu_core::domain::theme::{Appearance, CustomTheme, ThemeId};
@@ -129,7 +130,7 @@ fn review_round_trip_and_default() {
             workspace_path: "/tmp/checkouts/task".into(),
         }),
         hidden: true,
-        seen: BTreeMap::from([(RepoPath::new("src/a.rs"), 11)]),
+        seen: BTreeMap::from([(RepoPath::new("src/a.rs"), SeenMark::Legacy(11))]),
         drafts: vec![Comment {
             id: "c1".to_string(),
             target: Target::Lines(Anchor {

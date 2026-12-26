@@ -4,7 +4,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use reviu_core::app::state::Msg;
 use reviu_core::domain::diff::{Diff, parse_git_patch};
-use reviu_core::domain::review::{Anchor, Comment, SentComment, Side, Target, WorkspaceReview};
+use reviu_core::domain::review::{
+    Anchor, Comment, SeenMark, SentComment, Side, Target, WorkspaceReview,
+};
 use reviu_core::domain::settings::Settings;
 use reviu_core::domain::workspace::{CommitId, DiffRange, RepoPath, Workspace};
 use reviu_core::ports::Snapshot;
@@ -1131,7 +1133,7 @@ fn v_on_last_file_after_a_hidden_lockfile_marks_that_raw_path_seen() {
             "src/last.rs".to_string()
         ]
     );
-    let last_fingerprint = expected.files[2].fingerprint;
+    let last_mark = SeenMark::of(&expected.files[2]);
 
     app.click(r#"role:treeitem "last.rs""#);
     assert!(
@@ -1162,7 +1164,7 @@ fn v_on_last_file_after_a_hidden_lockfile_marks_that_raw_path_seen() {
         }),
         "V key did not mark a file seen"
     );
-    let seen: Vec<(String, u64)> = desktop
+    let seen: Vec<(String, SeenMark)> = desktop
         .state
         .borrow()
         .workspaces
@@ -1172,16 +1174,15 @@ fn v_on_last_file_after_a_hidden_lockfile_marks_that_raw_path_seen() {
         .review
         .seen
         .iter()
-        .map(|(path, fingerprint)| (path.as_str().to_string(), *fingerprint))
+        .map(|(path, mark)| (path.as_str().to_string(), mark.clone()))
         .collect();
     assert_eq!(
         seen,
-        vec![("src/last.rs".to_string(), last_fingerprint)],
+        vec![("src/last.rs".to_string(), last_mark.clone())],
         "V key marked the wrong raw path seen"
     );
     wait_saved(&harness, &mut app, |review| {
-        review.seen.len() == 1
-            && review.seen.get(&RepoPath::new("src/last.rs")) == Some(&last_fingerprint)
+        review.seen.len() == 1 && review.seen.get(&RepoPath::new("src/last.rs")) == Some(&last_mark)
     });
     assert_eq!(app.error(), None);
 }

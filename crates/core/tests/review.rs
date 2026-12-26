@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use reviu_core::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
 use reviu_core::domain::review::{
-    Anchor, AnchorState, Comment, FeedbackThread, GuideRequest, ReviewMark, ReviewStatus,
+    Anchor, AnchorState, Comment, FeedbackThread, GuideRequest, ReviewMark, ReviewStatus, SeenMark,
     SentComment, Side, StopMark, Target, WorkspaceReview,
 };
 use reviu_core::domain::workspace::{CommitId, DiffRange, RepoPath};
@@ -21,6 +21,7 @@ fn file(path: &str, fingerprint: u64) -> FileDiff {
         additions: 0,
         deletions: 0,
         fingerprint,
+        content_fingerprint: fingerprint,
     }
 }
 
@@ -38,6 +39,7 @@ fn sample_diff() -> Diff {
             additions: 1,
             deletions: 1,
             fingerprint: 7,
+            content_fingerprint: 7,
             hunks: vec![
                 Hunk {
                     old_start: 1,
@@ -234,7 +236,7 @@ fn anchor_is_outdated_in_each_invalid_case() {
 #[test]
 fn review_types_round_trip_through_json() {
     let mut seen = BTreeMap::new();
-    seen.insert(RepoPath::new("src/a.rs"), 9u64);
+    seen.insert(RepoPath::new("src/a.rs"), SeenMark::Legacy(9));
     let mut review = WorkspaceReview {
         reviewed_at: Some(commit("abc")),
         hidden: true,
@@ -530,4 +532,116 @@ fn resolving_sent_comments_removes_only_the_named_ids() {
     );
     review.resolve_sent_comments(&["sent-a".into(), "sent-c".into()]);
     assert!(review.sent_comments.is_empty());
+}
+
+fn parsed_file(patch: &str) -> FileDiff {
+    reviu_core::domain::diff::parse_git_patch(patch)
+        .expect("fixture patch parses")
+        .into_iter()
+        .next()
+        .expect("fixture has a file")
+}
+
+const BASE_PATCH: &str = "\
+diff --git a/src/a.rs b/src/a.rs
+index 1111111..2222222 100644
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -1,3 +1,3 @@ fn main()
+ context
+-old line
++new line
+ tail
+";
+
+#[test]
+fn a_seen_file_stays_seen_when_a_rebase_shifts_lines_and_index() {
+    let before = parsed_file(BASE_PATCH);
+    let mut review = WorkspaceReview::default();
+    review.mark_seen(&before);
+    assert!(review.is_seen(&before));
+
+    let rebased = parsed_file(
+        "\
+diff --git a/src/a.rs b/src/a.rs
+index aaaaaaa..bbbbbbb 100644
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -40,3 +40,3 @@ fn renamed_place()
+ context
+-old line
++new line
+ tail
+",
+    );
+    assert_ne!(before.fingerprint, rebased.fingerprint);
+    assert_eq!(before.content_fingerprint, rebased.content_fingerprint);
+    assert!(review.is_seen(&rebased));
+}
+
+#[test]
+fn a_changed_added_line_context_or_mode_unsees_the_file() {
+    let before = parsed_file(BASE_PATCH);
+    let mut review = WorkspaceReview::default();
+    review.mark_seen(&before);
+
+    let added = parsed_file(&BASE_PATCH.replace("+new line", "+newer line"));
+    assert!(!review.is_seen(&added));
+
+    let context = parsed_file(&BASE_PATCH.replace(" context", " other context"));
+    assert!(!review.is_seen(&context));
+
+    let mode = parsed_file(
+        "diff --git a/src/a.rs b/src/a.rs\nold mode 100644\nnew mode 100755\nindex 1111111..2222222\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,3 +1,3 @@ fn main()\n context\n-old line\n+new line\n tail\n",
+    );
+    assert!(!review.is_seen(&mode));
+}
+
+#[test]
+fn a_binary_file_keeps_the_full_fingerprint() {
+    let first = parsed_file(
+        "diff --git a/blob.bin b/blob.bin\nindex 1111111..2222222 100644\nBinary files a/blob.bin and b/blob.bin differ\n",
+    );
+    let second = parsed_file(
+        "diff --git a/blob.bin b/blob.bin\nindex 3333333..4444444 100644\nBinary files a/blob.bin and b/blob.bin differ\n",
+    );
+    let mut review = WorkspaceReview::default();
+    review.mark_seen(&first);
+    assert!(review.is_seen(&first));
+    assert_eq!(first.content_fingerprint, first.fingerprint);
+    assert!(!review.is_seen(&second));
+    assert_eq!(second.content_fingerprint, second.fingerprint);
+}
+
+#[test]
+fn legacy_seen_marks_keep_working_and_round_trip_as_numbers() {
+    let file = parsed_file(BASE_PATCH);
+    let json = format!(r#"{{"seen":{{"src/a.rs":{}}}}}"#, file.fingerprint);
+    let review: WorkspaceReview = serde_json::from_str(&json).expect("legacy review loads");
+    assert!(review.is_seen(&file));
+
+    let rebased = parsed_file(&BASE_PATCH.replace("1111111", "9999999"));
+    assert!(
+        !review.is_seen(&rebased),
+        "legacy compares the full fingerprint"
+    );
+
+    let written = serde_json::to_string(&review).expect("review serializes");
+    assert!(written.contains(&format!(":{}", file.fingerprint)));
+    let parsed: WorkspaceReview = serde_json::from_str(&written).expect("review reloads");
+    assert_eq!(parsed, review);
+}
+
+#[test]
+fn a_new_seen_mark_round_trips_without_storing_line_text() {
+    let file = parsed_file(BASE_PATCH);
+    let mut review = WorkspaceReview::default();
+    review.mark_seen(&file);
+    let mark = review.seen.get(&RepoPath::new("src/a.rs")).expect("mark");
+    let json = serde_json::to_string(mark).expect("mark serializes");
+    assert!(!json.contains("old line"));
+    assert!(!json.contains("new line"));
+    let parsed: SeenMark = serde_json::from_str(&json).expect("mark parses");
+    assert_eq!(&parsed, mark);
+    assert_eq!(parsed, SeenMark::of(&file));
 }

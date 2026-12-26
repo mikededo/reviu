@@ -34,6 +34,8 @@ pub struct FileDiff {
     pub additions: u32,
     pub deletions: u32,
     pub fingerprint: u64,
+    /// Section hash that survives a rebase shifting its line numbers and index line.
+    pub content_fingerprint: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -508,6 +510,7 @@ pub fn parse_git_patch_with_fingerprints(
             .get(files.len())
             .copied()
             .unwrap_or_else(|| fnv1a_64(section.as_bytes()));
+        let content_fingerprint = content_fingerprint(section, &hunks, binary, fingerprint);
 
         files.push(FileDiff {
             path: RepoPath::new(path),
@@ -518,6 +521,7 @@ pub fn parse_git_patch_with_fingerprints(
             additions,
             deletions,
             fingerprint,
+            content_fingerprint,
         });
     }
 
@@ -553,6 +557,57 @@ pub fn fnv1a_64(bytes: &[u8]) -> u64 {
     for &byte in bytes {
         hash ^= u64::from(byte);
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn fnv1a_64_update(mut hash: u64, bytes: &[u8]) -> u64 {
+    for &byte in bytes {
+        hash ^= u64::from(byte);
+        hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    hash
+}
+
+fn content_fingerprint(section: &str, hunks: &[Hunk], binary: bool, fallback: u64) -> u64 {
+    if binary || hunks.is_empty() {
+        return fallback;
+    }
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    let mut remaining: Option<(u32, u32)> = None;
+    let mut parsed = hunks.iter();
+    for raw in section.split_inclusive('\n') {
+        let line = raw.strip_suffix('\n').unwrap_or(raw);
+        if let Some((old_left, new_left)) = remaining.as_mut() {
+            hash = fnv1a_64_update(hash, raw.as_bytes());
+            match line.as_bytes().first() {
+                Some(b' ') => {
+                    *old_left = old_left.saturating_sub(1);
+                    *new_left = new_left.saturating_sub(1);
+                }
+                Some(b'+') => *new_left = new_left.saturating_sub(1),
+                Some(b'-') => *old_left = old_left.saturating_sub(1),
+                _ => {}
+            }
+            if *old_left == 0 && *new_left == 0 {
+                remaining = None;
+            }
+            continue;
+        }
+        if line.starts_with("@@") {
+            hash = fnv1a_64_update(hash, b"@@");
+            if raw.ends_with('\n') {
+                hash = fnv1a_64_update(hash, b"\n");
+            }
+            if let Some(hunk) = parsed.next() {
+                remaining = Some((hunk.old_len, hunk.new_len));
+            }
+            continue;
+        }
+        if line.starts_with("index ") {
+            continue;
+        }
+        hash = fnv1a_64_update(hash, raw.as_bytes());
     }
     hash
 }

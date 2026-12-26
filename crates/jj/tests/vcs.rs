@@ -4,6 +4,7 @@ use std::process::Command;
 
 use reviu_core::domain::diff::{Diff, FileStatus, LineKind, fnv1a_64};
 use reviu_core::domain::files::FileContent;
+use reviu_core::domain::review::{SeenMark, WorkspaceReview};
 use reviu_core::domain::workspace::{
     BookmarkLevel, CommitId, RepoPath, Workspace, WorkspaceBookmarks, WorkspaceKind,
 };
@@ -1595,4 +1596,80 @@ fn a_cached_patch_reads_back_as_the_rendered_diff_after_a_restart_and_follows_ed
     let edited_diff = compare(&restarted, &edited);
     assert!(fingerprinted(&edited_diff));
     assert_eq!(edited_diff, compare(&JjCli::new(), &edited));
+}
+
+#[test]
+fn a_seen_file_stays_seen_after_rebasing_over_main_that_edited_the_same_file() {
+    if !jj_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    run_jj(temp.path(), &["git", "init", "repo"]);
+    let root = temp.path().join("repo");
+    let base: String = (0..20).map(|index| format!("line {index}\n")).collect();
+    fs::write(root.join("file.txt"), &base).expect("write base");
+    run_jj(&root, &["commit", "-m", "base"]);
+    run_jj(&root, &["bookmark", "create", "main", "-r", "@-"]);
+    publish_main(temp.path(), &root);
+    run_jj(&root, &["new", "main"]);
+
+    let task_content = base.replace("line 15\n", "line fifteen changed\n");
+    fs::write(root.join("file.txt"), &task_content).expect("write task");
+    run_jj(&root, &["describe", "-m", "edit lower part"]);
+    let task_change = run_jj(&root, &["log", "-r", "@", "--no-graph", "-T", "change_id"])
+        .trim()
+        .to_string();
+
+    let cli = JjCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let default = find_workspace(&workspaces, "default").clone();
+    let before = cli
+        .diff(&repo, &default, Snapshot::Refresh)
+        .expect("task diff");
+    let before_file = before
+        .files
+        .iter()
+        .find(|file| file.path.as_str() == "file.txt")
+        .expect("file before");
+    let mut review = WorkspaceReview::default();
+    review.mark_seen(before_file);
+    assert!(review.is_seen(before_file));
+
+    run_jj(&root, &["new", "main"]);
+    let main_content = base.replace("line 2\n", "line two changed on main\n");
+    fs::write(root.join("file.txt"), &main_content).expect("write main");
+    run_jj(&root, &["commit", "-m", "main edits another part"]);
+    run_jj(&root, &["bookmark", "set", "main", "-r", "@-"]);
+    run_jj(&root, &["git", "push", "--bookmark", "main"]);
+    run_jj(&root, &["rebase", "-r", &task_change, "-d", "main"]);
+    run_jj(&root, &["edit", &task_change]);
+
+    let repo = cli.repo(&root).expect("repo after rebase");
+    let workspaces = cli.workspaces(&repo).expect("workspaces after rebase");
+    let default = find_workspace(&workspaces, "default").clone();
+    let after = cli
+        .diff(&repo, &default, Snapshot::Refresh)
+        .expect("task diff after rebase");
+    let after_file = after
+        .files
+        .iter()
+        .find(|file| file.path.as_str() == "file.txt")
+        .expect("file after");
+    assert_ne!(
+        before_file.fingerprint, after_file.fingerprint,
+        "the rebase moved the hunk numbers and index line"
+    );
+    assert_eq!(
+        before_file.content_fingerprint,
+        after_file.content_fingerprint
+    );
+    assert!(review.is_seen(after_file));
+
+    let mut legacy = WorkspaceReview::default();
+    legacy.seen.insert(
+        before_file.path.clone(),
+        SeenMark::Legacy(before_file.fingerprint),
+    );
+    assert!(!legacy.is_seen(after_file));
 }

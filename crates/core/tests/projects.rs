@@ -9,7 +9,7 @@ use reviu_core::app::state::{
 use reviu_core::app::view::{ProjectState, SidebarProject, sidebar};
 use reviu_core::domain::config::{Config, LaunchApp};
 use reviu_core::domain::diff::{Diff, parse_git_patch};
-use reviu_core::domain::review::{ReviewMark, ReviewStatus, WorkspaceReview};
+use reviu_core::domain::review::{ReviewMark, ReviewStatus, SeenMark, WorkspaceReview};
 use reviu_core::domain::workspace::{
     ChangeId, CommitId, DiffRange, Repo, Revision, Workspace, WorkspaceLayout, WorkspaceParent,
 };
@@ -3199,7 +3199,7 @@ fn a_review_the_overview_could_not_read_is_adopted_once_the_listing_reads_it() {
     saved
         .review
         .seen
-        .insert(first.path.clone(), first.fingerprint);
+        .insert(first.path.clone(), SeenMark::Legacy(first.fingerprint));
     live(&mut state, "a", vec![saved.clone()]);
 
     let kept = state

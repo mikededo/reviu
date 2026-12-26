@@ -2651,7 +2651,10 @@ fn a_repaired_review_unlocks_and_only_merges_pending_drafts_and_marks() {
                 };
                 let initial = WorkspaceReview {
                     drafts: vec![local.clone()],
-                    seen: BTreeMap::from([(RepoPath::new("src/a.rs"), 1)]),
+                    seen: BTreeMap::from([(
+                        RepoPath::new("src/a.rs"),
+                        reviu_core::domain::review::SeenMark::Legacy(1),
+                    )]),
                     read_stops: BTreeMap::from([("local-stop".into(), StopMark::Legacy(2))]),
                     ..WorkspaceReview::default()
                 };

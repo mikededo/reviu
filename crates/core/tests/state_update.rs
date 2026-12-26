@@ -16,7 +16,7 @@ use reviu_core::app::state::{
 use reviu_core::app::view::{all_collapsed, hidden_files};
 use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::review::{
-    Comment, ReviewMark, ReviewStatus, Side, Target, WorkspaceReview,
+    Comment, ReviewMark, ReviewStatus, SeenMark, Side, Target, WorkspaceReview,
 };
 use reviu_core::domain::settings::FileRules;
 use reviu_core::domain::workspace::{
@@ -3705,7 +3705,7 @@ fn repo_loaded_preserves_review_edits_made_during_reload_by_identity() {
     );
 
     let external_a = WorkspaceReview {
-        seen: BTreeMap::from([(RepoPath::new("other.rs"), 7)]),
+        seen: BTreeMap::from([(RepoPath::new("other.rs"), SeenMark::Legacy(7))]),
         ..WorkspaceReview::default()
     };
     let external_b = WorkspaceReview {
@@ -3753,11 +3753,11 @@ fn repo_loaded_preserves_review_edits_made_during_reload_by_identity() {
     );
     assert_eq!(
         entry_a.review.seen.get(&RepoPath::new("other.rs")),
-        Some(&7)
+        Some(&SeenMark::Legacy(7))
     );
     assert_eq!(
         entry_a.review.seen.get(&RepoPath::new("a.rs")),
-        Some(&displayed.files[0].fingerprint)
+        Some(&SeenMark::of(&displayed.files[0]))
     );
 
     let entry_b = &state.workspaces[1];
@@ -5649,7 +5649,7 @@ fn refresh_workspaces_preserves_in_memory_review_errors_threads_and_stats() {
     let review = WorkspaceReview {
         reviewed_at: Some(CommitId::new("reviewed")),
         hidden: true,
-        seen: BTreeMap::from([(RepoPath::new("a.rs"), 11)]),
+        seen: BTreeMap::from([(RepoPath::new("a.rs"), SeenMark::Legacy(11))]),
         drafts: vec![Comment {
             id: "draft-1".to_string(),
             target: Target::File(RepoPath::new("a.rs")),

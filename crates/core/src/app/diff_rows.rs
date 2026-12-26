@@ -1430,6 +1430,7 @@ mod tests {
                 additions: 0,
                 deletions: 0,
                 fingerprint: 0,
+                content_fingerprint: 0,
             }],
         }
     }

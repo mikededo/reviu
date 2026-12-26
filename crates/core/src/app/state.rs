@@ -39,7 +39,7 @@ use crate::app::updates::{self, Changelog, UpdateCommits};
 use crate::domain::config::{Config, LaunchApp};
 use crate::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
 use crate::domain::review::{
-    Anchor, Comment, GuideRequest, ReviewMark, ReviewStatus, Side, StopMark, Target,
+    Anchor, Comment, GuideRequest, ReviewMark, ReviewStatus, SeenMark, Side, StopMark, Target,
     WorkspaceReview, file_lines,
 };
 use crate::domain::workspace::{
@@ -134,7 +134,7 @@ enum ReviewEdit {
     Hidden(bool),
     Seen {
         path: RepoPath,
-        fingerprint: Option<u64>,
+        mark: Option<SeenMark>,
     },
     DraftAdded(Comment),
     DraftEdited {
@@ -1099,8 +1099,11 @@ impl AppState {
                 review.feedback_thread.clone_from(&held.feedback_thread);
                 review.last_mark = held.last_mark;
             }
-            for (path, fingerprint) in &old.review.seen {
-                review.seen.entry(path.clone()).or_insert(*fingerprint);
+            for (path, mark) in &held.seen {
+                review
+                    .seen
+                    .entry(path.clone())
+                    .or_insert_with(|| mark.clone());
             }
             for (id, fingerprint) in &old.review.read_stops {
                 review.read_stops.entry(id.clone()).or_insert(*fingerprint);
@@ -2865,9 +2868,9 @@ fn apply_review_edits(root: &Path, workspaces: &mut [WorkspaceEntry], edits: &[P
         match &pending.edit {
             ReviewEdit::Reviewed(value) => entry.review.marked_reviewed_at(value.clone()),
             ReviewEdit::Hidden(hidden) => entry.review.hidden = *hidden,
-            ReviewEdit::Seen { path, fingerprint } => match fingerprint {
-                Some(fingerprint) => {
-                    entry.review.seen.insert(path.clone(), *fingerprint);
+            ReviewEdit::Seen { path, mark } => match mark {
+                Some(mark) => {
+                    entry.review.seen.insert(path.clone(), mark.clone());
                 }
                 None => {
                     entry.review.seen.remove(path);
@@ -5074,6 +5077,17 @@ fn record_review_edit(state: &mut AppState, workspace: &str, edit: ReviewEdit) {
     });
 }
 
+fn store_seen(review: &mut WorkspaceReview, file: &FileDiff, comparison: &Comparison) -> SeenMark {
+    let mark = match comparison {
+        Comparison::Task => SeenMark::of(file),
+        Comparison::SinceReview { .. } | Comparison::Range { .. } => {
+            SeenMark::Legacy(file.fingerprint)
+        }
+    };
+    review.seen.insert(file.path.clone(), mark.clone());
+    mark
+}
+
 fn toggle_seen(state: &mut AppState, file_index: usize) -> Vec<Effect> {
     let Some(repo) = state.repo.ready().cloned() else {
         return Vec::new();
@@ -5098,7 +5112,7 @@ fn toggle_seen(state: &mut AppState, file_index: usize) -> Vec<Effect> {
             return Vec::new();
         }
         let path = file.path.clone();
-        let fingerprint = file.fingerprint;
+        let comparison = open.comparison.clone();
         let Some(entry) = workspaces
             .iter_mut()
             .find(|entry| entry.workspace.name == open.name)
@@ -5111,16 +5125,13 @@ fn toggle_seen(state: &mut AppState, file_index: usize) -> Vec<Effect> {
         let edit = if entry.review.is_seen(file) {
             entry.review.unmark_seen(&path);
             open.collapsed.remove(&path);
-            ReviewEdit::Seen {
-                path,
-                fingerprint: None,
-            }
+            ReviewEdit::Seen { path, mark: None }
         } else {
-            entry.review.mark_seen(file);
+            let mark = store_seen(&mut entry.review, file, &comparison);
             open.collapsed.insert(path.clone());
             ReviewEdit::Seen {
                 path,
-                fingerprint: Some(fingerprint),
+                mark: Some(mark),
             }
         };
         (open.name.clone(), entry.review.clone(), edit)
@@ -5155,6 +5166,7 @@ fn mark_selected_seen(state: &mut AppState) -> Vec<Effect> {
         let Load::Ready(diff) = &open.diff else {
             return Vec::new();
         };
+        let comparison = open.comparison.clone();
         let Some(entry) = workspaces
             .iter_mut()
             .find(|entry| entry.workspace.name == open.name)
@@ -5170,11 +5182,11 @@ fn mark_selected_seen(state: &mut AppState) -> Vec<Effect> {
             if let Some(file) = diff.files.get(index)
                 && !settings.hides_file(file.path.as_str())
             {
-                entry.review.mark_seen(file);
+                let mark = store_seen(&mut entry.review, file, &comparison);
                 open.collapsed.insert(file.path.clone());
                 edits.push(ReviewEdit::Seen {
                     path: file.path.clone(),
-                    fingerprint: Some(file.fingerprint),
+                    mark: Some(mark),
                 });
                 marked = true;
             }

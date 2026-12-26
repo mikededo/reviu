@@ -2055,6 +2055,7 @@ diff --git a/src/a.rs b/src/a.rs
             additions: 1,
             deletions: 0,
             fingerprint: 7,
+            content_fingerprint: 7,
         };
         assert_eq!(highlight_file(&oversize), HighlightedFile::Plain);
     }
