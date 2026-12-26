@@ -31,7 +31,8 @@ export type Target = {
 local COMPOSER_MAX: number = 720
 local COMPOSER_MIN: number = 320
 local COMPOSER_W = ui.raw(COMPOSER_MAX, "maximum width of the comment editor")
-local COMPOSER_INPUT_H = ui.raw(72, "compact multi-line composer field")
+local COMPOSER_INPUT_MAX = 72
+local COMPOSER_INPUT_H = ui.raw(COMPOSER_INPUT_MAX, "compact multi-line composer field")
 local COMPOSER_RISE: number = 8
 local drag_width = ui.state("comments.drag_width", nil :: number?)
 local function panel_min_width(): number
@@ -793,6 +794,12 @@ local function set_review_note(read: () -> any, dispatch: Dispatch, text: string
 	})
 end
 
+local NOTE_PAD_X = 10
+local NOTE_PAD_Y = 8
+local NOTE_BORDER = 1
+local NOTE_FALLBACK_WIDTH = 360
+local NOTE_MEASURE_BYTES = 4096
+
 local NoteField = ui.component(function(props: {
 	read: () -> any,
 	review: () -> any,
@@ -800,6 +807,43 @@ local NoteField = ui.component(function(props: {
 }): Node
 	local draft = ui.use_state(nil :: string?)
 	local waiting: (() -> ())? = nil
+	local ref = ui.ref()
+	local function line_height(): number
+		return (ui.theme.get("font.line.md") :: number?) or 18.2
+	end
+	local function inset_height(): number
+		return 2 * NOTE_PAD_Y + 2 * NOTE_BORDER
+	end
+	local function value(): string
+		local typed = draft:get()
+		return if typed ~= nil then typed else props.review().note
+	end
+	local content_h = ui.computed(function(): number
+		local text = value()
+		local line = line_height()
+		local max_h = math.max(line, COMPOSER_INPUT_MAX - inset_height())
+		if #text > NOTE_MEASURE_BYTES then
+			return max_h
+		end
+		local first = 1
+		for hard_break = 1, math.ceil(max_h / line) - 1 do
+			local newline = string.find(text, "\n", first, true)
+			if not newline then break end
+			first = newline + 1
+			if (hard_break + 1) * line >= max_h then
+				return max_h
+			end
+		end
+		local outer = ref.width or NOTE_FALLBACK_WIDTH
+		local width = math.max(1, outer - 2 * NOTE_PAD_X - 2 * NOTE_BORDER)
+		local size = ui.measure_text(text, {
+			font = ui.theme.get("font.sans") :: string,
+			size = ui.theme.get("font.size.md") :: number,
+			line_height = line,
+			max_w = width,
+		})
+		return math.clamp(size.h, line, max_h)
+	end)
 	local function cancel()
 		if waiting ~= nil then
 			waiting()
@@ -826,13 +870,8 @@ local NoteField = ui.component(function(props: {
 	end)
 	return ui.textarea {
 		id = "review-note",
-		value = function(): string
-			local typed = draft:get()
-			if typed ~= nil then
-				return typed
-			end
-			return props.review().note
-		end,
+		ref = ref,
+		value = value,
 		on_change = function(note: string)
 			if not review_editable(props.read()) then
 				return
@@ -849,7 +888,9 @@ local NoteField = ui.component(function(props: {
 		placeholder = "Nota general…",
 		placeholder_color = "$text.tertiary",
 		wrap = true,
-		h = COMPOSER_INPUT_H,
+		h = function(): number
+			return content_h:get() + inset_height()
+		end,
 		w_full = true,
 		read_only = function(): boolean
 			return not review_editable(props.read())
@@ -862,7 +903,7 @@ local NoteField = ui.component(function(props: {
 		px = "$reviu.space.compact",
 		py = "$space.4",
 		rounded = "$radius.lg",
-		border = 1,
+		border = NOTE_BORDER,
 		border_color = "$border",
 		focus = { outline = 2, outline_color = "$focus.ring" },
 	}

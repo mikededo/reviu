@@ -271,6 +271,30 @@ fn defaults_only_to_the_checkouts_last_candidate_or_its_unique_here_thread() {
 }
 
 #[test]
+fn the_send_button_explains_a_missing_thread_or_empty_review() {
+    let (mut state, ports, _) = fixture(
+        vec![],
+        WorkspaceReview {
+            note: "Revisa este cambio.".into(),
+            ..WorkspaceReview::default()
+        },
+    );
+    let unlisted = open(&mut state, &ports);
+    assert_eq!(unlisted.target.label, "Elige un hilo");
+    assert!(!unlisted.target.selected);
+    assert_eq!(unlisted.send_label, "Enviar");
+    assert_eq!(unlisted.send_description, "Elige un hilo");
+    assert!(!unlisted.can_send);
+
+    let (mut state, ports, _) = fixture(vec![here("own")], WorkspaceReview::default());
+    choose(&mut state, Choice::New);
+    let empty = open(&mut state, &ports);
+    assert_eq!(empty.send_label, "Enviar");
+    assert_eq!(empty.send_description, "Escribe un comentario o una nota");
+    assert!(!empty.can_send);
+}
+
+#[test]
 fn the_handoff_wins_only_while_listed_for_this_checkout() {
     for (path, candidates, expected) in [
         (
@@ -890,7 +914,7 @@ fn delivery_failures_preserve_the_snapshot_and_explain_the_next_action() {
             PortError::ThreadDeliveryUnknown,
             "No sabemos",
             true,
-            "Reenviar",
+            "Enviar",
         ),
         (port_err("offline".into()), "offline", false, "Reintentar"),
     ] {
@@ -907,6 +931,7 @@ fn delivery_failures_preserve_the_snapshot_and_explain_the_next_action() {
         assert_eq!(failed.send_label, label);
         assert_eq!(failed.can_send, warning != "No sabemos");
         if warning == "No sabemos" {
+            assert_eq!(failed.send_description, notice.text);
             assert!(send(&mut state).is_empty());
             let url = notice.url.unwrap();
             let reopened = open(&mut state, &ports);
@@ -934,6 +959,7 @@ fn delivery_failures_preserve_the_snapshot_and_explain_the_next_action() {
                 .is_empty()
             );
             assert!(panel(&state).unwrap().can_send);
+            assert_eq!(panel(&state).unwrap().send_label, "Reenviar");
             assert_eq!(
                 threads
                     .calls

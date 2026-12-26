@@ -671,31 +671,58 @@ fn thread_opened(state: &mut AppState, ticket: u64, url: &str) {
     }
 }
 
-fn can_send(
+fn send_blocker(
     state: &AppState,
     session: &Session,
     entry: &WorkspaceEntry,
     checkout: &WorkspaceIdentity,
-) -> bool {
-    entry.review_error.is_none()
-        && !state.feedback.sending(checkout)
-        && !state.feedback.close_after_delivery
-        && displayed_head(state, checkout).is_some()
-        && !session.failure.as_ref().is_some_and(|failure| {
-            failure.reason == DeliveryFailure::Unknown
-                && !failure.thread_opened
-                && failure.thread_url().is_some()
-        })
+    head: Option<&CommitId>,
+    selected: Option<&ThreadInfo>,
+) -> Option<&'static str> {
+    if entry.review_error.is_some() {
+        return Some("No se puede leer la revisión");
+    }
+    if state.feedback.sending(checkout) {
+        return Some("Enviando…");
+    }
+    if state.feedback.close_after_delivery {
+        return Some("La ventana se está cerrando");
+    }
+    if head.is_none() {
+        return Some("Espera a que se cargue la revisión");
+    }
+    if session.failure.as_ref().is_some_and(|failure| {
+        failure.reason == DeliveryFailure::Unknown
+            && !failure.thread_opened
+            && failure.thread_url().is_some()
+    }) {
+        return Some(UNKNOWN);
+    }
+    if selected.is_none() && session.manual != Some(Choice::New) {
+        return Some(if session.loading {
+            "Espera a que termine la búsqueda de hilos"
+        } else {
+            "Elige un hilo"
+        });
+    }
+    if entry.review.drafts.is_empty() && entry.review.note.trim().is_empty() {
+        return Some("Escribe un comentario o una nota");
+    }
+    None
 }
 
 fn send(state: &mut AppState, ticket: u64) -> Vec<Effect> {
     let Some((session, entry, checkout)) = open_session(state) else {
         return Vec::new();
     };
-    if ticket != session.ticket || !can_send(state, session, entry, checkout) {
+    let selected = selected_thread(session, entry);
+    let head = displayed_head(state, checkout);
+    if ticket != session.ticket
+        || send_blocker(state, session, entry, checkout, head.as_ref(), selected).is_some()
+    {
         return Vec::new();
     }
-    let Some(head) = displayed_head(state, checkout) else {
+    let Some(head) = head else {
         return Vec::new();
     };
     let Some(repo) = state.repo.ready().cloned() else {
@@ -703,7 +730,7 @@ fn send(state: &mut AppState, ticket: u64) -> Vec<Effect> {
     };
     let target = if session.manual == Some(Choice::New) {
         DeliveryTarget::New(format!("Feedback de {}", checkout.name))
-    } else if let Some(thread) = selected_thread(session, entry) {
+    } else if let Some(thread) = selected {
         DeliveryTarget::Existing(thread.clone())
     } else {
         return Vec::new();
@@ -922,6 +949,7 @@ pub struct FeedbackPanel {
     /// Comments, as the header counts drafts. The note is not one.
     pub count: usize,
     pub send_label: &'static str,
+    pub send_description: String,
     pub can_copy: bool,
     pub can_send: bool,
     pub sending: bool,
@@ -1039,25 +1067,21 @@ pub fn panel(state: &AppState) -> Option<FeedbackPanel> {
                 warning: true,
             })
         });
+    let head = displayed_head(state, &checkout);
+    let blocker = send_blocker(state, session, entry, &checkout, head.as_ref(), selected);
+    let can_send = open && blocker.is_none();
     let send_label = if sending {
         "Enviando…"
-    } else if session
-        .failure
-        .as_ref()
-        .is_some_and(|failure| failure.reason == DeliveryFailure::Unknown)
-    {
-        "Reenviar"
-    } else if !target.selected {
-        "Elige un hilo"
-    } else if session
-        .failure
-        .as_ref()
-        .is_some_and(|failure| matches!(failure.reason, DeliveryFailure::Failed(_)))
-    {
-        "Reintentar"
+    } else if can_send {
+        match session.failure.as_ref().map(|failure| &failure.reason) {
+            Some(DeliveryFailure::Unknown) => "Reenviar",
+            Some(DeliveryFailure::Failed(_)) => "Reintentar",
+            _ => "Enviar",
+        }
     } else {
         "Enviar"
     };
+    let send_description = blocker.unwrap_or("").to_string();
     Some(FeedbackPanel {
         open,
         ticket: session.ticket,
@@ -1069,11 +1093,9 @@ pub fn panel(state: &AppState) -> Option<FeedbackPanel> {
         sent,
         count,
         send_label,
+        send_description,
         sending,
         can_copy,
-        can_send: open
-            && can_copy
-            && (new || selected.is_some())
-            && can_send(state, session, entry, &checkout),
+        can_send,
     })
 }

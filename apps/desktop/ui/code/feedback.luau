@@ -1,5 +1,6 @@
 --!strict
 local Action = require("../ds/action")
+local Tooltip = require("../ds/tooltip")
 local Button = require("../ds/button")
 local Icon = require("../ds/icon")
 local Metrics = require("../ds/metrics")
@@ -19,6 +20,7 @@ export type Panel = {
 	show_empty: boolean,
 	count: number,
 	send_label: string,
+	send_description: string,
 	can_copy: boolean,
 	can_send: boolean,
 	sending: boolean,
@@ -325,6 +327,10 @@ function Feedback.footer(read: () -> Panel?, message: () -> string, dispatch: Di
 		local panel = read()
 		return panel ~= nil and panel.can_send
 	end
+	local function send_description(): string
+		local panel = read()
+		return if panel then panel.send_description else ""
+	end
 	return ui.column {
 		id = "feedback-footer",
 		w_full = true,
@@ -432,8 +438,11 @@ function Feedback.footer(read: () -> Panel?, message: () -> string, dispatch: Di
 				hover = { bg = "$reviu.mine.line", border_color = "$reviu.mine" },
 				active = { opacity = 0.82 },
 				focus = RING,
-				dim = false,
 				disabled = function(): boolean return not enabled() end,
+				description = send_description,
+				tooltip = ui.show(function(): boolean
+					return send_description() ~= ""
+				end, Tooltip.view(send_description)),
 				on_click = function() send(read(), dispatch) end,
 				Icon.view("send", 13),
 				ui.text {

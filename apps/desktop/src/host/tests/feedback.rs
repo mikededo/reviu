@@ -250,6 +250,31 @@ fn keyboard_picker_and_send_follow_the_selected_thread_and_show_a_receipt() {
 }
 
 #[test]
+fn the_send_button_says_send_and_explains_why_it_is_disabled() {
+    let harness = fixture();
+    let threads = Arc::new(ThreadsFake {
+        listed: vec![candidate("one", false, false)],
+        ..ThreadsFake::default()
+    });
+    let (_desktop, mut app) = open(&harness, threads, (1100., 720.));
+    assert_eq!(app.text("feedback-send-label"), "Enviar");
+    assert_eq!(
+        app.texts()
+            .iter()
+            .filter(|text| *text == "Elige un hilo")
+            .count(),
+        1,
+        "only the picker keeps the prompt: {:?}",
+        app.texts()
+    );
+    let send = app.find("feedback-send").unwrap();
+    let semantics = app.ui.semantics.borrow();
+    let send_semantics = semantics.get(send).unwrap();
+    assert!(send_semantics.disabled);
+    assert_eq!(send_semantics.description.as_deref(), Some("Elige un hilo"));
+}
+
+#[test]
 fn waiting_and_failed_sends_keep_the_draft_visible_and_the_controls_reachable() {
     let harness = fixture();
     let error = "Sin conexión. ".repeat(256);
@@ -306,10 +331,9 @@ fn opening_the_notice_link_unlocks_an_explicit_resend() {
     });
     let (desktop, mut app) = open(&harness, threads.clone(), (860., 550.));
     app.click("feedback-send");
-    assert!(
-        app.wait_until(|app| app.text("feedback-send-label") == "Reenviar"
-            && app.shown("feedback-open-thread"))
-    );
+    assert!(app.wait_until(
+        |app| app.text("feedback-send-label") == "Enviar" && app.shown("feedback-open-thread")
+    ));
     app.click("feedback-send");
     assert_eq!(threads.messages.lock().unwrap().len(), 1);
     app.click(r#"role:link "Abrir hilo""#);
@@ -617,7 +641,7 @@ fn delivery_outcome_survives_review_reads_and_only_a_saved_receipt_closes() {
                     assert!(view.can_send, "{case}");
                 }
                 if outcome == "unknown" {
-                    assert_eq!(view.send_label, "Reenviar", "{case}");
+                    assert_eq!(view.send_label, "Enviar", "{case}");
                     assert!(view.notice.unwrap().url.is_some(), "{case}");
                 }
                 assert_eq!(threads.messages.lock().unwrap().len(), 1, "{case}");

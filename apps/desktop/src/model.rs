@@ -728,6 +728,10 @@ fn feedback_value(state: &AppState) -> Value {
             ("show_empty", Value::Bool(panel.show_empty)),
             ("count", count(panel.count)),
             ("send_label", Value::from(panel.send_label)),
+            (
+                "send_description",
+                Value::from(panel.send_description.as_str()),
+            ),
             ("can_copy", Value::Bool(panel.can_copy)),
             ("can_send", Value::Bool(panel.can_send)),
             ("sending", Value::Bool(panel.sending)),

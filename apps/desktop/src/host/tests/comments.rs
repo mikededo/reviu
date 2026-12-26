@@ -3744,6 +3744,47 @@ fn refresh_waits_until_save_before_changing_a_composers_revision() {
 }
 
 #[test]
+fn the_review_note_takes_one_line_grows_with_its_content_and_caps_at_today_height() {
+    let harness = harness_with_drafts(vec![]);
+    let (_desktop, mut app) = open_shell(&harness);
+    app.click("comments-toggle");
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none()
+                && app.shown("review-note")
+                && app.bounds("review-note").height > 0.
+        }),
+        "review note did not show: {:?}",
+        app.error()
+    );
+    for _ in 0..10 {
+        app.frames(1);
+    }
+    let collapsed = app.bounds("review-note");
+    assert!(
+        collapsed.height < 44.,
+        "an empty unfocused note should take one line: {collapsed:?}"
+    );
+    let below = app.bounds("comments-list");
+    app.click("review-note");
+    app.frames(2);
+    let focused = app.bounds("review-note");
+    let below_after = app.bounds("comments-list");
+    assert!(
+        below_after.y - below.y <= (focused.height - collapsed.height).max(0.) + 0.5,
+        "clicking the note moved what is below more than its growth: {collapsed:?} {focused:?} {below:?} {below_after:?}"
+    );
+    app.fill("review-note", "uno\ndos\ntres\ncuatro\ncinco");
+    assert!(
+        app.wait_until(|app| app.bounds("review-note").height >= 71.5),
+        "growing note did not reach today's height: {:?}",
+        app.bounds("review-note")
+    );
+    app.frames(10);
+    assert!(app.bounds("review-note").height <= 72.5);
+}
+
+#[test]
 fn comments_panel_keeps_the_note_in_the_header_and_withdraws_a_guide_draft() {
     let mut harness = code_harness(Settings::default());
     let initial = Comment {
