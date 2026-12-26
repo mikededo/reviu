@@ -9,7 +9,7 @@ use std::task::{Poll, Waker};
 use std::thread::JoinHandle;
 
 use reviu_core::app::context::ExpandedFile;
-use reviu_core::app::diff_rows::{DiffRows, Row, RowIndex};
+use reviu_core::app::diff_rows::{DiffRows, FoldId, Row, RowIndex};
 use reviu_core::app::find::{FindMark, FindMsg};
 use reviu_core::app::palette::PaletteMsg;
 use reviu_core::app::state::feedback::{FeedbackEffect, FeedbackMsg};
@@ -426,6 +426,7 @@ impl std::hash::Hasher for RowIdsHasher {
 #[derive(PartialEq, Eq, Hash)]
 enum RowIdentity {
     Patch(Row, u64, u64, Option<usize>, u64),
+    Fold(FoldId, Option<usize>),
     TestHeader(RepoPath),
     Test(RepoPath, Option<Box<reviu_core::app::test_outline::Key>>),
 }
@@ -1039,7 +1040,13 @@ impl Desktop {
             .as_ref()
             .map(|(path, columns)| (path.as_str(), *columns));
         view::row_view_of(&state, row).map_or(Value::Nil, |view| {
-            model::row_view_value(&view, syntax.as_ref(), index + 1, across)
+            model::row_view_value(
+                &view,
+                syntax.as_ref(),
+                index + 1,
+                across,
+                state.fold_at(index).as_ref().map(|click| &click.identity),
+            )
         })
     }
 
@@ -1285,6 +1292,7 @@ impl Desktop {
             | Row::HunkHeader { .. }
             | Row::TestGap { .. }
             | Row::SeenGap { .. }
+            | Row::Fold { .. }
             | Row::Note { .. } => None,
         }
     }
@@ -1520,7 +1528,9 @@ impl Desktop {
             } else {
                 expansion_by_file.get(file).copied().unwrap_or(0)
             };
+            let fold = diff.and_then(|diff| open.rows.fold_id(diff, row));
             let identity = match (row, diff.and_then(|diff| diff.files.get(file))) {
+                _ if fold.is_some() => RowIdentity::Fold(fold.expect("fold identity"), section),
                 (Row::TestHeader { .. }, Some(source)) => {
                     RowIdentity::TestHeader(source.path.clone())
                 }
@@ -2843,6 +2853,7 @@ fn row_file(row: &Row) -> usize {
         | Row::HunkHeader { file, .. }
         | Row::TestGap { file, .. }
         | Row::SeenGap { file, .. }
+        | Row::Fold { file, .. }
         | Row::Line { file, .. }
         | Row::SplitLine { file, .. }
         | Row::Note { file, .. } => *file,
@@ -3094,9 +3105,8 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
                 _ => return None,
             }))
         }
-        "expand_context" => Some(Msg::ExpandContext {
-            row: row_arg(state, value?)?,
-        }),
+        "expand_context" => Some(Msg::ExpandContext(parse_fold_click(value?)?)),
+        "expand_seen" => Some(Msg::ExpandSeen(parse_fold_click(value?)?)),
         "click_file" => Some(parse_click_file(state, value?)?),
         "mark_selected_seen" => Some(Msg::MarkSelectedSeen),
         "add_draft" => drafts::parse_add_draft(state, value?),
@@ -3277,6 +3287,26 @@ fn parse_layout(value: &str) -> Option<DiffLayout> {
         "unified" => Some(DiffLayout::Unified),
         _ => None,
     }
+}
+
+fn parse_fold_click(value: &Value) -> Option<reviu_core::app::state::FoldClick> {
+    let row = one_based_index(value.field("row")?)?;
+    let identity = value.field("identity")?;
+    let path = as_text(identity.field("path")?).filter(|path| !path.is_empty())?;
+    let side = match as_text(identity.field("side")?)? {
+        "old" => Side::Old,
+        "new" => Side::New,
+        _ => return None,
+    };
+    let line = u32::try_from(as_u64(identity.field("line")?)?).ok()?;
+    Some(reviu_core::app::state::FoldClick {
+        row,
+        identity: FoldId {
+            path: RepoPath::new(path),
+            side,
+            line,
+        },
+    })
 }
 
 fn parse_reveal_move(state: &AppState, value: &Value) -> Option<Msg> {

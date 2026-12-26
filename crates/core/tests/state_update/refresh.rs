@@ -691,7 +691,7 @@ fn warm_cache_counts_expanded_files_towards_the_memory_budget() {
         files: parse_git_patch(patch).expect("gap patch parses"),
     };
     open_diff(&mut state, "a", diff);
-    let request = match update(&mut state, Msg::ExpandContext { row: 1 }).as_slice() {
+    let request = match expand_row(&mut state, 1, Msg::ExpandContext).as_slice() {
         [
             Effect::LoadContext {
                 request, file: 0, ..

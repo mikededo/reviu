@@ -1050,8 +1050,10 @@ local function view(
 					scope = workspace_key,
 					attach_top = attach_top,
 					dispatch = dispatch,
-					on_expand = function()
-						dispatch("expand_context", row_now_peek())
+					on_expand = function(kind: string, identity: rv.FoldId)
+						dispatch(if kind == "seen" then "expand_seen" else "expand_context", {
+							row = current_at, identity = identity,
+						})
 					end,
 				})
 				if node then
@@ -1067,7 +1069,9 @@ local function view(
 			on_visible = set_visible,
 			ui.presence(function(): string
 				local at = row_now()
-				return `{at}|{if read().wrap == false then "across" else "wrap"}|{read().strip_test_indent == true}`
+				local fold_version = if table.find({ "fold", "seen_gap", "tail", "hunk_header" }, payload.type)
+					then current_version() else 0
+				return `{at}|{if read().wrap == false then "across" else "wrap"}|{read().strip_test_indent == true}|{fold_version}`
 			end, function(_key: string): Node
 				local current_at = row_now_peek()
 				local current_payload = fetch_row(current_at) or payload

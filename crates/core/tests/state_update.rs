@@ -24,6 +24,16 @@ use reviu_core::domain::workspace::{
 };
 use reviu_core::ports::{Snapshot, ThreadInfo};
 
+fn expand_row(
+    state: &mut AppState,
+    row: usize,
+    action: fn(reviu_core::app::state::FoldClick) -> Msg,
+) -> Vec<Effect> {
+    state
+        .fold_at(row)
+        .map_or_else(Vec::new, |click| update(state, action(click)))
+}
+
 #[test]
 fn only_a_new_remote_commit_can_build_and_only_an_install_can_restart() {
     use reviu_core::app::{
@@ -6298,7 +6308,7 @@ fn compact_test_gap_expansion_survives_a_workspace_switch() {
         open(&state).rows.rows.get(3),
         Some(Row::TestGap { .. })
     ));
-    update(&mut state, Msg::ExpandContext { row: 3 });
+    expand_row(&mut state, 3, Msg::ExpandContext);
     assert_eq!(diff_target(&state, 3, Side::New).unwrap().line, 1);
 
     open_diff(&mut state, "b", diff_of(&["b.rs"], "b-head"));
@@ -6329,7 +6339,7 @@ fn compact_test_drag_cannot_cross_a_hidden_gap() {
     let after = line_row(&state, 16);
     assert!(range_target(&state, before, after, Side::New).is_none());
     assert!(range_target(&state, after, before, Side::New).is_none());
-    update(&mut state, Msg::ExpandContext { row: before + 1 });
+    expand_row(&mut state, before + 1, Msg::ExpandContext);
     assert_eq!(
         range_target(&state, before, line_row(&state, 16), Side::New)
             .unwrap()
@@ -6367,7 +6377,7 @@ fn an_open_test_can_show_just_its_changes_and_keep_draft_lines_visible() {
     let tail = open(&state).rows.rows.len() - 1;
     assert!(is_five_line_gap(&state, tail));
     assert_eq!(tail, 17, "the changes share one visible run");
-    assert!(update(&mut state, Msg::ExpandContext { row: tail }).is_empty());
+    assert!(expand_row(&mut state, tail, Msg::ExpandContext).is_empty());
     assert_eq!(visible_lines(&state), (6..=23).collect::<Vec<_>>());
 
     let focused = open(&state).rows.clone();
@@ -7326,7 +7336,7 @@ fn test_context_is_request_scoped_and_never_replaces_manual_context() {
     assert!(matches!(row_view(&state,2),Some(RowView::Test{title,..}) if title=="z"));
     assert!(open(&state).rows.expanded.is_empty());
     update(&mut state, Msg::SetSimplifiedTests(false));
-    let effects = update(&mut state, Msg::ExpandContext { row: 1 });
+    let effects = expand_row(&mut state, 1, Msg::ExpandContext);
     let [
         Effect::LoadContext {
             request,
@@ -7584,12 +7594,7 @@ fn a_changed_seen_file_shows_its_label_toggle_gap_and_new_lines() {
         }
         other => panic!("expected file header, got {other:?}"),
     }
-    let gap_row = open(&state)
-        .rows
-        .rows
-        .iter()
-        .position(|row| matches!(row, Row::SeenGap { .. }))
-        .expect("seen gap row");
+    let gap_row = open(&state).rows.seen_gap_row(None).expect("seen gap row");
     assert!(
         !open(&state)
             .rows
@@ -7598,14 +7603,8 @@ fn a_changed_seen_file_shows_its_label_toggle_gap_and_new_lines() {
             .any(|row| { matches!(row, Row::Line { line, .. } if line < 7) })
     );
 
-    update(&mut state, Msg::ExpandContext { row: gap_row });
-    assert!(
-        !open(&state)
-            .rows
-            .rows
-            .iter()
-            .any(|row| matches!(row, Row::SeenGap { .. }))
-    );
+    expand_row(&mut state, gap_row, Msg::ExpandSeen);
+    assert!(!open(&state).rows.has_seen_gap(None));
     assert_eq!(
         open(&state)
             .rows
@@ -7617,13 +7616,7 @@ fn a_changed_seen_file_shows_its_label_toggle_gap_and_new_lines() {
     );
 
     update(&mut state, Msg::ToggleSeenView(0));
-    assert!(
-        !open(&state)
-            .rows
-            .rows
-            .iter()
-            .any(|row| matches!(row, Row::SeenGap { .. }))
-    );
+    assert!(!open(&state).rows.has_seen_gap(None));
     match reviu_core::app::view::row_view(&state, 0).expect("file header") {
         reviu_core::app::view::RowView::FileHeader {
             seen_label,
@@ -7659,13 +7652,7 @@ fn a_seen_file_with_only_removed_lines_says_so_in_the_header() {
         }
         other => panic!("expected file header, got {other:?}"),
     }
-    assert!(
-        open(&state)
-            .rows
-            .rows
-            .iter()
-            .any(|row| matches!(row, Row::SeenGap { .. }))
-    );
+    assert!(open(&state).rows.has_seen_gap(None));
 }
 
 #[test]
@@ -7745,6 +7732,311 @@ fn seen_fixture() -> (Diff, Diff) {
     (before, after)
 }
 
+fn folded_three_hunks_fixture() -> (Diff, Diff, String) {
+    let before = diff_from_patch(concat!(
+        "diff --git a/f.rs b/f.rs\n--- a/f.rs\n+++ b/f.rs\n",
+        "@@ -1,5 +1,5 @@ fn first()\n-old0\n+new0\n keep0\n keep0b\n keep0c\n keep0d\n",
+        "@@ -20,5 +20,5 @@ fn second()\n-old1\n+new1\n keep1\n keep1b\n keep1c\n keep1d\n",
+    ));
+    let after = diff_from_patch(concat!(
+        "diff --git a/f.rs b/f.rs\n--- a/f.rs\n+++ b/f.rs\n",
+        "@@ -1,5 +1,5 @@ fn first()\n-old0\n+new0\n keep0\n keep0b\n keep0c\n keep0d\n",
+        "@@ -20,5 +20,5 @@ fn second()\n-old1\n+new1\n keep1\n keep1b\n keep1c\n keep1d\n",
+        "@@ -40,5 +40,6 @@ fn third()\n-old2\n+new2\n+added2\n keep2\n keep2b\n keep2c\n keep2d\n",
+    ));
+    let mut lines: Vec<String> = (1..=44).map(|line| format!("line{line}")).collect();
+    for (number, text) in [
+        (1, "old0"),
+        (2, "keep0"),
+        (3, "keep0b"),
+        (4, "keep0c"),
+        (5, "keep0d"),
+        (20, "old1"),
+        (21, "keep1"),
+        (22, "keep1b"),
+        (23, "keep1c"),
+        (24, "keep1d"),
+        (40, "old2"),
+        (41, "keep2"),
+        (42, "keep2b"),
+        (43, "keep2c"),
+        (44, "keep2d"),
+    ] {
+        lines[number - 1] = text.to_string();
+    }
+    (before, after, lines.join("\n"))
+}
+
+#[test]
+fn adjacent_fold_rows_merge_with_both_controls_heading_and_whole_stretches() {
+    use reviu_core::app::context::{ExpandedFile, expand};
+    use reviu_core::app::view::{RowView, row_view};
+
+    let (before, after, source) = folded_three_hunks_fixture();
+    let mut state = state_with_workspaces(&["a"]);
+    state.workspaces[0].review.mark_seen(&before.files[0]);
+    open_diff(&mut state, "a", after.clone());
+    let row = open(&state)
+        .rows
+        .rows
+        .iter()
+        .position(|row| matches!(row, Row::Fold { .. }))
+        .expect("merged fold row");
+    match row_view(&state, row).expect("fold row view") {
+        RowView::Fold {
+            context,
+            context_omitted,
+            seen,
+            text,
+        } => {
+            assert!(context);
+            assert_eq!(context_omitted, Some(29));
+            assert_eq!(seen, Some(12));
+            assert!(text.ends_with("fn third()"), "{text}");
+            assert!(!text.contains("fn first()"), "{text}");
+            assert!(!text.contains("fn second()"), "{text}");
+        }
+        other => panic!("expected a fold row, got {other:?}"),
+    }
+
+    // One expanded state reveals every seen gap in the run.
+    let mut revealed = state.clone();
+    assert!(expand_row(&mut revealed, row, Msg::ExpandSeen).is_empty());
+    assert!(!open(&revealed).rows.has_seen_gap(None));
+
+    // The context control expands every context gap in the run at once.
+    let effects = expand_row(&mut state, row, Msg::ExpandContext);
+    let [
+        Effect::LoadContextGaps {
+            request,
+            file,
+            gaps,
+            previous,
+            ..
+        },
+    ] = effects.as_slice()
+    else {
+        panic!("expected one multi-gap context request, got {effects:?}");
+    };
+    assert_eq!((*file, gaps.as_slice()), (0, [1, 2].as_slice()));
+    let mut expanded = previous.clone().unwrap_or_else(|| ExpandedFile {
+        file: Arc::new(after.files[0].clone()),
+        total: 0,
+        syntax_key: 0,
+    });
+    for gap in gaps {
+        expanded = expand(expanded.file.as_ref(), *gap, &source).expect("context expands");
+    }
+    update(
+        &mut state,
+        Msg::ContextLoaded {
+            request: *request,
+            file: *file,
+            result: Ok(expanded),
+        },
+    );
+    let mut remaining_seen = 0;
+    for index in 0..open(&state).rows.rows.len() {
+        match row_view(&state, index).expect("row view") {
+            RowView::Fold {
+                context,
+                context_omitted,
+                seen,
+                ..
+            } => {
+                assert!(!context, "context control remains after opening it");
+                assert_eq!(context_omitted, None);
+                remaining_seen += seen.unwrap_or(0);
+            }
+            RowView::SeenGap { omitted } => remaining_seen += omitted,
+            _ => {}
+        }
+    }
+    assert_eq!(remaining_seen, 12);
+    while let Some(row) = open(&state).rows.seen_gap_row(None) {
+        assert!(expand_row(&mut state, row, Msg::ExpandSeen).is_empty());
+    }
+    assert!(!open(&state).rows.has_seen_gap(None));
+}
+
+#[test]
+fn the_tail_fold_joins_its_adjacent_seen_fold_and_opens_with_the_context_control() {
+    use reviu_core::app::context::expand;
+    use reviu_core::app::view::{RowView, row_view};
+
+    let before = diff_from_patch(concat!(
+        "diff --git a/f.rs b/f.rs\n--- a/f.rs\n+++ b/f.rs\n",
+        "@@ -10,9 +10,9 @@ fn end()\n-old\n+new\n keep\n ctx1\n ctx2\n ctx3\n ctx4\n ctx5\n ctx6\n ctx7\n",
+    ));
+    let after = diff_from_patch(concat!(
+        "diff --git a/f.rs b/f.rs\n--- a/f.rs\n+++ b/f.rs\n",
+        "@@ -1,0 +1,1 @@ fn top()\n+topnew\n",
+        "@@ -10,9 +10,9 @@ fn end()\n-old\n+new\n keep\n ctx1\n ctx2\n ctx3\n ctx4\n ctx5\n ctx6\n ctx7\n",
+    ));
+    let mut lines: Vec<String> = (1..=25).map(|line| format!("line{line}")).collect();
+    for (number, text) in [
+        (10, "old"),
+        (11, "keep"),
+        (12, "ctx1"),
+        (13, "ctx2"),
+        (14, "ctx3"),
+        (15, "ctx4"),
+        (16, "ctx5"),
+        (17, "ctx6"),
+        (18, "ctx7"),
+    ] {
+        lines[number - 1] = text.to_string();
+    }
+    let source = lines.join("\n");
+    let mut state = state_with_workspaces(&["a"]);
+    state.workspaces[0].review.mark_seen(&before.files[0]);
+    open_diff(&mut state, "a", after.clone());
+    let row = open(&state)
+        .rows
+        .rows
+        .iter()
+        .position(|row| matches!(row, Row::Fold { .. }))
+        .expect("tail joins the seen fold");
+    match row_view(&state, row).expect("fold row view") {
+        RowView::Fold {
+            context,
+            context_omitted,
+            seen,
+            text,
+        } => {
+            assert!(context, "tail has no context control");
+            assert_eq!(context_omitted, None, "the tail length is not known yet");
+            assert_eq!(seen, Some(10));
+            assert!(text.ends_with("fn end()"), "{text}");
+        }
+        other => panic!("expected a fold row, got {other:?}"),
+    }
+    let queued = state.fold_at(row).expect("fold identity");
+    let effects = expand_row(&mut state, row, Msg::ExpandContext);
+    let [
+        Effect::LoadContextGaps {
+            request,
+            gaps,
+            previous,
+            ..
+        },
+    ] = effects.as_slice()
+    else {
+        panic!("expected context and tail requests, got {effects:?}");
+    };
+    assert_eq!(gaps.as_slice(), [1, 2]);
+    let mut expanded = previous
+        .clone()
+        .unwrap_or_else(|| reviu_core::app::context::ExpandedFile {
+            file: Arc::new(after.files[0].clone()),
+            total: 0,
+            syntax_key: 0,
+        });
+    for gap in gaps {
+        expanded = expand(expanded.file.as_ref(), *gap, &source).expect("context expands");
+    }
+    update(
+        &mut state,
+        Msg::ContextLoaded {
+            request: *request,
+            file: 0,
+            result: Ok(expanded),
+        },
+    );
+    assert!(
+        (0..open(&state).rows.rows.len()).any(|row| {
+            matches!(
+                row_view(&state, row),
+                Some(RowView::Line {
+                    new_no: Some(25),
+                    ..
+                })
+            )
+        }),
+        "the tail lines did not open"
+    );
+    let opened = state.clone();
+    assert!(update(&mut state, Msg::ExpandContext(queued)).is_empty());
+    assert_eq!(state, opened, "a late context click opened the seen lines");
+}
+
+#[test]
+fn stale_fold_clicks_follow_their_hidden_line_and_do_not_open_a_replacement() {
+    let (before, after, _) = folded_three_hunks_fixture();
+    let mut state = state_with_workspaces(&["a"]);
+    state.workspaces[0].review.mark_seen(&before.files[0]);
+    open_diff(&mut state, "a", after.clone());
+    let row = open(&state).rows.seen_gap_row(None).expect("first fold");
+    let click = state.fold_at(row).expect("source identity");
+    let mut shifted = after;
+    shifted.files.insert(
+        0,
+        diff_from_patch(&added_lines_file("earlier.rs", &["line"]))
+            .files
+            .remove(0),
+    );
+    open_diff(&mut state, "a", shifted);
+    assert_ne!(open(&state).rows.seen_gap_row(None), Some(row));
+    assert!(update(&mut state, Msg::ExpandSeen(click.clone())).is_empty());
+    assert!(!open(&state).rows.has_seen_gap(None));
+    let revealed = state.clone();
+    assert!(update(&mut state, Msg::ExpandContext(click)).is_empty());
+    assert_eq!(state, revealed);
+}
+
+#[test]
+fn a_draft_inside_a_folded_run_splits_it_into_two_folds() {
+    let names = (1..=25)
+        .map(|line| format!("line {line}"))
+        .collect::<Vec<_>>();
+    let mut lines = names.iter().map(String::as_str).collect::<Vec<_>>();
+    let before = diff_from_patch(&added_lines_file("f.rs", &lines));
+    lines.push("new line");
+    let after = diff_from_patch(&added_lines_file("f.rs", &lines));
+    let mut state = state_with_workspaces(&["a"]);
+    state.workspaces[0].review.mark_seen(&before.files[0]);
+    let mut without_draft = state.clone();
+    open_diff(&mut without_draft, "a", after.clone());
+    let folds = |state: &AppState| {
+        open(state)
+            .rows
+            .rows
+            .iter()
+            .enumerate()
+            .filter_map(|(row, _)| state.fold_at(row).map(|click| (row, click.identity.line)))
+            .collect::<Vec<_>>()
+    };
+    let original = folds(&without_draft);
+    assert_eq!(original.len(), 1);
+    state.workspaces[0].review.drafts.push(Comment {
+        id: "d1".into(),
+        target: Target::Lines(Anchor {
+            path: RepoPath::new("f.rs"),
+            side: Side::New,
+            start: 12,
+            end: 12,
+            excerpt: "line 12".into(),
+            following_lines: Vec::new(),
+            context_base: None,
+            old_path: None,
+        }),
+        body: "note".into(),
+        reply_to: None,
+        made_at: CommitId::new("head"),
+    });
+    open_diff(&mut state, "a", after);
+    let row = (0..open(&state).rows.rows.len())
+        .find(|&row| {
+            reviu_core::app::view::diff_target(&state, row, Side::New)
+                .is_some_and(|target| target.line == 12 && target.path == "f.rs")
+        })
+        .expect("commented line stays visible");
+    let split = folds(&state);
+    assert_eq!(split.len(), 2);
+    assert_eq!(split[0].1, original[0].1);
+    assert!(split[0].0 < row && row < split[1].0);
+}
+
 #[test]
 fn opened_seen_gaps_survive_layout_and_unrelated_refresh_and_refold_for_only_new() {
     let before = diff_from_patch(&added_lines_file(
@@ -7770,29 +8062,12 @@ fn opened_seen_gaps_survive_layout_and_unrelated_refresh_and_refold_for_only_new
     let mut state = state_with_workspaces(&["a"]);
     state.workspaces[0].review.mark_seen(&before.files[0]);
     open_diff(&mut state, "a", after.clone());
-    let gap_row = open(&state)
-        .rows
-        .rows
-        .iter()
-        .position(|row| matches!(row, Row::SeenGap { file: 0, .. }))
-        .expect("seen gap");
-    assert!(update(&mut state, Msg::ExpandContext { row: gap_row }).is_empty());
-    assert!(
-        !open(&state)
-            .rows
-            .rows
-            .iter()
-            .any(|row| matches!(row, Row::SeenGap { .. }))
-    );
+    let gap_row = open(&state).rows.seen_gap_row(Some(0)).expect("seen gap");
+    assert!(expand_row(&mut state, gap_row, Msg::ExpandSeen).is_empty());
+    assert!(!open(&state).rows.has_seen_gap(None));
 
     update(&mut state, Msg::SetLayout(DiffLayout::Split));
-    assert!(
-        !open(&state)
-            .rows
-            .rows
-            .iter()
-            .any(|row| matches!(row, Row::SeenGap { .. }))
-    );
+    assert!(!open(&state).rows.has_seen_gap(None));
 
     update(&mut state, Msg::Reload);
     let request = open(&state).request;
@@ -7804,29 +8079,15 @@ fn opened_seen_gaps_survive_layout_and_unrelated_refresh_and_refold_for_only_new
         },
     );
     assert!(
-        !open(&state)
-            .rows
-            .rows
-            .iter()
-            .any(|row| matches!(row, Row::SeenGap { .. })),
+        !open(&state).rows.has_seen_gap(None),
         "an opened gap survives a refresh that does not change its file"
     );
 
     update(&mut state, Msg::ToggleSeenView(0));
-    assert!(
-        !open(&state)
-            .rows
-            .rows
-            .iter()
-            .any(|row| matches!(row, Row::SeenGap { .. }))
-    );
+    assert!(!open(&state).rows.has_seen_gap(None));
     update(&mut state, Msg::ToggleSeenView(0));
     assert!(
-        open(&state)
-            .rows
-            .rows
-            .iter()
-            .any(|row| matches!(row, Row::SeenGap { file: 0, .. })),
+        open(&state).rows.has_seen_gap(Some(0)),
         "going back to only what is new folds everything again"
     );
 }
@@ -7848,21 +8109,10 @@ fn an_opened_seen_gap_stays_open_when_its_hunk_shifts_one_line() {
     let mut state = state_with_workspaces(&["a"]);
     state.workspaces[0].review.mark_seen(&before.files[0]);
     open_diff(&mut state, "a", after);
-    let gap = open(&state)
-        .rows
-        .rows
-        .iter()
-        .position(|row| matches!(row, Row::SeenGap { .. }))
-        .unwrap();
-    update(&mut state, Msg::ExpandContext { row: gap });
+    let gap = open(&state).rows.seen_gap_row(None).unwrap();
+    expand_row(&mut state, gap, Msg::ExpandSeen);
     refresh_seen_diff(&mut state, patch(11, 11));
-    assert!(
-        !open(&state)
-            .rows
-            .rows
-            .iter()
-            .any(|row| matches!(row, Row::SeenGap { .. }))
-    );
+    assert!(!open(&state).rows.has_seen_gap(None));
 }
 
 fn refresh_seen_diff(state: &mut AppState, diff: Diff) {
@@ -7893,19 +8143,11 @@ fn opening_a_seen_gap_works_on_a_cached_recovery_view_without_a_read() {
     assert!(reopen.is_empty(), "recovery read: {reopen:?}");
     let gap_row = open(&state)
         .rows
-        .rows
-        .iter()
-        .position(|row| matches!(row, Row::SeenGap { .. }))
+        .seen_gap_row(None)
         .expect("gap in cached recovery view");
-    let effects = update(&mut state, Msg::ExpandContext { row: gap_row });
+    let effects = expand_row(&mut state, gap_row, Msg::ExpandSeen);
     assert!(effects.is_empty(), "opening a gap needs no read");
-    assert!(
-        !open(&state)
-            .rows
-            .rows
-            .iter()
-            .any(|row| matches!(row, Row::SeenGap { .. }))
-    );
+    assert!(!open(&state).rows.has_seen_gap(None));
 }
 
 #[test]
@@ -7944,13 +8186,7 @@ fn outside_task_marks_keep_their_own_record_and_changing_comparison_rebuilds_row
         !Arc::ptr_eq(&rows_before, &open(&state).rows),
         "changing comparison rebuilt rows even with the same patch"
     );
-    assert!(
-        !open(&state)
-            .rows
-            .rows
-            .iter()
-            .any(|row| matches!(row, Row::SeenGap { .. }))
-    );
+    assert!(!open(&state).rows.has_seen_gap(None));
     match row_view(&state, 0).expect("file header") {
         RowView::FileHeader {
             seen,
@@ -8098,13 +8334,7 @@ fn a_review_reload_with_another_mark_rebuilds_rows_and_the_header() {
         }
         other => panic!("expected file header, got {other:?}"),
     }
-    assert!(
-        open(&state)
-            .rows
-            .rows
-            .iter()
-            .any(|row| matches!(row, Row::SeenGap { .. }))
-    );
+    assert!(open(&state).rows.has_seen_gap(None));
 }
 
 #[test]
@@ -8379,13 +8609,7 @@ fn a_seen_file_opens_on_change_even_under_a_fold_rule() {
     assert!(open(&state).collapsed.contains(&path));
     refresh_seen_diff(&mut state, after);
     assert!(!open(&state).collapsed.contains(&path));
-    assert!(
-        open(&state)
-            .rows
-            .rows
-            .iter()
-            .any(|row| matches!(row, Row::SeenGap { .. }))
-    );
+    assert!(open(&state).rows.has_seen_gap(None));
 }
 
 #[test]
@@ -8402,13 +8626,7 @@ fn range_target_rejects_a_range_across_a_seen_gap_but_allows_it_within_a_run() {
     let mut state = state_with_workspaces(&["a"]);
     state.workspaces[0].review.mark_seen(&before.files[0]);
     open_diff(&mut state, "a", after);
-    assert!(
-        open(&state)
-            .rows
-            .rows
-            .iter()
-            .any(|row| matches!(row, Row::SeenGap { .. }))
-    );
+    assert!(open(&state).rows.has_seen_gap(None));
     let line_row = |line: u32| {
         (0..open(&state).rows.rows.len())
             .find(|&row| {

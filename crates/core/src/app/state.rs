@@ -32,8 +32,8 @@ use serde::Serialize;
 use crate::app::context::{self, ExpandedFile};
 use crate::app::diff_map;
 use crate::app::diff_rows::{
-    ComposerLines, ContextViews, DiffRows, FileNote, OutlineView, Row, SeenCache, SeenView,
-    held_back,
+    ComposerLines, ContextViews, DiffRows, FileNote, FoldId, FoldPart, OutlineView, Row, SeenCache,
+    SeenView, held_back,
 };
 use crate::app::file_tree::{TreeKind, TreeRow, file_tree_filtered_seen};
 use crate::app::find::{
@@ -1424,9 +1424,8 @@ pub enum Msg {
         shift: bool,
         toggle: bool,
     },
-    ExpandContext {
-        row: usize,
-    },
+    ExpandContext(FoldClick),
+    ExpandSeen(FoldClick),
     OutlineLoaded {
         request: u64,
         file: usize,
@@ -1733,6 +1732,14 @@ pub enum Effect {
         whole: bool,
         previous: Option<ExpandedFile>,
     },
+    LoadContextGaps {
+        request: u64,
+        workspace: Workspace,
+        diff: Arc<Diff>,
+        file: usize,
+        gaps: Vec<usize>,
+        previous: Option<ExpandedFile>,
+    },
     LoadDiff {
         request: u64,
         repo: Repo,
@@ -1996,6 +2003,36 @@ pub fn run_effect_with_preview(
                     file,
                     result,
                 }
+            }
+        }
+        Effect::LoadContextGaps {
+            request,
+            workspace,
+            diff,
+            file,
+            gaps,
+            previous,
+        } => {
+            let result = diff
+                .files
+                .get(file)
+                .ok_or_else(|| "missing file".to_owned())
+                .and_then(|original| {
+                    let path = original.old_path.as_ref().unwrap_or(&original.path);
+                    let source = ports
+                        .vcs
+                        .file_at(&workspace, &diff.range.base, path)
+                        .map_err(|error| error.to_string())?;
+                    let current = previous
+                        .as_ref()
+                        .map_or(original, |entry| entry.file.as_ref());
+                    context::expand_gaps(current, &gaps, &source)
+                        .ok_or_else(|| "context does not match the patch".to_owned())
+                });
+            Msg::ContextLoaded {
+                request,
+                file,
+                result,
             }
         }
         Effect::LoadDiff {
@@ -2718,7 +2755,12 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             click_file(state, file, shift, toggle);
             Vec::new()
         }
-        Msg::ExpandContext { row } => expand_context(state, row).into_iter().collect(),
+        Msg::ExpandContext(click) => {
+            resolve_fold(state, &click).map_or_else(Vec::new, |row| expand_context(state, row))
+        }
+        Msg::ExpandSeen(click) => {
+            resolve_fold(state, &click).map_or_else(Vec::new, |row| expand_seen(state, row))
+        }
         Msg::OutlineLoaded {
             request,
             file,
@@ -5452,66 +5494,204 @@ fn request_outlines(state: &mut AppState, effects: &mut Vec<Effect>) {
     }
 }
 
-fn expand_context(state: &mut AppState, row: usize) -> Option<Effect> {
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoldClick {
+    pub row: usize,
+    pub identity: FoldId,
+}
+
+impl AppState {
+    pub fn fold_at(&self, row: usize) -> Option<FoldClick> {
+        let open = self.open.as_ref()?;
+        let identity = open
+            .rows
+            .fold_id(open.displayed_diff()?, open.rows.rows.get(row)?)?;
+        Some(FoldClick { row, identity })
+    }
+}
+
+fn resolve_fold(state: &AppState, click: &FoldClick) -> Option<usize> {
+    let open = state.open.as_ref()?;
+    open.rows
+        .row_of_fold(open.diff.ready()?, &click.identity, click.row)
+}
+
+fn expand_context(state: &mut AppState, row: usize) -> Vec<Effect> {
     let Route::Workspace { name, .. } = &state.route else {
-        return None;
+        return Vec::new();
     };
-    let open = state.open.as_mut().filter(|open| &open.name == name)?;
-    let diff = open.diff.ready()?;
+    let Some(open) = state.open.as_mut().filter(|open| &open.name == name) else {
+        return Vec::new();
+    };
+    let Some(diff) = open.diff.ready() else {
+        return Vec::new();
+    };
+    let recovered = state.recovery.contains(name);
+    if let Some(Row::Fold { file, run }) = open.rows.rows.get(row) {
+        let Some(parts) = open.rows.fold(run).map(|run| run.parts.clone()) else {
+            return Vec::new();
+        };
+        let mut gaps = Vec::new();
+        let mut tests = Vec::new();
+        let mut tail = false;
+        for part in parts {
+            match part {
+                FoldPart::Hunk { hunk } => {
+                    if let Some(displayed) = open.rows.file(diff, file)
+                        && context::gap_before(displayed, hunk).is_some()
+                    {
+                        gaps.push(hunk);
+                    }
+                }
+                FoldPart::TestGap { hunk, start, end } => {
+                    tests.push((hunk, start..end));
+                }
+                FoldPart::SeenGap { .. } => {}
+                FoldPart::Tail => tail = true,
+            }
+        }
+        if !tests.is_empty() {
+            for (hunk, range) in tests {
+                open.outlines
+                    .revealed
+                    .entry((file, hunk))
+                    .or_default()
+                    .push(range);
+            }
+            rebuild_rows(state);
+            return Vec::new();
+        }
+        if tail && let Some(original) = diff.files.get(file) {
+            gaps.push(original.hunks.len());
+        }
+        if gaps.is_empty() {
+            return Vec::new();
+        }
+        if recovered || open.pending_context.contains_key(&file) {
+            return Vec::new();
+        }
+        let Some(entry) = state
+            .workspaces
+            .iter()
+            .find(|entry| entry.workspace.name == open.name)
+        else {
+            return Vec::new();
+        };
+        let workspace = entry.workspace.clone();
+        state.next_request += 1;
+        let request = state.next_request;
+        open.pending_context.insert(file, request);
+        let previous = open.rows.expanded.get(&file).cloned();
+        if gaps.len() == 1 {
+            return vec![Effect::LoadContext {
+                request,
+                workspace,
+                diff: Arc::clone(diff),
+                file,
+                gap: gaps[0],
+                whole: false,
+                previous,
+            }];
+        }
+        return vec![Effect::LoadContextGaps {
+            request,
+            workspace,
+            diff: Arc::clone(diff),
+            file,
+            gaps,
+            previous,
+        }];
+    }
     if let Some((path, key)) = open.rows.seen_gap_key(diff, row) {
-        open.seen_revealed
-            .entry(path.clone())
-            .or_default()
-            .insert(key);
+        let path = path.clone();
+        open.seen_revealed.entry(path).or_default().insert(key);
         rebuild_rows(state);
-        return None;
+        return Vec::new();
     }
-    if matches!(&state.route, Route::Workspace {name,..} if state.recovery.contains(name)) {
-        return None;
-    }
-    let (file, gap) = match open.rows.rows.get(row)? {
-        Row::HunkHeader { file, hunk } => {
-            context::gap_before(open.rows.file(diff, file)?, hunk)?;
+    let (file, gap) = match open.rows.rows.get(row) {
+        Some(Row::HunkHeader { file, hunk }) => {
+            let Some(displayed) = open.rows.file(diff, file) else {
+                return Vec::new();
+            };
+            if context::gap_before(displayed, hunk).is_none() {
+                return Vec::new();
+            }
             (file, hunk)
         }
-        Row::Tail { file } => (file, diff.files.get(file)?.hunks.len()),
-        Row::TestGap {
+        Some(Row::Tail { file }) => (
+            file,
+            match diff.files.get(file) {
+                Some(file) => file.hunks.len(),
+                None => return Vec::new(),
+            },
+        ),
+        Some(Row::TestGap {
             file,
             hunk,
             start,
             end,
-        } => {
+        }) => {
+            let (file, hunk, range) = (file, hunk, start..end);
             open.outlines
                 .revealed
                 .entry((file, hunk))
                 .or_default()
-                .push(start..end);
+                .push(range);
             rebuild_rows(state);
-            return None;
+            return Vec::new();
         }
-        _ => return None,
+        _ => return Vec::new(),
     };
-    if open.pending_context.contains_key(&file) {
-        return None;
+    if recovered || open.pending_context.contains_key(&file) {
+        return Vec::new();
     }
-    let entry = state
+    let Some(entry) = state
         .workspaces
         .iter()
-        .find(|entry| entry.workspace.name == open.name)?;
+        .find(|entry| entry.workspace.name == open.name)
+    else {
+        return Vec::new();
+    };
+    let workspace = entry.workspace.clone();
     state.next_request += 1;
     let request = state.next_request;
     open.pending_context.insert(file, request);
-    Some(Effect::LoadContext {
+    vec![Effect::LoadContext {
         request,
-        workspace: entry.workspace.clone(),
+        workspace,
         diff: Arc::clone(diff),
         file,
         gap,
         whole: false,
         previous: open.rows.expanded.get(&file).cloned(),
-    })
+    }]
 }
 
+fn expand_seen(state: &mut AppState, row: usize) -> Vec<Effect> {
+    let Route::Workspace { name, .. } = &state.route else {
+        return Vec::new();
+    };
+    let Some(open) = state.open.as_mut().filter(|open| &open.name == name) else {
+        return Vec::new();
+    };
+    let Some(diff) = open.diff.ready() else {
+        return Vec::new();
+    };
+    let keys: Vec<_> = open
+        .rows
+        .seen_gap_keys(diff, row)
+        .into_iter()
+        .map(|(path, key)| (path.clone(), key))
+        .collect();
+    if keys.is_empty() {
+        return Vec::new();
+    }
+    for (path, key) in keys {
+        open.seen_revealed.entry(path).or_default().insert(key);
+    }
+    rebuild_rows(state);
+    Vec::new()
+}
 fn context_loaded(
     state: &mut AppState,
     request: u64,
@@ -6091,16 +6271,16 @@ fn open_seen_gap_hiding(state: &mut AppState, file: usize, side: Side, number: u
     if !open.rows.seen.contains_key(&file) {
         return;
     }
-    let Some(row) = open.rows.seen_gap_hiding(diff, file, side, number) else {
+    let Some((path, key)) = open.rows.seen_gap_hiding(diff, file, side, number) else {
         return;
     };
-    if let Some((path, key)) = open.rows.seen_gap_key(diff, row) {
+    if let Some(key) = key {
         open.seen_revealed
             .entry(path.clone())
             .or_default()
             .insert(key);
-    } else if let Some(file) = diff.files.get(file) {
-        open.seen_show_all.insert(file.path.clone());
+    } else {
+        open.seen_show_all.insert(path.clone());
     }
     rebuild_rows(state);
 }
@@ -7140,6 +7320,16 @@ fn find_start(open: &OpenWorkspace, row: usize) -> FindStart {
             file, hunk, start, ..
         } => from(file, hunk, start),
         Row::HunkHeader { file, hunk } => from(file, hunk, 0),
+        Row::Fold { file, run } => {
+            let first = open.rows.rows.fold(run).and_then(|run| run.parts.first());
+            match first {
+                Some(&FoldPart::Hunk { hunk }) => from(file, hunk, 0),
+                Some(
+                    &FoldPart::TestGap { hunk, start, .. } | &FoldPart::SeenGap { hunk, start, .. },
+                ) => from(file, hunk, start),
+                Some(FoldPart::Tail) | None => FindStart::AfterFile(file),
+            }
+        }
         Row::Test { file, index, .. } => from(file, index, 0),
         Row::Tail { file }
         | Row::Note {

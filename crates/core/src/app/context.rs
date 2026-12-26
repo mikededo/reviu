@@ -40,6 +40,11 @@ pub(crate) fn gap_before(file: &FileDiff, gap: usize) -> Option<u32> {
     (count > 0 && count == right).then_some(count)
 }
 
+pub(crate) fn gap_start(file: &FileDiff, gap: usize) -> (u32, u32) {
+    let (old, new) = preceding(file, gap);
+    (old.saturating_add(1), new.saturating_add(1))
+}
+
 pub(crate) fn tail(file: &FileDiff, total: Option<u32>) -> bool {
     let Some(last) = file.hunks.last() else {
         return false;
@@ -64,6 +69,10 @@ pub(crate) fn tail_count(file: &ExpandedFile) -> Option<u32> {
 }
 
 pub fn expand(file: &FileDiff, gap: usize, source: &str) -> Option<ExpandedFile> {
+    expand_gaps(file, &[gap], source)
+}
+
+pub(crate) fn expand_gaps(file: &FileDiff, gaps: &[usize], source: &str) -> Option<ExpandedFile> {
     let lines: Vec<_> = source.split_terminator('\n').collect();
     let total = u32::try_from(lines.len()).ok()?;
     for line in file.hunks.iter().flat_map(|hunk| &hunk.lines) {
@@ -73,7 +82,21 @@ pub fn expand(file: &FileDiff, gap: usize, source: &str) -> Option<ExpandedFile>
             return None;
         }
     }
-    expand_gap(file, gap, source, &lines, total)
+    let mut expanded = file.clone();
+    for &gap in gaps {
+        insert_gap(file, &mut expanded, gap, source, &lines, total)?;
+    }
+    let mut key = DefaultHasher::new();
+    file.fingerprint.hash(&mut key);
+    source.hash(&mut key);
+    for hunk in &expanded.hunks {
+        (hunk.old_start, hunk.old_len).hash(&mut key);
+    }
+    Some(ExpandedFile {
+        file: Arc::new(expanded),
+        total,
+        syntax_key: key.finish(),
+    })
 }
 
 pub(crate) fn whole(file: &FileDiff, source: &str) -> Option<ExpandedFile> {
@@ -151,13 +174,14 @@ fn context_lines(
     )
 }
 
-fn expand_gap(
+fn insert_gap(
     file: &FileDiff,
+    expanded: &mut FileDiff,
     gap: usize,
     source: &str,
     lines: &[&str],
     total: u32,
-) -> Option<ExpandedFile> {
+) -> Option<()> {
     let (old, new) = preceding(file, gap);
     let at_end = gap == file.hunks.len();
     let count = if at_end {
@@ -166,7 +190,6 @@ fn expand_gap(
         gap_before(file, gap)?
     };
     let mut context = context_lines((old, new), count, lines, total, source)?;
-    let mut expanded = file.clone();
     let hunk = if at_end {
         expanded.hunks.last_mut()?
     } else {
@@ -187,18 +210,7 @@ fn expand_gap(
         hunk.new_start = number;
     }
 
-    // Review identity belongs to the patch. Highlight offsets belong to this projection.
-    let mut key = DefaultHasher::new();
-    file.fingerprint.hash(&mut key);
-    source.hash(&mut key);
-    for hunk in &expanded.hunks {
-        (hunk.old_start, hunk.old_len).hash(&mut key);
-    }
-    Some(ExpandedFile {
-        file: Arc::new(expanded),
-        total,
-        syntax_key: key.finish(),
-    })
+    Some(())
 }
 
 #[cfg(test)]

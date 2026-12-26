@@ -33,6 +33,10 @@ pub enum Row {
     Tail {
         file: usize,
     },
+    Fold {
+        file: usize,
+        run: usize,
+    },
     HunkHeader {
         file: usize,
         hunk: usize,
@@ -80,6 +84,174 @@ pub enum FileNote {
     },
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(crate) enum FoldPart {
+    Hunk {
+        hunk: usize,
+    },
+    TestGap {
+        hunk: usize,
+        start: usize,
+        end: usize,
+    },
+    SeenGap {
+        hunk: usize,
+        start: usize,
+        end: usize,
+        omitted: u32,
+    },
+    Tail,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct FoldId {
+    pub path: RepoPath,
+    pub side: Side,
+    pub line: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct FoldRun {
+    pub(crate) parts: Vec<FoldPart>,
+    first: Option<(Side, u32)>,
+    pub(crate) context: bool,
+    pub(crate) context_omitted: Option<u32>,
+    pub(crate) seen: Option<u32>,
+    pub(crate) heading: String,
+    has_gap: bool,
+}
+
+impl FoldRun {
+    fn new(
+        source: &FileDiff,
+        original: &FileDiff,
+        total: Option<u32>,
+        parts: Vec<FoldPart>,
+    ) -> Self {
+        let mut first = None;
+        let mut context = false;
+        let mut count = 0u32;
+        let mut unknown = false;
+        let mut seen: Option<u32> = None;
+        let mut heading = None;
+        let mut has_gap = false;
+        for part in &parts {
+            first = first.or_else(|| part.first_hidden(source));
+            match *part {
+                FoldPart::Hunk { hunk } => {
+                    heading = original.hunks.get(hunk);
+                    if let Some(lines) = context::gap_before(source, hunk) {
+                        context = true;
+                        count = count.saturating_add(lines);
+                    }
+                }
+                FoldPart::TestGap { start, end, .. } => {
+                    has_gap = true;
+                    context = true;
+                    count = count.saturating_add((end - start) as u32);
+                }
+                FoldPart::SeenGap { omitted, .. } => {
+                    has_gap = true;
+                    seen = Some(seen.unwrap_or(0).saturating_add(omitted));
+                }
+                FoldPart::Tail => {
+                    context = true;
+                    let (old, _) = context::gap_start(source, source.hunks.len());
+                    if let Some(total) = total {
+                        count = count.saturating_add(total.saturating_sub(old - 1));
+                    } else {
+                        unknown = true;
+                    }
+                }
+            }
+        }
+        Self {
+            parts,
+            first,
+            context,
+            context_omitted: (context && !unknown).then_some(count),
+            seen,
+            heading: heading.map_or_else(String::new, crate::app::view::hunk_text),
+            has_gap,
+        }
+    }
+
+    fn has_gap(&self) -> bool {
+        self.has_gap
+    }
+}
+
+impl FoldPart {
+    fn first_hidden(&self, source: &FileDiff) -> Option<(Side, u32)> {
+        match *self {
+            Self::Hunk { hunk } => {
+                context::gap_before(source, hunk)?;
+                Some((Side::New, context::gap_start(source, hunk).1))
+            }
+            Self::Tail => Some((Side::New, context::gap_start(source, source.hunks.len()).1)),
+            Self::TestGap { hunk, start, .. } | Self::SeenGap { hunk, start, .. } => {
+                let line = source.hunks.get(hunk)?.lines.get(start)?;
+                line.new_no
+                    .map(|no| (Side::New, no))
+                    .or_else(|| line.old_no.map(|no| (Side::Old, no)))
+            }
+        }
+    }
+
+    fn hides(&self, source: &FileDiff, anchor: &SourceAnchor) -> (bool, bool) {
+        match *self {
+            Self::Hunk { hunk } => {
+                let (old, new) = context::gap_start(source, hunk);
+                let count = context::gap_before(source, hunk).unwrap_or_default();
+                (
+                    anchor.new.is_some_and(|no| no >= new && no - new < count),
+                    anchor.old.is_some_and(|no| no >= old && no - old < count),
+                )
+            }
+            Self::Tail => {
+                let (old, new) = context::gap_start(source, source.hunks.len());
+                (
+                    anchor.new.is_some_and(|no| no >= new),
+                    anchor.old.is_some_and(|no| no >= old),
+                )
+            }
+            Self::TestGap { hunk, start, end }
+            | Self::SeenGap {
+                hunk, start, end, ..
+            } => {
+                let lines = &source.hunks[hunk].lines[start..end];
+                (
+                    anchor.new.is_some() && lines.iter().any(|line| line.new_no == anchor.new),
+                    anchor.old.is_some() && lines.iter().any(|line| line.old_no == anchor.old),
+                )
+            }
+        }
+    }
+}
+
+fn fold_part(row: Row) -> Option<FoldPart> {
+    match row {
+        Row::HunkHeader { hunk, .. } => Some(FoldPart::Hunk { hunk }),
+        Row::TestGap {
+            hunk, start, end, ..
+        } => Some(FoldPart::TestGap { hunk, start, end }),
+        Row::SeenGap {
+            hunk,
+            start,
+            end,
+            omitted,
+            ..
+        } => Some(FoldPart::SeenGap {
+            hunk,
+            start,
+            end,
+            omitted,
+        }),
+        Row::Tail { .. } => Some(FoldPart::Tail),
+        _ => None,
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 struct RowChunk {
     // Runs are contiguous: the next start (or index length) is the end.
@@ -107,6 +279,10 @@ enum RowKind {
     },
     Tail {
         file: usize,
+    },
+    Fold {
+        file: usize,
+        run: usize,
     },
     HunkHeader {
         file: usize,
@@ -156,6 +332,7 @@ impl RowChunk {
             RowKind::FileHeader { file } => Row::FileHeader { file },
             RowKind::Note { file, note } => Row::Note { file, note },
             RowKind::Tail { file } => Row::Tail { file },
+            RowKind::Fold { file, run } => Row::Fold { file, run },
             RowKind::HunkHeader { file, hunk } => Row::HunkHeader { file, hunk },
             RowKind::TestGap {
                 file,
@@ -217,6 +394,7 @@ impl RowChunk {
 pub struct RowIndex {
     len: usize,
     chunks: Vec<RowChunk>,
+    folds: Vec<FoldRun>,
     hint: AtomicUsize,
 }
 
@@ -225,6 +403,7 @@ impl Clone for RowIndex {
         Self {
             len: self.len,
             chunks: self.chunks.clone(),
+            folds: self.folds.clone(),
             hint: AtomicUsize::new(self.hint.load(Ordering::Relaxed)),
         }
     }
@@ -232,7 +411,7 @@ impl Clone for RowIndex {
 
 impl PartialEq for RowIndex {
     fn eq(&self, other: &Self) -> bool {
-        self.len == other.len && self.chunks == other.chunks
+        self.len == other.len && self.chunks == other.chunks && self.folds == other.folds
     }
 }
 
@@ -243,6 +422,7 @@ impl RowIndex {
         RowIndex {
             len: 0,
             chunks: Vec::new(),
+            folds: Vec::new(),
             hint: AtomicUsize::new(0),
         }
     }
@@ -292,16 +472,110 @@ impl RowIndex {
         (row >= chunk.start && row < end).then_some(chunk)
     }
 
+    fn collapse_folds(&mut self, summary: impl Fn(usize, Vec<FoldPart>) -> FoldRun) {
+        fn part_of(kind: RowKind) -> Option<(usize, FoldPart)> {
+            match kind {
+                RowKind::HunkHeader { file, hunk } => Some((file, FoldPart::Hunk { hunk })),
+                RowKind::TestGap {
+                    file,
+                    hunk,
+                    start,
+                    end,
+                } => Some((file, FoldPart::TestGap { hunk, start, end })),
+                RowKind::SeenGap {
+                    file,
+                    hunk,
+                    start,
+                    end,
+                    omitted,
+                } => Some((
+                    file,
+                    FoldPart::SeenGap {
+                        hunk,
+                        start,
+                        end,
+                        omitted,
+                    },
+                )),
+                RowKind::Tail { file } => Some((file, FoldPart::Tail)),
+                _ => None,
+            }
+        }
+        let old = std::mem::take(&mut self.chunks);
+        let mut chunks = Vec::with_capacity(old.len());
+        let mut folds: Vec<FoldRun> = Vec::new();
+        let mut pending: Vec<RowChunk> = Vec::new();
+        let mut removed = 0usize;
+        for chunk in old.into_iter().chain(std::iter::once(RowChunk {
+            start: usize::MAX,
+            kind: RowKind::FileHeader { file: usize::MAX },
+        })) {
+            let next_file = part_of(chunk.kind).map(|(file, _)| file);
+            let pending_file = pending
+                .first()
+                .and_then(|pending: &RowChunk| part_of(pending.kind))
+                .map(|(file, _)| file);
+            let extend = next_file.is_some() && next_file == pending_file;
+            if extend {
+                pending.push(chunk);
+                continue;
+            }
+            let sentinel = chunk.start == usize::MAX;
+            if !pending.is_empty() {
+                let start = pending[0].start - removed;
+                if pending.len() == 1 {
+                    chunks.push(RowChunk {
+                        start,
+                        kind: pending[0].kind,
+                    });
+                } else {
+                    let file = part_of(pending[0].kind).map(|(file, _)| file).unwrap_or(0);
+                    let parts = pending
+                        .iter()
+                        .filter_map(|chunk| part_of(chunk.kind).map(|(_, part)| part))
+                        .collect();
+                    let run = folds.len();
+                    folds.push(summary(file, parts));
+                    removed += pending.len() - 1;
+                    chunks.push(RowChunk {
+                        start,
+                        kind: RowKind::Fold { file, run },
+                    });
+                }
+                pending.clear();
+            }
+            if sentinel {
+                continue;
+            }
+            if next_file.is_some() {
+                pending.push(chunk);
+            } else {
+                chunks.push(RowChunk {
+                    start: chunk.start - removed,
+                    kind: chunk.kind,
+                });
+            }
+        }
+        self.chunks = chunks;
+        self.folds = folds;
+        self.len -= removed;
+        self.hint.store(0, Ordering::Relaxed);
+    }
+    pub(crate) fn fold(&self, run: usize) -> Option<&FoldRun> {
+        self.folds.get(run)
+    }
+
     pub(crate) fn crosses_gap(&self, start: usize, end: usize) -> bool {
         let first = self.chunk_at(start.min(end));
         let last = self.chunk_at(start.max(end));
         first.zip(last).is_some_and(|(first, last)| {
-            self.chunks[first..last].iter().any(|chunk| {
-                matches!(
-                    chunk.kind,
-                    RowKind::TestGap { .. } | RowKind::SeenGap { .. }
-                )
-            })
+            self.chunks[first..last]
+                .iter()
+                .any(|chunk| match chunk.kind {
+                    RowKind::TestGap { .. } | RowKind::SeenGap { .. } => true,
+                    RowKind::Fold { run, .. } => self.folds.get(run).is_some_and(FoldRun::has_gap),
+                    _ => false,
+                })
         })
     }
 
@@ -769,6 +1043,8 @@ impl DiffRows {
             .unwrap_or(self.rows.len());
         let mut body = RowIndex::empty();
         let outline = view.push_tests(&mut body, layout, file, parsed);
+        body.collapse_folds(|_, parts| FoldRun::new(&outline.source, &outline.source, None, parts));
+        let fold_base = self.rows.folds.len();
         self.outlines.insert(file, ProjectedOutline::new(outline));
         let chunks = &mut self.rows.chunks;
         let first = chunks.partition_point(|c| c.start < start);
@@ -783,7 +1059,11 @@ impl DiffRows {
         self.rows.len = shift(self.rows.len);
         for chunk in &mut body.chunks {
             chunk.start += start;
+            if let RowKind::Fold { run, .. } = &mut chunk.kind {
+                *run += fold_base;
+            }
         }
+        self.rows.folds.extend(body.folds);
         chunks.splice(first..after, body.chunks);
         self.rows.hint.store(0, Ordering::Relaxed);
     }
@@ -842,6 +1122,34 @@ impl DiffRows {
     /// transient runs shown under the outside section.
     pub fn source_row(&self, row: Row) -> Row {
         match row {
+            Row::Fold { file, run } => {
+                let Some(run) = self.rows.fold(run) else {
+                    return row;
+                };
+                match run.parts.first() {
+                    Some(FoldPart::Hunk { hunk }) => Row::HunkHeader { file, hunk: *hunk },
+                    Some(FoldPart::TestGap { hunk, start, end }) => Row::TestGap {
+                        file,
+                        hunk: *hunk,
+                        start: *start,
+                        end: *end,
+                    },
+                    Some(FoldPart::SeenGap {
+                        hunk,
+                        start,
+                        end,
+                        omitted,
+                    }) => Row::SeenGap {
+                        file,
+                        hunk: *hunk,
+                        start: *start,
+                        end: *end,
+                        omitted: *omitted,
+                    },
+                    Some(FoldPart::Tail) => Row::Tail { file },
+                    None => row,
+                }
+            }
             Row::Line { file, hunk, line } if self.outlines.contains_key(&file) => Row::Line {
                 file,
                 hunk: 0,
@@ -898,7 +1206,6 @@ impl DiffRows {
         let mut waiting = BTreeSet::new();
         let mut seen_files = BTreeMap::new();
         let mut rows = RowIndex::empty();
-        let mut file_starts = Vec::with_capacity(diff.files.len());
         let mut file_indices = Vec::with_capacity(diff.files.len());
         let mut files_by_path = BTreeMap::new();
         let mut file_positions = vec![usize::MAX; diff.files.len()];
@@ -907,8 +1214,7 @@ impl DiffRows {
             let Some(file) = diff.files.get(file_index) else {
                 continue;
             };
-            file_positions[file_index] = file_starts.len();
-            file_starts.push(rows.len());
+            file_positions[file_index] = file_indices.len();
             file_indices.push(file_index);
             files_by_path
                 .entry(file.path.as_str().to_owned())
@@ -1022,6 +1328,23 @@ impl DiffRows {
                 rows.push(1, RowKind::Tail { file: file_index });
             }
         }
+        rows.collapse_folds(|file, parts| {
+            let original = &diff.files[file];
+            let projection = expanded.get(&file);
+            let source = outlines
+                .get(&file)
+                .map(|outline| outline.source.as_ref())
+                .or_else(|| projection.map(|entry| entry.file.as_ref()))
+                .unwrap_or(original);
+            FoldRun::new(source, original, projection.map(|file| file.total), parts)
+        });
+        let file_starts = rows
+            .chunks
+            .iter()
+            .filter_map(|chunk| {
+                matches!(chunk.kind, RowKind::FileHeader { .. }).then_some(chunk.start)
+            })
+            .collect();
         rows.chunks.shrink_to_fit();
         DiffRows {
             waiting,
@@ -1036,21 +1359,14 @@ impl DiffRows {
         }
     }
 
-    pub(crate) fn seen_gap_key<'a>(
+    fn seen_key<'a>(
         &self,
         diff: &'a Diff,
-        row: usize,
+        file: usize,
+        hunk: usize,
+        start: usize,
+        end: usize,
     ) -> Option<(&'a RepoPath, SeenGapKey)> {
-        let Row::SeenGap {
-            file,
-            hunk,
-            start,
-            end,
-            ..
-        } = self.rows.get(row)?
-        else {
-            return None;
-        };
         let patch = diff.files.get(file)?;
         let original = &patch.hunks.get(hunk)?.lines;
         let displayed = &self.file(diff, file)?.hunks.get(hunk)?.lines;
@@ -1061,33 +1377,98 @@ impl DiffRows {
         ))
     }
 
-    /// The fold of already seen lines that hides this line of a file.
-    pub(crate) fn seen_gap_hiding(
+    pub(crate) fn seen_gap_keys<'a>(
         &self,
-        diff: &Diff,
+        diff: &'a Diff,
+        row: usize,
+    ) -> Vec<(&'a RepoPath, SeenGapKey)> {
+        match self.rows.get(row) {
+            Some(Row::SeenGap {
+                file,
+                hunk,
+                start,
+                end,
+                ..
+            }) => self
+                .seen_key(diff, file, hunk, start, end)
+                .into_iter()
+                .collect(),
+            Some(Row::Fold { file, run }) => self
+                .rows
+                .fold(run)
+                .into_iter()
+                .flat_map(|run| run.parts.iter())
+                .filter_map(|part| match part {
+                    FoldPart::SeenGap {
+                        hunk, start, end, ..
+                    } => self.seen_key(diff, file, *hunk, *start, *end),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+
+    #[cfg(test)]
+    fn seen_gap_key<'a>(&self, diff: &'a Diff, row: usize) -> Option<(&'a RepoPath, SeenGapKey)> {
+        self.seen_gap_keys(diff, row).into_iter().next()
+    }
+
+    /// The file and gap that hide a line. The gap has no key when the text shown
+    /// can't be traced back to the patch.
+    pub(crate) fn seen_gap_hiding<'a>(
+        &self,
+        diff: &'a Diff,
         file: usize,
         side: Side,
         number: u32,
-    ) -> Option<usize> {
+    ) -> Option<(&'a RepoPath, Option<SeenGapKey>)> {
+        let path = &diff.files.get(file)?.path;
+        let key = |hunk, start, end| {
+            self.seen_key(diff, file, hunk, start, end)
+                .map(|(_, key)| key)
+        };
         let source = self.file(diff, file)?;
         let first = self.row_of_file(file)?;
-        (first..self.rows.len())
-            .take_while(|&row| self.file_at(row) == Some(file))
-            .find(|&row| {
-                let Some(Row::SeenGap {
+        for row in first..self.rows.len() {
+            if self.file_at(row) != Some(file) {
+                break;
+            }
+            match self.rows.get(row) {
+                Some(Row::SeenGap {
                     hunk, start, end, ..
-                }) = self.rows.get(row)
-                else {
-                    return false;
-                };
-                source.hunks[hunk].lines[start..end].iter().any(|line| {
-                    let shown = match side {
-                        Side::Old => line.old_no,
-                        Side::New => line.new_no,
-                    };
-                    shown == Some(number)
-                })
-            })
+                }) => {
+                    if source.hunks[hunk].lines[start..end].iter().any(|line| {
+                        let shown = match side {
+                            Side::Old => line.old_no,
+                            Side::New => line.new_no,
+                        };
+                        shown == Some(number)
+                    }) {
+                        return Some((path, key(hunk, start, end)));
+                    }
+                }
+                Some(Row::Fold { file: f, run }) if f == file => {
+                    for part in &self.rows.fold(run)?.parts {
+                        if let FoldPart::SeenGap {
+                            hunk, start, end, ..
+                        } = part
+                            && source.hunks[*hunk].lines[*start..*end].iter().any(|line| {
+                                let shown = match side {
+                                    Side::Old => line.old_no,
+                                    Side::New => line.new_no,
+                                };
+                                shown == Some(number)
+                            })
+                        {
+                            return Some((path, key(*hunk, *start, *end)));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        None
     }
 
     pub fn file_at(&self, row: usize) -> Option<usize> {
@@ -1127,6 +1508,11 @@ impl DiffRows {
             | RowKind::Added { hunk, start, .. }
             | RowKind::SeenGap { hunk, start, .. } => (hunk, start) <= offset,
             RowKind::Paired { hunk, left, .. } => (hunk, left) <= offset,
+            RowKind::Fold { run, .. } => match index.fold(run).and_then(|run| run.parts.first()) {
+                Some(&FoldPart::Hunk { hunk }) => hunk <= offset.0,
+                Some(&FoldPart::SeenGap { hunk, start, .. }) => (hunk, start) <= offset,
+                _ => false,
+            },
             _ => false,
         });
         (after.saturating_sub(2)..after).rev().find_map(|i| {
@@ -1258,11 +1644,13 @@ impl DiffRows {
             {
                 return Some(RowRestore {
                     row: mapped,
-                    keep_inset: matches!(old, Row::TestGap { .. } | Row::SeenGap { .. })
-                        == matches!(
-                            self.rows.get(mapped),
-                            Some(Row::TestGap { .. } | Row::SeenGap { .. })
-                        ),
+                    keep_inset: matches!(
+                        old,
+                        Row::TestGap { .. } | Row::SeenGap { .. } | Row::Fold { .. }
+                    ) == matches!(
+                        self.rows.get(mapped),
+                        Some(Row::TestGap { .. } | Row::SeenGap { .. } | Row::Fold { .. })
+                    ),
                 });
             }
             if let Row::Line { hunk, .. } | Row::SplitLine { hunk, .. } = old
@@ -1287,10 +1675,28 @@ impl DiffRows {
                 keep_inset: matches!(old, Row::FileHeader { .. }),
             });
         }
+        if matches!(
+            old,
+            Row::Fold { .. }
+                | Row::SeenGap { .. }
+                | Row::TestGap { .. }
+                | Row::Tail { .. }
+                | Row::HunkHeader { .. }
+        ) && let Some(anchor) = before.source_anchor(diff, row)
+            && let Some(mapped) = self.locate(diff, &anchor)
+        {
+            return Some(RowRestore {
+                row: mapped,
+                keep_inset: self
+                    .rows
+                    .get(mapped)
+                    .is_some_and(|current| self.fold_id(diff, current).is_some()),
+            });
+        }
         let same = self
             .rows
             .iter()
-            .position(|candidate| candidate == old)
+            .position(|candidate| candidate == old && !matches!(old, Row::Fold { .. }))
             // A layout switch pairs lines differently, but the reader is
             // still inside the same source line and keeps its inset into it.
             .or_else(|| {
@@ -1420,6 +1826,27 @@ impl DiffRows {
             // The first appended line takes the place of the tail control.
             // Count insertions before the last hunk, but not its new suffix.
             Row::Tail { .. } => (old.hunks.len().checked_sub(1)?, true),
+            Row::Fold { run, .. } => {
+                let Some(run) = before.rows.fold(run) else {
+                    return Some(start + local);
+                };
+                let mut position = None;
+                for part in &run.parts {
+                    match part {
+                        crate::app::diff_rows::FoldPart::Tail => {
+                            position = Some((old.hunks.len().checked_sub(1)?, true));
+                        }
+                        crate::app::diff_rows::FoldPart::Hunk { hunk } => {
+                            position.get_or_insert((*hunk, false));
+                        }
+                        crate::app::diff_rows::FoldPart::SeenGap { hunk, .. } => {
+                            position = Some((*hunk, true));
+                        }
+                        crate::app::diff_rows::FoldPart::TestGap { .. } => {}
+                    }
+                }
+                position.unwrap_or((0, false))
+            }
             Row::Test { .. }
             | Row::TestHeader { .. }
             | Row::TestGap { .. }
@@ -1591,6 +2018,71 @@ impl PatchAnchor {
 }
 
 impl DiffRows {
+    pub(crate) fn fold(&self, run: usize) -> Option<&FoldRun> {
+        self.rows.fold(run)
+    }
+
+    pub fn fold_id(&self, diff: &Diff, row: Row) -> Option<FoldId> {
+        let file = match row {
+            Row::Fold { file, .. }
+            | Row::Tail { file }
+            | Row::HunkHeader { file, .. }
+            | Row::SeenGap { file, .. }
+            | Row::TestGap { file, .. } => file,
+            _ => return None,
+        };
+        let source = self.file(diff, file)?;
+        let (side, line) = if let Row::Fold { run, .. } = row {
+            self.rows.fold(run)?.first?
+        } else {
+            fold_part(row)?.first_hidden(source)?
+        };
+        Some(FoldId {
+            path: source.path.clone(),
+            side,
+            line,
+        })
+    }
+
+    pub(crate) fn row_of_fold(&self, diff: &Diff, fold: &FoldId, hint: usize) -> Option<usize> {
+        let matches = |row| self.fold_id(diff, row).as_ref() == Some(fold);
+        if self.rows.get(hint).is_some_and(matches) {
+            return Some(hint);
+        }
+        let file = diff.files.iter().position(|file| file.path == fold.path)?;
+        let start = self.row_of_file(file)?;
+        let first = self.rows.chunk_at(start)? + 1;
+        self.rows
+            .chunks
+            .get(first..)?
+            .iter()
+            .take_while(|chunk| !matches!(chunk.kind, RowKind::FileHeader { .. }))
+            .find_map(|chunk| matches(chunk.row(0)).then_some(chunk.start))
+    }
+
+    pub fn has_seen_gap(&self, file: Option<usize>) -> bool {
+        self.seen_gap_row(file).is_some()
+    }
+
+    pub fn seen_gap_row(&self, file: Option<usize>) -> Option<usize> {
+        (0..self.rows.len()).find(|&row| {
+            if file.is_some_and(|file| self.file_at(row) != Some(file)) {
+                return false;
+            }
+            match self.rows.get(row) {
+                Some(Row::SeenGap { .. }) => true,
+                Some(Row::Fold { file: f, run }) if file.is_none_or(|file| file == f) => {
+                    self.rows.fold(run).is_some_and(|run| {
+                        run.parts
+                            .iter()
+                            .any(|part| matches!(part, FoldPart::SeenGap { .. }))
+                    })
+                }
+                _ => false,
+            }
+        })
+    }
+
     pub(crate) fn waiting_for(&self, file: usize) -> bool {
         self.waiting.contains(&file)
     }
@@ -1611,19 +2103,43 @@ impl DiffRows {
             section: None,
         };
         let row = self.rows.get(row)?;
+        let fold_hunk = match row {
+            Row::Fold { run, .. } => self.rows.fold(run).and_then(|run| {
+                run.parts.iter().find_map(|part| match part {
+                    FoldPart::Hunk { hunk }
+                    | FoldPart::TestGap { hunk, .. }
+                    | FoldPart::SeenGap { hunk, .. } => Some(*hunk),
+                    FoldPart::Tail => None,
+                })
+            }),
+            _ => None,
+        };
         if let Row::Line { hunk, .. } | Row::SplitLine { hunk, .. } | Row::TestGap { hunk, .. } =
             row
             && let Some(outline) = self.outlines.get(&file)
             && let Some(last) = outline.tests.len().checked_sub(1)
         {
             anchor.section = Some(outline.tests[hunk.min(last)].key.clone());
+        } else if let Some(hunk) = fold_hunk
+            && let Some(outline) = self.outlines.get(&file)
+            && let Some(last) = outline.tests.len().checked_sub(1)
+        {
+            anchor.section = Some(outline.tests[hunk.min(last)].key.clone());
         }
         let line = match row {
-            Row::Line { hunk, line, .. }
-            | Row::TestGap {
-                hunk, start: line, ..
-            } => &source.hunks[hunk].lines[line],
-            Row::SeenGap { hunk, start, .. } => source.hunks.get(hunk)?.lines.get(start)?,
+            Row::Line { hunk, line, .. } => &source.hunks[hunk].lines[line],
+            Row::Fold { .. }
+            | Row::HunkHeader { .. }
+            | Row::Tail { .. }
+            | Row::SeenGap { .. }
+            | Row::TestGap { .. } => {
+                let fold = self.fold_id(diff, row)?;
+                match fold.side {
+                    Side::New => anchor.new = Some(fold.line),
+                    Side::Old => anchor.old = Some(fold.line),
+                }
+                return Some(anchor);
+            }
             Row::SplitLine {
                 hunk, left, right, ..
             } => {
@@ -1670,7 +2186,7 @@ impl DiffRows {
         let start = self.row_of_file(file)? + 1;
         // Best match first: new side in the anchor's section, old side in
         // it, then the same two anywhere else in the file.
-        let mut found: [Option<usize>; 4] = [None; 4];
+        let mut found: [Option<usize>; 8] = [None; 8];
         let mut current: Option<Option<&Key>> = None;
         for (offset, row) in self.rows.iter_from(start).enumerate() {
             let at = start + offset;
@@ -1695,18 +2211,20 @@ impl DiffRows {
                         anchor.old.is_some() && lines.any(|l| l.old_no == anchor.old),
                     )
                 }
-                Row::TestGap {
-                    hunk, start, end, ..
+                Row::Fold { run, .. } => {
+                    self.rows
+                        .fold(run)?
+                        .parts
+                        .iter()
+                        .fold((false, false), |(new, old), part| {
+                            let (part_new, part_old) = part.hides(source, anchor);
+                            (new || part_new, old || part_old)
+                        })
                 }
-                | Row::SeenGap {
-                    hunk, start, end, ..
-                } => {
-                    let lines = &source.hunks[hunk].lines[start..end];
-                    (
-                        anchor.new.is_some() && lines.iter().any(|l| l.new_no == anchor.new),
-                        anchor.old.is_some() && lines.iter().any(|l| l.old_no == anchor.old),
-                    )
-                }
+                Row::TestGap { .. }
+                | Row::SeenGap { .. }
+                | Row::HunkHeader { .. }
+                | Row::Tail { .. } => fold_part(row)?.hides(source, anchor),
                 Row::Line { hunk, line, .. } => {
                     let l = &source.hunks[hunk].lines[line];
                     (
@@ -1730,7 +2248,8 @@ impl DiffRows {
                 .section
                 .as_ref()
                 .is_none_or(|section| current == Some(section.as_ref()));
-            let rank = if home { 0 } else { 2 };
+            let visible = matches!(row, Row::Line { .. } | Row::SplitLine { .. });
+            let rank = (if visible { 0 } else { 4 }) + (if home { 0 } else { 2 });
             if new {
                 found[rank].get_or_insert(at);
             }
@@ -2102,6 +2621,7 @@ fn row_is_change(rows: &DiffRows, diff: &Diff, row: Row) -> bool {
         | Row::Tail { .. }
         | Row::FileHeader { .. }
         | Row::HunkHeader { .. }
+        | Row::Fold { .. }
         | Row::Note { .. } => false,
     }
 }
@@ -2447,16 +2967,63 @@ mod tests {
     fn gaps(rows: &DiffRows) -> Vec<(usize, usize, u32)> {
         rows.rows
             .iter()
-            .filter_map(|row| match row {
+            .flat_map(|row| match row {
                 Row::SeenGap {
                     start,
                     end,
                     omitted,
                     ..
-                } => Some((start, end, omitted)),
-                _ => None,
+                } => vec![(start, end, omitted)],
+                Row::Fold { run, .. } => rows
+                    .rows
+                    .fold(run)
+                    .into_iter()
+                    .flat_map(|run| run.parts.iter())
+                    .filter_map(|part| match part {
+                        FoldPart::SeenGap {
+                            start,
+                            end,
+                            omitted,
+                            ..
+                        } => Some((*start, *end, *omitted)),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
             })
             .collect()
+    }
+
+    fn row_seen(rows: &DiffRows, row: usize) -> Option<(usize, usize, usize, u32)> {
+        match rows.rows.get(row)? {
+            Row::SeenGap {
+                hunk,
+                start,
+                end,
+                omitted,
+                ..
+            } => Some((hunk, start, end, omitted)),
+            Row::Fold { run, .. } => {
+                rows.rows
+                    .fold(run)?
+                    .parts
+                    .iter()
+                    .find_map(|part| match part {
+                        FoldPart::SeenGap {
+                            hunk,
+                            start,
+                            end,
+                            omitted,
+                        } => Some((*hunk, *start, *end, *omitted)),
+                        _ => None,
+                    })
+            }
+            _ => None,
+        }
+    }
+
+    fn gap_row(rows: &DiffRows) -> Option<usize> {
+        (0..rows.rows.len()).find(|&row| row_seen(rows, row).is_some())
     }
 
     fn visible_rows(rows: &DiffRows) -> Vec<Row> {
@@ -2469,15 +3036,30 @@ mod tests {
     fn seen_gaps(rows: &DiffRows) -> Vec<(usize, usize, usize, u32)> {
         rows.rows
             .iter()
-            .filter_map(|row| match row {
+            .flat_map(|row| match row {
                 Row::SeenGap {
                     hunk,
                     start,
                     end,
                     omitted,
                     ..
-                } => Some((hunk, start, end, omitted)),
-                _ => None,
+                } => vec![(hunk, start, end, omitted)],
+                Row::Fold { run, .. } => rows
+                    .rows
+                    .fold(run)
+                    .into_iter()
+                    .flat_map(|run| run.parts.iter())
+                    .filter_map(|part| match part {
+                        FoldPart::SeenGap {
+                            hunk,
+                            start,
+                            end,
+                            omitted,
+                        } => Some((*hunk, *start, *end, *omitted)),
+                        _ => None,
+                    })
+                    .collect(),
+                _ => Vec::new(),
             })
             .collect()
     }
@@ -2850,7 +3432,9 @@ mod tests {
             None,
         );
         assert_eq!(gaps(&empty), vec![(0, 7, 7)]);
-        let (_, key) = empty.seen_gap_key(&after, 2).unwrap();
+        let (_, key) = empty
+            .seen_gap_key(&after, gap_row(&empty).expect("seen gap row"))
+            .unwrap();
         let revealed = BTreeMap::from([(RepoPath::new("f.rs"), BTreeSet::from([key]))]);
         for layout in [DiffLayout::Unified, DiffLayout::Split] {
             let opened = seen_rows(&after, &review, layout, &BTreeSet::new(), &revealed, None);
@@ -3076,7 +3660,9 @@ mod tests {
                 None,
             );
             assert_eq!(gaps(&rows), vec![(0, 9, 9)], "{layout:?}");
-            let (_, key) = rows.seen_gap_key(&after, 2).unwrap();
+            let (_, key) = rows
+                .seen_gap_key(&after, gap_row(&rows).expect("seen gap row"))
+                .unwrap();
             let expanded =
                 crate::app::context::expand(&after.files[0], 0, &source).expect("context expands");
             let with_context = seen_rows_projected(
@@ -3109,25 +3695,14 @@ mod tests {
                 &revealed,
             );
             assert!(gaps(&opened).is_empty(), "{layout:?}");
-            let gap = rows
-                .rows
-                .iter()
-                .position(|row| matches!(row, Row::SeenGap { .. }))
-                .expect("gap row");
+            let gap = gap_row(&rows).expect("gap row");
             let restored = with_context
                 .restore_after_context(&rows, &after, gap)
                 .expect("gap survives context");
-            assert!(
-                matches!(
-                    with_context.rows.get(restored.row),
-                    Some(Row::SeenGap {
-                        start: 1,
-                        end: 10,
-                        ..
-                    })
-                ),
-                "{layout:?}"
-            );
+            assert!(matches!(
+                with_context.rows.get(restored.row),
+                Some(Row::Line { line: 0, .. } | Row::SplitLine { right: Some(0), .. })
+            ));
             let line = if layout == DiffLayout::Unified {
                 Row::Line {
                     file: 0,
@@ -3216,15 +3791,9 @@ mod tests {
             let restored = hidden
                 .restore_after_rebuild(&shown, &after, reader)
                 .expect("line maps to gap");
-            assert!(
-                matches!(
-                    hidden.rows.get(restored.row),
-                    Some(Row::SeenGap {
-                        start: 0,
-                        end: 7,
-                        ..
-                    })
-                ),
+            assert_eq!(
+                row_seen(&hidden, restored.row).map(|(_, start, end, _)| (start, end)),
+                Some((0, 7)),
                 "{layout:?}: {:?}",
                 hidden.rows.get(restored.row)
             );

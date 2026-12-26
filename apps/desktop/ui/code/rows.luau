@@ -36,7 +36,7 @@ export type Env = {
 	preview: boolean?,
 	syntax: SyntaxPaint?,
 	dispatch: ((string, any?) -> ())?,
-	on_expand: (() -> ())?,
+	on_expand: ((kind: string, identity: rv.FoldId) -> ())?,
 	on_visible: ((boolean, Element) -> ())?,
 	line_ref: any?,
 	on_gutter: ((row: number?, side: string, shift: boolean) -> ())?,
@@ -735,45 +735,47 @@ end
 -- Leave enough room after the context action for a meaningful range.
 local RANGE_MIN_WIDTH = 340
 
-local function hunk(row: HunkHeader | rv.Tail | rv.SeenGap, env: Env): Node
+local function hunk(row: HunkHeader | rv.Tail | rv.SeenGap | rv.Fold, env: Env): Node
+	local fold_row = if row.type == "fold" then row else nil
+	local fold = fold_row ~= nil
 	local tail = row.type == "tail"
 	local seen = row.type == "seen_gap"
-	local expandable = tail or row.omitted ~= nil
+	local expandable = if fold_row ~= nil
+		then fold_row.context or fold_row.seen ~= nil
+		elseif tail or seen then true
+		elseif row.type == "hunk_header" then row.omitted ~= nil
+		else false
 	local props: { [any]: any } = {
 		w_full = true,
-		h = ui.raw(28, "mockup .hk height 28px"),
+		h = ui.raw(22, "fold row height"),
 		items = "center",
 		gap = "$space.5",
 		pl = if expandable then 0 else "$reviu.size.contentInset",
-		pr = if tail then 0 else "$space.5",
-		bg = "$reviu.hunk",
+		pr = if tail or fold then 0 else "$space.5",
+		bg = "$surface.sunken",
 		border_sides = { if env.attach_top then 0 else 1, 0, 1, 0 },
 		border_color = "$reviu.line",
 		on_visible = env.on_visible,
 		overflow = "hidden",
 	}
-	local compact = if expandable and not tail then ui.use_state(false) else nil
-	if compact then
+	local width = ui.use_state(math.huge)
+	local compact = if expandable and not tail then ui.computed(function(): boolean
+		return width:get() < RANGE_MIN_WIDTH
+	end) else nil
+	if expandable then
 		props.on_resize = function(size: Size)
-			compact:set(size.w < RANGE_MIN_WIDTH)
+			width:set(size.w)
 		end
 	end
-	if expandable then
-		local label = if tail
-			then "Expandir contexto hasta el final"
-			elseif seen then "Mostrar líneas ya vistas"
-			else "Expandir contexto"
-		local count = row.omitted
-		local detail = if count == nil
-			then ""
-			elseif seen then `{count} líneas`
-			elseif count == 1 then "1 línea sin cambios"
-			else `{count} líneas sin cambios`
-		local control: Button.Props = {
-			id = if env.preview
-				then nil
-				elseif seen then `expand-seen-{row.row}`
-				else `expand-context-{row.row}`,
+	local function control(
+		kind: string,
+		label: string,
+		count: number?,
+		detail: string,
+		id: string?
+	): Node
+		local control_props: Button.Props = {
+			id = if env.preview then nil else id,
 			label = if env.preview then nil else label,
 			description = if not env.preview and count then detail else nil,
 			h_full = true,
@@ -787,23 +789,37 @@ local function hunk(row: HunkHeader | rv.Tail | rv.SeenGap, env: Env): Node
 			border_sides = { 0, 1, 0, 0 },
 			border_color = "$reviu.line",
 			bg = "transparent",
-			color = "$reviu.accent.ink",
+			color = "$text.secondary",
 			hover = if env.preview then nil else { bg = "$reviu.accent.soft" },
 			active = if env.preview then nil else { bg = "$pressed" },
 			focus = if env.preview then nil else { outline = 2, outline_offset = -2, outline_color = "$focus.ring" },
 			cursor = if env.preview then nil else "pointer",
-			on_click = env.on_expand,
+			on_click = if env.preview then nil else function()
+				if env.on_expand and row.identity then
+					env.on_expand(kind, row.identity)
+				end
+			end,
 			Icon.view("unfold", 14),
 			ui.rich {
 				min_w = 0,
 				shrink = 1,
 				truncate = true,
 				text_size = "$font.size.sm",
-				ui.span { label },
+				ui.span {
+					function(): string
+						if fold and width:get() < 300 then
+							return if kind == "seen" then "Ya vistas" else "Contexto"
+						end
+						return label
+					end,
+				},
 				ui.span {
 					function(): string
 						if not count then
 							return ""
+						end
+						if fold then
+							return if width:get() < RANGE_MIN_WIDTH then "" else ` · {detail}`
 						end
 						if compact and compact:get() then
 							return if count == 1 then " · 1 línea" else ` · {count} líneas`
@@ -814,12 +830,51 @@ local function hunk(row: HunkHeader | rv.Tail | rv.SeenGap, env: Env): Node
 				},
 			},
 		}
-		table.insert(props, if env.preview then ui.row(control) else Button(control))
+		return if env.preview then ui.row(control_props) else Button(control_props)
 	end
-	if row.type == "tail" or row.type == "seen_gap" or row.text == "" then
+	if fold_row ~= nil then
+		if fold_row.context then
+			local count = fold_row.context_omitted
+			local detail = if count == nil then "" elseif count == 1 then "1 línea" else `{count} líneas`
+			table.insert(props, control(
+				"context",
+				"Expandir contexto",
+				count,
+				detail,
+				if fold_row.row then `expand-context-{fold_row.row}` else nil
+			))
+		end
+		if fold_row.seen ~= nil then
+			local count = fold_row.seen
+			table.insert(props, control(
+				"seen",
+				"Mostrar líneas ya vistas",
+				count,
+				tostring(count),
+				if fold_row.row then `expand-seen-{fold_row.row}` else nil
+			))
+		end
+	elseif expandable then
+		local simple = row :: HunkHeader | rv.Tail | rv.SeenGap
+		local label = if tail
+			then "Expandir contexto hasta el final"
+			elseif seen then "Mostrar líneas ya vistas"
+			else "Expandir contexto"
+		local count = simple.omitted
+		local detail = if count == nil
+			then ""
+			elseif seen then `{count} líneas`
+			elseif count == 1 then "1 línea sin cambios"
+			else `{count} líneas sin cambios`
+		local kind = if seen then "seen" else "context"
+		local id = if seen then `expand-seen-{simple.row}` else `expand-context-{simple.row}`
+		table.insert(props, control(kind, label, count, detail, id))
+	end
+	local text = if fold_row ~= nil then fold_row.text elseif row.type == "hunk_header" then row.text else ""
+	if text == "" then
 		return ui.row(props)
 	end
-	local ranges, heading = rv.hunk_parts(row.text)
+	local ranges, heading = rv.hunk_parts(text)
 	table.insert(props, ui.text {
 		ranges,
 		hidden = compact,
@@ -848,7 +903,6 @@ local function hunk(row: HunkHeader | rv.Tail | rv.SeenGap, env: Env): Node
 	end
 	return ui.row(props)
 end
-
 local function selection_overlay(id: string, selected: () -> boolean): Node
 	return ui.div {
 		id = id,
@@ -1252,7 +1306,7 @@ local function code_start(row: rv.RowView, layout: Layout): () -> number
 end
 
 local function render(row: rv.RowView, env: Env): Node?
-	if row.type == "hunk_header" or row.type == "tail" or row.type == "seen_gap" then
+	if row.type == "hunk_header" or row.type == "tail" or row.type == "seen_gap" or row.type == "fold" then
 		return hunk(row, env)
 	elseif row.type == "line" then
 		return line(row, env)

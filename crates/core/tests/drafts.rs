@@ -15,6 +15,16 @@ use reviu_core::domain::workspace::{
     ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace,
 };
 
+fn expand_row(
+    state: &mut AppState,
+    row: usize,
+    action: fn(reviu_core::app::state::FoldClick) -> Msg,
+) -> Vec<Effect> {
+    state
+        .fold_at(row)
+        .map_or_else(Vec::new, |click| update(state, action(click)))
+}
+
 fn repo() -> Repo {
     Repo {
         root: PathBuf::from("/repo"),
@@ -1964,7 +1974,7 @@ fn context_diff(head: &str) -> Diff {
 }
 
 fn context_reply(state: &mut AppState, row: usize, source: &str) -> Msg {
-    let effects = update(state, Msg::ExpandContext { row });
+    let effects = expand_row(state, row, Msg::ExpandContext);
     let [
         Effect::LoadContext {
             request,
@@ -2123,7 +2133,7 @@ fn expands_between_hunks_without_changing_review_identity_or_navigation() {
     ));
     let source = "1\n2\n3\n4\n5\n6\n7\n8\n9\n10\n11";
     let reply = context_reply(&mut state, 5, source);
-    assert!(update(&mut state, Msg::ExpandContext { row: 5 }).is_empty());
+    assert!(expand_row(&mut state, 5, Msg::ExpandContext).is_empty());
     update(&mut state, reply);
     assert!(
         matches!(row_view(&state, 6), Some(RowView::Line { old_no: Some(4), new_no: Some(5), ref text, .. }) if text == "4")
@@ -2814,7 +2824,7 @@ fn a_new_base_invalidates_pending_context_even_when_the_patch_is_identical() {
     );
     update(&mut state, old);
     assert!(open(&state).rows.expanded.is_empty());
-    let request = update(&mut state, Msg::ExpandContext { row: 1 });
+    let request = expand_row(&mut state, 1, Msg::ExpandContext);
     assert!(matches!(request.as_slice(),[Effect::LoadContext {diff,..}] if diff.range.base==base));
 }
 

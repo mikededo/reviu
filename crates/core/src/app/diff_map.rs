@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde::Serialize;
 
-use crate::app::diff_rows::{DiffRows, Row};
+use crate::app::diff_rows::{DiffRows, FoldPart, Row};
 use crate::app::state::{AppState, Comparison, OpenWorkspace, WorkspaceEntry};
 use crate::app::test_outline::Status as TestStatus;
 use crate::app::view::draft_anchor_current;
@@ -151,6 +151,7 @@ fn file_of(row: Row) -> usize {
         | Row::FileHeader { file }
         | Row::Tail { file }
         | Row::HunkHeader { file, .. }
+        | Row::Fold { file, .. }
         | Row::TestGap { file, .. }
         | Row::SeenGap { file, .. }
         | Row::Line { file, .. }
@@ -262,6 +263,18 @@ fn build(open: &OpenWorkspace, diff: &Diff, entry: &WorkspaceEntry) -> DiffMap {
                     &mut comments,
                     source.hunks[hunk].lines[start..end].iter(),
                 );
+            }
+            Row::Fold { run, .. } => {
+                for part in rows.rows.fold(run).iter().flat_map(|run| &run.parts) {
+                    if let FoldPart::TestGap { hunk, start, end }
+                    | FoldPart::SeenGap {
+                        hunk, start, end, ..
+                    } = part
+                    {
+                        let lines = &source.hunks[*hunk].lines[*start..*end];
+                        mark_hidden(bucket, &mut comments, lines.iter());
+                    }
+                }
             }
             Row::TestHeader { .. }
             | Row::Tail { .. }

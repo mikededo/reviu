@@ -631,10 +631,10 @@ fn wrapped_code_continues_at_its_indentation_and_copies_leading_spaces() {
         let mut stack = vec![scene.root()];
         let mut found = None;
         while let Some(node) = stack.pop() {
-            if let NodeKind::Text { text, .. } = scene.kind(node) {
-                if text.contains(needle) {
-                    found = Some(scene.bounds(node));
-                }
+            if let NodeKind::Text { text, .. } = scene.kind(node)
+                && text.contains(needle)
+            {
+                found = Some(scene.bounds(node));
             }
             stack.extend(scene.children(node).iter().copied());
         }
@@ -682,10 +682,10 @@ fn a_deeply_indented_wrapped_line_caps_its_hanging_indent_at_half_the_code_width
         let mut stack = vec![scene.root()];
         let mut found = None;
         while let Some(node) = stack.pop() {
-            if let NodeKind::Text { text, .. } = scene.kind(node) {
-                if text.contains("let deep") {
-                    found = Some(scene.bounds(node));
-                }
+            if let NodeKind::Text { text, .. } = scene.kind(node)
+                && text.contains("let deep")
+            {
+                found = Some(scene.bounds(node));
             }
             stack.extend(scene.children(node).iter().copied());
         }

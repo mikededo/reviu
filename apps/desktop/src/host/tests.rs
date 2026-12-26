@@ -3888,7 +3888,7 @@ fn filter_edits_keep_the_diff_and_workspace_switch_restores_scroll_with_filter_f
         "clearing the filter moved focus out of the filter"
     );
 
-    app.scroll("diff-list", 600.);
+    app.scroll("diff-list", 560.);
     app.frames(3);
     let marker = r#"#diff-list >> "a7""#;
     let before = app.bounds(marker);
@@ -3948,12 +3948,10 @@ fn late_context_above_the_viewport_preserves_the_exact_reading_position() {
         assert!(app.wait_until(|app| app.shown("expand-context-2")));
         app.click(layout);
         app.frames(3);
-        let load = super::update(
-            &mut desktop.state.borrow_mut(),
-            Msg::ExpandContext { row: 1 },
-        )
-        .pop()
-        .expect("pending read");
+        let click = desktop.state.borrow().fold_at(1).expect("first fold");
+        let load = super::update(&mut desktop.state.borrow_mut(), Msg::ExpandContext(click))
+            .pop()
+            .expect("pending read");
         let row = if layout == "view-unified" { 28 } else { 27 };
         let anchor = format!("line-gutter-new-{row}");
         app.scroll("diff-list", 460.);
@@ -4704,7 +4702,7 @@ fn collapsing_the_pinned_file_starts_from_where_it_was() {
     for (case, lines, file, scroll) in [
         ("middle", [20; 12], 5, 140.),
         ("header under the pinned one", [20; 12], 5, 12.),
-        ("pushed by the next header", [3; 12], 5, 84.),
+        ("pushed by the next header", [3; 12], 5, 78.),
         ("last file", [20; 12], 11, 60.),
     ] {
         let (_fixture, desktop, mut app) = reading_files(&lines, file, scroll);
@@ -5001,7 +4999,7 @@ fn toggling_a_seen_header_updates_the_diff_in_place_without_a_jump() {
             && app.find("diff-list").is_some()
             && app.find(r#"#diff-list >> "f00.rs""#).is_some()
     }));
-    app.scroll("diff-list", 620.);
+    app.scroll("diff-list", 578.);
     app.frames(3);
 
     let viewport = app.bounds("diff-list");
@@ -5038,9 +5036,9 @@ fn toggling_a_seen_header_updates_the_diff_in_place_without_a_jump() {
             .expect("file row")
             + 1
     );
-    let header = app.find(&header_selector).expect("toggled header");
     click_to_first_paint(&mut app, &checkbox);
-    let painted = app.ui.scene.borrow().bounds(header);
+    let fresh = app.find(&header_selector).expect("header after click");
+    let painted = app.ui.scene.borrow().bounds(fresh);
     assert!(
         (painted.y - header_before.y).abs() < 0.01,
         "the toggled header jumped for a frame: {header_before:?} -> {painted:?}"
@@ -5409,7 +5407,7 @@ fn going_home_and_reopening_a_workspace_keeps_the_visible_diff_row() {
             && app.find(r#"#diff-list >> "a0""#).is_some()
     }));
 
-    app.scroll("diff-list", 600.);
+    app.scroll("diff-list", 560.);
     app.frames(3);
     let marker = r#"#diff-list >> "a7""#;
     let before = app.bounds(marker);
@@ -5501,7 +5499,7 @@ fn outline_edits_preserve_reading_and_row_keys() {
             "disable",
             Msg::SetSimplifiedTests(false),
             [1, 2, 4, 5, 3, 9],
-            [0, 3, 2, 0, 3, 2],
+            [0, 3, 2, 1, 3, 2],
         ),
     ] {
         let before = rows();

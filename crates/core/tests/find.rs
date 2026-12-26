@@ -348,7 +348,8 @@ fn expanded_context_searches_again_and_marks_the_source_line() {
         .iter()
         .position(|row| matches!(row, Row::HunkHeader { .. }))
         .unwrap();
-    let effects = update(&mut state, Msg::ExpandContext { row: hunk });
+    let click = state.fold_at(hunk).expect("closed context");
+    let effects = update(&mut state, Msg::ExpandContext(click));
     let [Effect::LoadContext { request, file, .. }] = effects.as_slice() else {
         panic!("expected a context load")
     };
@@ -628,6 +629,64 @@ fn going_to_a_match_opens_a_seen_fold() {
             .iter()
             .any(|row| matches!(row, reviu_core::app::diff_rows::Row::Line { line: 0, .. }))
     );
+}
+
+/// Six hunks already seen, then a line added to the third and to the last.
+fn merged_folds() -> (Diff, Diff) {
+    let patch = |added: &[usize]| {
+        let mut patch = "diff --git a/f.txt b/f.txt\n--- a/f.txt\n+++ b/f.txt\n".to_owned();
+        let mut shift = 0;
+        for hunk in 0..6 {
+            let old = 20 * hunk + 5;
+            let extra = usize::from(added.contains(&hunk));
+            let new = old + shift;
+            patch.push_str(&format!("@@ -{old},11 +{new},{} @@\n", 11 + extra));
+            patch.push_str(&format!("-old{hunk}\n+new{hunk}\n"));
+            if extra == 1 {
+                patch.push_str(&format!("+added{hunk}\n"));
+            }
+            for keep in 0..10 {
+                patch.push_str(&format!(" keep{hunk}-{keep}\n"));
+            }
+            shift += extra;
+        }
+        diff_of(&patch)
+    };
+    (patch(&[]), patch(&[2, 5]))
+}
+
+#[test]
+fn matches_are_found_between_and_inside_merged_folds() {
+    let (before, after) = merged_folds();
+    let mut review = WorkspaceReview::default();
+    review.mark_seen(&before.files[0]);
+    let mut state = state_with_review(after, review);
+    let folds = |state: &AppState| {
+        let rows = &state.open.as_ref().unwrap().rows.rows;
+        rows.iter()
+            .enumerate()
+            .filter_map(|(at, row)| matches!(row, Row::Fold { .. }).then_some(at))
+            .collect::<Vec<_>>()
+    };
+    let merged = folds(&state);
+    assert_eq!(merged.len(), 3, "around each added line");
+    update(&mut state, Msg::Find(FindMsg::Open));
+
+    // From the second fold, the next match is the one past it.
+    state.palette_diff_row = merged[1];
+    run_query(&mut state, "added");
+    let count = view::find(&state).unwrap().count;
+    assert_eq!(count.as_deref(), Some("2 de 2"));
+    let row = jump_row(&state).expect("a match past a merged fold is on screen");
+    assert!(row > merged[1]);
+    assert!(view::find_row_marks(&state, row).unwrap().unified[0].current);
+    assert_eq!(folds(&state), merged, "nothing was opened");
+
+    run_query(&mut state, "new3");
+    assert!(jump_row(&state).is_none());
+    update(&mut state, Msg::Find(FindMsg::Next));
+    let row = jump_row(&state).expect("the match inside the fold is revealed");
+    assert!(view::find_row_marks(&state, row).unwrap().unified[0].current);
 }
 
 #[test]

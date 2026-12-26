@@ -2471,7 +2471,7 @@ fn expand_context_above_and_below_in_both_layouts_and_comment_on_it() {
         let list = app.bounds("diff-list");
         let expand = app.bounds("expand-context-2");
         assert_eq!(expand.x, list.x);
-        assert_eq!(app.bounds("#diff-list row 2").height, 28.);
+        assert_eq!(app.bounds("#diff-list row 2").height, 22.);
         assert!(expand.width <= list.width - 12., "{expand:?} {list:?}");
         let range_label = r##"#diff-list row 2 >> "@@ −3,4 +3,4 @@""##;
         assert!(app.wait_until(|app| app.bounds(range_label).width == 0.));
@@ -3092,10 +3092,10 @@ fn a_wrapped_diff_line_continues_at_its_indentation_and_copies_leading_spaces() 
                 if text.contains(needle) {
                     found.push(scene.bounds(node));
                 }
-            } else if let NodeKind::RichText { text } = scene.kind(node) {
-                if text.text().contains(needle) {
-                    found.push(scene.bounds(node));
-                }
+            } else if let NodeKind::RichText { text } = scene.kind(node)
+                && text.text().contains(needle)
+            {
+                found.push(scene.bounds(node));
             }
             stack.extend(scene.children(node).iter().copied());
         }
@@ -3243,18 +3243,18 @@ fn changed_word_marks_continue_across_a_split_column_wrap() {
     let mut stack = vec![scene.root()];
     let mut marked = None;
     while let Some(node) = stack.pop() {
-        if let NodeKind::RichText { text } = scene.kind(node) {
-            if text.text().contains("NEEDLE") {
-                for run in text.runs() {
-                    if run.background.is_some() {
-                        let slice = &text.text()[run.range.clone()];
-                        if slice.contains("NEEDLE") {
-                            let body = scene.bounds(node);
-                            let rects = scene
-                                .shape_rich_text(text, Some(body.width))
-                                .selection(run.range.clone());
-                            marked = Some((body, rects));
-                        }
+        if let NodeKind::RichText { text } = scene.kind(node)
+            && text.text().contains("NEEDLE")
+        {
+            for run in text.runs() {
+                if run.background.is_some() {
+                    let slice = &text.text()[run.range.clone()];
+                    if slice.contains("NEEDLE") {
+                        let body = scene.bounds(node);
+                        let rects = scene
+                            .shape_rich_text(text, Some(body.width))
+                            .selection(run.range.clone());
+                        marked = Some((body, rects));
                     }
                 }
             }

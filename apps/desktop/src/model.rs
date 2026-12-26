@@ -864,11 +864,28 @@ pub(crate) fn row_view_value(
     syntax: Option<&crate::syntax::RowSyntax>,
     row_number: usize,
     across: Option<(&str, usize)>,
+    fold: Option<&reviu_core::app::diff_rows::FoldId>,
 ) -> Value {
     let across = (
         "across",
         across.map_or(Value::Nil, |(path, columns)| {
             Value::record([("path", Value::from(path)), ("columns", count(columns))])
+        }),
+    );
+    let fold_field = (
+        "identity",
+        fold.map_or(Value::Nil, |id| {
+            Value::record([
+                ("path", Value::from(id.path.as_str())),
+                (
+                    "side",
+                    Value::from(match id.side {
+                        reviu_core::domain::review::Side::Old => "old",
+                        reviu_core::domain::review::Side::New => "new",
+                    }),
+                ),
+                ("line", number(id.line)),
+            ])
         }),
     );
     let row_field = ("row", count(row_number));
@@ -927,18 +944,38 @@ pub(crate) fn row_view_value(
         RowView::Tail { omitted } => Value::record([
             ("type", Value::from("tail")),
             row_field,
+            fold_field,
             ("omitted", omitted.map_or(Value::Nil, number)),
         ]),
         RowView::HunkHeader { text, omitted } => Value::record([
             ("omitted", omitted.map_or(Value::Nil, number)),
             ("type", Value::from("hunk_header")),
             row_field,
+            fold_field,
             ("text", Value::from(text.as_str())),
         ]),
         RowView::SeenGap { omitted } => Value::record([
             ("type", Value::from("seen_gap")),
             row_field,
+            fold_field,
             ("omitted", number(*omitted)),
+        ]),
+        RowView::Fold {
+            context,
+            context_omitted,
+            seen,
+            text,
+        } => Value::record([
+            ("type", Value::from("fold")),
+            row_field,
+            fold_field,
+            ("context", Value::Bool(*context)),
+            (
+                "context_omitted",
+                context_omitted.map_or(Value::Nil, number),
+            ),
+            ("seen", seen.map_or(Value::Nil, number)),
+            ("text", Value::from(text.as_str())),
         ]),
         RowView::Line {
             kind,

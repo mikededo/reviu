@@ -1742,6 +1742,7 @@ pub fn diff_target(state: &AppState, row: usize, side: Side) -> Option<DiffTarge
         | Row::HunkHeader { .. }
         | Row::TestGap { .. }
         | Row::SeenGap { .. }
+        | Row::Fold { .. }
         | Row::Note { .. } => {
             return None;
         }
@@ -1824,6 +1825,12 @@ pub enum RowView {
     },
     SeenGap {
         omitted: u32,
+    },
+    Fold {
+        context: bool,
+        context_omitted: Option<u32>,
+        seen: Option<u32>,
+        text: String,
     },
     Line {
         kind: LineKind,
@@ -2443,6 +2450,15 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
             text: String::new(),
         }),
         Row::SeenGap { omitted, .. } => Some(RowView::SeenGap { omitted }),
+        Row::Fold { run, .. } => {
+            let run = open.rows.fold(run)?;
+            Some(RowView::Fold {
+                context: run.context,
+                context_omitted: run.context_omitted,
+                seen: run.seen,
+                text: run.heading.clone(),
+            })
+        }
         Row::HunkHeader { file, hunk } => {
             let original = diff.files.get(file)?.hunks.get(hunk)?;
             Some(RowView::HunkHeader {
@@ -2814,7 +2830,7 @@ fn seen_change_label(new_count: u32, gone_count: u32) -> Option<String> {
     }
 }
 
-fn hunk_text(hunk: &Hunk) -> String {
+pub(crate) fn hunk_text(hunk: &Hunk) -> String {
     let base = format!(
         "@@ -{},{} +{},{} @@",
         hunk.old_start, hunk.old_len, hunk.new_start, hunk.new_len

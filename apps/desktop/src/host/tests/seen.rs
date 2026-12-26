@@ -88,15 +88,15 @@ fn a_changed_seen_file_shows_its_header_label_toggle_and_opens_a_gap() {
     assert!(app.wait_until(|app| app.shown("seen-toggle-0")));
     assert_eq!(app.text("seen-toggle-0"), "Ver todo");
     assert!(
-        app.wait_until(|app| app.shown("expand-seen-3")),
+        app.wait_until(|app| app.shown("expand-seen-2")),
         "seen gap did not render: {}",
         app.tree()
     );
     assert!(!app.shown(r#"#diff-list >> "l0""#));
 
-    app.click("expand-seen-3");
+    app.click("expand-seen-2");
     assert!(
-        app.wait_until(|app| !app.shown("expand-seen-3")),
+        app.wait_until(|app| !app.shown("expand-seen-2")),
         "seen gap did not open: {}",
         app.tree()
     );
@@ -114,6 +114,155 @@ fn a_changed_seen_file_shows_its_header_label_toggle_and_opens_a_gap() {
         app.wait_until(|app| app.text("seen-toggle-0") == "Ver todo"),
         "toggle did not return to only new: {}",
         app.tree()
+    );
+    assert_eq!(app.error(), None);
+}
+
+fn folded_three_hunks_patch(include_third: bool) -> String {
+    let mut patch = String::from(concat!(
+        "diff --git a/f.rs b/f.rs\n--- a/f.rs\n+++ b/f.rs\n",
+        "@@ -1,5 +1,5 @@ fn first()\n-old0\n+new0\n keep0\n keep0b\n keep0c\n keep0d\n",
+        "@@ -20,5 +20,5 @@ fn second()\n-old1\n+new1\n keep1\n keep1b\n keep1c\n keep1d\n",
+    ));
+    if include_third {
+        patch.push_str("@@ -40,5 +40,6 @@ fn third()\n-old2\n+new2\n+added2\n keep2\n keep2b\n keep2c\n keep2d\n");
+    }
+    patch
+}
+
+#[test]
+fn adjacent_fold_rows_merge_into_one_row_with_both_controls() {
+    let before = diff(&folded_three_hunks_patch(false));
+    let after = diff(&folded_three_hunks_patch(true));
+    let mut review = WorkspaceReview::default();
+    review.mark_seen(&before.files[0]);
+    let mut harness = super::harness();
+    let vcs = Arc::get_mut(&mut harness.vcs).expect("unique vcs");
+    vcs.workspaces = Ok(vec![super::workspace("a", "bbbbbbbbbbbb2222")]);
+    let after_for_diff = after.clone();
+    vcs.diff = Box::new(move |_, _| Ok(after_for_diff.clone()));
+    Arc::get_mut(&mut harness.settings)
+        .expect("unique settings")
+        .load = Ok(Settings::default());
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(review);
+    let (_desktop, mut app) = open_shell(&harness);
+    assert!(
+        app.wait_until(|app| app.shown("expand-context-2") && app.shown("expand-seen-2")),
+        "both fold controls did not render on one row: {}",
+        app.tree()
+    );
+    let context = app.bounds("expand-context-2");
+    let seen = app.bounds("expand-seen-2");
+    assert!(
+        (context.y - seen.y).abs() < 0.01,
+        "controls are not on one row: {context:?} {seen:?}"
+    );
+    assert!(
+        app.find(r#"#expand-context-2 >> "Expandir contexto · 29 líneas""#)
+            .is_some(),
+        "{:?}",
+        app.tree()
+    );
+    assert!(
+        app.find(r#"#expand-seen-2 >> "Mostrar líneas ya vistas · 12""#)
+            .is_some(),
+        "{:?}",
+        app.tree()
+    );
+    assert!(
+        app.find(r#"#diff-list >> "fn third()""#).is_some(),
+        "the last function heading did not remain: {}",
+        app.tree()
+    );
+    assert!(app.find(r#"#diff-list >> "fn first()""#).is_none());
+    let list = app.bounds("diff-list");
+    app.ui
+        .scene
+        .borrow_mut()
+        .resize(1100. - (list.width - 240.), 720.);
+    assert!(app.wait_until(|app| {
+        app.find(r#"#expand-context-2 >> "Contexto""#).is_some()
+            && app.find(r#"#expand-seen-2 >> "Ya vistas""#).is_some()
+    }));
+    let list = app.bounds("diff-list");
+    let seen = app.bounds("expand-seen-2");
+    assert!(
+        seen.x + seen.width <= list.x + list.width,
+        "{seen:?} in {list:?}"
+    );
+    app.click("expand-seen-2");
+    assert!(
+        app.wait_until(|app| !app.shown("expand-seen-2")),
+        "the seen control did not open its whole stretch: {}",
+        app.tree()
+    );
+    assert!(app.wait_until(|app| app.find(r#"#diff-list >> "old0""#).is_some()));
+    assert!(app.wait_until(|app| app.find(r#"#diff-list >> "old1""#).is_some()));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_merged_context_control_opens_every_context_gap_in_its_stretch() {
+    let before = diff(&folded_three_hunks_patch(false));
+    let after = diff(&folded_three_hunks_patch(true));
+    let mut review = WorkspaceReview::default();
+    review.mark_seen(&before.files[0]);
+    let mut lines: Vec<String> = (1..=44).map(|line| format!("line{line}")).collect();
+    for (number, text) in [
+        (1, "old0"),
+        (2, "keep0"),
+        (3, "keep0b"),
+        (4, "keep0c"),
+        (5, "keep0d"),
+        (20, "old1"),
+        (21, "keep1"),
+        (22, "keep1b"),
+        (23, "keep1c"),
+        (24, "keep1d"),
+        (40, "old2"),
+        (41, "keep2"),
+        (42, "keep2b"),
+        (43, "keep2c"),
+        (44, "keep2d"),
+    ] {
+        lines[number - 1] = text.to_string();
+    }
+    let source = lines.join("\n");
+    let mut harness = super::harness();
+    let vcs = Arc::get_mut(&mut harness.vcs).expect("unique vcs");
+    vcs.workspaces = Ok(vec![super::workspace("a", "bbbbbbbbbbbb2222")]);
+    let after_for_diff = after.clone();
+    vcs.diff = Box::new(move |_, _| Ok(after_for_diff.clone()));
+    vcs.base_file = Some(source);
+    Arc::get_mut(&mut harness.settings)
+        .expect("unique settings")
+        .load = Ok(Settings::default());
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(review);
+    let (_desktop, mut app) = open_shell(&harness);
+    assert!(
+        app.wait_until(|app| app.shown("expand-context-2")),
+        "context control did not render: {}",
+        app.tree()
+    );
+    app.click("expand-context-2");
+    assert!(
+        app.wait_until(|app| !app.shown("expand-context-2")),
+        "context control stayed after opening: {}",
+        app.tree()
+    );
+    assert!(
+        app.wait_until(|app| app.find(r#"#diff-list >> "line6""#).is_some()
+            && app.find(r#"#diff-list >> "line25""#).is_some()),
+        "not every context gap in the stretch opened: {}",
+        app.tree()
+    );
+    assert!(
+        app.find(r#"#diff-list >> "old0""#).is_none(),
+        "opening context revealed seen lines"
     );
     assert_eq!(app.error(), None);
 }
@@ -259,10 +408,7 @@ fn a_move_label_opens_the_seen_fold_that_hides_its_target_line() {
         let state = desktop.state.borrow();
         let open = state.open.as_ref().expect("open");
         assert!(
-            open.rows.rows.iter().any(|row| matches!(
-                row,
-                reviu_core::app::diff_rows::Row::SeenGap { file: 1, .. }
-            )),
+            open.rows.has_seen_gap(Some(1)),
             "target file has no seen fold"
         );
         assert!(

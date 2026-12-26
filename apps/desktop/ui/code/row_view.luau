@@ -74,16 +74,29 @@ export type FileHeader = {
 	markdown: boolean?,
 }
 
+export type FoldId = { path: string, side: "old" | "new", line: number }
+
 export type HunkHeader = {
+	identity: FoldId?,
 	type: "hunk_header",
 	omitted: number?,
 	row: number?,
 	text: string,
 }
 
-export type Tail = { type: "tail", row: number, omitted: number? }
+export type Tail = { type: "tail", identity: FoldId?, row: number, omitted: number? }
 
-export type SeenGap = { type: "seen_gap", row: number?, omitted: number }
+export type SeenGap = { type: "seen_gap", identity: FoldId?, row: number?, omitted: number }
+
+export type Fold = {
+	identity: FoldId?,
+	type: "fold",
+	row: number?,
+	context: boolean,
+	context_omitted: number?,
+	seen: number?,
+	text: string,
+}
 
 export type Line = {
 	type: "line",
@@ -123,7 +136,7 @@ export type Note = {
 
 export type TestHeader = { type: "test_header", row: number, sort: string }
 export type Test = { type: "test", row: number, title: string, status: string, extra: string?, open: boolean }
-export type RowView = TestHeader | Test | FileHeader | HunkHeader | Tail | SeenGap | Line | SplitLine | Note
+export type RowView = TestHeader | Test | FileHeader | HunkHeader | Tail | SeenGap | Fold | Line | SplitLine | Note
 
 local TAB = 2
 
@@ -192,6 +205,8 @@ local function row_text(row: RowView, wrap: boolean): string
 		return row.text
 	elseif row.type == "tail" or row.type == "seen_gap" then
 		return ""
+	elseif row.type == "fold" then
+		return row.text
 	elseif row.type == "line" then
 		return display_code(row.text, wrap)
 	elseif row.type == "split_line" then
