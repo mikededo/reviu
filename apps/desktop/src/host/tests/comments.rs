@@ -393,9 +393,9 @@ fn appearance_switch_removes_indentation_from_an_already_open_test() {
     let patch = "diff --git a/a.test.ts b/a.test.ts\n--- a/a.test.ts\n+++ b/a.test.ts\n@@ -2,3 +2,3 @@\n   it('focused', () => {\n-    old();\n+    new();\n   })\n";
     let source = "describe('suite', () => {\n  it('focused', () => {\n    old();\n  })\n})\n";
     let (harness, mut app) = open_test(Settings::default(), patch.into(), source.into());
-    let indented = r#"#diff-list >> "    new();""#;
-    let stripped = r#"#diff-list >> "  new();""#;
-    assert!(app.wait_until(|app| app.shown(indented)), "{}", app.tree());
+    let code = r#"#diff-list >> "new();""#;
+    assert!(app.wait_until(|app| app.shown(code)), "{}", app.tree());
+    let indented_x = app.bounds(code).x;
     app.click("settings-btn");
     assert!(app.wait_until(|app| app.shown("settings-modal")));
     settle_motion(&mut app);
@@ -405,7 +405,7 @@ fn appearance_switch_removes_indentation_from_an_already_open_test() {
     app.keys("Escape");
     assert!(
         app.wait_until(|app| {
-            !app.shown("settings-modal") && app.shown(stripped) && !app.shown(indented)
+            !app.shown("settings-modal") && app.shown(code) && app.bounds(code).x < indented_x - 8.
         }),
         "{}",
         app.tree()
@@ -2994,7 +2994,12 @@ fn split_copy_keeps_one_column(wrap_code: bool) {
     let (_, mut app) = open_shell(&harness);
     app.click("view-split");
     assert!(app.wait_until(|app| app.shown("line-gutter-old-6")));
-    for (side, middle) in [("old", "versión anterior"), ("new", "  actual 🦀\nextra")] {
+    let right = if wrap_code {
+        "\tactual 🦀\nextra"
+    } else {
+        "  actual 🦀\nextra"
+    };
+    for (side, middle) in [("old", "versión anterior"), ("new", right)] {
         let first = app.bounds(&format!("line-gutter-{side}-3"));
         let last = app.bounds(&format!("line-gutter-{side}-6"));
         let start = (first.x + first.width + 10.1, first.y + 8.);
@@ -3059,6 +3064,210 @@ fn split_copy_keeps_one_column(wrap_code: bool) {
         assert!(content.text.contains("antes\tinicio"), "{}", content.text);
         true
     }));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_wrapped_diff_line_continues_at_its_indentation_and_copies_leading_spaces() {
+    let code = format!("let value = {};", "a".repeat(240));
+    let indented = format!("    {code}");
+    let patch = format!(
+        "diff --git a/a.txt b/a.txt\nnew file mode 100644\n--- /dev/null\n+++ b/a.txt\n\
+         @@ -0,0 +1,2 @@\n+short\n+{indented}\n"
+    );
+    let harness = base_harness(Settings::default(), move |_, _| {
+        let mut diff = super::code_diff();
+        diff.files = parse_git_patch(&patch).expect("patch");
+        Ok(diff)
+    });
+    let (_desktop, mut app) = open_shell(&harness);
+    assert!(app.wait_until(|app| app.shown("line-gutter-new-3")));
+    app.frames(4);
+    let bounds_of = |app: &mut TestApp, needle: &str| {
+        let scene = app.ui.scene.borrow();
+        let mut stack = vec![scene.root()];
+        let mut found = Vec::new();
+        while let Some(node) = stack.pop() {
+            if let NodeKind::Text { text, .. } = scene.kind(node) {
+                if text.contains(needle) {
+                    found.push(scene.bounds(node));
+                }
+            } else if let NodeKind::RichText { text } = scene.kind(node) {
+                if text.text().contains(needle) {
+                    found.push(scene.bounds(node));
+                }
+            }
+            stack.extend(scene.children(node).iter().copied());
+        }
+        drop(scene);
+        assert_eq!(found.len(), 1, "{needle}: {found:?}");
+        found[0]
+    };
+    let indented_bounds = bounds_of(&mut app, "let value");
+    let short_bounds = bounds_of(&mut app, "short");
+    assert!(
+        indented_bounds.x > short_bounds.x + 4.,
+        "wrapped diff line has no hanging indent: {indented_bounds:?} vs {short_bounds:?}"
+    );
+    assert!(indented_bounds.height > 25., "{indented_bounds:?}");
+    app.ui.clear_text_selection();
+    assert!(app.ui.select_all());
+    let mut copied = String::new();
+    assert!(app.ui.copy_selection_from(|content| {
+        copied = content.text.clone();
+        true
+    }));
+    assert!(
+        copied.contains(&indented),
+        "copied without leading spaces: {copied:?}"
+    );
+    assert!(!copied.contains('\t'), "copied a separator tab: {copied:?}");
+
+    app.click("view-split");
+    assert!(app.wait_until(|app| app.shown("split-right-3") || app.shown("line-gutter-new-3")));
+    app.frames(6);
+    let right = bounds_of(&mut app, "let value");
+    let right_short = bounds_of(&mut app, "short");
+    assert!(
+        right.x > right_short.x + 4.,
+        "split wrapped line has no hanging indent: {right:?} vs {right_short:?}"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn partial_wrapped_diff_selection_copies_the_right_indent_in_either_direction() {
+    let indent = "\t  \t";
+    let codes = ['a', 'b', 'c', 'd', 'e', 'f'].map(|letter| letter.to_string().repeat(126));
+    let [a, b, c, d, e, f] = &codes;
+    let patch = format!(
+        "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1,3 +1,3 @@\n-{indent}{a}\n-{indent}{b}\n-{indent}{c}\n+{indent}{d}\n+{indent}{e}\n+{indent}{f}\n"
+    );
+    let harness = base_harness(Settings::default(), move |_, _| {
+        let mut diff = super::code_diff();
+        diff.files = parse_git_patch(&patch).expect("patch");
+        Ok(diff)
+    });
+    let (_, mut app) = open_shell(&harness);
+    assert!(app.wait_until(|app| app.shown("line-gutter-old-5")));
+    let caret = |app: &TestApp, line: &str, byte: usize| {
+        let scene = app.ui.scene.borrow();
+        let mut pending = vec![scene.root()];
+        while let Some(node) = pending.pop() {
+            if let NodeKind::Text { text, .. } = scene.kind(node)
+                && text.as_str() == line
+            {
+                let rect = scene.text_range_rects(node, byte..byte)[0];
+                return (rect.x, rect.y + rect.height / 2.);
+            }
+            pending.extend(scene.children(node).iter().copied());
+        }
+        panic!("missing code leaf beginning with {}", &line[..1]);
+    };
+    let drag_copy = |app: &mut TestApp, start, end, expected: &str| {
+        for ((x, y), (ex, ey)) in [(start, end), (end, start)] {
+            app.ui.clear_text_selection();
+            let button = PointerButton::Primary;
+            app.ui.dispatch(InputEvent::PointerMove { x, y });
+            app.ui.dispatch(InputEvent::PointerDown { x, y, button });
+            app.ui.dispatch(InputEvent::PointerMove { x: ex, y: ey });
+            app.ui.dispatch(InputEvent::PointerUp {
+                x: ex,
+                y: ey,
+                button,
+            });
+            assert!(app.ui.copy_selection_from(|content| {
+                assert_eq!(content.text, expected);
+                assert!(content.html.is_none());
+                true
+            }));
+        }
+    };
+    let check = |app: &mut TestApp, lines: [&str; 3]| {
+        let [first, middle, last] = lines;
+        let end = caret(app, last, 5);
+        for cut in [0, 3] {
+            let start = caret(app, first, cut);
+            let expected = format!(
+                "{}{}\n{indent}{middle}\n{indent}{}",
+                if cut == 0 { indent } else { "" },
+                &first[cut..],
+                &last[..5]
+            );
+            drag_copy(app, start, end, &expected);
+        }
+    };
+    check(&mut app, [a, b, c]);
+    app.click("view-split");
+    assert!(app.wait_until(|app| app.shown("split-left-3") && app.shown("split-right-5")));
+    check(&mut app, [a, b, c]);
+    check(&mut app, [d, e, f]);
+    // From the hunk heading: its text is not code, and every line keeps its indent.
+    let first = app.bounds("split-left-3");
+    let expected = format!("{indent}{a}\n{indent}{b}\n{indent}{}", &c[..5]);
+    let heading = (caret(&app, a, 0).0, first.y - 8.);
+    let end = caret(&app, c, 5);
+    drag_copy(&mut app, heading, end, &expected);
+    let start = caret(&app, a, 3);
+    let end = caret(&app, f, 5);
+    let expected = format!(
+        "{}\t{indent}{d}\n{indent}{b}\t{indent}{e}\n{indent}{c}\t{indent}{}",
+        &a[3..],
+        &f[..5]
+    );
+    drag_copy(&mut app, start, end, &expected);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn changed_word_marks_continue_across_a_split_column_wrap() {
+    let indent = " \t".repeat(100);
+    let shared = "common".repeat(36);
+    let word = "NEEDLE".repeat(34);
+    let old = format!("{indent}let x = {shared} {}", "old".repeat(60));
+    let new = format!("{indent}let x = {shared} {word}");
+    let patch = format!(
+        "diff --git a/a.txt b/a.txt\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-{old}\n+{new}\n"
+    );
+    let harness = base_harness(Settings::default(), move |_, _| {
+        let mut diff = super::code_diff();
+        diff.files = parse_git_patch(&patch).expect("patch");
+        Ok(diff)
+    });
+    let (_desktop, mut app) = open_shell(&harness);
+    app.ui.scene.borrow_mut().resize(760., 600.);
+    app.click("view-split");
+    assert!(app.wait_until(|app| app.shown("split-right-3")));
+    let cell = app.bounds("split-right-3");
+    let scene = app.ui.scene.borrow();
+    let mut stack = vec![scene.root()];
+    let mut marked = None;
+    while let Some(node) = stack.pop() {
+        if let NodeKind::RichText { text } = scene.kind(node) {
+            if text.text().contains("NEEDLE") {
+                for run in text.runs() {
+                    if run.background.is_some() {
+                        let slice = &text.text()[run.range.clone()];
+                        if slice.contains("NEEDLE") {
+                            let body = scene.bounds(node);
+                            let rects = scene
+                                .shape_rich_text(text, Some(body.width))
+                                .selection(run.range.clone());
+                            marked = Some((body, rects));
+                        }
+                    }
+                }
+            }
+        }
+        stack.extend(scene.children(node).iter().copied());
+    }
+    drop(scene);
+    let (body, rects) = marked.expect("changed-word mark missed NEEDLE");
+    assert!(
+        rects.windows(2).any(|pair| pair[0].y < pair[1].y),
+        "the changed mark did not cross a visual line: {rects:?}",
+    );
+    assert!(body.x > cell.x + 8. && body.x <= cell.x + cell.width / 2. + 2.);
     assert_eq!(app.error(), None);
 }
 
@@ -3204,7 +3413,7 @@ fn split_copy_keeps_a_parked_suffix_when_the_visible_end_is_empty() {
     let patch = format!(
         "diff --git a/a.txt b/a.txt\ndeleted file mode 100644\n--- a/a.txt\n+++ /dev/null\n@@ -1,200 +0,0 @@\n{}",
         (1..=200)
-            .map(|i| format!("-before{i}\n"))
+            .map(|i| format!("-\t  before{i}\n"))
             .collect::<String>(),
     );
     let harness = base_harness(Settings::default(), move |_, _| {
@@ -3217,7 +3426,7 @@ fn split_copy_keeps_a_parked_suffix_when_the_visible_end_is_empty() {
     app.click("view-split");
     assert!(app.wait_until(|app| app.shown("line-gutter-old-3")));
     let first = app.bounds("line-gutter-old-3");
-    let (x, y) = (first.x + first.width + 29., first.y + 8.);
+    let (x, y) = (first.x + first.width + 57., first.y + 8.);
     let button = PointerButton::Primary;
     app.ui.dispatch(InputEvent::PointerMove { x, y });
     app.ui.dispatch(InputEvent::PointerDown { x, y, button });
@@ -3236,7 +3445,8 @@ fn split_copy_keeps_a_parked_suffix_when_the_visible_end_is_empty() {
     assert!(!suffix.is_empty() && "before1".ends_with(suffix));
     assert!(app.ui.copy_selection_from(|content| {
         assert_eq!(content.text.lines().next(), Some(suffix));
-        assert!(content.text.ends_with("before140\n"));
+        assert_eq!(content.text.lines().nth(1), Some("\t  before2"));
+        assert!(content.text.ends_with("\t  before140\n"));
         true
     }));
 }

@@ -329,9 +329,7 @@ fn tsx_component_after_a_clipped_closing_tag_is_colored_in_both_layouts() {
     for layout in [DiffLayout::Unified, DiffLayout::Split] {
         desktop.apply(Msg::SetLayout(layout));
         app.frames(2);
-        assert!(
-            app.wait_until(|app| matches!(mounted_line(app, "  <BottomSheet"), Some((_, true))))
-        );
+        assert!(app.wait_until(|app| matches!(mounted_line(app, "<BottomSheet"), Some((_, true)))));
         assert!(
             matches!(mounted_line(&mut app, declaration), Some((_, true))),
             "{layout:?}"

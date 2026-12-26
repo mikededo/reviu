@@ -372,7 +372,7 @@ pub fn code_line(state: &AppState, row: Row, side: Option<Side>) -> Option<CodeL
         Side::New => (&patch.path, line.new_no?),
     };
     Language::of(path.as_str())?;
-    let (display, offset) = display_line(line, test_indent(state, file, hunk, side));
+    let (display, offset, _) = display_line(line, test_indent(state, file, hunk, side));
     Some(CodeLine {
         path,
         side,

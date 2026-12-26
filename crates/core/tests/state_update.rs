@@ -6584,6 +6584,7 @@ fn removing_test_indent_projects_text_and_spans_without_moving_targets() {
     let Some(RowView::Line {
         text,
         display_offset,
+        source_indent,
         new_no,
         ..
     }) = row_view(&state, 5)
@@ -6591,6 +6592,7 @@ fn removing_test_indent_projects_text_and_spans_without_moving_targets() {
         panic!("no added line in the open test");
     };
     assert_eq!(text, " return 2;");
+    assert_eq!(source_indent.as_deref(), Some(" \t"));
     let (start, end) = display_offset.span(2, 8).unwrap();
     assert_eq!(&text[start..end], "return");
     assert_eq!(display_offset.span(0, 1), None);

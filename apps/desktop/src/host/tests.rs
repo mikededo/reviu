@@ -1792,6 +1792,7 @@ fn mount_shell_with_host(
     let desktop = slot.borrow().clone().expect("desktop installed");
     desktop.attach_name_scene(&app.ui.scene);
     desktop.attach_find_scene(app.handle.clone(), &app.ui.scene);
+    super::install_selection(&app.host, &app.ui);
     app.executor.borrow_mut().spawn(desktop.clone().run());
     desktop.start();
     app.frames(1);

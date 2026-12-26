@@ -91,6 +91,20 @@ impl Threads for NoThreads {
     }
 }
 
+pub(crate) fn install_selection(host: &ScriptHost, ui: &zgx::widgets::Ui) {
+    let ui = ui.downgrade();
+    host.function("selection.same_leaf_start", move |_| {
+        let Some((a, b)) = ui.upgrade().and_then(|ui| ui.text_selection()) else {
+            return Value::Nil;
+        };
+        if a.node == b.node {
+            Value::Num(a.offset.min(b.offset) as f64)
+        } else {
+            Value::Nil
+        }
+    });
+}
+
 pub(crate) fn install(
     host: &ScriptHost,
     runtime: &Runtime,

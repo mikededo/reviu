@@ -29,7 +29,7 @@ The diff reserves a narrow lane flush with its right edge for the map: solid gre
 
 When large files are still loading, keep the reader on the same line and show the loading status in place of review progress. Keep review actions disabled until the full patch arrives.
 
-Hold guide prose and Markdown documents to a reading measure however wide the window is. Code, figures and tables take the width they need. Put old and new side by side only when a line fits in each half.
+Hold guide prose and Markdown documents to a reading measure however wide the window is. Code, figures and tables take the width they need. Put old and new side by side only when a line fits in each half. A wrapped line continues at its own indentation, capped so code keeps half the width.
 
 ## Elevation & Depth
 

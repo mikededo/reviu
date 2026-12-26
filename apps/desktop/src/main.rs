@@ -146,6 +146,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
                 matches!(themes.system_appearance(), Appearance::Dark)
             });
             desktop.attach_name_scene(&cx.ui.scene);
+            host::install_selection(&host, &cx.ui);
             project::install(&host, cx.dialogs.clone(), &desktop);
             let window = cx.window.clone();
             desktop.on_request_close(move || window.request_close());

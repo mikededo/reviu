@@ -43,6 +43,7 @@ export type SideLine = {
 	kind: LineKind,
 	no: number,
 	text: string,
+	source_indent: string?,
 	no_newline: boolean,
 	treatment: Treatment,
 	marks: { TextMark }?,
@@ -91,6 +92,7 @@ export type Line = {
 	old_no: number?,
 	new_no: number?,
 	text: string,
+	source_indent: string?,
 	one_sided: boolean,
 	digits: number,
 	no_newline: boolean,
@@ -144,6 +146,19 @@ local function expand_tabs(text: string): string
 	return table.concat(out)
 end
 
+-- Indentation belongs to the source, not to the selectable code leaf.
+local function code_parts(text: string, wrap: boolean): (string, string, number)
+	local indent = if wrap then string.match(text, "^[ \t]*") or "" else ""
+	local display = expand_tabs(text)
+	local columns = #expand_tabs(indent)
+	return indent, string.sub(display, columns + 1), columns
+end
+
+local function display_code(text: string, wrap: boolean): string
+	local _, display = code_parts(text, wrap)
+	return display
+end
+
 -- `lines` is the changed-line count a large file shows, already shortened.
 local function note_label(note: FileNote, lines: string?): string
 	if note == "large" then
@@ -166,7 +181,7 @@ local function hunk_parts(text: string): (string, string)
 	return ranges, heading
 end
 
-local function row_text(row: RowView): string
+local function row_text(row: RowView, wrap: boolean): string
 	if row.type == "file_header" then
 		return row.path
 	elseif row.type == "test_header" then
@@ -178,16 +193,16 @@ local function row_text(row: RowView): string
 	elseif row.type == "tail" or row.type == "seen_gap" then
 		return ""
 	elseif row.type == "line" then
-		return row.text
+		return display_code(row.text, wrap)
 	elseif row.type == "split_line" then
 		local left = row.left
 		local right = row.right
 		if left and right then
-			return `{left.text}\t{right.text}`
+			return `{display_code(left.text, wrap)}\t{display_code(right.text, wrap)}`
 		elseif left then
-			return left.text
+			return display_code(left.text, wrap)
 		elseif right then
-			return right.text
+			return display_code(right.text, wrap)
 		end
 		return ""
 	end
@@ -200,6 +215,8 @@ end
 
 return {
 	expand_tabs = expand_tabs,
+	code_parts = code_parts,
+	display_code = display_code,
 	note_label = note_label,
 	hunk_parts = hunk_parts,
 	row_text = row_text,

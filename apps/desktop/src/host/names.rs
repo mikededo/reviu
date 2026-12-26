@@ -60,6 +60,16 @@ impl PaintedText {
         Some(Self { node, text, layout })
     }
 
+    /// How much of the line's start is drawn apart: wrapped code hangs from
+    /// its indentation, which is not in the text. None if it is another line.
+    fn skipped(&self, line: &str) -> Option<usize> {
+        let indent = line.strip_suffix(self.text.as_str())?;
+        indent
+            .bytes()
+            .all(|byte| byte == b' ')
+            .then_some(indent.len())
+    }
+
     /// The character drawn at a window point, or none past the text's ink.
     pub fn offset_at(&self, scene: &Scene, x: f32, y: f32) -> Option<usize> {
         let (x, y) = scene.local_point(self.node, x, y);
@@ -477,17 +487,16 @@ impl Desktop {
         let scene = scene.borrow();
         let painted =
             PaintedText::under(&scene, x, y).filter(|text| scene.is_selectable(text.node))?;
-        let offset = painted.offset_at(&scene, x, y)?;
+        let hit = painted.offset_at(&scene, x, y)?;
         let side = read_side(arg.field("side"));
         let state = self.state.borrow();
         let (line, words) = self.names_on_row(&state, index, side)?;
-        if line.display != painted.text {
-            return None;
-        }
+        let skipped = painted.skipped(&line.display)?;
+        let offset = hit + skipped;
         let name = words
             .into_iter()
             .find(|word| word.painted.contains(&offset))?;
-        let boxes = painted_boxes(&scene, &painted, name.painted.clone());
+        let boxes = painted_boxes(&scene, &painted, drawn(&name.painted, skipped));
         Some((
             painted.node,
             name_value(index, side, self.rows_version.get(), &name, boxes),
@@ -606,10 +615,10 @@ impl Desktop {
             }
             if scene.is_selectable(node)
                 && let Some(painted) = PaintedText::of(&scene, node)
-                && painted.text == line.display
+                && let Some(skipped) = painted.skipped(&line.display)
                 && scene.bounds(node).y >= rect.y - 1.
             {
-                return painted_boxes(&scene, &painted, word.painted);
+                return painted_boxes(&scene, &painted, drawn(&word.painted, skipped));
             }
             nodes.extend(scene.children(node));
         }
@@ -726,6 +735,10 @@ fn name_value(
         ("name", Value::from(name.query.name.as_str())),
         ("boxes", boxes),
     ])
+}
+
+fn drawn(name: &std::ops::Range<usize>, skipped: usize) -> std::ops::Range<usize> {
+    name.start.saturating_sub(skipped)..name.end.saturating_sub(skipped)
 }
 
 fn painted_boxes(scene: &Scene, text: &PaintedText, range: std::ops::Range<usize>) -> Value {

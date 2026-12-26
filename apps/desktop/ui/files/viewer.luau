@@ -6,6 +6,7 @@ local Empty = require("../ds/empty")
 local Segmented = require("../ds/segmented")
 local Rows = require("../code/rows")
 local Line = require("./line")
+local CodeCopy = require("../code/copy")
 local RowView = require("../code/row_view")
 local CodePane = require("../code/pane")
 local Markdown = require("../markdown/document")
@@ -394,7 +395,9 @@ local FileText = ui.component(function(props: {
 			end,
 			Line.view(index, "files", payload, function(): any
 				return fetch_line(path, index)
-			end, across),
+			end, across, nil, function(): number?
+				return list_ref.width
+			end),
 			ui.presence(function(): any
 				local entry = note:get()
 				local x_offset = if wrap then 0 else across_offset:get()
@@ -436,7 +439,7 @@ local FileText = ui.component(function(props: {
 
 	local function row_text(index: number): string
 		local payload = fetch_line(path, index)
-		return tostring(payload.text or "")
+		return RowView.display_code(tostring(payload.text or ""), wrap)
 	end
 
 	local list = ui.list {
@@ -469,6 +472,17 @@ local FileText = ui.component(function(props: {
 		min_h = 0,
 		bg = "$reviu.surface",
 		selectable = true,
+		on_copy = function(request: SelectionCopy): ClipboardContent?
+			local span = request.rows[1]
+			if not span or #request.rows ~= 1 or span.list ~= "files-viewer-list" then
+				return nil
+			end
+			return CodeCopy.rows(request, span.first, span.last, wrap, false, function(index: number): (string, string, string?)
+				return tostring(fetch_line(path, index).text or ""), `files-line-{index}`, nil
+			end, function(index: number): boolean
+				return row_notes[index] ~= nil
+			end)
+		end,
 		-- Square, as the diff's: each line is its own text node (code/diff.luau).
 		selection_radius = 0,
 		focusable = true,

@@ -615,6 +615,100 @@ fn text_bounds(app: &mut TestApp, line: &str) -> zgx::scene::Rect {
 }
 
 #[test]
+fn wrapped_code_continues_at_its_indentation_and_copies_leading_spaces() {
+    let code = format!("let value = {};", "a".repeat(260));
+    let indented = format!("    {code}");
+    let tabbed = format!("\t\t{}", "b".repeat(180));
+    let plain = "short".to_string();
+    let content = format!("{indented}\n{tabbed}\n{plain}\n");
+    let mut fixture = harness();
+    set_files(&mut fixture, &[("a.txt", content.as_str())]);
+    let (_desktop, mut app) = open_viewer_file(&fixture, "a.txt");
+    assert!(app.wait_until(|app| app.bounds("files-line-1").height > 25.));
+    app.frames(20);
+    let text_bounds = |app: &mut TestApp, needle: &str| {
+        let scene = app.ui.scene.borrow();
+        let mut stack = vec![scene.root()];
+        let mut found = None;
+        while let Some(node) = stack.pop() {
+            if let NodeKind::Text { text, .. } = scene.kind(node) {
+                if text.contains(needle) {
+                    found = Some(scene.bounds(node));
+                }
+            }
+            stack.extend(scene.children(node).iter().copied());
+        }
+        drop(scene);
+        found.unwrap_or_else(|| panic!("missing text {needle}"))
+    };
+    let rest = text_bounds(&mut app, "let value");
+    let short = text_bounds(&mut app, "short");
+    assert!(
+        rest.x > short.x + 4.,
+        "continuation has no hanging indent: {rest:?} vs {short:?}"
+    );
+    let list = app.bounds("files-viewer-list");
+    assert!(rest.x + rest.width <= list.x + list.width + 1.);
+    assert!(
+        app.bounds("files-line-2").height > 25.,
+        "tabbed line did not wrap"
+    );
+    app.ui.clear_text_selection();
+    assert!(app.ui.select_all());
+    let mut copied = String::new();
+    assert!(app.ui.copy_selection_from(|content| {
+        copied = content.text.clone();
+        true
+    }));
+    let lines: Vec<&str> = copied.lines().collect();
+    assert_eq!(lines[0], indented);
+    assert_eq!(lines[1], tabbed);
+    assert_eq!(lines[2], plain);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_deeply_indented_wrapped_line_caps_its_hanging_indent_at_half_the_code_width() {
+    let deep = format!("{}let deep = {};", " ".repeat(220), "c".repeat(160));
+    let content = format!("{deep}\n");
+    let mut fixture = harness();
+    set_files(&mut fixture, &[("b.txt", content.as_str())]);
+    let (_desktop, mut app) = open_viewer_file(&fixture, "b.txt");
+    assert!(app.wait_until(|app| app.bounds("files-line-1").height > 25.));
+    let list = app.bounds("files-viewer-list");
+    let line = app.bounds("files-line-1");
+    let text_node = {
+        let scene = app.ui.scene.borrow();
+        let mut stack = vec![scene.root()];
+        let mut found = None;
+        while let Some(node) = stack.pop() {
+            if let NodeKind::Text { text, .. } = scene.kind(node) {
+                if text.contains("let deep") {
+                    found = Some(scene.bounds(node));
+                }
+            }
+            stack.extend(scene.children(node).iter().copied());
+        }
+        found.expect("deep code text")
+    };
+    let indent = text_node.x - line.x;
+    let half_available = list.width / 2.;
+    assert!(
+        indent > 0. && indent <= half_available + 24.,
+        "deep hanging indent {indent} not capped at half the code width {half_available}: {text_node:?} in {list:?}"
+    );
+    app.ui.clear_text_selection();
+    assert!(app.ui.select_all());
+    let mut copied = String::new();
+    assert!(app.ui.copy_selection_from(|content| {
+        copied = content.text.clone();
+        true
+    }));
+    assert_eq!(copied.lines().next(), Some(deep.as_str()));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn wrapped_and_unwrapped_lines_follow_the_wrap_setting() {
     let long_one = format!("const ONE = {};", "a".repeat(240));
     let long_two = format!("const TWO = {};", "b".repeat(240));

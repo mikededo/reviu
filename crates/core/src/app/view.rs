@@ -1832,6 +1832,8 @@ pub enum RowView {
         text: String,
         #[serde(skip)]
         display_offset: DisplayOffset,
+        #[serde(skip)]
+        source_indent: Option<String>,
         one_sided: bool,
         digits: u32,
         no_newline: bool,
@@ -1861,6 +1863,8 @@ pub struct SideLine {
     pub text: String,
     #[serde(skip)]
     pub display_offset: DisplayOffset,
+    #[serde(skip)]
+    pub source_indent: Option<String>,
     pub no_newline: bool,
     #[serde(skip)]
     pub treatment: LineTreatment,
@@ -2459,7 +2463,8 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
             } else {
                 Side::New
             };
-            let (text, display_offset) = display_line(line, test_indent(state, file, hunk, side));
+            let (text, display_offset, source_indent) =
+                display_line(line, test_indent(state, file, hunk, side));
             let detail = open.displayed_detail().and_then(|detail| detail.file(file));
             let (treatment, move_link) =
                 line_state(open, detail, line, side, file_rows.path.as_str());
@@ -2474,6 +2479,7 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
                 new_no: line.new_no,
                 text,
                 display_offset,
+                source_indent,
                 one_sided: one_sided(file_rows),
                 digits: gutter_digits(file_rows),
                 no_newline: line.no_newline,
@@ -2495,7 +2501,7 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
                 let line_index = index?;
                 let line = lines.get(line_index)?;
                 let indent = test_indent(state, file, hunk, side);
-                let (text, display_offset) = display_line(line, indent);
+                let (text, display_offset, source_indent) = display_line(line, indent);
                 let (treatment, move_link) =
                     line_state(open, detail, line, side, file_rows.path.as_str());
                 let marks = if treatment == LineTreatment::Whitespace {
@@ -2514,6 +2520,7 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
                     no,
                     text,
                     display_offset,
+                    source_indent,
                     no_newline: line.no_newline,
                     treatment,
                     marks,
@@ -2627,7 +2634,7 @@ pub fn find_row_marks(state: &AppState, row_index: usize) -> Option<find::FindRo
         let Some(range) = result.on_line(&file.path, line) else {
             return Vec::new();
         };
-        let (_, offset) = display_line(line, test_indent(state, file_index, hunk, side));
+        let (_, offset, _) = display_line(line, test_indent(state, file_index, hunk, side));
         let offsets = expanded_byte_offsets(line.text.as_str());
         range
             .filter_map(|index| {
@@ -2855,7 +2862,7 @@ impl DisplayOffset {
     }
 }
 
-pub(super) fn display_line(line: &Line, indent: &str) -> (String, DisplayOffset) {
+pub(super) fn display_line(line: &Line, indent: &str) -> (String, DisplayOffset, Option<String>) {
     let text = line.text.as_str();
     let prefix = text.chars().zip(indent.chars()).take_while(|(a, b)| a == b);
     let mut column = 0;
@@ -2872,8 +2879,12 @@ pub(super) fn display_line(line: &Line, indent: &str) -> (String, DisplayOffset)
         shown += if ch == '\t' { width } else { ch.len_utf8() };
     }
     let rest = &text[bytes..];
+    let source_indent = (bytes != 0).then(|| {
+        let end = text.len() - text.trim_start_matches([' ', '\t']).len();
+        text[..end].to_owned()
+    });
     if bytes == 0 || !rest.contains('\t') {
-        return (rest.to_owned(), DisplayOffset(shown));
+        return (rest.to_owned(), DisplayOffset(shown), source_indent);
     }
     let mut display = String::with_capacity(rest.len());
     for ch in rest.chars() {
@@ -2886,7 +2897,7 @@ pub(super) fn display_line(line: &Line, indent: &str) -> (String, DisplayOffset)
             column += 1;
         }
     }
-    (display, DisplayOffset(shown))
+    (display, DisplayOffset(shown), source_indent)
 }
 
 pub(crate) fn line_digits(number: u32) -> u32 {

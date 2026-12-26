@@ -44,10 +44,12 @@ rules = "Explain the tax terms. Skip the React ones."
 | Key | Default | Meaning |
 | --- | --- | --- |
 | `layout` | `"unified"` | `"unified"` or `"split"` |
-| `wrap` | `true` | Wrap long lines |
+| `wrap` | `true` | Wrap long lines, continuing at their indentation |
 | `markdown` | `"formatted"` | `"formatted"` shows Markdown files with their format; `"text"` shows their source |
 | `compact_actions` | `false` | Smaller actions in file headers |
 | `strip_test_indent` | `false` | Start each open test at the margin |
+
+With wrapping on, copying from the first character of a line keeps its original spaces and tabs. If the selection starts partway through the line, that line's indentation is left out.
 
 ## `[visibility]`
 

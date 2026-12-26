@@ -9,6 +9,7 @@ local header = require("./header")
 local rows = require("./rows")
 local Tests = require("./tests")
 local rv = require("./row_view")
+local CodeCopy = require("./copy")
 local Comments = require("./comments")
 local Shortcuts = require("../shortcuts")
 local CollapseMotion = require("./collapse_motion")
@@ -628,6 +629,7 @@ local function view(
 
 	local anchor: string? = nil
 	local focus: string? = nil
+	local anchor_y, focus_y = 0, 0
 	local function perform(action: string): boolean
 		if action == "point_name" then
 			return name_pointing.start()
@@ -808,52 +810,50 @@ local function view(
 		return if e.local_x < list.width / 2 then "left" else "right"
 	end
 
-	local function copy_column(request: SelectionCopy): ClipboardContent?
-		local side = anchor
-		local span = request.rows[1]
-		if not side or side ~= focus or #request.rows ~= 1 or span.list ~= "diff-list" or span.first >= span.last then
-			return nil
-		end
-		local start = fetch_row(span.first)
-		local finish = fetch_row(span.last)
-		if not start or start.type ~= "split_line" or not finish or finish.type ~= "split_line" then
-			return nil
-		end
+	local function row_is_mounted(index: number): boolean
+		return mounted[index] == true
+	end
 
-		-- Tabs in code are expanded before rendering. The outer fields
-		-- keep native character cuts even when zgx parks a row with gutters.
-		local leaves = request.leaves
-		local lines: { string } = {}
-		local first = if side == "left" then start.left else start.right
-		if first then
-			local head = string.match(request.text, "^([^\t\n]*)") or ""
-			if mounted[span.first] then
-				if leaves[1] ~= `split-{side}-{span.first}` then
-					head = ""
+	local function copy_code(request: SelectionCopy): ClipboardContent?
+		local span = request.rows[1]
+		if not span or #request.rows ~= 1 or span.list ~= "diff-list" then
+			return nil
+		end
+		local wrap = read().wrap ~= false
+		local side = if anchor == focus then anchor else nil
+		local split = current_layout() == "split"
+		if split then
+			local all = span.first == 1 and span.last == current_count()
+			if not side or all then
+				if not wrap or (not all and (not anchor or not focus)) then
+					return nil
 				end
-			elseif string.find(string.sub(request.html, 1, 80), "<p><br>", 1, true) then
-				-- zgx keeps an empty parked first row in selected_html even
-				-- when selected_text skips its leading newline.
-				head = ""
-			end
-			table.insert(lines, head)
-		end
-		for index = span.first + 1, span.last - 1 do
-			local row = fetch_row(index)
-			if row and row.type == "split_line" then
-				local cell = if side == "left" then row.left else row.right
-				if cell then
-					table.insert(lines, rv.expand_tabs(cell.text))
+				local first_side: string?, last_side: string? = nil, nil
+				if not all and anchor and focus then
+					if span.first == span.last then
+						first_side, last_side = "left", "right"
+					elseif anchor_y <= focus_y then
+						first_side, last_side = anchor, focus
+					else
+						first_side, last_side = focus, anchor
+					end
 				end
+				return CodeCopy.split(request, span.first, span.last, first_side, last_side, fetch_row, row_is_mounted)
 			end
 		end
-		local last = if side == "left" then finish.left else finish.right
-		if last then
-			local tail = if mounted[span.last] and leaves[#leaves] ~= `split-{side}-{span.last}`
-				then "" else string.match(request.text, "^.*[\t\n](.*)$") or request.text
-			table.insert(lines, tail)
-		end
-		return { text = table.concat(lines, "\n") }
+		return CodeCopy.rows(request, span.first, span.last, wrap, split and span.first < span.last,
+			function(index: number): (string?, string?, string?)
+				local row = fetch_row(index)
+				if row and row.type == "line" then
+					return row.text, `code-line-{index}`, row.source_indent
+				elseif row and row.type == "split_line" then
+					local cell = if side == "left" then row.left else row.right
+					return if cell then cell.text else nil, `split-{side}-{index}`, if cell then cell.source_indent else nil
+				end
+				return nil, nil, nil
+			end,
+			row_is_mounted
+		)
 	end
 
 	local function build_row(key: string, index: State<number>): Node
@@ -1013,6 +1013,7 @@ local function view(
 					scope = workspace_key,
 					attach_top = attach_top,
 					line_ref = line_ref,
+					viewport_width = function(): number? return list_ref.width end,
 					on_gutter = function(row_number: number?, side: string, shift: boolean)
 						if read().preview then
 							return
@@ -1081,7 +1082,7 @@ local function view(
 		if not payload then
 			return ""
 		end
-		return rv.row_text(payload)
+		return rv.row_text(payload, read().wrap ~= false)
 	end
 
 	local active_sticky = ui.computed(function(): number?
@@ -1728,7 +1729,7 @@ local function view(
 		end
 		local marks: any = ui.call_sync("diff.find", row)
 		local right = x + width - Comments.covered(read())
-		local box: any = rows.match_box(row, marks, right)
+		local box: any = rows.match_box(row, marks, right, fetch_row(row))
 		if type(box) ~= "table" then
 			list:scroll_to_row(row, { align = "nearest" })
 			retry()
@@ -2033,8 +2034,10 @@ local function view(
 			end
 			if not e.shift then
 				anchor = column(e)
+				anchor_y = e.local_y + scroll_offset:peek()
 			end
 			focus = column(e)
+			focus_y = e.local_y + scroll_offset:peek()
 		end,
 		on_release = function(e: PointerEvent)
 			name_pointing.on_release(e)
@@ -2042,13 +2045,9 @@ local function view(
 				return
 			end
 			focus = column(e)
+			focus_y = e.local_y + scroll_offset:peek()
 		end,
-		on_copy = function(request: SelectionCopy): ClipboardContent?
-			if current_layout() ~= "split" then
-				return nil
-			end
-			return copy_column(request)
-		end,
+		on_copy = copy_code,
 		focusable = true,
 		focus = { outline = 0 },
 		on_key = on_key,

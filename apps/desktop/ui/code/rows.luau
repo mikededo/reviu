@@ -32,6 +32,7 @@ export type Env = {
 	-- The workspace the rows belong to.
 	scope: string,
 	attach_top: boolean,
+	viewport_width: (() -> number?)?,
 	preview: boolean?,
 	syntax: SyntaxPaint?,
 	dispatch: ((string, any?) -> ())?,
@@ -203,20 +204,17 @@ local function faded_color(token: string, opacity: number): () -> string
 	end
 end
 
-local function paint_code(
-	text: string,
+local function paint_display(
+	display: string,
 	spans: { rv.SyntaxSpan }?,
 	marks: { rv.TextMark }?,
 	find_marks: { rv.FindMark }?,
-	pl: Inset?,
-	wrap: boolean,
+	props: { [any]: any },
 	mark_bg: string?,
-	base: { [any]: any }?,
 	opacity: number?
 ): Node
-	local display = rv.expand_tabs(text)
-	local props = base or code_props(pl, wrap)
 	local has_find_marks = find_marks ~= nil and #find_marks > 0
+	-- The current match keeps its strength, so its line fades by runs.
 	local fade_runs = opacity ~= nil and has_find_marks
 	if not fade_runs then
 		props.opacity = opacity
@@ -391,6 +389,119 @@ local function paint_code(
 	return ui.rich(props)
 end
 
+local function clip_spans(spans: { rv.SyntaxSpan }?, from: number, to: number): { rv.SyntaxSpan }?
+	if spans == nil then
+		return nil
+	end
+	local out: { rv.SyntaxSpan } = {}
+	for _, span in spans do
+		local start = math.max(span.start, from)
+		local finish = math.min(span.finish, to)
+		if start < finish then
+			table.insert(out, { start = start - from, finish = finish - from, token = span.token })
+		end
+	end
+	return out
+end
+
+local function clip_marks(marks: { rv.TextMark }?, from: number, to: number): { rv.TextMark }?
+	if marks == nil then
+		return nil
+	end
+	local out: { rv.TextMark } = {}
+	for _, mark in marks do
+		local start = math.max(mark.start, from)
+		local finish = math.min(mark.finish, to)
+		if start < finish then
+			table.insert(out, { start = start - from, finish = finish - from })
+		end
+	end
+	return out
+end
+
+local function length_px(value: any, fallback: number): number
+	if type(value) == "number" then
+		return value
+	end
+	if type(value) == "string" and string.sub(value, 1, 1) == "$" then
+		local resolved = ui.theme.get(string.sub(value, 2))
+		if type(resolved) == "number" then
+			return resolved
+		end
+	end
+	return fallback
+end
+
+local function clip_find_marks(marks: { rv.FindMark }?, from: number): { rv.FindMark }?
+	if marks == nil then
+		return nil
+	end
+	local out: { rv.FindMark } = {}
+	for _, mark in marks do
+		if mark.finish > from then
+			table.insert(out, { start = math.max(mark.start, from) - from, finish = mark.finish - from, current = mark.current })
+		end
+	end
+	return out
+end
+
+local function paint_code(
+	text: string,
+	spans: { rv.SyntaxSpan }?,
+	marks: { rv.TextMark }?,
+	find_marks: { rv.FindMark }?,
+	pl: Inset?,
+	wrap: boolean,
+	mark_bg: string?,
+	base: { [any]: any }?,
+	opacity: number?,
+	width: (() -> number?)?
+): Node
+	local _, display, columns = rv.code_parts(text, wrap)
+	local washes: { Node } = {}
+	local props = if base ~= nil then table.clone(base) else code_props(pl, wrap)
+	if columns > 0 then
+		-- A reactive inset changes layout in place. The code keeps one leaf
+		-- and the same byte offsets at every width, including while selected.
+		local left = length_px(props.pl, 0)
+		local right = length_px(props.pr, 0)
+		local function indent_width(): number
+			local char = char_w:get()
+			local available = if width then width() else nil
+			local cap = if available and char > 0
+				then math.max(0, math.floor((available - left - right) / (2 * char)))
+				else columns
+			return math.min(columns, cap) * char
+		end
+		props.pl = function(): number return left + indent_width() end
+		-- Matches of the indentation itself: it is not text, so nothing
+		-- else would show them.
+		for _, mark in find_marks or {} do
+			if mark.start < columns then
+				local from, to = mark.start / columns, math.min(mark.finish, columns) / columns
+				table.insert(washes, ui.div {
+					absolute = true,
+					top = 0,
+					left = function(): number return left + from * indent_width() end,
+					w = function(): number return (to - from) * indent_width() end,
+					h = LINE_H,
+					bg = if mark.current then "$accent" else "$reviu.match",
+					pointer_events = "none",
+				})
+			end
+		end
+		local display_len = #display
+		spans = clip_spans(spans, columns, columns + display_len)
+		marks = clip_marks(marks, columns, columns + display_len)
+		find_marks = clip_find_marks(find_marks, columns)
+	end
+	local code = paint_display(display, spans, marks, find_marks, props, mark_bg, opacity)
+	if #washes == 0 then
+		return code
+	end
+	return ui.row { relative = true, grow = 1, shrink = 1, basis = 0, min_w = 0, items = "start", code, washes }
+end
+
 local function render_code(
 	text: string,
 	spans: { rv.SyntaxSpan }?,
@@ -398,7 +509,8 @@ local function render_code(
 	across: Across?,
 	marks: { rv.TextMark }?,
 	kind: rv.LineKind?,
-	treatment: rv.Treatment?
+	treatment: rv.Treatment?,
+	width: (() -> number?)?
 ): Node
 	local code = paint_code(
 		text,
@@ -409,7 +521,8 @@ local function render_code(
 		across == nil,
 		if kind then mark_background(kind) else nil,
 		nil,
-		if treatment then treatment_opacity(treatment) else nil
+		if treatment then treatment_opacity(treatment) else nil,
+		width
 	)
 	return if across then scrolled(code, across, nil) else code
 end
@@ -426,13 +539,14 @@ local function code_text(
 	env: Env,
 	wrap: boolean,
 	mark_bg: string?,
-	opacity: number?
+	opacity: number?,
+	width: (() -> number?)?
 ): Node
 	local slot = side or "unified"
 	local paint = env.syntax
 	spans = spans or (paint and paint[slot])
 	if env.preview or not row or row.row == nil or spans ~= nil or text == "" then
-		return paint_code(text, spans, marks, find_marks, pl, wrap, mark_bg, if id then code_props(pl, wrap, id) else nil, opacity)
+		return paint_code(text, spans, marks, find_marks, pl, wrap, mark_bg, if id then code_props(pl, wrap, id) else nil, opacity, width)
 	end
 	local function current_row_number(): number
 		return env.row_index()
@@ -464,21 +578,14 @@ local function code_text(
 		return if resolved ~= nil and #resolved > 0 then "colored" else `plain:{line_code:get()}`
 	end, function(mode: string): Node
 		if mode == "colored" then
-			return paint_code(text, resolved, marks, find_marks, pl, wrap, mark_bg, if id then code_props(pl, wrap, id) else nil, opacity)
+			return paint_code(text, resolved, marks, find_marks, pl, wrap, mark_bg, if id then code_props(pl, wrap, id) else nil, opacity, width)
 		end
 		local props = code_props(pl, wrap, id)
 		props.visible_margin = syntax_margin()
 		props.on_visible = function(visible: boolean)
 			near:set(visible)
 		end
-		if (marks and #marks > 0 and mark_bg ~= nil) or (find_marks and #find_marks > 0) then
-			return paint_code(text, nil, marks, find_marks, pl, wrap, mark_bg, props, opacity)
-		end
-		if opacity ~= nil then
-			props.opacity = opacity
-		end
-		props[1] = rv.expand_tabs(text)
-		return ui.text(props)
+		return paint_code(text, nil, marks, find_marks, pl, wrap, mark_bg, props, opacity, width)
 	end)
 end
 
@@ -495,6 +602,17 @@ local function row_code(
 ): Node
 	local across = row.across
 	local slot = side or "unified"
+	local function body_width(): number?
+		local viewport = if env.viewport_width then env.viewport_width() else nil
+		if not viewport or viewport <= 0 then
+			return nil
+		end
+		if row.type == "split_line" then
+			return viewport / 2 - Metrics.gutter(row.digits)
+		end
+		local gutters = if row.one_sided then 1 else 2
+		return viewport - gutters * Metrics.gutter(row.digits) - length_px("$reviu.size.sign", 0)
+	end
 	local function build(found: { rv.FindMark }?): Node
 		local target: string? = nil
 		if found then
@@ -507,7 +625,7 @@ local function row_code(
 		end
 		local code = code_text(
 			text, spans, marks, found, if target then `find-code-{target}` else nil,
-			pl, row, side, env, across == nil, mark_background(kind), treatment_opacity(treatment)
+			pl, row, side, env, across == nil, mark_background(kind), treatment_opacity(treatment), body_width
 		)
 		if across == nil then
 			return code
@@ -546,9 +664,16 @@ local function row_code(
 	end)
 end
 
-local function match_box(row: number, marks: any, visible_right: number): any
-	if type(marks) ~= "table" then
+-- Where the current match is drawn. Wrapped code leaves its indentation out
+-- of the text, so a match inside it lands on the first character.
+local function match_box(row: number, marks: any, visible_right: number, payload: rv.RowView?): any
+	if type(marks) ~= "table" or not payload or (payload.type ~= "line" and payload.type ~= "split_line") then
 		return nil
+	end
+	local function indent(slot: string): number
+		local source: any = if payload.type == "split_line" then (payload :: any)[slot] else payload
+		local _, _, columns = rv.code_parts(if source then source.text else "", payload.across == nil)
+		return columns
 	end
 	local reachable: any = nil
 	local partial: any = nil
@@ -556,11 +681,13 @@ local function match_box(row: number, marks: any, visible_right: number): any
 	for _, slot in { "unified", "right", "left" } do
 		for _, mark in marks[slot] or {} do
 			if mark.current then
+				local columns = indent(slot)
+				local start = math.max(0, mark.start - columns)
 				local box = ui.call_sync("diff.find.box", {
 					id = `find-code-{slot}-{row}`,
 					viewport = `find-across-{slot}-{row}`,
-					start = mark.start,
-					finish = mark.finish,
+					start = start,
+					finish = math.max(start + 1, mark.finish - columns),
 				})
 				if type(box) == "table" then
 					local left = box.left or -math.huge
@@ -949,6 +1076,7 @@ local function line(row: Line, env: Env): Node
 	end
 	local content = ui.row {
 		ref = env.line_ref,
+		id = if env.preview then nil else `code-line-{row.row}`,
 		relative = true,
 		w_full = true,
 		min_h = LINE_H,

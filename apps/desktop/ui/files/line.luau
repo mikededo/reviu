@@ -3,10 +3,14 @@ local Rows = require("../code/rows")
 
 local syntax_version = ui.shared("app.syntax.version", 0)
 
-local function view(index: number, prefix: string, payload: any, fetch: () -> any, across: any, marked: boolean?): Node
+local function view(index: number, prefix: string, payload: any, fetch: () -> any, across: any, marked: boolean?, list_width: (() -> number?)?): Node
 	local text = tostring(payload.text or "")
 	local spans = payload.spans
 	local built_version = syntax_version:peek()
+	local function width(): number?
+		local whole = if list_width then list_width() else nil
+		return if whole and whole > 0 then whole - (ui.theme.get("reviu.size.gutter") :: number) else nil
+	end
 	return ui.presence(function(): string
 		if spans == nil and syntax_version:get() ~= built_version then
 			local next_payload = fetch()
@@ -36,7 +40,7 @@ local function view(index: number, prefix: string, payload: any, fetch: () -> an
 				selectable = false,
 				color = if marked then "$reviu.accent" else "$text.disabled",
 			},
-			Rows.render_code(text, if mode == "colored" then spans else nil, "$reviu.space.5", across),
+			Rows.render_code(text, if mode == "colored" then spans else nil, "$reviu.space.5", across, nil, nil, nil, width),
 		}
 	end)
 end

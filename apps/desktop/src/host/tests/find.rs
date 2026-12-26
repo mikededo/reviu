@@ -11,7 +11,7 @@ use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::settings::{DiffLayout, Settings};
 use reviu_core::domain::theme::{catalog, included_themes};
 use reviu_core::domain::workspace::{CommitId, DiffRange};
-use zgx::input::{InputEvent, Key, Modifiers};
+use zgx::input::{InputEvent, Key, Modifiers, PointerButton};
 use zgx::scene::{Color, NodeId, NodeKind, Rect};
 use zgx::theme::{Themes, TokenValue, over, parse_color};
 use zgx_script::driver::first_value;
@@ -625,6 +625,108 @@ fn split_jumps_keep_the_wrapped_match_clear_in_both_directions() {
     app.keys("shift+Enter");
     wait_count(&mut app, "1 de 2");
     assert_landed(&mut app, &desktop, "find-code-left-17", 0);
+}
+
+#[test]
+fn marks_skip_the_hanging_indent_of_a_wrapped_line() {
+    let filler = "filler ".repeat(12);
+    let line = format!("        needle {filler}needle end");
+    let patch = format!(
+        "diff --git a/a.txt b/a.txt\nnew file mode 100644\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1,3 @@\n+first\n+{line}\n+last\n"
+    );
+    let Ok(gpu) = zgx_gpu::GpuRenderer::new(1100, 720) else {
+        eprintln!("skipped: no GPU adapter");
+        return;
+    };
+    let (desktop, mut app) = open_shell(&harness_with(&patch));
+    gpu.install_text(&mut app.ui.scene.borrow_mut());
+    app.frames(3);
+    for (layout, id) in [
+        (DiffLayout::Unified, "find-code-unified-4"),
+        (DiffLayout::Split, "find-code-right-4"),
+    ] {
+        desktop.apply(Msg::SetLayout(layout));
+        app.keys("cmd+f");
+        assert!(app.wait_until(|app| app.shown("diff-find-input")));
+        app.fill("diff-find-input", "needle");
+        wait_count(&mut app, "1 de 2");
+        let first = assert_landed(&mut app, &desktop, id, 0);
+        app.keys("Enter");
+        wait_count(&mut app, "2 de 2");
+        let start = "needle ".len() + filler.len();
+        let second = assert_landed(&mut app, &desktop, id, start);
+        assert!(second.y > first.y, "fixture did not wrap");
+        let marked = |app: &mut TestApp| -> Vec<String> {
+            marked_runs(app, line.trim_start())
+                .into_iter()
+                .filter_map(|(text, background)| background.map(|_| text))
+                .collect()
+        };
+        assert_eq!(marked(&mut app), ["needle", "needle"]);
+
+        // Part of this match is the indentation, which is no longer text.
+        app.fill("diff-find-input", "  needle f");
+        wait_count(&mut app, "1 de 1");
+        assert_landed(&mut app, &desktop, id, 0);
+        assert_eq!(marked(&mut app), ["needle f"]);
+
+        // Only indentation: it lands on its line, washed beside the code.
+        app.fill("diff-find-input", "     ");
+        wait_count(&mut app, "1 de 1");
+        assert!(app.wait_until(|app| {
+            let find = view::find(&desktop.state.borrow()).unwrap();
+            find.jump.is_none() && app.shown(id)
+        }));
+        assert!(marked(&mut app).is_empty());
+        let row = app.find(id).and_then(|node| {
+            let scene = app.ui.scene.borrow();
+            let parent = scene.parent(node)?;
+            let boxes = scene.children(parent).iter();
+            boxes
+                .map(|&child| scene.bounds(child))
+                .find(|area| area.width > 0. && area.width < 60.)
+        });
+        assert!(
+            row.is_some(),
+            "no wash over the indentation: {}",
+            app.tree()
+        );
+        app.keys("Escape");
+        assert!(app.wait_until(|app| !app.shown("diff-find")));
+    }
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_selection_that_starts_in_the_current_match_copies_its_indent() {
+    let long = "code ".repeat(40);
+    let patch = format!(
+        "diff --git a/a.txt b/a.txt\nnew file mode 100644\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1,2 @@\n+    needle {long}\n+    other {long}\n"
+    );
+    let (desktop, mut app) = open_shell(&harness_with(&patch));
+    app.keys("cmd+f");
+    assert!(app.wait_until(|app| app.shown("diff-find-input")));
+    app.fill("diff-find-input", "needle");
+    wait_count(&mut app, "1 de 1");
+    let start = assert_landed(&mut app, &desktop, "find-code-unified-3", 0);
+    let end = app.bounds("code-line-4");
+    let (x, y) = (start.x, start.y + start.height / 2.);
+    let (ex, ey) = (end.x + end.width - 2., end.y + end.height - 4.);
+    let button = PointerButton::Primary;
+    app.ui.dispatch(InputEvent::PointerMove { x, y });
+    app.ui.dispatch(InputEvent::PointerDown { x, y, button });
+    app.ui.dispatch(InputEvent::PointerMove { x: ex, y: ey });
+    app.ui.dispatch(InputEvent::PointerUp {
+        x: ex,
+        y: ey,
+        button,
+    });
+    let mut copied = String::new();
+    assert!(app.ui.copy_selection_from(|content| {
+        copied = content.text.clone();
+        true
+    }));
+    assert_eq!(copied, format!("    needle {long}\n    other {long}"));
 }
 
 #[test]

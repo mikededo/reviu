@@ -10,6 +10,7 @@ use reviu_core::domain::guide::{
 use reviu_core::domain::review::{Side, Target};
 use reviu_core::domain::workspace::{CommitId, RepoPath};
 use reviu_core::ports::{GuideStore, PortError, ThreadInfo, ThreadMessage, Threads};
+use zgx::scene::NodeKind;
 use zgx_script::driver::first_value;
 use zgx_script::testing::TestApp;
 
@@ -1784,6 +1785,56 @@ fn a_code_block_is_as_wide_as_its_longest_line_and_ends_with_its_last() {
         assert_eq!(block.y + block.height, end.y + end.height, "{columns}");
         assert_eq!(app.error(), None);
     }
+}
+
+#[test]
+fn guide_code_wrapped_lines_continue_at_their_indentation() {
+    let old = format!("    let value = {};", "a".repeat(160));
+    let new = format!("    let value = {};", "c".repeat(160));
+    let harness = harness_changing_a_line(old, new);
+    let (desktop, app) = open_workspace(&harness, (1100., 900.));
+    let (_desktop, mut app) = open_guide(desktop, app);
+    app.click("guide-rail-uno");
+    let last = "guide-line:change|uno|0|0:new:3";
+    assert!(app.wait_until(|app| app.find(last).is_some()));
+    app.frames(8);
+    let bounds_of = |app: &mut TestApp, needle: &str| {
+        let scene = app.ui.scene.borrow();
+        let mut stack = vec![scene.root()];
+        let mut found = Vec::new();
+        while let Some(node) = stack.pop() {
+            match scene.kind(node) {
+                NodeKind::Text { text, .. } if text.contains(needle) => {
+                    found.push(scene.bounds(node));
+                }
+                NodeKind::RichText { text } if text.text().contains(needle) => {
+                    found.push(scene.bounds(node));
+                }
+                _ => {}
+            }
+            stack.extend(scene.children(node).iter().copied());
+        }
+        drop(scene);
+        assert!(!found.is_empty(), "{needle}: {found:?}");
+        found
+    };
+    let indented = bounds_of(&mut app, "let value");
+    let context = bounds_of(&mut app, "ctx");
+    let left = |rects: &[zgx::scene::Rect]| {
+        rects
+            .iter()
+            .map(|rect| rect.x)
+            .fold(f32::INFINITY, f32::min)
+    };
+    assert!(
+        left(&indented) > left(&context) + 4.,
+        "guide wrapped line has no hanging indent: {indented:?} vs {context:?}"
+    );
+    assert!(
+        indented.iter().all(|rect| rect.height > 25.),
+        "{indented:?}"
+    );
+    assert_eq!(app.error(), None);
 }
 
 #[test]

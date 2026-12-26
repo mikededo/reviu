@@ -1,6 +1,7 @@
 --!strict
 local Action = require("../ds/action")
 local Line = require("../files/line")
+local CodeCopy = require("./copy")
 
 type Dispatch = (string, any) -> ()
 local answer = ui.shared("app.names", nil :: any)
@@ -201,13 +202,17 @@ local function panel(request: number, dispatch: Dispatch, panel_ref: any): Node
 	}
 end
 
-local function file_lines(file: any, wrap: boolean): Node
+local function file_line(file: any, index: number): any
+	local payload = ui.call_sync("names.line", { request = file.request, line = index })
+	return if type(payload) == "table" then payload else { text = "" }
+end
+
+local function file_lines(file: any, wrap: boolean, mounted: { [number]: boolean }): Node
 	local list = ui.ref()
 	local line_height = (ui.theme.get("reviu.font.line.code") :: number?) or 19
 	local across = if wrap then nil else { offset = ui.use_state(0), columns = file.columns }
 	local function fetch(index: number): any
-		local payload = ui.call_sync("names.line", { request = file.request, line = index })
-		return if type(payload) == "table" then payload else { text = "" }
+		return file_line(file, index)
 	end
 	local centered = false
 	ui.effect(function()
@@ -235,10 +240,16 @@ local function file_lines(file: any, wrap: boolean): Node
 		offset = ui.use_state(math.max(0, (file.line - 1) * line_height - 120)),
 		row_text = function(index: number): string return text(fetch(index).text) end,
 		row = function(index: number): Node
+			mounted[index] = true
+			ui.on_cleanup(function()
+				mounted[index] = nil
+			end)
 			return ui.div {
 				id = `name-file-line-{index}`,
 				w_full = true,
-				Line.view(index, "name-file", fetch(index), function(): any return fetch(index) end, across, index == file.line),
+				Line.view(index, "name-file", fetch(index), function(): any return fetch(index) end, across, index == file.line, function(): number?
+					return list.width
+				end),
 			}
 		end,
 	}
@@ -247,6 +258,7 @@ end
 local function file_view(dispatch: Dispatch, file_ref: any, wrap: () -> boolean): Node
 	local model = answer:peek()
 	local file = model.file
+	local mounted: { [number]: boolean } = {}
 	return ui.column {
 		id = "names-file",
 		ref = file_ref,
@@ -259,6 +271,17 @@ local function file_view(dispatch: Dispatch, file_ref: any, wrap: () -> boolean)
 		focusable = true,
 		selectable = true,
 		selection_radius = 0,
+		on_copy = function(request: SelectionCopy): ClipboardContent?
+			local span = request.rows[1]
+			if not span or #request.rows ~= 1 or span.list ~= "name-file-list" or request.leaves[1] == "name-file-path" then
+				return nil
+			end
+			return CodeCopy.rows(request, span.first, span.last, wrap(), false, function(index: number): (string, string, string?)
+				return text(file_line(file, index).text), `name-file-line-{index}`, nil
+			end, function(index: number): boolean
+				return mounted[index] == true
+			end)
+		end,
 		focus = { outline = 0 },
 		on_key = function(e: KeyEvent): boolean
 			if e.key ~= "Escape" or e.editing then return false end
@@ -305,7 +328,7 @@ local function file_view(dispatch: Dispatch, file_ref: any, wrap: () -> boolean)
 			return if current.error then "error" elseif current.lines > 0 then "ready" else "loading"
 		end, function(mode: string): Node
 			local current = answer:peek().file
-			return if mode == "ready" then file_lines(current, wrap()) else ui.text {
+			return if mode == "ready" then file_lines(current, wrap(), mounted) else ui.text {
 				if mode == "error" then text(current.error) else "Leyendo el archivo…",
 				id = "name-file-status",
 				px = "$space.5",
