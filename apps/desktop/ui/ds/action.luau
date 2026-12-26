@@ -16,6 +16,7 @@ export type Props = {
 	disabled: (() -> boolean)?,
 	on_key: ((e: KeyEvent) -> boolean)?,
 	on_click: (() -> ())?,
+	ref: any?,
 }
 
 local FOCUS: Styles = {
@@ -52,6 +53,7 @@ return function(props: Props): Node
 	end
 	local control: Button.Props = {
 		id = props.id,
+		ref = props.ref,
 		label = props.label,
 		rounded = props.rounded,
 		h = "$control.height",

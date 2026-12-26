@@ -708,6 +708,7 @@ enum NoticeKind {
     ConfigWrite,
     ProjectSwitch,
     ProjectAction,
+    NextPending,
     OpenWith,
     Checkout,
 }
@@ -1448,6 +1449,13 @@ pub enum Msg {
         from_row: usize,
     },
     ScrollApplied(u64),
+    OpenNextPending,
+    MarkCompletedReview,
+    OpenCompletedComments,
+    OpenFooterWorkspace {
+        project: PathBuf,
+        workspace: String,
+    },
     ToggleDisplayedReview,
     SetReviewed {
         workspace: String,
@@ -2717,6 +2725,12 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             Vec::new()
         }
         Msg::MarkSelectedSeen => mark_selected_seen(state),
+        Msg::OpenNextPending => open_next_pending(state),
+        Msg::MarkCompletedReview => mark_completed_review(state),
+        Msg::OpenCompletedComments => open_completed_comments(state),
+        Msg::OpenFooterWorkspace { project, workspace } => {
+            open_footer_workspace(state, project, workspace)
+        }
         Msg::NextChangedFile { from_row } => {
             let row = next_changed_file_row(state, from_row);
             set_scroll(state, row);
@@ -6308,6 +6322,56 @@ fn scroll_applied(state: &mut AppState, id: u64) {
             open.composer_scroll = None;
         }
     }
+}
+
+fn open_next_pending(state: &mut AppState) -> Vec<Effect> {
+    if state.pending_open.is_some() {
+        return Vec::new();
+    }
+    match crate::app::view::next_pending_workspace(state) {
+        Some(pending) => open_pending(state, pending.project, pending.name),
+        None => {
+            state.set_notice(NoticeKind::NextPending, "No queda nada por revisar");
+            Vec::new()
+        }
+    }
+}
+
+fn open_pending(state: &mut AppState, project: PathBuf, workspace: String) -> Vec<Effect> {
+    checkout::cancel(state);
+    projects::update(state, Msg::OpenProjectWorkspace { project, workspace })
+}
+
+fn open_footer_workspace(state: &mut AppState, project: PathBuf, workspace: String) -> Vec<Effect> {
+    if state.pending_open.is_some()
+        || !crate::app::view::tree_footer(state)
+            .and_then(|footer| footer.target)
+            .is_some_and(|target| target.project == project && target.name == workspace)
+    {
+        return Vec::new();
+    }
+    open_pending(state, project, workspace)
+}
+
+fn mark_completed_review(state: &mut AppState) -> Vec<Effect> {
+    if !crate::app::view::tree_footer(state)
+        .is_some_and(|footer| footer.kind == crate::app::view::TreeFooterKind::MarkReviewed)
+    {
+        return Vec::new();
+    }
+    match open_reviewed(state) {
+        Some((workspace, head, false)) => set_reviewed(state, workspace, true, Some(head)),
+        _ => Vec::new(),
+    }
+}
+
+fn open_completed_comments(state: &mut AppState) -> Vec<Effect> {
+    if crate::app::view::tree_footer(state)
+        .is_some_and(|footer| footer.kind == crate::app::view::TreeFooterKind::ReviewComments)
+    {
+        return feedback::show_panel(state);
+    }
+    Vec::new()
 }
 
 fn set_reviewed(

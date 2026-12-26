@@ -6989,6 +6989,7 @@ fn collapse_all_folds_every_file_keeps_the_read_file_and_expands_back() {
 #[path = "tests/files.rs"]
 mod files;
 mod map;
+mod review_end;
 
 #[test]
 fn clicking_a_file_path_folds_and_unfolds_it_without_a_status_label() {

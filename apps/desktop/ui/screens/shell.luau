@@ -89,6 +89,8 @@ export type Model = {
 	home: HomeModel,
 	header: HeaderModel?,
 	code: any?,
+	review_footer: Pane.Footer?,
+	projects: { { root: string, active: boolean } }?,
 	files: any?,
 }
 
@@ -585,7 +587,8 @@ end
 local function workspace_view(
 	read: () -> Model,
 	peek: () -> Model,
-	dispatch: (kind: string, value: any?) -> ()
+	dispatch: (kind: string, value: any?) -> (),
+	wants_tree_focus: () -> boolean
 ): Node
 	local function read_code(): any
 		return read().code
@@ -633,7 +636,9 @@ local function workspace_view(
 					code = function(): Node
 						return Pane.view(read_code, dispatch, function(): Node
 							return workspace_tabs(read, dispatch)
-						end)
+						end, function(): Pane.Footer?
+							return read().review_footer
+						end, wants_tree_focus)
 					end,
 					files = function(): Node
 						return FilesPane.view(read, dispatch, function(): Node
@@ -727,8 +732,30 @@ type ShellProps = {
 
 local Shell = ui.component(function(props: ShellProps): Node
 	local model = props.model
-	local dispatch = props.dispatch
 	local read, peek = reader(model)
+	local pending_tree_focus = ui.use_state(nil :: { project: string, workspace: string }?)
+	local function wants_tree_focus(): boolean
+		local target = pending_tree_focus:get()
+		local snapshot = read()
+		if not target or not snapshot.code or snapshot.code.workspace ~= target.workspace then
+			return false
+		end
+		for _, project in snapshot.projects or {} do
+			if project.active then
+				return project.root == target.project
+			end
+		end
+		return false
+	end
+	local function dispatch(kind: string, value: any?)
+		if kind == "open_footer_workspace" and value and value.focus_tree then
+			if pending_tree_focus:peek() == nil then
+				pending_tree_focus:set({ project = value.project, workspace = value.workspace })
+			end
+			return
+		end
+		props.dispatch(kind, value)
+	end
 	local collapsed = ui.use_state(false)
 	local collapse = ui.use_state(0)
 	progress(collapse, function(): boolean
@@ -901,7 +928,7 @@ local Shell = ui.component(function(props: ShellProps): Node
 						end, function(): Node
 							return ui.show(ready, function(): Node
 								return ui.show(workspace, function(): Node
-									return workspace_view(read, peek, dispatch)
+									return workspace_view(read, peek, dispatch, wants_tree_focus)
 								end, function(): Node
 									return Home.view(model, dispatch, home_fold)
 								end)
@@ -913,6 +940,33 @@ local Shell = ui.component(function(props: ShellProps): Node
 				},
 			},
 		},
+		ui.show(function(): boolean
+			return pending_tree_focus:get() ~= nil
+		end, function(): Node
+			return ui.div {
+				id = "review-focus-handoff",
+				absolute = true,
+				w = 1,
+				h = 1,
+				label = "Abriendo workspace…",
+				role = "status",
+				focusable = true,
+				focus = { outline = 0 },
+				pointer_events = "none",
+				on_mount = function(el: Element)
+					local target = pending_tree_focus:peek()
+					if target then
+						if not el:focus({ scroll = false }) then
+							pending_tree_focus:set(nil)
+						end
+						props.dispatch("open_footer_workspace", target)
+					end
+				end,
+				on_blur = function()
+					pending_tree_focus:set(nil)
+				end,
+			}
+		end),
 		notice,
 	}
 end)

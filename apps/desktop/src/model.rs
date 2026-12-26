@@ -121,6 +121,7 @@ pub(crate) fn full_value_with_images(
     let (repo_state, error, needs_project) = repo_projection(state);
     let notice = view::notice_text(state);
     let tab = tab_name(state);
+    let progress = view::tree_progress(state);
     Value::record([
         (
             "theme",
@@ -181,7 +182,17 @@ pub(crate) fn full_value_with_images(
         ("home", home_value(state)),
         ("header", header_value(state)),
         ("comparison", comparison_value(state)),
-        ("code", code_value(state, code_version, rows_version)),
+        (
+            "code",
+            code_value(state, code_version, rows_version, progress),
+        ),
+        (
+            "review_footer",
+            footer_value(
+                view::tree_footer_with(state, progress, || view::next_pending_workspace(state))
+                    .as_ref(),
+            ),
+        ),
         ("files", files::section(state)),
         ("guide", guide::guide_section(state, images_dir)),
         ("palette", palette_value(state)),
@@ -465,7 +476,12 @@ pub(crate) fn reading_key(state: &AppState) -> String {
     format!("{key}:{}:{}", diff.range.base, diff.range.head)
 }
 
-fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
+fn code_value(
+    state: &AppState,
+    version: u64,
+    rows_version: u64,
+    progress: view::TreeProgress,
+) -> Value {
     let open = state.open.as_ref();
     let workspace = open.map_or("", |open| open.name.as_str());
     let workspace_key = workspace_key(state);
@@ -550,7 +566,6 @@ fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
     let tree: Vec<Value> = view::tree(state).iter().map(tree_value).collect();
     let selected_count = open.map_or(0, |open| open.selected.len());
     let hidden_files = view::hidden_files(state);
-    let progress = view::tree_progress(state);
     let review_error = open
         .and_then(|open| {
             state
@@ -601,6 +616,27 @@ fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
         ("files", count(progress.files)),
         ("hidden_files", count(hidden_files)),
         ("review_error", optional_text(review_error)),
+    ])
+}
+
+fn footer_value(footer: Option<&view::TreeFooter>) -> Value {
+    let Some(footer) = footer else {
+        return Value::Nil;
+    };
+    let target = footer.target.as_ref().map_or(Value::Nil, |target| {
+        Value::record([
+            (
+                "project",
+                Value::from(target.project.to_string_lossy().as_ref()),
+            ),
+            ("workspace", Value::from(target.name.as_str())),
+        ])
+    });
+    Value::record([
+        ("kind", Value::from(footer.kind.as_str())),
+        ("label", Value::from(footer.label.as_str())),
+        ("button", optional_text(footer.button.as_deref())),
+        ("target", target),
     ])
 }
 

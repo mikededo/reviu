@@ -10,6 +10,15 @@ local Diff = require("./diff")
 local Feedback = require("./feedback")
 
 export type Dispatch = (kind: string, value: unknown) -> ()
+export type Footer = Tree.Footer
+
+type Props = {
+	read: () -> Snapshot,
+	dispatch: Dispatch,
+	leading: (() -> Node)?,
+	footer: (() -> Footer?)?,
+	wants_focus: (() -> boolean)?,
+}
 
 export type ScrollTo = {
 	id: number,
@@ -294,7 +303,7 @@ local function loading_view(leading: (() -> Node)?): Node
 	}
 end
 
-local function error_view(read: () -> Snapshot, dispatch: Dispatch): Node
+local function error_view(read: () -> Snapshot, dispatch: Dispatch, retry_ref: any): Node
 	local detail = ui.show(function(): boolean
 		local text = read().error
 		return text ~= nil and text ~= ""
@@ -333,6 +342,7 @@ local function error_view(read: () -> Snapshot, dispatch: Dispatch): Node
 		Action {
 			tone = "raised",
 			id = "code-retry",
+			ref = retry_ref,
 			text = "Reintentar",
 			on_click = function()
 				dispatch("reload")
@@ -447,7 +457,7 @@ local function diff_model(snapshot: Snapshot): any
 	}
 end
 
-local Ready = ui.component(function(props: { read: () -> Snapshot, dispatch: Dispatch, leading: (() -> Node)? }): Node
+local Ready = ui.component(function(props: Props): Node
 	local read = props.read
 	local dispatch = props.dispatch
 	local bulk_scroll_id: number? = nil
@@ -476,7 +486,7 @@ local Ready = ui.component(function(props: { read: () -> Snapshot, dispatch: Dis
 	local tree = Tree.view(read, dispatch_tree, function(): number?
 		local current = pinned:get()
 		return if current and current.key == projection:get() then current.file else nil
-	end, leading)
+	end, leading, props.footer, props.wants_focus)
 	local function read_diff(): any
 		return diff_model(read())
 	end
@@ -538,7 +548,8 @@ local function with_tabs(leading: (() -> Node)?, body: Node): Node
 	}
 end
 
-local function ready_view(read: () -> Snapshot, dispatch: Dispatch, leading: (() -> Node)?): Node
+local function ready_view(props: Props): Node
+	local read, dispatch, leading = props.read, props.dispatch, props.leading
 	return ui.switch(function(): string
 		return ready_kind(read)
 	end, {
@@ -549,15 +560,30 @@ local function ready_view(read: () -> Snapshot, dispatch: Dispatch, leading: (()
 			return with_tabs(leading, empty_view(dispatch))
 		end,
 		ready = function(): Node
-			return Ready { read = read, dispatch = dispatch, leading = leading }
+			return Ready(props)
 		end,
 	})
 end
 
-local Pane = ui.component(function(props: { read: () -> Snapshot, dispatch: Dispatch, leading: (() -> Node)? }): Node
+local Pane = ui.component(function(props: Props): Node
 	local read = props.read
 	local dispatch = props.dispatch
 	local leading = props.leading
+	local wants_focus = props.wants_focus
+	local retry_ref = ui.ref()
+	if wants_focus then
+		ui.effect(function()
+			if state_key(read) ~= "failed" or not wants_focus() then
+				return
+			end
+			ui.after(0, function()
+				local retry = retry_ref:peek()
+				if retry and wants_focus() then
+					retry:focus({ scroll = false })
+				end
+			end)
+		end)
+	end
 	return ui.switch(function(): string
 		return state_key(read)
 	end, {
@@ -565,18 +591,18 @@ local Pane = ui.component(function(props: { read: () -> Snapshot, dispatch: Disp
 			return loading_view(leading)
 		end,
 		failed = function(): Node
-			return with_tabs(leading, error_view(read, dispatch))
+			return with_tabs(leading, error_view(read, dispatch, retry_ref))
 		end,
 		ready = function(): Node
-			return ready_view(read, dispatch, leading)
+			return ready_view(props)
 		end,
 	})
 end)
 
 local M = {}
 
-function M.view(read: any, dispatch: Dispatch, leading: (() -> Node)?): Node
-	return Pane { read = snapshot_reader(read), dispatch = dispatch, leading = leading }
+function M.view(read: any, dispatch: Dispatch, leading: (() -> Node)?, footer: (() -> Footer?)?, wants_focus: (() -> boolean)?): Node
+	return Pane { read = snapshot_reader(read), dispatch = dispatch, leading = leading, footer = footer, wants_focus = wants_focus }
 end
 
 M.skeleton_bar = skeleton_bar

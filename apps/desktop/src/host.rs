@@ -2940,6 +2940,16 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         }
         "set_layout" => Some(Msg::SetLayout(parse_layout(as_text(value?)?)?)),
         "scroll_applied" => Some(Msg::ScrollApplied(as_u64(value?)?)),
+        "open_next_pending" => Some(Msg::OpenNextPending),
+        "mark_completed_review" => Some(Msg::MarkCompletedReview),
+        "open_completed_comments" => Some(Msg::OpenCompletedComments),
+        "open_footer_workspace" => {
+            let target = value?;
+            Some(Msg::OpenFooterWorkspace {
+                project: PathBuf::from(as_text(target.field("project")?)?),
+                workspace: as_text(target.field("workspace")?)?.to_owned(),
+            })
+        }
         "next_change" => Some(Msg::NextChange {
             from_row: row_arg(state, value?)?,
         }),

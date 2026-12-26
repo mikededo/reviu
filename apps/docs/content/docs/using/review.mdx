@@ -45,7 +45,7 @@ Reviu keeps two marks apart on purpose.
 - **Visto** (`v`) belongs to a file. It is how you keep your place. A rebase that only moves line numbers keeps the mark. If the agent really changes that file, the mark disappears and only that file comes back, with a short label such as «12 líneas nuevas» or «3 quitadas». Its header control switches between only what is new and the whole change; that choice lasts while the file is open.
 - **Marcar como revisada** belongs to the task. It is your verdict on the revision you are looking at. If the code moves, the workspace shows new changes.
 
-Reading every file does not mark the task as reviewed, and neither does reading its guide.
+Reading every file does not mark the task as reviewed, and neither does reading its guide. When every file in the task’s full comparison is seen, the changes tree footer says **Todo visto** and offers the next step: **Marcar como revisada** if there is no feedback waiting, or **Revisar comentarios** if a comment or general note has not been sent. Once the task is reviewed or its feedback has been sent, **Siguiente: workspace** opens the next pending workspace. The button includes the project name when it leads to another project. With nothing pending left, the footer says **No queda nada por revisar**. Press `w` on a workspace to open the next pending one before or after finishing, or use **Abrir el siguiente workspace pendiente** in `⌘K`.
 
 ## See only what changed
 

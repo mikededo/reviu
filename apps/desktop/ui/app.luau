@@ -154,6 +154,8 @@ end
 Shortcuts.listen("workspace", function(action: string): boolean
 	if action == "toggle_comments" then
 		Comments.toggle_list(dispatch)
+	elseif action == "open_next_pending" then
+		dispatch("open_next_pending")
 	else
 		dispatch("set_tab", string.sub(action, 5))
 	end

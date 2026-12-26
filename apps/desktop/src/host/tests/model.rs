@@ -165,7 +165,7 @@ fn assert_matches_full(desktop: &Desktop, system_dark: bool) {
     );
 }
 
-fn build_counts(desktop: &Desktop) -> [u64; 9] {
+fn build_counts(desktop: &Desktop) -> [u64; 10] {
     let publisher = desktop.model_publisher.borrow();
     [
         publisher.build_count(Section::Scalars),
@@ -177,6 +177,7 @@ fn build_counts(desktop: &Desktop) -> [u64; 9] {
         publisher.build_count(Section::Palette),
         publisher.build_count(Section::Themes),
         publisher.build_count(Section::Guide),
+        publisher.build_count(Section::ReviewFooter),
     ]
 }
 
@@ -480,15 +481,27 @@ fn palette_changes_rebuild_only_the_palette_section() {
     assert_eq!(closed[6], moved[6] + 1, "palette close rebuilds it");
     assert_eq!(&closed[..6], &moved[..6]);
     desktop.apply(Msg::ToggleDisplayedReview);
-    assert_ne!(
-        closed[3],
-        build_counts(&desktop)[3],
-        "header status changed"
+    let reviewed = build_counts(&desktop);
+    assert_ne!(closed[3], reviewed[3], "header status changed");
+    assert_eq!(
+        reviewed[5], closed[5],
+        "review status does not rebuild code"
     );
     assert_eq!(
-        closed[5],
-        build_counts(&desktop)[5],
-        "review status is not a code input"
+        reviewed[9], closed[9],
+        "unseen files have no completion footer"
+    );
+
+    desktop.apply(Msg::ToggleSeen(0));
+    desktop.apply(Msg::ToggleSeen(1));
+    let finished = build_counts(&desktop);
+    desktop.apply(Msg::ToggleDisplayedReview);
+    let unmarked = build_counts(&desktop);
+    assert_eq!(unmarked[5], finished[5], "code is still unchanged");
+    assert_eq!(
+        unmarked[9],
+        finished[9] + 1,
+        "only the footer changes in code"
     );
     assert_matches_full(&desktop, true);
     assert_eq!(app.error(), None);

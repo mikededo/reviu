@@ -30,6 +30,7 @@ pub(crate) enum Section {
     Header,
     Comparison,
     Code,
+    ReviewFooter,
     Guide,
     Palette,
     Themes,
@@ -91,6 +92,9 @@ struct CachedModel {
     header: Cached<HeaderInput>,
     comparison: Cached<ComparisonInput>,
     code: Cached<CodeInput>,
+    progress: view::TreeProgress,
+    review_footer: Cached<Option<view::TreeFooter>>,
+    next_pending: NextPending,
     files: Cached<super::files::FilesInput>,
     guide: Cached<super::guide::GuideInput>,
     palette: Cached<Option<PaletteState>>,
@@ -281,6 +285,25 @@ impl ThemeCache {
     }
 }
 
+#[derive(Default)]
+enum NextPending {
+    #[default]
+    Unread,
+    Read(Option<view::PendingWorkspace>),
+}
+
+impl NextPending {
+    fn get(&mut self, state: &AppState) -> Option<view::PendingWorkspace> {
+        if matches!(self, Self::Unread) {
+            *self = Self::Read(view::next_pending_workspace(state));
+        }
+        match self {
+            Self::Unread => None,
+            Self::Read(pending) => pending.clone(),
+        }
+    }
+}
+
 impl Publisher {
     pub(crate) fn publish(
         &mut self,
@@ -294,6 +317,9 @@ impl Publisher {
             let mut theme_cache = ThemeCache::default();
             let themes_value = theme_cache.build(state);
             let mut sidebar_connectors = SidebarConnectors::default();
+            let progress = view::tree_progress(state);
+            let mut next_pending = NextPending::default();
+            let footer = view::tree_footer_with(state, progress, || next_pending.get(state));
             let model = CachedModel {
                 scalars: ScalarInput::capture(state, system_dark),
                 #[cfg(test)]
@@ -318,8 +344,11 @@ impl Publisher {
                 comparison: Cached::new(ComparisonInput::capture(state), comparison_value(state)),
                 code: Cached::new(
                     CodeInput::capture(state, code_version, rows_version),
-                    code_value(state, code_version, rows_version),
+                    code_value(state, code_version, rows_version, progress),
                 ),
+                progress,
+                review_footer: Cached::new(footer.clone(), footer_value(footer.as_ref())),
+                next_pending,
                 files: Cached::passive(
                     super::files::FilesInput::capture(state),
                     super::files::section(state),
@@ -353,6 +382,7 @@ impl Publisher {
             changed = true;
         }
         if !model.sidebar.input.matches(state) {
+            model.next_pending = NextPending::Unread;
             model.sidebar.replace(
                 SidebarInput::capture(state),
                 sidebar_projection(state, &mut model.sidebar_connectors),
@@ -386,11 +416,19 @@ impl Publisher {
         }
         if !model.code.input.matches(state, code_version, rows_version) {
             model.code.input.update(state, code_version, rows_version);
-            model.code.value = code_value(state, code_version, rows_version);
+            model.progress = view::tree_progress(state);
+            model.code.value = code_value(state, code_version, rows_version, model.progress);
             #[cfg(test)]
             {
                 model.code.builds += 1;
             }
+            changed = true;
+        }
+        let footer =
+            view::tree_footer_with(state, model.progress, || model.next_pending.get(state));
+        if model.review_footer.input != footer {
+            let value = footer_value(footer.as_ref());
+            model.review_footer.replace(footer, value);
             changed = true;
         }
         if !model.files.input.matches(state) {
@@ -437,6 +475,7 @@ impl Publisher {
             ("header", &mut model.header.value),
             ("comparison", &mut model.comparison.value),
             ("code", &mut model.code.value),
+            ("review_footer", &mut model.review_footer.value),
             ("files", &mut model.files.value),
             ("guide", &mut model.guide.value),
             ("palette", &mut model.palette.value),
@@ -466,6 +505,7 @@ impl Publisher {
             Section::Header => model.header.builds,
             Section::Comparison => model.comparison.builds,
             Section::Code => model.code.builds,
+            Section::ReviewFooter => model.review_footer.builds,
             Section::Guide => model.guide.builds,
             Section::Palette => model.palette.builds,
             Section::Themes => model.themes.builds,
@@ -529,6 +569,7 @@ impl CachedModel {
             ("header", self.header.value.clone()),
             ("comparison", self.comparison.value.clone()),
             ("code", self.code.value.clone()),
+            ("review_footer", self.review_footer.value.clone()),
             ("files", self.files.value.clone()),
             ("guide", self.guide.value.clone()),
             ("palette", self.palette.value.clone()),

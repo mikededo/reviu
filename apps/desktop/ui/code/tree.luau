@@ -416,7 +416,21 @@ local function collapse_all_button(get_model: () -> any, dispatch: Dispatch): No
 	}
 end
 
-local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, current: () -> number?, leading: (() -> Node)? }): Node
+export type Footer = {
+	kind: string,
+	label: string,
+	button: string?,
+	target: { project: string, workspace: string }?,
+}
+
+local Tree = ui.component(function(props: {
+	model: any,
+	dispatch: Dispatch,
+	current: () -> number?,
+	leading: (() -> Node)?,
+	footer: (() -> Footer?)?,
+	wants_focus: (() -> boolean)?,
+}): Node
 	local get_model = model_reader(props.model)
 	local dispatch = props.dispatch
 	local current_file = props.current
@@ -455,6 +469,11 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 	local selected_count = ui.computed(function(): number
 		local value: any = get_model().selected_count
 		return if type(value) == "number" then value else 0
+	end)
+
+	local footer_state = ui.computed(function(): Footer?
+		local read = props.footer
+		return if read and selected_count:get() <= 1 then read() else nil
 	end)
 
 	local workspace_key = ui.computed(function(): string
@@ -830,100 +849,250 @@ local Tree = ui.component(function(props: { model: any, dispatch: Dispatch, curr
 		})
 	end
 
-	local batch_button = Button {
-		h = 24,
-		px = "$space.4",
-		py = 0,
-		shrink = 0,
-		border = 1,
-		border_color = "$border.strong",
-		bg = "$surface.raised",
-		color = "$text.primary",
-		font = "$font.sans",
-		text_size = "$font.size.sm",
-		weight = "$font.weight.medium",
-		hover = { bg = "$pressed" },
-		focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2 },
-		disabled = function(): boolean
-			return review_disabled()
-		end,
-		on_click = function()
-			if not review_disabled() then
-				dispatch("mark_selected_seen")
+	local function batch_button(): Node
+		return Button {
+			h = 24,
+			px = "$space.4",
+			py = 0,
+			shrink = 0,
+			border = 1,
+			border_color = "$border.strong",
+			bg = "$surface.raised",
+			color = "$text.primary",
+			font = "$font.sans",
+			text_size = "$font.size.sm",
+			weight = "$font.weight.medium",
+			hover = { bg = "$pressed" },
+			focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2 },
+			disabled = function(): boolean
+				return review_disabled()
+			end,
+			on_click = function()
+				if not review_disabled() then
+					dispatch("mark_selected_seen")
+				end
+			end,
+			"Marcar vistos",
+		}
+	end
+
+	local function progress_track(): Node
+		return ui.div {
+			id = "tree-progress-track",
+			w_full = true,
+			h = 3,
+			mt = "$space.4",
+			rounded = ui.raw(2, "the mockup's progress bar radius is 2px"),
+			bg = "$pressed",
+			overflow = "hidden",
+			ui.div {
+				id = "tree-progress-fill",
+				h_full = true,
+				rounded = ui.raw(2, "the mockup's progress bar radius is 2px"),
+				bg = "$success",
+				opacity = 0.8,
+				w = function(): string
+					return string.format("%.2f%%", fill:get() * 100)
+				end,
+			},
+		}
+	end
+
+	local wants_focus = props.wants_focus
+	if wants_focus then
+		ui.effect(function()
+			if not wants_focus() then
+				return
 			end
-		end,
-		"Marcar vistos",
-	}
+			ui.after(0, function()
+				if not wants_focus() then
+					return
+				end
+				local first = rows:peek()[1]
+				local ref = if first then row_refs[first.path] else nil
+				local row = if ref then ref:peek() else nil
+				if row and row:focus({ scroll = false }) then
+					return
+				end
+				local filter = filter_ref:peek()
+				if filter then
+					filter:focus({ scroll = false })
+				end
+			end)
+		end)
+	end
+
+	local action_ref = ui.ref()
+	local focused_action: string? = nil
+	local action_key = ui.computed(function(): string?
+		local footer = footer_state:get()
+		if not footer or not footer.button then
+			return nil
+		end
+		local target = footer.target
+		return string.format("%q;%q;%q;%q", workspace_key:get(), footer.kind,
+			if target then target.project else "", if target then target.workspace else "")
+	end)
+	ui.effect(function()
+		local key = action_key:get()
+		if focused_action == nil or focused_action == key then
+			return
+		end
+		focused_action = nil
+		ui.after(0, function()
+			if key ~= action_key:peek() then
+				return
+			end
+			local button = action_ref:peek()
+			if button and button:focus({ scroll = false }) then
+				return
+			end
+			if #rows:peek() > 0 then
+				focus_index(rows, cursor, list_ref, row_refs, pinned_row:peek() or 1)
+			else
+				local filter = filter_ref:peek()
+				if filter then
+					filter:focus()
+				end
+			end
+		end)
+	end)
+
+	local function footer_button(key: string): Node
+		local footer = footer_state:peek()
+		if not footer or not footer.button then
+			return ui.div {}
+		end
+		local target = footer.target
+		local kind = footer.kind
+		return Button {
+			id = "tree-footer-action",
+			ref = action_ref,
+			label = function(): string
+				local now = footer_state:get()
+				return if now and now.button then now.button else ""
+			end,
+			h = ui.raw(22, "small action centered on the footer text"),
+			max_w = if target then "72%" else nil,
+			min_w = 0,
+			px = "$space.3",
+			py = 0,
+			border = 1,
+			border_color = "$border.strong",
+			bg = "$surface.raised",
+			color = "$text.primary",
+			hover = { bg = "$pressed" },
+			active = { bg = "$pressed" },
+			focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2 },
+			cursor = "pointer",
+			on_focus = function()
+				focused_action = key
+			end,
+			on_blur = function()
+				if action_key:peek() == key then
+					focused_action = nil
+				end
+			end,
+			on_click = function()
+				if kind == "mark_reviewed" then
+					dispatch("mark_completed_review")
+				elseif kind == "review_comments" then
+					dispatch("open_completed_comments")
+				elseif target then
+					dispatch("open_footer_workspace", {
+						project = target.project,
+						workspace = target.workspace,
+						focus_tree = focused_action == key,
+					})
+				end
+			end,
+			ui.text {
+				function(): string
+					local now = footer_state:get()
+					return if now and now.button then now.button else ""
+				end,
+				literal = true,
+				truncate = true,
+				min_w = 0,
+				text_size = "$font.size.sm",
+				weight = "$font.weight.medium",
+				color = "$text.primary",
+			},
+		}
+	end
+
+	local function feedback_label(): boolean
+		local footer = footer_state:get()
+		return footer ~= nil and footer.kind == "review_comments"
+	end
+
+	local function footer_label(): string
+		if not progress_visible:get() then
+			return `{selected_count:get()} seleccionados`
+		end
+		local footer = footer_state:get()
+		if footer then
+			return footer.label
+		end
+		return if get_model().state == "preview" then "Cargando más archivos…" else "Archivos cambiados"
+	end
+
+	local footer_trailing = ui.computed(function(): string?
+		if not progress_visible:get() then
+			return "batch"
+		end
+		return if footer_state:get() == nil then "count" else action_key:get()
+	end)
 
 	local footer = ui.column {
 		id = "tree-footer",
 		w_full = true,
 		shrink = 0,
+		h = function(): number
+			return (ui.theme.get("font.line.sm") :: number) + Metrics.group() * 3 + 3
+		end,
 		px = "$reviu.size.contentInset",
 		py = "$space.4",
-		ui.show(function(): boolean
-			return not progress_visible:get()
-		end, ui.row {
+		ui.row {
 			w_full = true,
+			h = "$font.line.sm",
 			items = "center",
-			justify = "between",
-			gap = "$space.4",
+			gap = "$space.3",
 			ui.text {
-				function(): string
-					return `{selected_count:get()} seleccionados`
-				end,
+				id = "tree-footer-label",
+				footer_label,
+				literal = true,
+				live = "polite",
+				wrap = feedback_label,
+				grow = 1,
+				min_w = 0,
 				text_size = "$font.size.sm",
 				color = "$text.tertiary",
-				line_height = "$font.line.sm",
+				line_height = function(): number
+					return if feedback_label() then 13 else ui.theme.get("font.line.sm") :: number
+				end,
 			},
-			batch_button,
-		}, ui.column {
-			w_full = true,
-			ui.row {
-				w_full = true,
-				items = "center",
-				justify = "between",
-				gap = "$space.4",
-				ui.text {
-					function(): string
-						return if get_model().state == "preview" then "Cargando más archivos…" else "Archivos cambiados"
-					end,
-					text_size = "$font.size.sm",
-					color = "$text.tertiary",
-					line_height = "$font.line.sm",
-				},
-				ui.text {
-					function(): string
-						if get_model().state == "preview" then
-							return ""
-						end
-						return `{seen_count:get()}/{file_count:get()} vistos`
-					end,
-					text_size = "$font.size.sm",
-					color = "$text.tertiary",
-					line_height = "$font.line.sm",
-				},
-			},
-			ui.div {
-				id = "tree-progress-track",
-				w_full = true,
-				h = 3,
-				mt = "$space.4",
-				rounded = ui.raw(2, "the mockup's progress bar radius is 2px"),
-				bg = "$pressed",
-				overflow = "hidden",
-				ui.div {
-					id = "tree-progress-fill",
-					h_full = true,
-					rounded = ui.raw(2, "the mockup's progress bar radius is 2px"),
-					bg = "$success",
-					opacity = 0.8,
-					w = function(): string
-						return string.format("%.2f%%", fill:get() * 100)
-					end,
-				},
-			},
-		}),
+			ui.presence(footer_trailing, function(key: string): Node
+				if key == "batch" then
+					return batch_button()
+				elseif key == "count" then
+					return ui.text {
+						id = "tree-footer-count",
+						function(): string
+							return if get_model().state == "preview" then "" else `{seen_count:get()}/{file_count:get()} vistos`
+						end,
+						text_size = "$font.size.sm",
+						color = "$text.tertiary",
+						line_height = "$font.line.sm",
+						shrink = 0,
+					}
+				end
+				return footer_button(key)
+			end),
+		},
+		ui.show(function(): boolean
+			return progress_visible:get() and not feedback_label()
+		end, progress_track),
 	}
 
 	return ui.column {
@@ -1005,8 +1174,8 @@ end)
 
 local M = {}
 
-function M.view(model: any, dispatch: Dispatch, current: () -> number?, leading: (() -> Node)?): Node
-	return Tree { model = model, dispatch = dispatch, current = current, leading = leading }
+function M.view(model: any, dispatch: Dispatch, current: () -> number?, leading: (() -> Node)?, footer: (() -> Footer?)?, wants_focus: (() -> boolean)?): Node
+	return Tree { model = model, dispatch = dispatch, current = current, leading = leading, footer = footer, wants_focus = wants_focus }
 end
 
 M.CHEVRON = CHEVRON

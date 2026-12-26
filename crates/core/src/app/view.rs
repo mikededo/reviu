@@ -112,6 +112,16 @@ pub struct SidebarLevel {
 }
 
 pub fn sidebar(state: &AppState) -> Vec<SidebarProject> {
+    sidebar_at_depth(state, SidebarDepth::Visible)
+}
+
+#[derive(Clone, Copy)]
+enum SidebarDepth {
+    Visible,
+    Full,
+}
+
+fn sidebar_at_depth(state: &AppState, depth: SidebarDepth) -> Vec<SidebarProject> {
     let live = state.repo.ready();
     let mut projects: Vec<_> = state
         .projects
@@ -119,7 +129,7 @@ pub fn sidebar(state: &AppState) -> Vec<SidebarProject> {
         .map(|slot| {
             let key = state.project_key(slot);
             if let Some(repo) = live.filter(|repo| repo.root == key) {
-                return live_sidebar(state, repo);
+                return live_sidebar(state, repo, depth);
             }
             let (repo, loading) = match &slot.overview {
                 Load::Ready(overview) => (Some(&overview.repo), ProjectState::Ready),
@@ -134,6 +144,7 @@ pub fn sidebar(state: &AppState) -> Vec<SidebarProject> {
                     &overview.workspaces,
                     &overview.parents,
                     &overview.bookmarks,
+                    depth,
                 );
             }
             project
@@ -142,13 +153,13 @@ pub fn sidebar(state: &AppState) -> Vec<SidebarProject> {
     if let Some(repo) = live
         && !projects.iter().any(|project| project.live)
     {
-        projects.push(live_sidebar(state, repo));
+        projects.push(live_sidebar(state, repo, depth));
     }
     projects.sort_by_key(|project| project.inert);
     projects
 }
 
-fn live_sidebar(state: &AppState, repo: &Repo) -> SidebarProject {
+fn live_sidebar(state: &AppState, repo: &Repo, depth: SidebarDepth) -> SidebarProject {
     let mut project = sidebar_project(
         state,
         &repo.root,
@@ -163,6 +174,7 @@ fn live_sidebar(state: &AppState, repo: &Repo) -> SidebarProject {
         &state.workspaces,
         &state.parents,
         &state.bookmarks,
+        depth,
     );
     project
 }
@@ -197,6 +209,7 @@ fn sidebar_rows(
     entries: &[WorkspaceEntry],
     parents: &BTreeMap<String, WorkspaceParent>,
     bookmarks: &BTreeMap<String, WorkspaceBookmarks>,
+    depth: SidebarDepth,
 ) {
     let mut rows = Vec::new();
     let mut bookmark_rows = Vec::new();
@@ -242,7 +255,7 @@ fn sidebar_rows(
             project.empty.push(item);
         }
     }
-    let forest = sidebar_forest(state, &project.path, rows, parents);
+    let forest = sidebar_forest(state, &project.path, rows, parents, depth);
     project.rows = with_levels(state, &project.path, project.live, forest, bookmarks);
     project.bookmark_rows =
         with_levels(state, &project.path, project.live, bookmark_rows, bookmarks);
@@ -285,6 +298,7 @@ fn sidebar_forest(
     root: &Path,
     rows: Vec<SidebarItem>,
     parents: &BTreeMap<String, WorkspaceParent>,
+    depth: SidebarDepth,
 ) -> Vec<SidebarItem> {
     let in_forest = |row: &SidebarItem| !row.stats.is_some_and(|stats| stats.files == 0);
     let indices: BTreeMap<_, _> = rows
@@ -323,9 +337,10 @@ fn sidebar_forest(
             }
             row.more = descendants.len() as u32;
             row.open = row.more > 0
-                && state
-                    .open_stacks
-                    .contains(&(root.to_owned(), row.name.clone()));
+                && (matches!(depth, SidebarDepth::Full)
+                    || state
+                        .open_stacks
+                        .contains(&(root.to_owned(), row.name.clone())));
             let open = row.open;
             output.push(row);
             if open {
@@ -1849,6 +1864,175 @@ pub fn tree_progress(state: &AppState) -> TreeProgress {
         } else {
             seen as f64 / files as f64
         },
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum TreeFooterKind {
+    MarkReviewed,
+    ReviewComments,
+    NextPending,
+    NothingPending,
+}
+
+impl TreeFooterKind {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::MarkReviewed => "mark_reviewed",
+            Self::ReviewComments => "review_comments",
+            Self::NextPending => "next_pending",
+            Self::NothingPending => "nothing_pending",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TreeFooter {
+    pub kind: TreeFooterKind,
+    pub label: String,
+    pub button: Option<String>,
+    pub target: Option<PendingWorkspace>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PendingWorkspace {
+    pub project: PathBuf,
+    pub name: String,
+    pub project_label: String,
+}
+
+fn project_items(project: &SidebarProject) -> impl Iterator<Item = &SidebarItem> {
+    project
+        .rows
+        .iter()
+        .chain(&project.empty)
+        .chain(&project.bookmark_rows)
+        .filter(|item| item.level.is_none())
+}
+
+fn is_pending(item: &SidebarItem) -> bool {
+    !item.hidden
+        && matches!(
+            item.status,
+            ReviewStatus::Unreviewed | ReviewStatus::NewChanges
+        )
+        && item.stats.is_some_and(|stats| stats.files > 0)
+}
+
+pub fn next_pending_workspace(state: &AppState) -> Option<PendingWorkspace> {
+    let Route::Workspace { name: current, .. } = &state.route else {
+        return None;
+    };
+    let root = &state.repo.ready()?.root;
+    let projects = sidebar_at_depth(state, SidebarDepth::Full);
+    let select = |project: &SidebarProject, item: &SidebarItem| PendingWorkspace {
+        project: project.path.clone(),
+        name: item.name.clone(),
+        project_label: project.name.clone(),
+    };
+    if let Some(project) = projects.iter().find(|project| project.path == *root) {
+        let items: Vec<_> = project_items(project).collect();
+        let start = items
+            .iter()
+            .position(|item| item.name == *current)
+            .map_or(0, |index| index + 1);
+        if let Some(item) = items[start..]
+            .iter()
+            .chain(&items[..start])
+            .copied()
+            .find(|item| item.name != *current && is_pending(item))
+        {
+            return Some(select(project, item));
+        }
+    }
+    projects
+        .iter()
+        .filter(|project| project.path != *root)
+        .find_map(|project| {
+            let item = project_items(project).find(|item| is_pending(item))?;
+            Some(select(project, item))
+        })
+}
+
+pub fn tree_footer(state: &AppState) -> Option<TreeFooter> {
+    tree_footer_with(state, tree_progress(state), || {
+        next_pending_workspace(state)
+    })
+}
+
+pub fn tree_footer_with(
+    state: &AppState,
+    progress: TreeProgress,
+    next_pending: impl FnOnce() -> Option<PendingWorkspace>,
+) -> Option<TreeFooter> {
+    let Route::Workspace { name, .. } = &state.route else {
+        return None;
+    };
+    let open = state.open.as_ref().filter(|open| open.name == *name)?;
+    if open.comparison != Comparison::Task
+        || open.pending_comparison.is_some()
+        || open.selected.len() > 1
+        || progress.files == 0
+        || progress.seen != progress.files
+    {
+        return None;
+    }
+    let diff = open.diff.ready()?;
+    let entry = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == open.name)?;
+    if entry.review_error.is_some() {
+        return None;
+    }
+    let feedback = match entry.review.drafts.len() {
+        0 if entry.review.note.trim().is_empty() => None,
+        0 => Some("feedback sin enviar".to_owned()),
+        1 => Some("1 comentario sin enviar".to_owned()),
+        drafts => Some(format!("{drafts} comentarios sin enviar")),
+    };
+    if let Some(feedback) = feedback {
+        return Some(TreeFooter {
+            kind: TreeFooterKind::ReviewComments,
+            label: format!("Todo visto · {feedback}"),
+            button: Some("Revisar comentarios".into()),
+            target: None,
+        });
+    }
+    match entry.review.status(&diff.range.head) {
+        ReviewStatus::Reviewed | ReviewStatus::FeedbackSent => {
+            if let Some(pending) = next_pending() {
+                let name = if state
+                    .repo
+                    .ready()
+                    .is_some_and(|repo| repo.root == pending.project)
+                {
+                    pending.name.clone()
+                } else {
+                    format!("{} / {}", pending.project_label, pending.name)
+                };
+                Some(TreeFooter {
+                    kind: TreeFooterKind::NextPending,
+                    label: "Todo visto".into(),
+                    button: Some(format!("Siguiente: {name}")),
+                    target: Some(pending),
+                })
+            } else {
+                Some(TreeFooter {
+                    kind: TreeFooterKind::NothingPending,
+                    label: "No queda nada por revisar".into(),
+                    button: None,
+                    target: None,
+                })
+            }
+        }
+        ReviewStatus::Unreviewed | ReviewStatus::NewChanges => Some(TreeFooter {
+            kind: TreeFooterKind::MarkReviewed,
+            label: "Todo visto".into(),
+            button: Some("Marcar como revisada".into()),
+            target: None,
+        }),
     }
 }
 

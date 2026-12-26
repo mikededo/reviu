@@ -71,6 +71,12 @@ const BINDINGS: &[Binding] = &[
     bare(Surface::Workspace, "1", "tab_code", "Ir a Cambios"),
     bare(Surface::Workspace, "2", "tab_guide", "Ir a Guía"),
     bare(Surface::Workspace, "3", "tab_files", "Ir a Código"),
+    bare(
+        Surface::Workspace,
+        "w",
+        "open_next_pending",
+        "Abrir el siguiente workspace pendiente",
+    ),
     bare(Surface::Code, "j", "next_file", "Archivo siguiente"),
     bare(Surface::Code, "k", "prev_file", "Archivo anterior"),
     bare(Surface::Code, "n", "next_change", "Cambio siguiente"),

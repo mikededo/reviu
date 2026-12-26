@@ -396,6 +396,13 @@ fn close_panel(state: &mut AppState) -> Vec<Effect> {
     Vec::new()
 }
 
+pub(super) fn show_panel(state: &mut AppState) -> Vec<Effect> {
+    if state.feedback.open.is_some() {
+        return Vec::new();
+    }
+    open_panel(state)
+}
+
 fn open_panel(state: &mut AppState) -> Vec<Effect> {
     let Some((repo, entry)) = active(state) else {
         return close_panel(state);
