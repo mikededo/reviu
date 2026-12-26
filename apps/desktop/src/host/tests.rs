@@ -439,6 +439,7 @@ struct FakeVcs {
     diff: DiffFn,
     preview: Option<Diff>,
     base_file: Option<String>,
+    file_at_gate: Option<Arc<Gate>>,
     files: Vec<RepoPath>,
     list_error: Mutex<Option<String>>,
     revisions_error: Mutex<Option<String>>,
@@ -561,6 +562,9 @@ impl Vcs for FakeVcs {
         path: &reviu_core::domain::workspace::RepoPath,
     ) -> Result<String, PortError> {
         self.log.push(format!("file:{revision}:{path}"));
+        if let Some(gate) = &self.file_at_gate {
+            gate.wait();
+        }
         self.base_file
             .clone()
             .ok_or_else(|| port_err("missing base".into()))
@@ -973,6 +977,7 @@ fn harness() -> Harness {
             refs: Mutex::new(None),
             stack: None,
             base_file: None,
+            file_at_gate: None,
             files: Vec::new(),
             list_error: Mutex::new(None),
             revisions_error: Mutex::new(None),

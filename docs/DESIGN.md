@@ -7,6 +7,7 @@
 ## Colors
 
 Reserve amber for the guide and blue for the reviewer’s own notes. Keep additions and deletions distinct from both. Use the same meanings in light and dark themes. Choose roles from [the theme](../apps/desktop/ui/ds/theme.luau), not literal colours. Green marks additions and completed states, red marks deletions and errors, the accent marks controls and selection, and warnings are neutral.
+Changed words sit on a stronger add or delete wash; lines whose only change is spaces fade their code while the gutter, selection and labels stay full, and moved lines keep a quieter red or green with a solid label of at most half the code cell at the row’s end.
 
 An included theme maps its own palette onto these roles: its amber for the guide, its blue for notes, and a third hue for the accent. Show a theme with its own colours wherever it is offered, never with the applied ones.
 

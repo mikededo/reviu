@@ -11,6 +11,21 @@ export type SyntaxSpan = {
 	token: string,
 }
 
+export type TextMark = {
+	start: number,
+	finish: number,
+}
+
+export type Treatment = "plain" | "whitespace" | "moved"
+
+export type MoveLink = {
+	label: string,
+	path: string,
+	side: "old" | "new",
+	line: number,
+	clickable: boolean,
+}
+
 -- Without wrapping, the lines of a file move sideways together.
 export type Across = {
 	path: string,
@@ -23,6 +38,9 @@ export type SideLine = {
 	no: number,
 	text: string,
 	no_newline: boolean,
+	treatment: Treatment,
+	marks: { TextMark }?,
+	move_link: MoveLink?,
 	spans: { SyntaxSpan }?,
 }
 
@@ -69,6 +87,9 @@ export type Line = {
 	one_sided: boolean,
 	digits: number,
 	no_newline: boolean,
+	treatment: Treatment,
+	marks: { TextMark }?,
+	move_link: MoveLink?,
 	spans: { SyntaxSpan }?,
 	across: Across?,
 }

@@ -6753,6 +6753,69 @@ fn outside_draft_spans_an_opposite_side_test_in_split_view() {
 }
 
 #[test]
+fn a_move_jump_waits_for_a_test_outline_and_lands_on_the_line() {
+    use reviu_core::app::view::{RowView, row_view};
+    let patch = "\
+diff --git a/a.rs b/a.rs
+--- a/a.rs
++++ b/a.rs
+@@ -1,3 +0,0 @@
+-fn moved_one() {}
+-fn moved_two() {}
+-fn moved_three() {}
+diff --git a/b.test.ts b/b.test.ts
+new file mode 100644
+--- /dev/null
++++ b/b.test.ts
+@@ -0,0 +1,5 @@
++it('case', () => {
++  fn moved_one() {}
++  fn moved_two() {}
++  fn moved_three() {}
++});
+";
+    let mut state = state_with_workspaces(&["a"]);
+    let mut diff = diff_of(&[], "a-head");
+    diff.files = parse_git_patch(patch).expect("fixture patch parses");
+    update(&mut state, Msg::OpenWorkspace("a".into()));
+    let request = open(&state).request;
+    let effects = update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(diff),
+        },
+    );
+    let click = |label: &str| Msg::RevealMove {
+        workspace: "a".into(),
+        path: RepoPath::new("a.rs"),
+        side: Side::Old,
+        line: 1,
+        label: label.into(),
+    };
+    update(&mut state, click("Movido a c.rs:L9"));
+    assert!(
+        open(&state).scroll_to.is_none(),
+        "a label from an earlier diff does not follow the new link"
+    );
+    update(&mut state, click("Movido a b.test.ts:L2"));
+    finish_added_outlines(&mut state, effects);
+    let scroll = open(&state)
+        .scroll_to
+        .expect("outline arrival replays the move");
+    let Some(RowView::Line {
+        kind: reviu_core::domain::diff::LineKind::Added,
+        new_no: Some(2),
+        text,
+        ..
+    }) = row_view(&state, scroll.row)
+    else {
+        panic!("not the moved line: {:?}", row_view(&state, scroll.row));
+    };
+    assert_eq!(text, "  fn moved_one() {}");
+}
+
+#[test]
 fn pending_outline_reveal_yields_to_newer_navigation() {
     use reviu_core::domain::review::Anchor;
     let reveal = |id: &str| Msg::RevealDraft {

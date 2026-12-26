@@ -6,6 +6,8 @@ pub use connectors::{
 };
 
 use std::collections::{BTreeMap, HashMap};
+use std::hash::{DefaultHasher, Hash, Hasher};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -16,11 +18,13 @@ use crate::app::file_tree::{TreeKind, TreeRow};
 pub use crate::app::guide_view::*;
 use crate::app::state::guide::{GuideLoad, ResolvedGuide, stop_for_point};
 use crate::app::state::{
-    AppState, Comparison, DiffStats, InstalledUpdate, Load, Route, ThemeDraft, UpdateNotice,
-    WorkspaceEntry, sidebar_pending, workspace_active, workspace_pending, workspace_visible,
+    AppState, Comparison, DiffStats, InstalledUpdate, Load, OpenWorkspace, Route, ThemeDraft,
+    UpdateNotice, WorkspaceEntry, sidebar_pending, workspace_active, workspace_pending,
+    workspace_visible,
 };
 use crate::domain::config::LaunchApp;
 use crate::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
+use crate::domain::diff_detail::{FileDetail, MoveTarget, paired_line, word_marks};
 use crate::domain::review::{
     Anchor, AnchorState, Comment, FileLines, ReviewStatus, Side, Target, file_lines,
     sent_comment_id,
@@ -1614,6 +1618,29 @@ pub fn diff_target(state: &AppState, row: usize, side: Side) -> Option<DiffTarge
     })
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+pub struct TextMark {
+    pub start: usize,
+    pub end: usize,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LineTreatment {
+    Plain,
+    Whitespace,
+    Moved,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct MoveLink {
+    pub label: String,
+    pub path: String,
+    pub side: Side,
+    pub line: u32,
+    pub clickable: bool,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum RowView {
@@ -1663,6 +1690,12 @@ pub enum RowView {
         one_sided: bool,
         digits: u32,
         no_newline: bool,
+        #[serde(skip)]
+        treatment: LineTreatment,
+        #[serde(skip)]
+        marks: Vec<TextMark>,
+        #[serde(skip)]
+        move_link: Option<MoveLink>,
     },
     SplitLine {
         left: Option<SideLine>,
@@ -1684,6 +1717,12 @@ pub struct SideLine {
     #[serde(skip)]
     pub display_offset: DisplayOffset,
     pub no_newline: bool,
+    #[serde(skip)]
+    pub treatment: LineTreatment,
+    #[serde(skip)]
+    pub marks: Vec<TextMark>,
+    #[serde(skip)]
+    pub move_link: Option<MoveLink>,
 }
 
 pub fn row_count(state: &AppState) -> usize {
@@ -2142,15 +2181,28 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
                 text: hunk_text(original),
             })
         }
-        Row::Line { file, hunk, line } => {
+        Row::Line {
+            file,
+            hunk,
+            line: line_index,
+        } => {
             let file_rows = open.rows.file(diff, file)?;
-            let line = file_rows.hunks.get(hunk)?.lines.get(line)?;
+            let lines = &file_rows.hunks.get(hunk)?.lines;
+            let line = lines.get(line_index)?;
             let side = if line.kind == LineKind::Removed {
                 Side::Old
             } else {
                 Side::New
             };
             let (text, display_offset) = display_line(line, test_indent(state, file, hunk, side));
+            let detail = open.displayed_detail().and_then(|detail| detail.file(file));
+            let (treatment, move_link) =
+                line_state(open, detail, line, side, file_rows.path.as_str());
+            let marks = if treatment == LineTreatment::Whitespace {
+                Vec::new()
+            } else {
+                line_marks(lines, line_index, display_offset)
+            };
             Some(RowView::Line {
                 kind: line.kind,
                 old_no: line.old_no,
@@ -2160,6 +2212,9 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
                 one_sided: one_sided(file_rows),
                 digits: gutter_digits(file_rows),
                 no_newline: line.no_newline,
+                treatment,
+                marks,
+                move_link,
             })
         }
         Row::SplitLine {
@@ -2170,9 +2225,35 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
         } => {
             let file_rows = open.rows.file(diff, file)?;
             let lines = &file_rows.hunks.get(hunk)?.lines;
+            let detail = open.displayed_detail().and_then(|detail| detail.file(file));
             let side = |index: Option<usize>, side| {
-                let line = lines.get(index?)?;
-                Some(side_line(line, side, test_indent(state, file, hunk, side)))
+                let line_index = index?;
+                let line = lines.get(line_index)?;
+                let indent = test_indent(state, file, hunk, side);
+                let (text, display_offset) = display_line(line, indent);
+                let (treatment, move_link) =
+                    line_state(open, detail, line, side, file_rows.path.as_str());
+                let marks = if treatment == LineTreatment::Whitespace {
+                    Vec::new()
+                } else {
+                    line_marks(lines, line_index, display_offset)
+                };
+                let no = if side == Side::Old {
+                    line.old_no.or(line.new_no)
+                } else {
+                    line.new_no.or(line.old_no)
+                }
+                .unwrap_or(0);
+                Some(SideLine {
+                    kind: line.kind,
+                    no,
+                    text,
+                    display_offset,
+                    no_newline: line.no_newline,
+                    treatment,
+                    marks,
+                    move_link,
+                })
             };
             let left = side(left, Side::Old);
             let right = side(right, Side::New);
@@ -2434,21 +2515,208 @@ fn gutter_digits(file: &FileDiff) -> u32 {
     line_digits(last)
 }
 
-fn side_line(line: &Line, side: Side, indent: &str) -> SideLine {
-    let no = if side == Side::Old {
-        line.old_no.or(line.new_no)
+pub(crate) fn move_label(source_path: &str, side: Side, target: &MoveTarget) -> String {
+    let prefix = match side {
+        Side::Old => "Movido a",
+        Side::New => "Movido desde",
+    };
+    if target.path.as_str() == source_path {
+        format!("{prefix} L{}", target.line)
     } else {
-        line.new_no.or(line.old_no)
+        format!("{prefix} {}:L{}", target.path.as_str(), target.line)
     }
-    .unwrap_or(0);
-    let (text, display_offset) = display_line(line, indent);
-    SideLine {
-        kind: line.kind,
-        no,
-        text,
-        display_offset,
-        no_newline: line.no_newline,
+}
+
+fn line_state(
+    open: &OpenWorkspace,
+    detail: Option<&FileDetail>,
+    line: &Line,
+    side: Side,
+    source_path: &str,
+) -> (LineTreatment, Option<MoveLink>) {
+    if line.kind == LineKind::Context {
+        return (LineTreatment::Plain, None);
     }
+    let number = match side {
+        Side::Old => line.old_no,
+        Side::New => line.new_no,
+    };
+    let (Some(detail), Some(number)) = (detail, number) else {
+        return (LineTreatment::Plain, None);
+    };
+    let treatment = if detail.is_whitespace(side, number) {
+        LineTreatment::Whitespace
+    } else if detail.is_moved(side, number) {
+        LineTreatment::Moved
+    } else {
+        LineTreatment::Plain
+    };
+    let move_link = detail.move_link(side, number).map(|target| MoveLink {
+        label: move_label(source_path, side, target),
+        path: source_path.to_string(),
+        side,
+        line: number,
+        clickable: open.rows.row_of_file(target.file).is_some(),
+    });
+    (treatment, move_link)
+}
+
+fn hash_line_detail(hasher: &mut DefaultHasher, treatment: LineTreatment, link: Option<&MoveLink>) {
+    let tag = match treatment {
+        LineTreatment::Plain => 0u8,
+        LineTreatment::Whitespace => 1u8,
+        LineTreatment::Moved => 2u8,
+    };
+    tag.hash(hasher);
+    if let Some(link) = link {
+        1u8.hash(hasher);
+        link.label.hash(hasher);
+        link.path.hash(hasher);
+        link.side.hash(hasher);
+        link.line.hash(hasher);
+        link.clickable.hash(hasher);
+    } else {
+        0u8.hash(hasher);
+    }
+}
+
+pub fn row_detail_key(state: &AppState, row: Row) -> u64 {
+    let Some(open) = state.open.as_ref() else {
+        return 0;
+    };
+    let Some(diff) = open.displayed_diff() else {
+        return 0;
+    };
+    let Some(detail) = open.displayed_detail() else {
+        return 0;
+    };
+    let mut hasher = DefaultHasher::new();
+    match row {
+        Row::Line {
+            file,
+            hunk,
+            line: line_index,
+        } => {
+            let Some(file_rows) = open.rows.file(diff, file) else {
+                return 0;
+            };
+            let Some(line) = file_rows
+                .hunks
+                .get(hunk)
+                .and_then(|hunk| hunk.lines.get(line_index))
+            else {
+                return 0;
+            };
+            let side = if line.kind == LineKind::Removed {
+                Side::Old
+            } else {
+                Side::New
+            };
+            let (treatment, link) =
+                line_state(open, detail.file(file), line, side, file_rows.path.as_str());
+            if treatment == LineTreatment::Plain && link.is_none() {
+                return 0;
+            }
+            hash_line_detail(&mut hasher, treatment, link.as_ref());
+        }
+        Row::SplitLine {
+            file,
+            hunk,
+            left,
+            right,
+        } => {
+            let Some(file_rows) = open.rows.file(diff, file) else {
+                return 0;
+            };
+            let mut any = false;
+            for (index, side) in [(left, Side::Old), (right, Side::New)] {
+                let Some(line) = index.and_then(|index| {
+                    file_rows
+                        .hunks
+                        .get(hunk)
+                        .and_then(|hunk| hunk.lines.get(index))
+                }) else {
+                    continue;
+                };
+                let (treatment, link) =
+                    line_state(open, detail.file(file), line, side, file_rows.path.as_str());
+                if treatment == LineTreatment::Plain && link.is_none() {
+                    continue;
+                }
+                any = true;
+                match side {
+                    Side::Old => 0u8.hash(&mut hasher),
+                    Side::New => 1u8.hash(&mut hasher),
+                }
+                hash_line_detail(&mut hasher, treatment, link.as_ref());
+            }
+            if !any {
+                return 0;
+            }
+        }
+        _ => return 0,
+    }
+    hasher.finish()
+}
+
+fn line_marks(lines: &[Line], index: usize, offset: DisplayOffset) -> Vec<TextMark> {
+    let Some(partner) = paired_line(lines, index) else {
+        return Vec::new();
+    };
+    let line = &lines[index];
+    let (removed_index, added_index) = match line.kind {
+        LineKind::Removed => (index, partner),
+        LineKind::Added => (partner, index),
+        LineKind::Context => return Vec::new(),
+    };
+    let marks = word_marks(
+        lines[removed_index].text.as_str(),
+        lines[added_index].text.as_str(),
+    );
+    let ranges = if line.kind == LineKind::Removed {
+        &marks.removed
+    } else {
+        &marks.added
+    };
+    display_marks(line.text.as_str(), offset, ranges)
+}
+
+fn expanded_byte_offsets(text: &str) -> Vec<usize> {
+    let mut offsets = vec![usize::MAX; text.len() + 1];
+    offsets[0] = 0;
+    let mut display = 0usize;
+    let mut column = 0usize;
+    for (index, ch) in text.char_indices() {
+        if ch == '\t' {
+            let spaces = CODE_TAB_WIDTH - column % CODE_TAB_WIDTH;
+            display += spaces;
+            column += spaces;
+        } else {
+            display += ch.len_utf8();
+            column += 1;
+        }
+        offsets[index + ch.len_utf8()] = display;
+    }
+    offsets
+}
+
+fn display_marks(text: &str, offset: DisplayOffset, ranges: &[Range<usize>]) -> Vec<TextMark> {
+    if ranges.is_empty() {
+        return Vec::new();
+    }
+    let offsets = expanded_byte_offsets(text);
+    ranges
+        .iter()
+        .filter_map(|range| {
+            let start = *offsets.get(range.start)?;
+            let end = *offsets.get(range.end)?;
+            if start == usize::MAX || end == usize::MAX {
+                return None;
+            }
+            let (start, end) = offset.span(start, end)?;
+            Some(TextMark { start, end })
+        })
+        .collect()
 }
 
 #[derive(Debug, Clone, PartialEq)]

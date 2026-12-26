@@ -886,9 +886,20 @@ pub(crate) struct Session {
 
 pub(crate) type RevealedTestGaps = BTreeMap<(usize, usize), Vec<std::ops::Range<usize>>>;
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum PendingReveal {
+    Comment(String),
+    Move {
+        path: RepoPath,
+        side: Side,
+        line: u32,
+        label: String,
+    },
+}
+
 #[derive(Default, Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Outlines {
-    pub pending_reveal: Option<(usize, String, u64)>,
+    pub pending_reveal: Option<(usize, PendingReveal, u64)>,
     pub pending: BTreeMap<usize, u64>,
     pub needed: Vec<usize>,
     pub loaded: BTreeMap<usize, Option<Arc<Outline>>>,

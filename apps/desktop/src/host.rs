@@ -21,6 +21,7 @@ use reviu_core::app::view;
 use reviu_core::domain::config::LaunchApp;
 use reviu_core::domain::diff::{Diff, LineKind};
 use reviu_core::domain::files::{FileContent, relative_time};
+use reviu_core::domain::review::Side;
 use reviu_core::domain::settings::{FileKind, TestBody};
 use reviu_core::domain::theme::{Appearance, ThemeId};
 use reviu_core::domain::workspace::{CommitId, Repo, RepoPath, Workspace};
@@ -375,7 +376,7 @@ impl std::hash::Hasher for RowIdsHasher {
 
 #[derive(PartialEq, Eq, Hash)]
 enum RowIdentity {
-    Patch(Row, u64, u64, Option<usize>),
+    Patch(Row, u64, u64, Option<usize>, u64),
     TestHeader(RepoPath),
     Test(RepoPath, Option<Box<reviu_core::app::test_outline::Key>>),
 }
@@ -1447,7 +1448,13 @@ impl Desktop {
                     source.path.clone(),
                     open.rows.test_key(file, index).cloned().map(Box::new),
                 ),
-                _ => RowIdentity::Patch(open.rows.source_row(row), fingerprint, expansion, section),
+                _ => RowIdentity::Patch(
+                    open.rows.source_row(row),
+                    fingerprint,
+                    expansion,
+                    section,
+                    reviu_core::app::view::row_detail_key(state, row),
+                ),
             };
             let entry = (token, identity);
             let id = if let Some((id, used)) = ids.get_mut(&entry) {
@@ -2905,6 +2912,7 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "resolve_sent_comment" => drafts::parse_resolve_sent_comment(state, value?),
         "resolve_all_sent" => drafts::parse_resolve_all_sent(state, value?),
         "reveal_sent_comment" => drafts::parse_reveal_sent(state, value?),
+        "reveal_move" => parse_reveal_move(state, value?),
         "scroll_to_composer" => drafts::parse_scroll_to_composer(state, value?),
         "set_line_composer_session" => drafts::parse_line_composer_session(state, value?),
         "set_composer_session" => {
@@ -3072,6 +3080,29 @@ fn parse_layout(value: &str) -> Option<DiffLayout> {
         "unified" => Some(DiffLayout::Unified),
         _ => None,
     }
+}
+
+fn parse_reveal_move(state: &AppState, value: &Value) -> Option<Msg> {
+    let Route::Workspace { name, .. } = &state.route else {
+        return None;
+    };
+    let path = as_text(value.field("path")?)?;
+    if path.is_empty() {
+        return None;
+    }
+    let side = match as_text(value.field("side")?)? {
+        "old" => Side::Old,
+        "new" => Side::New,
+        _ => return None,
+    };
+    let line = u32::try_from(as_u64(value.field("line")?)?).ok()?;
+    Some(Msg::RevealMove {
+        workspace: name.clone(),
+        path: RepoPath::new(path),
+        side,
+        line,
+        label: as_text(value.field("label")?)?.to_string(),
+    })
 }
 
 fn parse_theme(value: &str) -> Option<ThemeChoice> {

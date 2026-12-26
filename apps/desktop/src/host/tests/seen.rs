@@ -1,9 +1,10 @@
 use std::rc::Rc;
 use std::sync::Arc;
 
-use reviu_core::app::state::Msg;
+use reviu_core::app::state::{Comparison, Msg};
+use reviu_core::app::view::{LineTreatment, RowView, row_count, row_view};
 use reviu_core::domain::diff::{Diff, parse_git_patch};
-use reviu_core::domain::review::WorkspaceReview;
+use reviu_core::domain::review::{Side, WorkspaceReview};
 use reviu_core::domain::settings::Settings;
 use reviu_core::domain::workspace::{CommitId, DiffRange};
 use zgx_script::testing::TestApp;
@@ -151,5 +152,476 @@ fn a_reloaded_review_mark_refreshes_the_mounted_file_header() {
         app.tree()
     );
     assert_eq!(app.text("seen-label-0"), "1 línea nueva");
+    assert_eq!(app.error(), None);
+}
+
+fn moved_lines_patch(tail: &str) -> String {
+    let moved = [
+        "fn moved_one() {}",
+        "fn moved_two() {}",
+        "fn moved_three() {}",
+    ];
+    let mut patch = String::from(
+        "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,4 +1,1 @@\n ctx\n-fn moved_one() {}\n-fn moved_two() {}\n-fn moved_three() {}\n",
+    );
+    patch.push_str(
+        "diff --git a/src/b.rs b/src/b.rs\nnew file mode 100644\n--- /dev/null\n+++ b/src/b.rs\n@@ -0,0 +1,13 @@\n",
+    );
+    for line in moved {
+        patch.push('+');
+        patch.push_str(line);
+        patch.push('\n');
+    }
+    for index in 1..=9 {
+        patch.push_str(&format!("+let filler_{index} = {index};\n"));
+    }
+    patch.push_str(&format!("+{tail}\n"));
+    patch
+}
+
+fn harness_with_moved_diff(after: Diff, review: WorkspaceReview) -> Harness {
+    let mut harness = super::harness();
+    let vcs = Arc::get_mut(&mut harness.vcs).expect("unique vcs");
+    vcs.workspaces = Ok(vec![super::workspace("a", "bbbbbbbbbbbb2222")]);
+    vcs.diff = Box::new(move |_, _| Ok(after.clone()));
+    Arc::get_mut(&mut harness.settings)
+        .expect("unique settings")
+        .load = Ok(Settings::default());
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(review);
+    harness
+}
+
+#[test]
+fn a_move_label_opens_a_collapsed_target_file_and_goes_to_the_line() {
+    let after = diff(&moved_lines_patch("let tail = 2;"));
+    let harness = harness_with_moved_diff(after, WorkspaceReview::default());
+    let (desktop, mut app) = open_shell(&harness);
+    let label = r#"#diff-list >> role:button "Movido a src/b.rs:L1""#;
+    assert!(
+        app.wait_until(|app| app.shown(label)),
+        "move label did not render: {}",
+        app.tree()
+    );
+    desktop.apply(Msg::ToggleCollapsed(1));
+    assert!(app.wait_until(|_| {
+        desktop.state.borrow().open.as_ref().is_some_and(|open| {
+            open.collapsed
+                .contains(&reviu_core::domain::workspace::RepoPath::new("src/b.rs"))
+        })
+    }));
+    app.frames(2);
+    app.click(label);
+    assert!(app.wait_until(|_| {
+        desktop.state.borrow().open.as_ref().is_some_and(|open| {
+            !open
+                .collapsed
+                .contains(&reviu_core::domain::workspace::RepoPath::new("src/b.rs"))
+        })
+    }));
+    assert!(app.wait_until(|app| {
+        app.shown(r#"#diff-list >> role:button "Movido desde src/a.rs:L2""#)
+    }));
+    let state = desktop.state.borrow();
+    let open = state.open.as_ref().expect("open");
+    let landed = (0..reviu_core::app::view::row_count(&state)).find_map(|row| {
+        match reviu_core::app::view::row_view(&state, row)? {
+            reviu_core::app::view::RowView::Line {
+                kind: reviu_core::domain::diff::LineKind::Added,
+                new_no: Some(1),
+                text,
+                move_link: Some(link),
+                ..
+            } if text == "fn moved_one() {}" => Some(link.label),
+            _ => None,
+        }
+    });
+    assert_eq!(open.name, "a");
+    assert_eq!(landed.as_deref(), Some("Movido desde src/a.rs:L2"));
+    drop(state);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_move_label_opens_the_seen_fold_that_hides_its_target_line() {
+    let before = diff(&moved_lines_patch("let tail = 1;"));
+    let mut review = WorkspaceReview::default();
+    review.mark_seen(&before.files[1]);
+    let after = diff(&moved_lines_patch("let tail = 2;"));
+    let harness = harness_with_moved_diff(after, review);
+    let (desktop, mut app) = open_shell(&harness);
+    assert!(app.wait_until(|app| {
+        app.find(r#"#diff-list >> role:button "Movido a src/b.rs:L1""#)
+            .is_some()
+    }));
+    {
+        let state = desktop.state.borrow();
+        let open = state.open.as_ref().expect("open");
+        assert!(
+            open.rows.rows.iter().any(|row| matches!(
+                row,
+                reviu_core::app::diff_rows::Row::SeenGap { file: 1, .. }
+            )),
+            "target file has no seen fold"
+        );
+        assert!(
+            !open.rows.rows.iter().any(|row| matches!(
+                row,
+                reviu_core::app::diff_rows::Row::Line {
+                    file: 1,
+                    hunk: 0,
+                    line: 0
+                }
+            )),
+            "target line is not hidden"
+        );
+    }
+    app.click(r#"#diff-list >> role:button "Movido a src/b.rs:L1""#);
+    assert!(app.wait_until(|app| {
+        app.shown(r#"#diff-list >> role:button "Movido desde src/a.rs:L2""#)
+    }));
+    let state = desktop.state.borrow();
+    let open = state.open.as_ref().expect("open");
+    assert!(
+        open.rows.rows.iter().any(|row| matches!(
+            row,
+            reviu_core::app::diff_rows::Row::Line {
+                file: 1,
+                hunk: 0,
+                line: 0
+            }
+        )),
+        "the seen fold still hides the target line"
+    );
+    drop(state);
+    assert_eq!(app.error(), None);
+}
+
+fn large_moved_patch(offset: usize, tail: &str) -> String {
+    let moved = [
+        "fn moved_one() {}",
+        "fn moved_two() {}",
+        "fn moved_three() {}",
+    ];
+    let mut patch = String::from(
+        "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,4 +1,1 @@\n ctx\n-fn moved_one() {}\n-fn moved_two() {}\n-fn moved_three() {}\n",
+    );
+    patch.push_str(&format!(
+        "diff --git a/src/b.rs b/src/b.rs\nnew file mode 100644\n--- /dev/null\n+++ b/src/b.rs\n@@ -0,0 +1,{} @@\n",
+        offset + 4
+    ));
+    for index in 1..=offset {
+        patch.push_str(&format!("+filler_{index:04} = {index};\n"));
+    }
+    for line in moved {
+        patch.push('+');
+        patch.push_str(line);
+        patch.push('\n');
+    }
+    patch.push_str(&format!("+{tail}\n"));
+    patch
+}
+
+fn source_only_moved_patch() -> String {
+    String::from(
+        "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,4 +1,1 @@\n ctx\n-fn moved_one() {}\n-fn moved_two() {}\n-fn moved_three() {}\n",
+    )
+}
+
+fn target_row_of_new_line(state: &reviu_core::app::state::AppState, line: u32) -> Option<usize> {
+    (0..row_count(state)).find(|&row| {
+        matches!(
+            row_view(state, row),
+            Some(RowView::Line {
+                kind: reviu_core::domain::diff::LineKind::Added,
+                new_no: Some(no),
+                text,
+                ..
+            }) if no == line && text.trim() == "fn moved_one() {}"
+        )
+    })
+}
+
+fn landed_on_new_line(desktop: &Rc<Desktop>, app: &mut TestApp, line: u32) -> bool {
+    let Some(row) = ({
+        let state = desktop.state.borrow();
+        target_row_of_new_line(&state, line)
+    }) else {
+        return false;
+    };
+    let gutter = format!("line-gutter-new-{}", row + 1);
+    if app.find(&gutter).is_none() || !app.shown(&gutter) {
+        return false;
+    }
+    let list = app.bounds("diff-list");
+    let target = app.bounds(&gutter);
+    target.y >= list.y - 0.5 && target.y + target.height <= list.y + list.height + 0.5
+}
+
+#[test]
+fn a_rebase_that_shifts_lines_updates_the_move_link_and_lands_on_the_new_line() {
+    let initial = diff(&large_moved_patch(10, "let tail = 1;"));
+    let harness = harness_with_moved_diff(initial, WorkspaceReview::default());
+    let (desktop, mut app) = open_shell(&harness);
+    let old = r#"#diff-list >> role:button "Movido a src/b.rs:L11""#;
+    assert!(
+        app.wait_until(|app| app.shown(old)),
+        "initial move label did not render: {}",
+        app.tree()
+    );
+    let rebased = diff(&large_moved_patch(100, "let tail = 1;"));
+    let request = desktop.state.borrow().open.as_ref().expect("open").request;
+    desktop.apply(Msg::DiffLoaded {
+        request,
+        result: Ok(rebased),
+    });
+    let new = r#"#diff-list >> role:button "Movido a src/b.rs:L101""#;
+    assert!(
+        app.wait_until(|app| app.shown(new) && !app.shown(old)),
+        "rebased move label did not refresh: {}",
+        app.tree()
+    );
+    let target_row = {
+        let state = desktop.state.borrow();
+        target_row_of_new_line(&state, 101).expect("rebased target row")
+    };
+    assert!(
+        target_row > 40,
+        "target row {target_row} starts inside the viewport"
+    );
+    assert!(!app.shown(&format!("line-gutter-new-{}", target_row + 1)));
+    app.click(new);
+    assert!(app.wait_until(|app| landed_on_new_line(&desktop, app, 101)));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_preview_to_complete_diff_rebuilds_the_mounted_source_row_when_its_partner_changes() {
+    let preview = diff(&source_only_moved_patch());
+    let complete = diff(&large_moved_patch(100, "let tail = 1;"));
+    let diff_gate = Arc::new(super::Gate::default());
+    let release_gate = diff_gate.clone();
+    let mut harness = super::harness();
+    let vcs = Arc::get_mut(&mut harness.vcs).expect("unique vcs");
+    vcs.workspaces = Ok(vec![super::workspace("a", "bbbbbbbbbbbb2222")]);
+    vcs.preview = Some(preview);
+    vcs.diff = Box::new(move |_, _| {
+        release_gate.wait();
+        Ok(complete.clone())
+    });
+    Arc::get_mut(&mut harness.settings)
+        .expect("unique settings")
+        .load = Ok(Settings::default());
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(WorkspaceReview::default());
+    let (desktop, mut app) = open_shell(&harness);
+    assert!(app.wait_until(|app| app.shown(r#"#diff-list >> "fn moved_one() {}""#)));
+    assert!(
+        app.find(r#"#diff-list >> role:button "Movido a src/b.rs:L101""#)
+            .is_none()
+    );
+    let source_row = {
+        let state = desktop.state.borrow();
+        (0..row_count(&state))
+            .find(|&row| {
+                matches!(
+                    row_view(&state, row),
+                    Some(RowView::Line { old_no: Some(2), text, .. }) if text == "fn moved_one() {}"
+                )
+            })
+            .expect("preview source row")
+    };
+    diff_gate.release();
+    let label = r#"#diff-list >> role:button "Movido a src/b.rs:L101""#;
+    assert!(
+        app.wait_until(|app| app.shown(label)),
+        "the mounted source row did not rebuild with its partner: {}",
+        app.tree()
+    );
+    {
+        let state = desktop.state.borrow();
+        let again = (0..row_count(&state))
+            .find(|&row| {
+                matches!(
+                    row_view(&state, row),
+                    Some(RowView::Line { old_no: Some(2), text, .. }) if text == "fn moved_one() {}"
+                )
+            })
+            .expect("complete source row");
+        assert_eq!(again, source_row, "the source row moved");
+    }
+    app.click(label);
+    assert!(app.wait_until(|app| landed_on_new_line(&desktop, app, 101)));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_stale_move_click_after_changing_the_comparison_does_nothing() {
+    let initial = diff(&large_moved_patch(20, "let tail = 1;"));
+    let harness = harness_with_moved_diff(initial, WorkspaceReview::default());
+    let (desktop, mut app) = open_shell(&harness);
+    let label = r#"#diff-list >> role:button "Movido a src/b.rs:L21""#;
+    assert!(app.wait_until(|app| app.shown(label)));
+    desktop.apply(Msg::ListRevisions);
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .is_some_and(|open| open.revisions.ready().is_some())
+    }));
+    desktop.apply(Msg::SelectComparison(Comparison::Range {
+        base: CommitId::new("1111111111111111"),
+        head: Some(CommitId::new("2222222222222222")),
+    }));
+    assert!(
+        app.wait_until(|_| {
+            let state = desktop.state.borrow();
+            state.open.as_ref().is_some_and(|open| {
+                matches!(
+                    open.comparison,
+                    Comparison::Range { ref base, .. } if *base == CommitId::new("1111111111111111")
+                ) && open.diff.ready().is_some()
+            })
+        }),
+        "comparison did not change: {}",
+        app.tree()
+    );
+    desktop.apply(Msg::RevealMove {
+        workspace: "a".into(),
+        path: reviu_core::domain::workspace::RepoPath::new("src/a.rs"),
+        side: Side::Old,
+        line: 2,
+        label: "Movido a src/b.rs:L21".into(),
+    });
+    app.frames(2);
+    let state = desktop.state.borrow();
+    let open = state.open.as_ref().expect("open");
+    assert!(open.scroll_to.is_none(), "a stale link moved the view");
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_hidden_move_target_keeps_a_plain_label_instead_of_a_button() {
+    let moved = [
+        "fn moved_one() {}",
+        "fn moved_two() {}",
+        "fn moved_three() {}",
+    ];
+    let mut patch = String::from(
+        "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,4 +1,1 @@\n ctx\n-fn moved_one() {}\n-fn moved_two() {}\n-fn moved_three() {}\n",
+    );
+    patch.push_str(
+        "diff --git a/Cargo.lock b/Cargo.lock\nnew file mode 100644\n--- /dev/null\n+++ b/Cargo.lock\n@@ -0,0 +1,103 @@\n",
+    );
+    for index in 1..=100 {
+        patch.push_str(&format!("+filler_{index:04} = {index};\n"));
+    }
+    for line in moved {
+        patch.push('+');
+        patch.push_str(line);
+        patch.push('\n');
+    }
+    let harness = harness_with_moved_diff(diff(&patch), WorkspaceReview::default());
+    let (desktop, mut app) = open_shell(&harness);
+    let text = r#"#diff-list >> "Movido a Cargo.lock:L101""#;
+    assert!(
+        app.wait_until(|app| app.find(text).is_some()),
+        "hidden target label did not render: {}",
+        app.tree()
+    );
+    assert!(
+        app.find(r#"#diff-list >> role:button "Movido a Cargo.lock:L101""#)
+            .is_none(),
+        "hidden target label became a button"
+    );
+    let state = desktop.state.borrow();
+    let Some(RowView::Line {
+        treatment,
+        move_link: Some(link),
+        ..
+    }) = row_view(&state, 3)
+    else {
+        panic!("source moved row not found");
+    };
+    assert_eq!(treatment, LineTreatment::Moved);
+    assert!(!link.clickable);
+}
+
+fn test_file_patch() -> (String, String) {
+    let mut source = String::new();
+    let mut lines = Vec::new();
+    for index in 0..45 {
+        lines.push(format!("it('case {index}', () => {{"));
+        lines.push(format!("  old_{index}();"));
+        lines.push("});".to_string());
+    }
+    for line in &lines {
+        source.push_str(line);
+        source.push('\n');
+    }
+    let mut patch = String::from(
+        "diff --git a/src/a.rs b/src/a.rs\n--- a/src/a.rs\n+++ b/src/a.rs\n@@ -1,4 +1,1 @@\n ctx\n-  fn moved_one() {}\n-  fn moved_two() {}\n-  fn moved_three() {}\ndiff --git a/b.test.ts b/b.test.ts\n--- a/b.test.ts\n+++ b/b.test.ts\n@@ -1,135 +1,138 @@\n",
+    );
+    for index in 0..45 {
+        patch.push_str(&format!(" it('case {index}', () => {{\n"));
+        if index == 44 {
+            patch.push_str("+  fn moved_one() {}\n+  fn moved_two() {}\n+  fn moved_three() {}\n");
+            patch.push_str(&format!("   old_{index}();\n"));
+        } else {
+            patch.push_str(&format!("-  old_{index}();\n"));
+            patch.push_str(&format!("+  new_{index}();\n"));
+        }
+        patch.push_str(" });\n");
+    }
+    (patch, source)
+}
+
+#[test]
+fn a_collapsed_test_file_lands_on_the_move_line_after_its_outline_arrives() {
+    let (patch, source) = test_file_patch();
+    let mut harness = super::harness();
+    let gate = Arc::new(super::Gate::default());
+    let vcs = Arc::get_mut(&mut harness.vcs).expect("unique vcs");
+    vcs.workspaces = Ok(vec![super::workspace("a", "bbbbbbbbbbbb2222")]);
+    vcs.base_file = Some(source);
+    vcs.file_at_gate = Some(gate.clone());
+    vcs.diff = Box::new(move |_, _| Ok(diff(&patch)));
+    Arc::get_mut(&mut harness.settings)
+        .expect("unique settings")
+        .load = Ok(Settings::default());
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(WorkspaceReview::default());
+    let (desktop, mut app) = open_shell(&harness);
+    let label = r#"#diff-list >> role:button "Movido a b.test.ts:L134""#;
+    assert!(
+        app.wait_until(|app| app.shown(label)),
+        "move label did not render: {}",
+        app.tree()
+    );
+    app.click(label);
+    assert!(target_row_of_new_line(&desktop.state.borrow(), 134).is_none());
+    gate.release();
+    assert!(
+        app.wait_until(|_| {
+            let state = desktop.state.borrow();
+            target_row_of_new_line(&state, 134).is_some()
+        }),
+        "outline arrival did not open the test at the move line: {}",
+        app.tree()
+    );
+    let target_row = {
+        let state = desktop.state.borrow();
+        target_row_of_new_line(&state, 134).expect("target row")
+    };
+    assert!(
+        target_row > 40,
+        "target row {target_row} starts inside the viewport"
+    );
+    assert!(app.wait_until(|app| app.shown(&format!("line-gutter-new-{}", target_row + 1))));
     assert_eq!(app.error(), None);
 }

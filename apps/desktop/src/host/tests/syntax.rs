@@ -499,3 +499,280 @@ fn plain_lines_stop_waiting_for_highlights_in_both_layouts() {
         assert!(matches!(spans, Some(Value::List(list)) if list.is_empty()));
     }
 }
+
+fn mounted_runs(
+    app: &mut TestApp,
+    line: &str,
+) -> Option<Vec<(String, Option<zgx::scene::Color>, zgx::scene::Color)>> {
+    use zgx::scene::NodeKind;
+    let root = app.find("diff-list")?;
+    let scene = app.ui.scene.borrow();
+    let mut nodes = vec![root];
+    while let Some(node) = nodes.pop() {
+        if let NodeKind::RichText { text } = scene.kind(node)
+            && text.text() == line
+        {
+            return Some(
+                text.runs()
+                    .iter()
+                    .map(|run| {
+                        (
+                            text.text()[run.range.clone()].to_string(),
+                            run.background,
+                            run.color,
+                        )
+                    })
+                    .collect(),
+            );
+        }
+        nodes.extend_from_slice(scene.children(node));
+    }
+    None
+}
+
+#[test]
+fn word_marks_show_before_and_after_syntax_colours_arrive() {
+    let mut patch = String::from(
+        "diff --git a/src/s.rs b/src/s.rs\n--- a/src/s.rs\n+++ b/src/s.rs\n@@ -1,96 +1,96 @@\n",
+    );
+    for index in 1..=85 {
+        patch.push_str(&format!(" const_{index}: u32 = {index};\n"));
+    }
+    patch.push_str("-let value = 1;\n+let value = 2;\n");
+    for index in 86..=95 {
+        patch.push_str(&format!(" const_{index}: u32 = {index};\n"));
+    }
+    let diff = diff_with(&[("src/s.rs", patch)], "bbbbbbbbbbbb2222");
+    let key = FileKey::from_file(&diff.files[0]);
+    let highlighted = crate::syntax::highlight_file(&diff.files[0]);
+    let harness = harness_with_diff(diff);
+    let (desktop, mut app) = super::mount_real_shell_with_desktop(&harness);
+    app.ui.scene.borrow_mut().resize(1100., 720.);
+    open_workspace(&desktop, &mut app);
+    assert!(app.wait_until(|app| app.shown("diff-list")));
+    assert!(app.wait_until(|_| desktop.syntax_in_flight.borrow().is_empty()));
+    desktop
+        .syntax
+        .replace(crate::syntax::SyntaxCache::default());
+    let generation = desktop.syntax_generation.get();
+    let job = desktop.syntax_jobs.get() + 1;
+    desktop
+        .syntax_in_flight
+        .borrow_mut()
+        .insert(key.clone(), (job, generation));
+    app.scroll("diff-list", 3000.);
+    app.frames(3);
+    let before = app
+        .wait_until(|app| {
+            mounted_runs(app, "let value = 2;")
+                .is_some_and(|runs| runs.iter().any(|(text, bg, _)| text == "2" && bg.is_some()))
+        })
+        .then(|| mounted_runs(&mut app, "let value = 2;").unwrap());
+    let before = before.expect("marks before syntax colours");
+    let mut plain_colors = Vec::new();
+    for (_, _, color) in &before {
+        if !plain_colors.contains(color) {
+            plain_colors.push(*color);
+        }
+    }
+    assert_eq!(plain_colors.len(), 1, "still plain: {before:?}");
+    let removed = mounted_runs(&mut app, "let value = 1;").expect("removed line");
+    assert!(
+        removed
+            .iter()
+            .any(|(text, bg, _)| text == "1" && bg.is_some()),
+        "{removed:?}"
+    );
+
+    desktop.complete_syntax(SyntaxCompletion {
+        key,
+        generation,
+        job,
+        highlighted,
+    });
+    let after = app
+        .wait_until(|app| {
+            mounted_runs(app, "let value = 2;").is_some_and(|runs| {
+                let mut colors = Vec::new();
+                for (_, _, color) in &runs {
+                    if !colors.contains(color) {
+                        colors.push(*color);
+                    }
+                }
+                colors.len() > 1 && runs.iter().any(|(text, bg, _)| text == "2" && bg.is_some())
+            })
+        })
+        .then(|| mounted_runs(&mut app, "let value = 2;").unwrap());
+    let after = after.expect("marks after syntax colours");
+    let removed_after = mounted_runs(&mut app, "let value = 1;").expect("removed line after");
+    let added_mark = after
+        .iter()
+        .find(|(text, bg, _)| text == "2" && bg.is_some())
+        .expect("added word mark");
+    let removed_mark = removed_after
+        .iter()
+        .find(|(text, bg, _)| text == "1" && bg.is_some())
+        .expect("removed word mark");
+    assert_eq!(
+        added_mark.2, removed_mark.2,
+        "the marked word lost its syntax colour: {after:?}"
+    );
+    assert_ne!(
+        added_mark.1, removed_mark.1,
+        "added and removed marks need their own background"
+    );
+    assert_eq!(app.error(), None);
+}
+
+fn node_chain_opacity(app: &TestApp, node: zgx::scene::NodeId) -> Vec<f32> {
+    let scene = app.ui.scene.borrow();
+    std::iter::once(node)
+        .chain(scene.ancestors(node))
+        .map(|ancestor| scene.effects(ancestor).opacity)
+        .collect()
+}
+
+fn text_node(app: &mut TestApp, line: &str) -> Option<zgx::scene::NodeId> {
+    use zgx::scene::NodeKind;
+    let root = app.find("diff-list")?;
+    let scene = app.ui.scene.borrow();
+    let mut nodes = vec![root];
+    while let Some(node) = nodes.pop() {
+        let matches = match scene.kind(node) {
+            NodeKind::Text { text, .. } => &**text == line,
+            NodeKind::RichText { text } => text.text() == line,
+            _ => false,
+        };
+        if matches {
+            return Some(node);
+        }
+        nodes.extend_from_slice(scene.children(node));
+    }
+    None
+}
+
+fn faded(node_opacities: &[f32]) -> bool {
+    node_opacities.iter().any(|opacity| *opacity < 0.9)
+}
+
+#[test]
+fn whitespace_only_lines_fade_their_code_with_description() {
+    let patch = "diff --git a/src/s.rs b/src/s.rs\n--- a/src/s.rs\n+++ b/src/s.rs\n@@ -1,1 +1,1 @@\n-foo(a, b);\n+foo(a,b);\n";
+    let harness = harness_with_diff(diff_with(
+        &[("src/s.rs", patch.to_string())],
+        "bbbbbbbbbbbb2222",
+    ));
+    let (desktop, mut app) = super::mount_real_shell_with_desktop(&harness);
+    app.ui.scene.borrow_mut().resize(1100., 720.);
+    open_workspace(&desktop, &mut app);
+    assert!(app.wait_until(|app| {
+        app.ui
+            .semantics
+            .borrow()
+            .iter()
+            .filter(|(_, node)| node.description.as_deref() == Some("Solo cambian los espacios"))
+            .count()
+            == 2
+    }));
+    let removed = text_node(&mut app, "foo(a, b);").expect("removed line");
+    let added = text_node(&mut app, "foo(a,b);").expect("added line");
+    assert!(faded(&node_chain_opacity(&app, removed)));
+    assert!(faded(&node_chain_opacity(&app, added)));
+    for gutter in ["line-gutter-old-3", "line-gutter-new-4"] {
+        let node = app.find(gutter).expect("gutter");
+        assert!(
+            node_chain_opacity(&app, node)
+                .iter()
+                .all(|opacity| *opacity == 1.),
+            "{gutter} faded"
+        );
+    }
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_faded_moved_row_keeps_its_label_gutter_and_selection_at_full_opacity() {
+    let patch = "\
+diff --git a/src/a.rs b/src/a.rs
+--- a/src/a.rs
++++ b/src/a.rs
+@@ -1,4 +1,1 @@
+ ctx
+-fn moved_one() {}
+-fn moved_two() {}
+-fn moved_three() {}
+diff --git a/src/b.rs b/src/b.rs
+new file mode 100644
+--- /dev/null
++++ b/src/b.rs
+@@ -0,0 +1,3 @@
++fn moved_one() {}
++fn moved_two() {}
++fn moved_three() {}
+";
+    let harness = harness_with_diff(diff_with(
+        &[("src/a.rs", patch.to_string())],
+        "bbbbbbbbbbbb2222",
+    ));
+    let (desktop, mut app) = super::mount_real_shell_with_desktop(&harness);
+    app.ui.scene.borrow_mut().resize(1100., 720.);
+    open_workspace(&desktop, &mut app);
+    assert!(app.wait_until(|app| {
+        app.find(r#"#diff-list >> role:button "Movido a src/b.rs:L1""#)
+            .is_some()
+    }));
+    app.click("line-gutter-old-4");
+    assert!(app.wait_until(|app| app.opacity("range-unified-4") == 1.));
+    let line = text_node(&mut app, "fn moved_one() {}").expect("moved line");
+    assert!(faded(&node_chain_opacity(&app, line)));
+    for id in [
+        "move-label-4-unified",
+        "line-gutter-old-4",
+        "range-unified-4",
+    ] {
+        let node = app.find(id).expect(id);
+        assert!(
+            node_chain_opacity(&app, node)
+                .iter()
+                .all(|opacity| *opacity == 1.),
+            "{id} faded"
+        );
+    }
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn split_view_fades_and_describes_each_qualifying_side() {
+    let patch = "diff --git a/src/s.rs b/src/s.rs\n--- a/src/s.rs\n+++ b/src/s.rs\n@@ -1,1 +1,1 @@\n-foo(a, b);\n+foo(a,b);\n";
+    let harness = harness_with_diff(diff_with(
+        &[("src/s.rs", patch.to_string())],
+        "bbbbbbbbbbbb2222",
+    ));
+    let (desktop, mut app) = super::mount_real_shell_with_desktop(&harness);
+    app.ui.scene.borrow_mut().resize(1100., 720.);
+    open_workspace(&desktop, &mut app);
+    desktop.apply(Msg::SetLayout(DiffLayout::Split));
+    assert!(app.wait_until(|app| {
+        app.ui
+            .semantics
+            .borrow()
+            .iter()
+            .filter(|(_, node)| node.description.as_deref() == Some("Solo cambian los espacios"))
+            .count()
+            == 2
+    }));
+    for line in ["foo(a, b);", "foo(a,b);"] {
+        let node = text_node(&mut app, line).expect(line);
+        assert!(faded(&node_chain_opacity(&app, node)), "{line}");
+    }
+    for gutter in ["line-gutter-old-3", "line-gutter-new-3"] {
+        let node = app.find(gutter).expect(gutter);
+        assert!(
+            node_chain_opacity(&app, node)
+                .iter()
+                .all(|opacity| *opacity == 1.),
+            "{gutter} faded"
+        );
+    }
+    assert_eq!(app.error(), None);
+}

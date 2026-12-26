@@ -7,7 +7,9 @@ use serde::{Deserialize, Deserializer, Serialize};
 use crate::domain::diff::{Diff, FileDiff, Line, LineKind, fnv1a_64, fnv1a_64_update};
 use crate::domain::workspace::{CommitId, RepoPath};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[derive(
+    Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize, Default,
+)]
 #[serde(rename_all = "snake_case")]
 pub enum Side {
     Old,

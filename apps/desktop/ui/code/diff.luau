@@ -710,6 +710,7 @@ local function view(
 					generation = function(): number
 						return rows_generation
 					end,
+					dispatch = dispatch,
 					row_index = row_now,
 					layout = layout,
 					scope = workspace_key,

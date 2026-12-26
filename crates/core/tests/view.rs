@@ -5,10 +5,10 @@ use reviu_core::app::state::{
     WorkspaceEntry, update,
 };
 use reviu_core::app::view::{
-    COMPOSER_MAX_WIDTH, COMPOSER_MIN_WIDTH, ComposerAnchor, ComposerLayout, RowView, SideLine,
-    SidebarItem, TreeProgress, composer_layout, composer_reveal_delta, composer_row, header,
-    hidden_files, home, longest_line, needs_project, projects, row_count, row_view, seen_count,
-    sidebar, tilde_path, tree, tree_progress,
+    COMPOSER_MAX_WIDTH, COMPOSER_MIN_WIDTH, ComposerAnchor, ComposerLayout, LineTreatment, RowView,
+    SideLine, SidebarItem, TreeProgress, composer_layout, composer_reveal_delta, composer_row,
+    header, hidden_files, home, longest_line, needs_project, projects, row_count, row_view,
+    seen_count, sidebar, tilde_path, tree, tree_progress,
 };
 use reviu_core::domain::config::Config;
 use reviu_core::domain::diff::{Diff, LineKind, parse_git_patch};
@@ -810,6 +810,9 @@ fn row_view_maps_every_unified_variant_and_handles_missing_states() {
             one_sided: false,
             digits: 2,
             no_newline: false,
+            treatment: LineTreatment::Plain,
+            marks: Vec::new(),
+            move_link: None,
         })
     );
     assert_eq!(
@@ -823,6 +826,9 @@ fn row_view_maps_every_unified_variant_and_handles_missing_states() {
             one_sided: false,
             digits: 2,
             no_newline: false,
+            treatment: LineTreatment::Plain,
+            marks: Vec::new(),
+            move_link: None,
         })
     );
     assert_eq!(
@@ -836,6 +842,9 @@ fn row_view_maps_every_unified_variant_and_handles_missing_states() {
             one_sided: false,
             digits: 2,
             no_newline: false,
+            treatment: LineTreatment::Plain,
+            marks: Vec::new(),
+            move_link: None,
         })
     );
     assert_eq!(
@@ -849,6 +858,9 @@ fn row_view_maps_every_unified_variant_and_handles_missing_states() {
             one_sided: false,
             digits: 2,
             no_newline: false,
+            treatment: LineTreatment::Plain,
+            marks: Vec::new(),
+            move_link: None,
         })
     );
     assert_eq!(
@@ -990,6 +1002,9 @@ fn row_view_maps_split_lines_with_old_and_new_numbers() {
                 text: "ctx".to_string(),
                 display_offset: Default::default(),
                 no_newline: false,
+                treatment: LineTreatment::Plain,
+                marks: Vec::new(),
+                move_link: None,
             }),
             right: Some(SideLine {
                 kind: LineKind::Context,
@@ -997,6 +1012,9 @@ fn row_view_maps_split_lines_with_old_and_new_numbers() {
                 text: "ctx".to_string(),
                 display_offset: Default::default(),
                 no_newline: false,
+                treatment: LineTreatment::Plain,
+                marks: Vec::new(),
+                move_link: None,
             }),
             one_sided: false,
             digits: 2,
@@ -1011,6 +1029,9 @@ fn row_view_maps_split_lines_with_old_and_new_numbers() {
                 text: "old".to_string(),
                 display_offset: Default::default(),
                 no_newline: false,
+                treatment: LineTreatment::Plain,
+                marks: Vec::new(),
+                move_link: None,
             }),
             right: Some(SideLine {
                 kind: LineKind::Added,
@@ -1018,6 +1039,9 @@ fn row_view_maps_split_lines_with_old_and_new_numbers() {
                 text: "new".to_string(),
                 display_offset: Default::default(),
                 no_newline: false,
+                treatment: LineTreatment::Plain,
+                marks: Vec::new(),
+                move_link: None,
             }),
             one_sided: false,
             digits: 2,
@@ -1033,6 +1057,9 @@ fn row_view_maps_split_lines_with_old_and_new_numbers() {
                 text: "added".to_string(),
                 display_offset: Default::default(),
                 no_newline: false,
+                treatment: LineTreatment::Plain,
+                marks: Vec::new(),
+                move_link: None,
             }),
             one_sided: false,
             digits: 2,
@@ -1718,4 +1745,145 @@ fn change_counts_show_in_full_below_ten_thousand_then_in_three_digits_and_a_unit
     ] {
         assert_eq!(reviu_core::app::view::short_count(value), shown, "{value}");
     }
+}
+
+#[test]
+fn row_view_exposes_word_marks_whitespace_lines_and_move_links_in_both_layouts() {
+    let patch = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,1 +1,1 @@\n-\tlet value = 1;\n+\tlet value = 2;\n";
+    let mut state = state_with_workspaces(&["a"]);
+    let mut diff = diff_of(&[], "a-head");
+    diff.files = parse_git_patch(patch).expect("fixture patch parses");
+    open_diff(&mut state, "a", diff);
+    for layout in [DiffLayout::Unified, DiffLayout::Split] {
+        update(&mut state, Msg::SetLayout(layout));
+        let line = |row| match row_view(&state, row).expect("row") {
+            RowView::Line {
+                kind,
+                text,
+                marks,
+                treatment,
+                ..
+            } => {
+                let mark = marks.first().expect("a word mark");
+                let display = text.replace('\t', "  ");
+                assert_eq!(
+                    &display[mark.start..mark.end],
+                    if kind == LineKind::Removed { "1" } else { "2" }
+                );
+                assert_eq!(
+                    display,
+                    if kind == LineKind::Removed {
+                        "  let value = 1;"
+                    } else {
+                        "  let value = 2;"
+                    }
+                );
+                assert_eq!(treatment, LineTreatment::Plain);
+            }
+            RowView::SplitLine {
+                left: Some(left),
+                right: Some(right),
+                ..
+            } => {
+                let side = if left.kind == LineKind::Removed {
+                    &left
+                } else {
+                    &right
+                };
+                let mark = side.marks.first().expect("a split word mark");
+                let display = side.text.replace('\t', "  ");
+                assert_eq!(display, "  let value = 1;");
+                assert_eq!(&display[mark.start..mark.end], "1");
+            }
+            other => panic!("expected a line, got {other:?}"),
+        };
+        if layout == DiffLayout::Unified {
+            line(2);
+            line(3);
+        } else {
+            line(2);
+        }
+    }
+
+    let patch = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,1 +1,4 @@\n-foo(a, b);\n+foo(\n+    a,\n+    b\n+);\n";
+    let mut diff = diff_of(&[], "a-head");
+    diff.files = parse_git_patch(patch).expect("fixture patch parses");
+    open_diff(&mut state, "a", diff);
+    update(&mut state, Msg::SetLayout(DiffLayout::Unified));
+    let Some(RowView::Line {
+        treatment, marks, ..
+    }) = row_view(&state, 2)
+    else {
+        panic!("removed line");
+    };
+    assert_eq!(treatment, LineTreatment::Whitespace);
+    assert!(marks.is_empty());
+
+    let patch = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,5 +1,5 @@\n-a1\n-a2\n-a3\n ctx\n ctx\n+a1\n+a2\n+a3\n";
+    let mut diff = diff_of(&[], "a-head");
+    diff.files = parse_git_patch(patch).expect("fixture patch parses");
+    open_diff(&mut state, "a", diff);
+    update(&mut state, Msg::SetLayout(DiffLayout::Unified));
+    let Some(RowView::Line {
+        treatment,
+        move_link: Some(link),
+        ..
+    }) = row_view(&state, 2)
+    else {
+        panic!("moved removed line");
+    };
+    assert_eq!(treatment, LineTreatment::Moved);
+    assert_eq!(link.label, "Movido a L3");
+    assert_eq!(link.path, "a.rs");
+    assert_eq!(link.side, Side::Old);
+    assert_eq!(link.line, 1);
+    assert!(link.clickable);
+    let Some(RowView::Line {
+        treatment,
+        move_link: Some(link),
+        ..
+    }) = row_view(&state, 7)
+    else {
+        panic!("moved added line");
+    };
+    assert_eq!(treatment, LineTreatment::Moved);
+    assert_eq!(link.label, "Movido desde L1");
+    assert_eq!(link.side, Side::New);
+    assert_eq!(link.line, 3);
+}
+
+#[test]
+fn row_view_keeps_a_hidden_targets_shade_and_label_as_plain_text() {
+    let patch = "\
+diff --git a/a.rs b/a.rs
+--- a/a.rs
++++ b/a.rs
+@@ -1,3 +0,0 @@
+-one
+-two
+-three
+diff --git a/Cargo.lock b/Cargo.lock
+new file mode 100644
+--- /dev/null
++++ b/Cargo.lock
+@@ -0,0 +1,3 @@
++one
++two
++three
+";
+    let mut state = state_with_workspaces(&["a"]);
+    let mut diff = diff_of(&[], "a-head");
+    diff.files = parse_git_patch(patch).expect("fixture patch parses");
+    open_diff(&mut state, "a", diff);
+    let Some(RowView::Line {
+        treatment,
+        move_link: Some(link),
+        ..
+    }) = row_view(&state, 2)
+    else {
+        panic!("moved removed line");
+    };
+    assert_eq!(treatment, LineTreatment::Moved);
+    assert_eq!(link.label, "Movido a Cargo.lock:L1");
+    assert!(!link.clickable);
 }

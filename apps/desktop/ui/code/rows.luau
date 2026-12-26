@@ -51,6 +51,17 @@ local CODE_SIZE = "$reviu.font.size.12"
 local GUTTER_W = "$reviu.size.gutter"
 local CODE_PAD_R = "$space.6"
 local TEXT_COLOR = "$reviu.syntax.text"
+local WHITESPACE_FADE = 0.75
+local MOVED_OPACITY = 0.84
+
+local function treatment_opacity(treatment: rv.Treatment): number?
+	if treatment == "whitespace" then
+		return WHITESPACE_FADE
+	elseif treatment == "moved" then
+		return MOVED_OPACITY
+	end
+	return nil
+end
 
 local TOKEN_COLOR: { [string]: string } = {
 	["keyword"] = "$reviu.syntax.keyword",
@@ -164,75 +175,202 @@ local function code_props(pl: Inset?, wrap: boolean): { [any]: any }
 	}
 end
 
+local function mark_background(kind: rv.LineKind): string?
+	if kind == "added" then
+		return "$reviu.add.gut"
+	elseif kind == "removed" then
+		return "$reviu.del.gut"
+	end
+	return nil
+end
+
 local function paint_code(
 	text: string,
 	spans: { rv.SyntaxSpan }?,
+	marks: { rv.TextMark }?,
 	pl: Inset?,
-	wrap: boolean
+	wrap: boolean,
+	mark_bg: string?,
+	base: { [any]: any }?,
+	opacity: number?
 ): Node
 	local display = rv.expand_tabs(text)
-	local props = code_props(pl, wrap)
-	if not spans or #spans == 0 or #display == 0 then
-		props[1] = display
+	local props = base or code_props(pl, wrap)
+	if opacity ~= nil then
+		props.opacity = opacity
+	end
+	local length = #display
+	if length == 0 then
+		props[1] = ""
 		return ui.text(props)
 	end
-	local at = 1
-	for _, span in spans do
-		local token = span.token or ""
-		local start = math.floor(span.start) + 1
-		local finish = math.floor(span.finish)
-		if start < 1 then
-			start = 1
+	local span_list: { rv.SyntaxSpan } = if spans ~= nil then spans else {}
+	local mark_list: { rv.TextMark } = if marks ~= nil then marks else {}
+	local has_spans = #span_list > 0
+	local has_marks = #mark_list > 0 and mark_bg ~= nil
+	if not has_marks then
+		if not has_spans then
+			props[1] = display
+			return ui.text(props)
 		end
-		if start > #display + 1 then
-			start = #display + 1
+		local at = 1
+		for _, span in span_list do
+			local token = span.token or ""
+			local start = math.floor(span.start) + 1
+			local finish = math.floor(span.finish)
+			if start < 1 then
+				start = 1
+			end
+			if start > length + 1 then
+				start = length + 1
+			end
+			if finish > length then
+				finish = length
+			end
+			local from = math.max(start, at)
+			if from > at then
+				table.insert(props, ui.span { string.sub(display, at, from - 1), literal = true })
+				at = from
+			end
+			if finish >= from and from <= length then
+				table.insert(props, ui.span {
+					string.sub(display, from, finish),
+					literal = true,
+					color = token_color(token),
+					italic = token == "comment",
+				})
+				at = finish + 1
+			end
 		end
-		if finish > #display then
-			finish = #display
+		if at <= length then
+			table.insert(props, ui.span { string.sub(display, at), literal = true })
 		end
-		local from = math.max(start, at)
-		if from > at then
-			table.insert(props, ui.span { string.sub(display, at, from - 1), literal = true })
-			at = from
+		return ui.rich(props)
+	end
+	local function cut(value: number): number
+		local at = math.floor(value)
+		if at < 0 then
+			return 0
+		elseif at > length then
+			return length
 		end
-		if finish >= from and from <= #display then
+		return at
+	end
+	local cuts = { 0, length }
+	if has_spans then
+		for _, span in span_list do
+			local from, to = cut(span.start), cut(span.finish)
+			if from < to then
+				table.insert(cuts, from)
+				table.insert(cuts, to)
+			end
+		end
+	end
+	for _, mark in mark_list do
+		local from, to = cut(mark.start), cut(mark.finish)
+		if from < to then
+			table.insert(cuts, from)
+			table.insert(cuts, to)
+		end
+	end
+	table.sort(cuts)
+	local points = { cuts[1] }
+	for index = 2, #cuts do
+		if cuts[index] ~= points[#points] then
+			table.insert(points, cuts[index])
+		end
+	end
+	local span_index = if has_spans then 1 else 0
+	local mark_index = 1
+	local function token_at(at: number): string?
+		if span_index == 0 then
+			return nil
+		end
+		while span_index <= #span_list do
+			local span = span_list[span_index]
+			local from, to = cut(span.start), cut(span.finish)
+			if to <= at then
+				span_index += 1
+			elseif from <= at then
+				return span.token or ""
+			else
+				return nil
+			end
+		end
+		return nil
+	end
+	local function marked(at: number): boolean
+		while mark_index <= #mark_list do
+			local mark = mark_list[mark_index]
+			local from, to = cut(mark.start), cut(mark.finish)
+			if to <= at then
+				mark_index += 1
+			elseif from <= at then
+				return true
+			else
+				return false
+			end
+		end
+		return false
+	end
+	for index = 1, #points - 1 do
+		local from, to = points[index], points[index + 1]
+		if from < to then
+			local token = token_at(from)
 			table.insert(props, ui.span {
-				string.sub(display, from, finish),
+				string.sub(display, from + 1, to),
 				literal = true,
 				color = token_color(token),
 				italic = token == "comment",
+				bg = if marked(from) then mark_bg else nil,
 			})
-			at = finish + 1
 		end
-	end
-	if at <= #display then
-		table.insert(props, ui.span { string.sub(display, at), literal = true })
 	end
 	return ui.rich(props)
 end
 
-local function render_code(text: string, spans: { rv.SyntaxSpan }?, pl: Inset?, across: Across?): Node
-	local code = paint_code(text, spans, pl, across == nil)
+local function render_code(
+	text: string,
+	spans: { rv.SyntaxSpan }?,
+	pl: Inset?,
+	across: Across?,
+	marks: { rv.TextMark }?,
+	kind: rv.LineKind?,
+	treatment: rv.Treatment?
+): Node
+	local code = paint_code(
+		text,
+		spans,
+		marks,
+		pl,
+		across == nil,
+		if kind then mark_background(kind) else nil,
+		nil,
+		if treatment then treatment_opacity(treatment) else nil
+	)
 	return if across then scrolled(code, across) else code
 end
 
 local function code_text(
 	text: string,
 	spans: { rv.SyntaxSpan }?,
+	marks: { rv.TextMark }?,
 	pl: Inset?,
 	row: rv.RowView?,
 	side: string?,
 	env: Env,
-	wrap: boolean
+	wrap: boolean,
+	mark_bg: string?,
+	opacity: number?
 ): Node
 	local slot = side or "unified"
 	local paint = env.syntax
 	if env.preview then
-		return paint_code(text, spans or (paint and paint[slot]), pl, wrap)
+		return paint_code(text, spans or (paint and paint[slot]), marks, pl, wrap, mark_bg, nil, opacity)
 	end
 	local row_number = if row then row.row else nil
 	if row_number == nil or spans ~= nil or text == "" then
-		return paint_code(text, spans, pl, wrap)
+		return paint_code(text, spans, marks, pl, wrap, mark_bg, nil, opacity)
 	end
 	local function current_row_number(): number
 		return env.row_index()
@@ -264,14 +402,20 @@ local function code_text(
 		return if resolved ~= nil and #resolved > 0 then "colored" else `plain:{line_code:get()}`
 	end, function(mode: string): Node
 		if mode == "colored" then
-			return paint_code(text, resolved, pl, wrap)
+			return paint_code(text, resolved, marks, pl, wrap, mark_bg, nil, opacity)
 		end
 		local props = code_props(pl, wrap)
-		props[1] = rv.expand_tabs(text)
 		props.visible_margin = syntax_margin()
 		props.on_visible = function(visible: boolean)
 			near:set(visible)
 		end
+		if marks and #marks > 0 and mark_bg ~= nil then
+			return paint_code(text, nil, marks, pl, wrap, mark_bg, props, opacity)
+		end
+		if opacity ~= nil then
+			props.opacity = opacity
+		end
+		props[1] = rv.expand_tabs(text)
 		return ui.text(props)
 	end)
 end
@@ -279,13 +423,27 @@ end
 local function row_code(
 	text: string,
 	spans: { rv.SyntaxSpan }?,
+	marks: { rv.TextMark }?,
 	pl: Inset?,
 	row: Line | SplitLine,
 	side: string?,
-	env: Env
+	env: Env,
+	kind: rv.LineKind,
+	treatment: rv.Treatment
 ): Node
 	local across = row.across
-	local code = code_text(text, spans, pl, row, side, env, across == nil)
+	local code = code_text(
+		text,
+		spans,
+		marks,
+		pl,
+		row,
+		side,
+		env,
+		across == nil,
+		mark_background(kind),
+		treatment_opacity(treatment)
+	)
 	if across == nil then
 		return code
 	end
@@ -508,6 +666,76 @@ local function newline_marker(indent: () -> number): Node
 	}
 end
 
+local function move_label(link: rv.MoveLink, row: Line | SplitLine, side: string, env: Env): Node
+	local props: { [any]: any } = {
+		absolute = true,
+		right = 8,
+		top = 0,
+		h = LINE_H,
+		max_w = "50%",
+		min_w = 0,
+		items = "center",
+		px = "$space.3",
+		bg = "$surface.raised",
+		border = 1,
+		border_color = "$reviu.line",
+		rounded = "$radius.sm",
+		color = "$text.secondary",
+		font = "$font.sans",
+		text_size = "$font.size.xs",
+		selectable = false,
+		z = 1,
+	}
+	props[1] = ui.text {
+		link.label,
+		literal = true,
+		selectable = false,
+		truncate = true,
+		min_w = 0,
+		shrink = 1,
+		font = "$font.sans",
+		text_size = "$font.size.xs",
+		color = "$text.secondary",
+	}
+	if env.preview or not link.clickable then
+		if env.preview then
+			props.pointer_events = "none"
+		end
+		return ui.row(props)
+	end
+	local at = row.row
+	props.id = if at ~= nil then `move-label-{at}-{side}` else nil
+	props.label = link.label
+	props.cursor = "pointer"
+	props.hover = { bg = "$hover" }
+	props.active = { bg = "$pressed" }
+	props.focus = { outline = 2, outline_offset = 0, outline_color = "$focus.ring" }
+	props.on_click = function()
+		if env.dispatch then
+			env.dispatch("reveal_move", {
+				path = link.path, side = link.side, line = link.line, label = link.label,
+			})
+		end
+	end
+	return ui.button(props)
+end
+
+local function underlay(bg: string?, opacity: number?): Node?
+	if bg == nil or opacity == nil then
+		return nil
+	end
+	return ui.div {
+		absolute = true,
+		top = 0,
+		bottom = 0,
+		left = 0,
+		right = 0,
+		bg = bg,
+		opacity = opacity,
+		pointer_events = "none",
+	}
+end
+
 local function line(row: Line, env: Env): Node
 	local bg = kind_colors(row.kind)
 	local sign = ui.text {
@@ -537,18 +765,46 @@ local function line(row: Line, env: Env): Node
 			number_cell(row.old_no, row.digits), number_cell(row.new_no, row.digits), sign,
 		}))
 	end
+	local fade = treatment_opacity(row.treatment)
+	local styled = fade ~= nil
+	local code = row_code(
+		row.text,
+		row.spans,
+		row.marks,
+		"$reviu.space.3",
+		row,
+		nil,
+		env,
+		row.kind,
+		row.treatment
+	)
+	local body: Node = code
+	if styled or row.move_link ~= nil then
+		body = ui.row {
+			relative = true,
+			grow = 1,
+			shrink = 1,
+			basis = 0,
+			min_w = 0,
+			items = "stretch",
+			underlay(bg, fade),
+			code,
+			if row.move_link then move_label(row.move_link, row, "unified", env) else nil,
+		}
+	end
 	local content = ui.row {
 		relative = true,
 		w_full = true,
 		min_h = LINE_H,
 		items = "stretch",
-		bg = bg,
+		bg = if styled or row.move_link ~= nil then nil else bg,
 		on_drag_over = if env.preview then nil else function(payload) Comments.range_end(payload, env.row_index(), env.generation(), false) end,
 		on_drag_leave = if env.preview then nil else function() Comments.leave_row(env.row_index(), env.generation()) end,
 		on_drop = if env.preview then nil else function(payload) Comments.range_end(payload, env.row_index(), env.generation(), true) end,
 		on_visible = env.on_visible,
+		description = if row.treatment == "whitespace" then "Solo cambian los espacios" else nil,
 		margin,
-		row_code(row.text, row.spans, "$reviu.space.3", row, nil, env),
+		body,
 		if env.preview then nil else selection_overlay(`range-unified-{row.row}`, function(): boolean
 			return (old ~= nil and old()) or (new ~= nil and new())
 		end),
@@ -568,7 +824,14 @@ end
 
 local function side_gutter(side: SideLine?, row: SplitLine, name: string, env: Env): Node
 	if side then
-		return gutter(row.row, name, side.no, side.kind, env, { number_cell(side.no, row.digits) })
+		return gutter(
+			row.row,
+			name,
+			side.no,
+			side.kind,
+			env,
+			{ number_cell(side.no, row.digits) }
+		)
 	end
 	return ui.div(Hatch.fill {
 		w = function(): number return Metrics.gutter(row.digits) end,
@@ -588,10 +851,22 @@ local function side_code(side: SideLine?, row: SplitLine, side_name: string, env
 		}, Metrics.gutter(row.digits)))
 	end
 	local bg = kind_colors(side.kind)
-	local code = row_code(side.text, side.spans, "$reviu.space.compact", row, side_name, env)
+	local fade = treatment_opacity(side.treatment)
+	local styled = fade ~= nil
+	local code = row_code(
+		side.text,
+		side.spans,
+		side.marks,
+		"$reviu.space.compact",
+		row,
+		side_name,
+		env,
+		side.kind,
+		side.treatment
+	)
 	local selected = if side_name == "left" then env.old_selected else env.new_selected
 	return ui.row {
-		bg = bg,
+		bg = if styled then nil else bg,
 		relative = true,
 		id = if env.preview then nil else `split-{side_name}-{row.row}`,
 		grow = 1,
@@ -599,7 +874,10 @@ local function side_code(side: SideLine?, row: SplitLine, side_name: string, env
 		basis = 0,
 		min_w = 0,
 		items = "stretch",
+		description = if side.treatment == "whitespace" then "Solo cambian los espacios" else nil,
+		underlay(bg, fade),
 		code,
+		if side.move_link then move_label(side.move_link, row, side_name, env) else nil,
 		if selected then selection_overlay(`range-{side_name}-{row.row}`, selected) else nil,
 	}
 end

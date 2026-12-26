@@ -25,6 +25,7 @@ The sidebar lists each project and its workspaces, with the lines added and remo
 A workspace opens on **Cambios** with the whole task: everything between the trunk and the workspace, including edits that are not committed yet. The file tree is on the left and all the files scroll together on the right.
 
 - **Expandir contexto** shows the unchanged lines above a change, and can continue to the end of the file.
+- Words that change inside a replaced line get a stronger red or green background, unless most of the line was rewritten. Lines whose only change is spaces fade their code while staying readable, with «Solo cambian los espacios» for screen readers; lines moved within or between files keep a quieter red or green and show a button such as «Movido a src/b.rs:L40» that jumps to the other side, or plain text while a filter hides it.
 - When a file you marked as seen changes, it opens to show what is new, even if a setting normally folds it. Lines you already read fold into a gap you can open with a click, keeping three lines of context around each new line. A line with a comment is never folded. A refresh that leaves the file unchanged keeps your open gaps and your choice to fold or unfold the file.
 - `d` switches between unified and split.
 - Generated files, lockfiles and vendored code are set apart, so they do not count as reading left to do. [Settings](/docs/reference/configuration) decide which kinds.

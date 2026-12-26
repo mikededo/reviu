@@ -1,5 +1,6 @@
 pub mod config;
 pub mod diff;
+pub mod diff_detail;
 pub mod files;
 pub mod guide;
 pub use diff::fnv1a_64;

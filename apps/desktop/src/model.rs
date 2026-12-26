@@ -858,6 +858,9 @@ pub(crate) fn row_view_value(
             one_sided,
             digits,
             no_newline,
+            treatment,
+            marks,
+            move_link,
         } => Value::record([
             ("type", Value::from("line")),
             row_field,
@@ -869,6 +872,9 @@ pub(crate) fn row_view_value(
             ("one_sided", Value::Bool(*one_sided)),
             ("digits", number(*digits)),
             ("no_newline", Value::Bool(*no_newline)),
+            ("treatment", Value::from(treatment_name(*treatment))),
+            ("marks", marks_value(marks)),
+            ("move_link", move_link_value(move_link.as_ref())),
             (
                 "spans",
                 display_spans(syntax.map(|s| s.line.as_slice()), *display_offset),
@@ -920,7 +926,45 @@ fn side_line_value(line: &SideLine, spans: Option<&[crate::syntax::SyntaxSpan]>)
         ("no", number(line.no)),
         ("text", Value::from(line.text.as_str())),
         ("no_newline", Value::Bool(line.no_newline)),
+        ("treatment", Value::from(treatment_name(line.treatment))),
+        ("marks", marks_value(&line.marks)),
+        ("move_link", move_link_value(line.move_link.as_ref())),
         ("spans", display_spans(spans, line.display_offset)),
+    ])
+}
+
+fn treatment_name(treatment: view::LineTreatment) -> &'static str {
+    match treatment {
+        view::LineTreatment::Plain => "plain",
+        view::LineTreatment::Whitespace => "whitespace",
+        view::LineTreatment::Moved => "moved",
+    }
+}
+
+fn marks_value(marks: &[view::TextMark]) -> Value {
+    let items: Vec<Value> = marks
+        .iter()
+        .map(|mark| Value::record([("start", count(mark.start)), ("finish", count(mark.end))]))
+        .collect();
+    Value::List(items.into())
+}
+
+fn move_link_value(link: Option<&view::MoveLink>) -> Value {
+    let Some(link) = link else {
+        return Value::Nil;
+    };
+    Value::record([
+        ("label", Value::from(link.label.as_str())),
+        ("path", Value::from(link.path.as_str())),
+        (
+            "side",
+            Value::from(match link.side {
+                reviu_core::domain::review::Side::Old => "old",
+                reviu_core::domain::review::Side::New => "new",
+            }),
+        ),
+        ("line", number(link.line)),
+        ("clickable", Value::Bool(link.clickable)),
     ])
 }
 

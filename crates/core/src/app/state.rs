@@ -36,10 +36,12 @@ use crate::app::file_tree::{TreeKind, TreeRow, file_tree_filtered_seen};
 use crate::app::palette::{self, Command, PaletteMsg, PaletteState};
 use crate::app::projects::ProjectSlot;
 use crate::app::stack::Stack;
+use crate::app::test_outline::PendingReveal;
 use crate::app::test_outline::{Outline, Outlines, RevealedTestGaps, Session, TestSort};
 use crate::app::updates::{self, Changelog, UpdateCommits};
 use crate::domain::config::{Config, LaunchApp};
 use crate::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
+use crate::domain::diff_detail::DiffDetail;
 use crate::domain::review::{
     Anchor, Comment, FeedbackAnswer, GuideRequest, ReviewMark, ReviewStatus, SeenMark, SentComment,
     Side, StopMark, Target, WorkspaceReview, file_lines,
@@ -523,6 +525,7 @@ pub struct OpenWorkspace {
     pub revisions_request: Option<u64>,
     pub pending_comparison: Option<Comparison>,
     pub rows: Arc<DiffRows>,
+    pub(crate) detail: DiffDetail,
     pub tree: Arc<Vec<TreeRow>>,
     pub filter: String,
     pub collapsed: BTreeSet<RepoPath>,
@@ -560,6 +563,10 @@ impl OpenWorkspace {
         })
     }
 
+    pub fn displayed_detail(&self) -> Option<&DiffDetail> {
+        self.diff.ready().map(|_| &self.detail)
+    }
+
     pub(super) fn anchor_file(&self, index: usize) -> Option<&FileDiff> {
         self.outlines
             .loaded
@@ -590,6 +597,7 @@ impl OpenWorkspace {
             revisions_request: None,
             pending_comparison: None,
             rows: Arc::new(DiffRows::empty()),
+            detail: DiffDetail::default(),
             tree: Arc::new(Vec::new()),
             filter: String::new(),
             collapsed: BTreeSet::new(),
@@ -1488,6 +1496,14 @@ pub enum Msg {
     RevealSent {
         workspace: String,
         id: String,
+    },
+    /// `label` is what the reader clicked: a link that now says otherwise stays put.
+    RevealMove {
+        workspace: String,
+        path: RepoPath,
+        side: Side,
+        line: u32,
+        label: String,
     },
     ScrollToComposer {
         row: usize,
@@ -2600,14 +2616,22 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                     .pending_reveal
                     .take_if(|(index, _, _)| *index == file);
                 rebuild_rows(state);
-                if let Some((_, id, scroll)) = reveal
+                if let Some((_, pending, scroll)) = reveal
                     && scroll == state.next_scroll
                     && let Route::Workspace {
                         name,
                         tab: Tab::Code,
                     } = state.route.clone()
                 {
-                    return reveal_any(state, &name, &id);
+                    return match pending {
+                        PendingReveal::Comment(id) => reveal_any(state, &name, &id),
+                        PendingReveal::Move {
+                            path,
+                            side,
+                            line,
+                            label,
+                        } => reveal_move(state, &name, path, side, line, label),
+                    };
                 }
             }
             Vec::new()
@@ -2797,6 +2821,13 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         Msg::ParkReply { workspace, sent_id } => park_reply(state, &workspace, &sent_id),
         Msg::ResolveAllSent { workspace } => resolve_all_sent(state, &workspace),
         Msg::RevealSent { workspace, id } => reveal_sent(state, &workspace, &id),
+        Msg::RevealMove {
+            workspace,
+            path,
+            side,
+            line,
+            label,
+        } => reveal_move(state, &workspace, path, side, line, label),
         Msg::ScrollToComposer {
             row,
             session,
@@ -4855,6 +4886,7 @@ fn install_open_diff(
         );
     }
     let measured = diff_bytes(&diff);
+    let detail = DiffDetail::analyze(&diff);
     let diff_arc = Arc::new(diff);
 
     let tree = state
@@ -4874,6 +4906,7 @@ fn install_open_diff(
         });
     let open = state.open.as_mut().expect("open workspace");
     open.diff = Load::Ready(Arc::clone(&diff_arc));
+    open.detail = detail;
     open.diff_bytes = measured;
     open.expanded_bytes = 0;
     open.pending_context.clear();
@@ -4975,6 +5008,7 @@ fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64
         diff_bytes,
         ..
     } = cached;
+    let detail = DiffDetail::analyze(&diff);
     let mut cleared_expanded = false;
     let review = workspace_review(&state.workspaces, &name);
     if let Some(open) = state.open.as_mut()
@@ -5014,6 +5048,7 @@ fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64
     if let Some(open) = state.open.as_mut() {
         open.request = request;
         open.diff = Load::Ready(Arc::clone(&diff));
+        open.detail = detail;
         open.diff_bytes = diff_bytes;
         if cleared_expanded {
             open.expanded_bytes = 0;
@@ -5052,6 +5087,7 @@ fn restore_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u
         view.collapsed
     };
     open.diff = Load::Ready(Arc::clone(&cached.diff));
+    open.detail = DiffDetail::analyze(&cached.diff);
     open.diff_bytes = cached.diff_bytes;
     open.expanded_bytes = cached.expanded_bytes;
     open.filter = view.filter;
@@ -5708,7 +5744,46 @@ fn reveal_draft(state: &mut AppState, workspace: &str, id: &str) -> Vec<Effect> 
         path,
         line,
         draft.side.is_some(),
-        id,
+        PendingReveal::Comment(id.to_owned()),
+    )
+}
+
+fn reveal_move(
+    state: &mut AppState,
+    workspace: &str,
+    path: RepoPath,
+    side: Side,
+    line: u32,
+    label: String,
+) -> Vec<Effect> {
+    if !matches!(&state.route, Route::Workspace { name, .. } if name == workspace) {
+        return Vec::new();
+    }
+    let Some(target) = state
+        .open
+        .as_ref()
+        .filter(|open| open.name == workspace)
+        .and_then(|open| open.displayed_detail())
+        .and_then(|detail| detail.file_for_path(path.as_str()))
+        .and_then(|file| file.move_link(side, line))
+        .filter(|target| crate::app::view::move_label(path.as_str(), side, target) == label)
+        .cloned()
+    else {
+        return Vec::new();
+    };
+    reveal_at(
+        state,
+        workspace,
+        None,
+        Some(target.path.as_str()),
+        Some((target.side, target.line)),
+        true,
+        PendingReveal::Move {
+            path,
+            side,
+            line,
+            label,
+        },
     )
 }
 
@@ -5746,7 +5821,7 @@ fn reveal_sent(state: &mut AppState, workspace: &str, id: &str) -> Vec<Effect> {
         path,
         line,
         matches!(target, Target::Lines(_)),
-        id,
+        PendingReveal::Comment(id.to_owned()),
     )
 }
 
@@ -5770,7 +5845,7 @@ fn reveal_at(
     path: Option<&str>,
     line: Option<(Side, u32)>,
     waiting_side: bool,
-    id: &str,
+    pending: PendingReveal,
 ) -> Vec<Effect> {
     if let Some(open) = &mut state.open {
         open.outlines.pending_reveal = None;
@@ -5845,7 +5920,7 @@ fn reveal_at(
         && open.rows.waiting_for(file)
         && waiting_side
     {
-        open.outlines.pending_reveal = Some((file, id.to_owned(), state.next_scroll));
+        open.outlines.pending_reveal = Some((file, pending, state.next_scroll));
     }
     effects
 }
