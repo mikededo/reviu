@@ -15,6 +15,7 @@ pub struct StackLevel {
     pub commit: CommitId,
     pub label: String,
     pub description: String,
+    pub refs: Vec<String>,
     pub parent: Option<usize>,
     pub branch: bool,
 }
@@ -235,6 +236,7 @@ impl Stack {
             commit: graph.base.clone(),
             label: graph.base_name,
             description: String::new(),
+            refs: graph.base_refs,
             parent: None,
             branch: false,
         }];
@@ -247,10 +249,14 @@ impl Stack {
                 None => return None,
             };
             let index = result.len();
+            let mut refs = node.refs.clone();
+            refs.sort();
+            refs.dedup();
             result.push(StackLevel {
                 commit: node.commit.clone(),
                 label: labels.get(commit)?.clone(),
                 description: node.description.clone(),
+                refs,
                 parent: Some(parent),
                 branch: !mainline.contains(commit),
             });

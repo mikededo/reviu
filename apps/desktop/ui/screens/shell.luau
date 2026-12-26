@@ -69,6 +69,8 @@ export type HeaderModel = {
 	working: boolean,
 	base: string,
 	head: string,
+	base_id: string,
+	head_id: string,
 	files: number,
 	additions: number,
 	deletions: number,
@@ -500,11 +502,20 @@ local function header_view(
 		local choice = read().comparison
 		return if choice and choice.shown_since_label then choice.shown_since_label else "Comparar revisiones"
 	end
+	local function range_tooltip(): string
+		local h = read().header
+		if h == nil or h.base_id == "" or h.head_id == "" then
+			return comparison_label()
+		end
+		local choice = read().comparison
+		local arrow = if choice and choice.loading then "…" else "→"
+		return `{comparison_label()} · {h.base_id} {arrow} {h.head_id}`
+	end
 	local range = ui.show(function(): boolean
 		return loaded(read)
 	end, Button {
 		id = "workspace-range",
-		tooltip = Tooltip.view(comparison_label),
+		tooltip = Tooltip.view(range_tooltip),
 		label = comparison_label,
 		on_click = function()
 			dispatch("list_revisions")
@@ -514,7 +525,8 @@ local function header_view(
 		hover = { bg = "$hover" },
 		active = { bg = "$pressed" },
 		focus = { outline = 2, outline_color = "$focus.ring", outline_offset = 1 },
-		shrink = 0,
+		shrink = 1,
+		min_w = 0,
 		px = "$space.4",
 		py = 0,
 		items = "center",
@@ -532,6 +544,9 @@ local function header_view(
 				local arrow = if choice and choice.loading then "…" else "→"
 				return `{h.base} {arrow} {h.head}`
 			end,
+			shrink = 1,
+			min_w = 0,
+			truncate = true,
 			font = "$font.mono",
 			weight = "$font.weight.light",
 			text_size = "$font.size.xs",

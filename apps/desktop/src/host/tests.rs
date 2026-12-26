@@ -141,6 +141,10 @@ return ui.column {
 	ui.text { id = "sidebar", sidebar },
 	ui.text { id = "home", home },
 	ui.text { id = "header", header },
+	ui.text { id = "header-head-id", function()
+		local h = model:get().header
+		return if h then h.head_id else ""
+	end },
 }
 "#;
 
@@ -432,7 +436,7 @@ struct FakeVcs {
     workspaces: Result<Vec<Workspace>, String>,
     parents: BTreeMap<String, WorkspaceParent>,
     parents_read: Option<ParentsFn>,
-    bookmarks: BTreeMap<String, WorkspaceBookmarks>,
+    bookmarks: Mutex<BTreeMap<String, WorkspaceBookmarks>>,
     /// The refs version the layout and the probe report; `None` cannot tell.
     refs: Mutex<Option<RefsVersion>>,
     stack: Option<StackGraph>,
@@ -462,7 +466,7 @@ impl Vcs for FakeVcs {
                 .parents_read
                 .as_ref()
                 .map_or_else(|| self.parents.clone(), |read| read()),
-            bookmarks: self.bookmarks.clone(),
+            bookmarks: self.bookmarks.lock().unwrap().clone(),
             refs: self.refs.lock().expect("refs lock").clone(),
         })
     }
@@ -501,6 +505,7 @@ impl Vcs for FakeVcs {
         Ok(Some(StackGraph {
             base,
             base_name: "main".into(),
+            base_refs: Vec::new(),
             head: CommitId::new("bbbbbbbbbbbb2222"),
             nodes,
         }))
@@ -985,7 +990,7 @@ fn harness() -> Harness {
         vcs: Arc::new(FakeVcs {
             parents: BTreeMap::new(),
             parents_read: None,
-            bookmarks: BTreeMap::new(),
+            bookmarks: Mutex::default(),
             refs: Mutex::new(None),
             stack: None,
             base_file: None,
@@ -1134,7 +1139,7 @@ fn startup_publishes_core_view_models_and_dispatch_round_trips() {
     wait_text(
         &mut app,
         "header",
-        "a|aaaaaaaaaaaa|bbbbbbbbbbbb|1|1|0|unreviewed",
+        "a|aaaaaaaaaaaa|cambios locales|1|1|0|unreviewed",
     );
     assert_eq!(
         app.text("sidebar"),
@@ -1263,6 +1268,142 @@ fn a_review_save_failure_shows_a_notice_after_the_optimistic_change() {
 }
 
 #[test]
+fn the_range_pill_names_bookmarks_and_keeps_ids_in_its_tooltip() {
+    let mut harness = harness();
+    let base = CommitId::new("aaaaaaaaaaaa1111");
+    let head = CommitId::new("bbbbbbbbbbbb2222");
+    Arc::get_mut(&mut harness.vcs)
+        .expect("vcs")
+        .bookmarks
+        .get_mut()
+        .unwrap()
+        .insert(
+            "a".to_string(),
+            reviu_core::domain::workspace::WorkspaceBookmarks {
+                base: base.clone(),
+                tip: head.clone(),
+                levels: vec![BookmarkLevel {
+                    commit: base,
+                    refs: vec!["main".to_string()],
+                }],
+            },
+        );
+    *harness.vcs.refs.lock().unwrap() = Some(RefsVersion::new("op0"));
+    let (desktop, mut app) = mount_shell_at(&harness, Some((1000., 500.)));
+    app.ui.scene.borrow_mut().resize(1000., 500.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(
+        app.wait_until(|app| app.text("workspace-range") == "main → cambios locales"),
+        "{:?}",
+        app.text("workspace-range")
+    );
+    app.hover("workspace-range");
+    assert!(
+        app.wait_until(|app| {
+            app.texts()
+                .iter()
+                .any(|text| text == "Comparar revisiones · aaaaaaaaaaaa → bbbbbbbbbbbb")
+        }),
+        "{:?}",
+        app.texts()
+    );
+    for (index, (refs, on_base, label)) in [
+        (vec!["principal".into()], true, "principal"),
+        (vec!["principal".into()], false, "aaaaaaaaaaaa"),
+        (Vec::new(), false, "aaaaaaaaaaaa"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let diff = desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .unwrap()
+            .diff
+            .ready()
+            .unwrap()
+            .clone();
+        let mut bookmarks = harness.vcs.bookmarks.lock().unwrap();
+        let levels = &mut bookmarks.get_mut("a").unwrap().levels;
+        let base = diff.range.base.clone();
+        let commit = if on_base {
+            base
+        } else {
+            CommitId::new("cccccccccccc3333")
+        };
+        *levels = vec![BookmarkLevel { commit, refs }];
+        drop(bookmarks);
+        *harness.vcs.refs.lock().unwrap() = Some(RefsVersion::new(format!("op{}", index + 1)));
+        let worker = desktop.clone();
+        app.executor.borrow_mut().spawn(async move {
+            worker.refresh_once(0).await;
+        });
+        let expected = format!("{label} → cambios locales");
+        assert!(app.wait_until(|app| app.text("workspace-range") == expected));
+        assert!(Arc::ptr_eq(
+            &diff,
+            desktop
+                .state
+                .borrow()
+                .open
+                .as_ref()
+                .unwrap()
+                .diff
+                .ready()
+                .unwrap()
+        ));
+    }
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_long_range_name_truncates_without_pushing_the_header_actions() {
+    let mut harness = harness();
+    let base = CommitId::new("aaaaaaaaaaaa1111");
+    let head = CommitId::new("bbbbbbbbbbbb2222");
+    Arc::get_mut(&mut harness.vcs)
+        .expect("vcs")
+        .bookmarks
+        .get_mut()
+        .unwrap()
+        .insert(
+            "a".to_string(),
+            reviu_core::domain::workspace::WorkspaceBookmarks {
+                base: base.clone(),
+                tip: head.clone(),
+                levels: vec![BookmarkLevel {
+                    commit: base,
+                    refs: vec![
+                        "una-rama-con-un-nombre-larguisimo-que-no-cabe-en-la-cabecera".to_string(),
+                    ],
+                }],
+            },
+        );
+    let (_, mut app) = mount_shell_at(&harness, Some((760., 500.)));
+    app.ui.scene.borrow_mut().resize(760., 500.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.text("workspace-range")
+        == "una-rama-con-un-nombre-larguisimo-que-no-cabe-en-la-cabecera → cambios locales"));
+    app.frames(2);
+    let panel = app.bounds("main-panel");
+    let range = app.bounds("workspace-range");
+    let mark = app.bounds("mark-done");
+    let comments = app.bounds("comments-toggle");
+    for rect in [range, mark, comments] {
+        assert!(
+            rect.x >= panel.x && rect.x + rect.width <= panel.x + panel.width + 0.02,
+            "{rect:?} in {panel:?}"
+        );
+    }
+    assert!(range.width < 760., "{range:?}");
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn saves_are_ordered_and_run_off_the_ui_thread() {
     let mut harness = harness();
     Arc::get_mut(&mut harness.vcs)
@@ -1342,11 +1483,7 @@ fn a_stale_diff_result_does_not_replace_the_newer_one() {
         .expect("the first diff starts");
 
     app.click("reload");
-    wait_text(
-        &mut app,
-        "header",
-        "a|aaaaaaaaaaaa|222222222222|1|1|0|unreviewed",
-    );
+    wait_text(&mut app, "header-head-id", "222222222222");
 
     release_tx.send(()).expect("release the stale diff");
     let deadline = Instant::now() + Duration::from_millis(100);
@@ -1354,10 +1491,7 @@ fn a_stale_diff_result_does_not_replace_the_newer_one() {
         app.frames(1);
         thread::sleep(Duration::from_millis(5));
     }
-    assert_eq!(
-        app.text("header"),
-        "a|aaaaaaaaaaaa|222222222222|1|1|0|unreviewed"
-    );
+    assert_eq!(app.text("header-head-id"), "222222222222");
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -5942,7 +6076,7 @@ fn the_revision_picker_compares_two_commits_and_returns_to_the_full_task() {
     app.click("comparison-task");
     assert!(
         app.wait_until(|app| !app.shown("comparison-panel")
-            && app.text("workspace-range").contains("bbbbbbbbbbbb")),
+            && app.text("workspace-range").contains("cambios locales")),
         "{:?}",
         app.error()
     );
@@ -5979,7 +6113,9 @@ fn the_picker_uses_the_saved_review_and_closes_when_home_shows() {
     app.click("comparison-since");
     assert!(
         app.wait_until(|app| !app.shown("comparison-panel")
-            && app.text("workspace-range").starts_with("eeeeeeeeeeee")),
+            && app
+                .text("workspace-range")
+                .starts_with("Desde mi última revisión")),
         "{:?}",
         app.error()
     );
@@ -6520,6 +6656,7 @@ fn stack_branch_child_connector_hangs_from_its_branch_marker() {
     Arc::get_mut(&mut harness.vcs).expect("unique vcs").stack = Some(StackGraph {
         base: base.clone(),
         base_name: "main".into(),
+        base_refs: Vec::new(),
         head: CommitId::new("bbbbbbbbbbbb2222"),
         nodes: vec![
             node("bbbbbbbbbbbb2222", base.as_str(), "layers"),

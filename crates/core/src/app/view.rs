@@ -5,7 +5,7 @@ pub use connectors::{
     SidebarConnector, SidebarConnectorStart, SidebarConnectors, stack_connectors,
 };
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::hash::{DefaultHasher, Hash, Hasher};
 use std::ops::Range;
 use std::path::{Path, PathBuf};
@@ -20,8 +20,8 @@ pub use crate::app::guide_view::*;
 use crate::app::state::guide::{GuideLoad, ResolvedGuide, stop_for_point};
 use crate::app::state::{
     AppState, Comparison, DiffStats, InstalledUpdate, Load, OpenWorkspace, Route, ThemeDraft,
-    UpdateNotice, WorkspaceEntry, sidebar_pending, workspace_active, workspace_pending,
-    workspace_visible,
+    UpdateNotice, WorkspaceEntry, shown_since_label, sidebar_pending, workspace_active,
+    workspace_pending, workspace_visible,
 };
 use crate::domain::config::LaunchApp;
 use crate::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
@@ -793,6 +793,8 @@ pub struct HeaderModel {
     pub working: bool,
     pub base: String,
     pub head: String,
+    pub base_id: String,
+    pub head_id: String,
     pub files: u32,
     pub additions: u32,
     pub deletions: u32,
@@ -807,15 +809,19 @@ pub fn header(state: &AppState) -> Option<HeaderModel> {
         .workspaces
         .iter()
         .find(|entry| entry.workspace.name == *name)?;
-    let displayed = state
+    let open = state
         .open
         .as_ref()
-        .filter(|open| open.name == *name)
-        .and_then(|open| open.diff.ready());
-    let (base, head, files, additions, deletions, status) = match displayed {
+        .filter(|open| open.name == *name && open.diff.ready().is_some());
+    let displayed = open.and_then(|open| open.diff.ready());
+    let (base, head, base_id, head_id, files, additions, deletions, status) = match displayed {
         Some(diff) => {
             let stats = DiffStats::of(diff);
+            let (base, head) =
+                range_names(state, entry, open.expect("open workspace"), &diff.range);
             (
+                base,
+                head,
                 diff.range.base.short(),
                 diff.range.head.short(),
                 stats.files,
@@ -824,7 +830,16 @@ pub fn header(state: &AppState) -> Option<HeaderModel> {
                 entry.review.status(&diff.range.head),
             )
         }
-        None => (String::new(), String::new(), 0, 0, 0, status_of(entry)),
+        None => (
+            String::new(),
+            String::new(),
+            String::new(),
+            String::new(),
+            0,
+            0,
+            0,
+            status_of(entry),
+        ),
     };
     Some(HeaderModel {
         can_review: displayed.is_some() && entry.review_error.is_none(),
@@ -834,11 +849,66 @@ pub fn header(state: &AppState) -> Option<HeaderModel> {
         working: working(entry),
         base,
         head,
+        base_id,
+        head_id,
         files,
         additions,
         deletions,
         drafts: drafts_of(entry),
     })
+}
+
+fn range_names(
+    state: &AppState,
+    entry: &WorkspaceEntry,
+    open: &OpenWorkspace,
+    range: &DiffRange,
+) -> (String, String) {
+    let base = if matches!(open.comparison, Comparison::SinceReview { .. }) {
+        shown_since_label(state).map(str::to_string)
+    } else {
+        None
+    }
+    .unwrap_or_else(|| side_name(state, entry, &range.base, false));
+    let follows_checkout = !matches!(open.comparison, Comparison::Range { head: Some(_), .. });
+    let head = side_name(state, entry, &range.head, follows_checkout);
+    (base, head)
+}
+
+fn side_name(state: &AppState, entry: &WorkspaceEntry, commit: &CommitId, is_head: bool) -> String {
+    let mut refs = BTreeSet::new();
+    for bookmarks in state.bookmarks.values() {
+        for level in &bookmarks.levels {
+            if &level.commit == commit {
+                refs.extend(level.refs.iter().cloned());
+            }
+        }
+    }
+    if let Some(stack) = state.open.as_ref().and_then(|open| open.stack.as_ref()) {
+        for level in &stack.levels {
+            if &level.commit == commit {
+                refs.extend(level.refs.iter().cloned());
+            }
+        }
+    }
+    if entry.workspace.checkout_path().is_none() && &entry.workspace.head.commit == commit {
+        refs.insert(entry.workspace.name.clone());
+    }
+    if let Some(name) = refs.into_iter().next() {
+        return name;
+    }
+    if let Some(parent) = state.parents.get(&entry.workspace.name)
+        && &parent.tip == commit
+    {
+        return parent.name.clone();
+    }
+    if is_head
+        && entry.workspace.checkout_path().is_some()
+        && &entry.workspace.head.commit == commit
+    {
+        return "cambios locales".to_string();
+    }
+    commit.short()
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

@@ -1043,15 +1043,19 @@ struct HeaderInput {
     route_name: Option<String>,
     repo_name: Option<String>,
     matched_diff: Option<Arc<Diff>>,
+    comparison: Option<Comparison>,
+    stack: Option<Stack>,
+    parent: Option<WorkspaceParent>,
+    bookmarks: BTreeMap<String, WorkspaceBookmarks>,
+    since_label: Option<&'static str>,
     entry: Option<HeaderEntryInput>,
 }
 
 impl HeaderInput {
     fn capture(state: &AppState) -> Self {
         let route_name = active_workspace(state);
-        let matched_diff = route_name
-            .and_then(|name| state.open.as_ref().filter(|open| open.name == name))
-            .and_then(|open| open.diff.ready().cloned());
+        let open = route_name.and_then(|name| state.open.as_ref().filter(|open| open.name == name));
+        let matched_diff = open.and_then(|open| open.diff.ready().cloned());
         let entry = route_name
             .and_then(|name| {
                 state
@@ -1064,6 +1068,11 @@ impl HeaderInput {
             route_name: route_name.map(str::to_string),
             repo_name: state.repo.ready().map(|repo| repo.name.clone()),
             matched_diff,
+            comparison: open.map(|open| open.comparison.clone()),
+            stack: open.and_then(|open| open.stack.clone()),
+            parent: route_name.and_then(|name| state.parents.get(name).cloned()),
+            bookmarks: state.bookmarks.clone(),
+            since_label: reviu_core::app::state::shown_since_label(state),
             entry,
         }
     }
@@ -1075,9 +1084,16 @@ impl HeaderInput {
         {
             return false;
         }
-        let matched_diff = route_name
-            .and_then(|name| state.open.as_ref().filter(|open| open.name == name))
-            .and_then(|open| open.diff.ready());
+        let open = route_name.and_then(|name| state.open.as_ref().filter(|open| open.name == name));
+        let matched_diff = open.and_then(|open| open.diff.ready());
+        if self.comparison.as_ref() != open.map(|open| &open.comparison)
+            || self.stack.as_ref() != open.and_then(|open| open.stack.as_ref())
+            || self.parent.as_ref() != route_name.and_then(|name| state.parents.get(name))
+            || self.bookmarks != state.bookmarks
+            || self.since_label != reviu_core::app::state::shown_since_label(state)
+        {
+            return false;
+        }
         let same_diff = match (&self.matched_diff, matched_diff) {
             (None, None) => true,
             (Some(stored), Some(current)) => Arc::ptr_eq(stored, current),
@@ -1102,6 +1118,7 @@ impl HeaderInput {
 
 struct HeaderEntryInput {
     head: CommitId,
+    kind: reviu_core::domain::workspace::WorkspaceKind,
     reviewed_at: Option<CommitId>,
     feedback_sent_at: Option<CommitId>,
     drafts: usize,
@@ -1113,6 +1130,7 @@ impl HeaderEntryInput {
     fn capture(entry: &reviu_core::app::state::WorkspaceEntry) -> Self {
         Self {
             head: entry.workspace.head.commit.clone(),
+            kind: entry.workspace.kind,
             reviewed_at: entry.review.reviewed_at.clone(),
             feedback_sent_at: entry.review.feedback_sent_at.clone(),
             drafts: entry.review.drafts.len(),
@@ -1123,6 +1141,7 @@ impl HeaderEntryInput {
 
     fn matches(&self, entry: &reviu_core::app::state::WorkspaceEntry) -> bool {
         self.head == entry.workspace.head.commit
+            && self.kind == entry.workspace.kind
             && self.reviewed_at == entry.review.reviewed_at
             && self.feedback_sent_at == entry.review.feedback_sent_at
             && self.drafts == entry.review.drafts.len()

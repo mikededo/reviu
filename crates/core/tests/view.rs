@@ -1,5 +1,6 @@
 use std::path::{Path, PathBuf};
 
+use reviu_core::app::stack::{Stack, StackLevel};
 use reviu_core::app::state::{
     AppState, DiffLayout, DiffStats, Effect, FileKind, Load, Msg, Route, Settings, Tab,
     WorkspaceEntry, update,
@@ -14,7 +15,8 @@ use reviu_core::domain::config::Config;
 use reviu_core::domain::diff::{Diff, LineKind, parse_git_patch};
 use reviu_core::domain::review::{Comment, ReviewStatus, Side, Target, WorkspaceReview};
 use reviu_core::domain::workspace::{
-    ChangeId, CommitId, DiffRange, HistoryCommit, Repo, RepoPath, Revision, Workspace,
+    BookmarkLevel, ChangeId, CommitId, DiffRange, HistoryCommit, Repo, RepoPath, Revision,
+    Workspace, WorkspaceBookmarks, WorkspaceParent,
 };
 use reviu_core::ports::ThreadInfo;
 
@@ -593,7 +595,9 @@ fn header_is_none_at_home_and_reads_open_diff_when_ready() {
     assert_eq!(ready.name, "a");
     assert_eq!(ready.repo, "reviu");
     assert_eq!(ready.base, "aaaaaaaaaaaa");
-    assert_eq!(ready.head, "bbbbbbbbbbbb");
+    assert_eq!(ready.head, "cambios locales");
+    assert_eq!(ready.base_id, "aaaaaaaaaaaa");
+    assert_eq!(ready.head_id, "bbbbbbbbbbbb");
     assert_eq!(ready.files, 2);
     assert_eq!(ready.additions, 2);
     assert_eq!(ready.deletions, 0);
@@ -628,7 +632,9 @@ fn header_shows_git_worktree_head_as_real_short_hash_with_local_changes() {
     open_diff(&mut state, "main", diff(head));
     let model = header(&state).expect("header with diff");
     assert_eq!(model.base, "fedcba987654");
-    assert_eq!(model.head, "0123456789ab*");
+    assert_eq!(model.head, "cambios locales");
+    assert_eq!(model.base_id, "fedcba987654");
+    assert_eq!(model.head_id, "0123456789ab*");
     assert_eq!(model.status, ReviewStatus::Reviewed);
 
     update(&mut state, Msg::Reload);
@@ -641,8 +647,18 @@ fn header_shows_git_worktree_head_as_real_short_hash_with_local_changes() {
         },
     );
     let model = header(&state).expect("header after reload");
-    assert_eq!(model.head, "0123456789ab*");
+    assert_eq!(model.head, "cambios locales");
+    assert_eq!(model.head_id, "0123456789ab*");
     assert_eq!(model.status, ReviewStatus::NewChanges);
+
+    state.workspaces[0].workspace.head.commit = CommitId::new(head);
+    assert_eq!(header(&state).unwrap().head, "0123456789ab*");
+    state.workspaces[0].workspace.head.commit = CommitId::new(later);
+    state.open.as_mut().unwrap().comparison = reviu_core::app::state::Comparison::Range {
+        base: CommitId::new(base),
+        head: Some(CommitId::new(later)),
+    };
+    assert_eq!(header(&state).unwrap().head, "0123456789ab*");
 }
 
 #[test]
@@ -668,7 +684,8 @@ fn header_shows_sin_commits_for_unborn_git_worktree() {
     );
     let model = header(&state).expect("header with diff");
     assert_eq!(model.base, "4b825dc642cb");
-    assert_eq!(model.head, "Sin commits");
+    assert_eq!(model.head, "cambios locales");
+    assert_eq!(model.head_id, "Sin commits");
 }
 
 #[test]
@@ -692,7 +709,8 @@ fn header_totals_and_status_follow_the_accepted_range_while_home_and_sidebar_kee
     open_diff(&mut state, "a", task);
 
     let task_header = header(&state).expect("task header");
-    assert_eq!(task_header.head, "cccccccccccc");
+    assert_eq!(task_header.head, "cambios locales");
+    assert_eq!(task_header.head_id, "cccccccccccc");
     assert_eq!(task_header.files, 2);
     assert_eq!(task_header.additions, 2);
     assert_eq!(task_header.deletions, 0);
@@ -753,6 +771,113 @@ fn header_totals_and_status_follow_the_accepted_range_while_home_and_sidebar_kee
     assert_eq!(home_model.cards[0].status, ReviewStatus::NewChanges);
     assert_eq!(home_model.additions, 2);
     assert_eq!(home_model.deletions, 0);
+}
+
+#[test]
+fn header_names_each_side_from_loaded_bookmarks_parents_and_local_changes() {
+    let base = CommitId::new("aaaaaaaaaaaa1111");
+    let head = CommitId::new("bbbbbbbbbbbb2222");
+    let mut state = state_with_entries(vec![WorkspaceEntry {
+        workspace: ws("a", "a-head"),
+        review: WorkspaceReview::default(),
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    }]);
+    open_diff(&mut state, "a", long_diff());
+    state.bookmarks.insert(
+        "a".to_string(),
+        WorkspaceBookmarks {
+            base: base.clone(),
+            tip: head.clone(),
+            levels: vec![BookmarkLevel {
+                commit: base.clone(),
+                refs: vec!["zeta".to_string(), "alpha".to_string()],
+            }],
+        },
+    );
+    let model = header(&state).expect("named header");
+    assert_eq!(model.base, "alpha");
+    assert_eq!(model.head, "cambios locales");
+    assert_eq!(model.base_id, "aaaaaaaaaaaa");
+    assert_eq!(model.head_id, "bbbbbbbbbbbb");
+
+    state.bookmarks.clear();
+    state.parents.insert(
+        "a".to_string(),
+        WorkspaceParent {
+            name: "padre".to_string(),
+            tip: base.clone(),
+        },
+    );
+    let model = header(&state).expect("stacked header");
+    assert_eq!(model.base, "padre");
+
+    state.parents.clear();
+    state.open.as_mut().expect("open").stack = Some(Stack {
+        checkout: head.clone(),
+        current: 1,
+        levels: vec![
+            StackLevel {
+                commit: base.clone(),
+                label: "trunk".to_string(),
+                description: String::new(),
+                refs: Vec::new(),
+                parent: None,
+                branch: false,
+            },
+            StackLevel {
+                commit: head.clone(),
+                label: "api".to_string(),
+                description: String::new(),
+                refs: vec!["api".to_string()],
+                parent: Some(0),
+                branch: false,
+            },
+        ],
+    });
+    let model = header(&state).expect("stack header");
+    assert_eq!(model.base, "aaaaaaaaaaaa");
+    assert_eq!(model.head, "api");
+
+    state.open.as_mut().unwrap().stack.as_mut().unwrap().levels[0].refs = vec!["main".into()];
+    assert_eq!(header(&state).unwrap().base, "main");
+
+    state.open.as_mut().expect("open").stack = None;
+    state.workspaces[0].workspace.head.commit = CommitId::new("ffffffffffff3333");
+    let model = header(&state).expect("unknown header");
+    assert_eq!(model.base, "aaaaaaaaaaaa");
+    assert_eq!(model.head, "bbbbbbbbbbbb");
+    assert_eq!(model.base_id, "aaaaaaaaaaaa");
+    assert_eq!(model.head_id, "bbbbbbbbbbbb");
+}
+
+#[test]
+fn header_names_the_since_comparison_with_the_dialog_labels() {
+    use reviu_core::app::state::Comparison;
+
+    let base = CommitId::new("aaaaaaaaaaaa1111");
+    let mut state = state_with_entries(vec![WorkspaceEntry {
+        workspace: ws("a", "a-head"),
+        review: WorkspaceReview {
+            reviewed_at: Some(base.clone()),
+            ..WorkspaceReview::default()
+        },
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    }]);
+    open_diff(&mut state, "a", long_diff());
+    let open = state.open.as_mut().expect("open");
+    open.comparison = Comparison::SinceReview {
+        base: base.clone(),
+        mark: reviu_core::domain::review::ReviewMark::Reviewed,
+    };
+    let model = header(&state).expect("since header");
+    assert_eq!(model.base, "Desde mi última revisión");
+    assert_eq!(model.head, "cambios locales");
+    assert_eq!(model.base_id, "aaaaaaaaaaaa");
+    assert_eq!(model.head_id, "bbbbbbbbbbbb");
 }
 
 #[test]

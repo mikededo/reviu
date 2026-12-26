@@ -805,7 +805,8 @@ fn stale_composer_target_is_rejected_without_saving_a_draft() {
     app.fill("comment-composer-input", "Comentario obsoleto");
     desktop.apply(Msg::Reload);
     assert!(
-        app.wait_until(|app| app.text("workspace-range") == "aaaaaaaaaaaa → cccccccccccc"),
+        app.wait_until(|_| reviu_core::app::view::header(&desktop.state.borrow())
+            .is_some_and(|header| header.head_id == "cccccccccccc")),
         "reload did not update the displayed range: {:?}",
         app.error()
     );
@@ -2940,7 +2941,10 @@ fn reselecting_a_file_after_a_refresh_preserves_the_composer_body() {
     wait_composer(&mut app, "Nuevo comentario · src/a.rs");
     app.fill("comment-composer-input", "Sigue pendiente");
     desktop.apply(Msg::Reload);
-    assert!(app.wait_until(|app| app.text("workspace-range") == "aaaaaaaaaaaa → cccccccccccc"));
+    assert!(app.wait_until(|_| {
+        reviu_core::app::view::header(&desktop.state.borrow())
+            .is_some_and(|header| header.head_id == "cccccccccccc")
+    }));
     app.click("comment-composer-save");
     assert!(app.wait_until(|app| app.shown("notice-dismiss")));
     let panel = app.bounds("main-panel");
@@ -3985,7 +3989,10 @@ fn a_refresh_keeps_parked_text_only_where_the_anchor_still_matches() {
         app.keys("Escape");
         wait_composer_closed(&mut app);
         refresh_tick(&desktop, &mut app);
-        assert!(app.wait_until(|app| app.text("workspace-range") == "aaaaaaaaaaaa → cccccccccccc"));
+        assert!(app.wait_until(|_| {
+            reviu_core::app::view::header(&desktop.state.borrow())
+                .is_some_and(|header| header.head_id == "cccccccccccc")
+        }));
         assert_eq!(
             desktop.state.borrow().comment_buffers.has_diff_buffers(),
             !expected.is_empty(),

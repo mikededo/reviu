@@ -288,6 +288,7 @@ fn refresh_keeps_the_accepted_stack_visible_during_discovery() {
                 commit: CommitId::new(name),
                 label: name.into(),
                 description: String::new(),
+                refs: Vec::new(),
                 parent: index.checked_sub(1),
                 branch: false,
             })

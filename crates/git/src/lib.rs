@@ -1428,8 +1428,9 @@ impl Vcs for GitCli {
             });
         }
         Ok(Some(StackGraph {
-            base: CommitId::new(base),
+            base: CommitId::new(&base),
             base_name,
+            base_refs: branches.get(&base).cloned().unwrap_or_default(),
             head: CommitId::new(head),
             nodes,
         }))

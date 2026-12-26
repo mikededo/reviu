@@ -5463,6 +5463,7 @@ fn stack_discovery_keeps_the_task_until_confirmation_and_rejects_late_replies() 
                 commit: CommitId::new(name),
                 label: name.into(),
                 description: String::new(),
+                refs: Vec::new(),
                 parent: index.checked_sub(1),
                 branch: false,
             })

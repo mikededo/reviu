@@ -1267,7 +1267,7 @@ fn bookmark_levels_hang_from_their_workspace_as_its_children() {
     let base = "bbbbbbbbbbbb2222";
     let head = "cccccccccccc3333";
     vcs.workspaces = Ok(vec![workspace("feature", head)]);
-    vcs.bookmarks = [(
+    *vcs.bookmarks.get_mut().unwrap() = [(
         "feature".to_string(),
         WorkspaceBookmarks {
             base: CommitId::new(trunk),

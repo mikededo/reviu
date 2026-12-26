@@ -257,6 +257,7 @@ impl WorkspaceBookmarks {
 pub struct StackGraph {
     pub base: CommitId,
     pub base_name: String,
+    pub base_refs: Vec<String>,
     pub head: CommitId,
     pub nodes: Vec<StackNode>,
 }

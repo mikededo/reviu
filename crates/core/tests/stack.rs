@@ -21,6 +21,7 @@ fn graph(head: &str) -> StackGraph {
     StackGraph {
         base: CommitId::new("0"),
         base_name: "main".into(),
+        base_refs: Vec::new(),
         head: CommitId::new(head),
         nodes: vec![
             node("c", "b", "dashboard"),
@@ -36,6 +37,7 @@ fn fork(head: &str) -> StackGraph {
     StackGraph {
         base: CommitId::new("0"),
         base_name: "main".into(),
+        base_refs: Vec::new(),
         head: CommitId::new(head),
         nodes: vec![
             node("contact", "layers", "contact-dialog-layers"),
@@ -168,6 +170,7 @@ fn a_side_branch_sits_between_its_fork_and_the_rest_of_the_checkout_line() {
     let graph = StackGraph {
         base: CommitId::new("0"),
         base_name: "main".into(),
+        base_refs: Vec::new(),
         head: CommitId::new("tip"),
         nodes: vec![
             node("tip", "middle", "banner-dismissal"),
@@ -219,6 +222,7 @@ fn branch_children_stay_branches_and_siblings_order_by_label() {
     let graph = StackGraph {
         base: CommitId::new("0"),
         base_name: "main".into(),
+        base_refs: Vec::new(),
         head: CommitId::new("layers"),
         nodes: vec![
             node("beta", "layers", "beta"),
@@ -338,6 +342,7 @@ fn ambiguous_merge_ancestry_hides_the_tree() {
     let graph = StackGraph {
         base: CommitId::new("0"),
         base_name: "main".into(),
+        base_refs: Vec::new(),
         head: CommitId::new("layers"),
         nodes: vec![
             node("alpha", "layers", "alpha"),

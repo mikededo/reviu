@@ -1348,6 +1348,8 @@ fn header_value(state: &AppState) -> Value {
         ("working", Value::Bool(header.working)),
         ("base", Value::from(header.base.as_str())),
         ("head", Value::from(header.head.as_str())),
+        ("base_id", Value::from(header.base_id.as_str())),
+        ("head_id", Value::from(header.head_id.as_str())),
         ("files", number(header.files)),
         ("additions", number(header.additions)),
         ("deletions", number(header.deletions)),

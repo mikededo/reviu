@@ -970,6 +970,7 @@ impl Session {
         Ok(Some(StackGraph {
             base: base_id,
             base_name: trunk_name(&self.repo, trunk.id())?,
+            base_refs: local_bookmarks(&self.repo, base.id())?,
             head: head_id,
             nodes,
         }))
