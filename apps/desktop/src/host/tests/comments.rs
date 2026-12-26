@@ -4086,6 +4086,11 @@ fn composer_exit_animation_keeps_exactly_one_copy() {
             app.tree()
         );
     }
+    assert_eq!(
+        app.ui.input.focused(),
+        app.find("comment-composer-input"),
+        "focus should follow the editor when it docks again"
+    );
     app.keys("Escape");
     assert!(
         app.clock.wants_frame(),

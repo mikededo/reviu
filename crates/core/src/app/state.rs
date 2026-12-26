@@ -30,6 +30,7 @@ use std::sync::Arc;
 use serde::Serialize;
 
 use crate::app::context::{self, ExpandedFile};
+use crate::app::diff_map;
 use crate::app::diff_rows::{
     ComposerLines, ContextViews, DiffRows, OutlineView, Row, SeenCache, SeenView, held_back,
 };
@@ -548,7 +549,7 @@ pub struct OpenWorkspace {
     pub(super) composer_session: Option<u64>,
     pub(super) composer_lines: Option<ComposerLines>,
     composer_scroll: Option<ComposerScroll>,
-    rows_generation: u64,
+    pub(super) rows_generation: u64,
     pub guide_stop: String,
     pub guide_load: GuideLoad,
     pub(super) guide_load_request: Option<u64>,
@@ -824,6 +825,9 @@ pub struct AppState {
     prefetch: Option<Prefetch>,
     checkout_outcomes: Vec<(u64, CheckoutOutcome)>,
     names: Option<Box<names::Reading>>,
+    pub(super) map_cache: Option<diff_map::MapCache>,
+    #[cfg(feature = "test-counters")]
+    pub(super) map_builds: usize,
 }
 
 impl AppState {
@@ -904,6 +908,9 @@ impl AppState {
             prefetch: None,
             checkout_outcomes: Vec::new(),
             names: None,
+            map_cache: None,
+            #[cfg(feature = "test-counters")]
+            map_builds: 0,
         }
     }
 
@@ -2121,6 +2128,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     }
     let mut effects = reduce(state, msg);
     names::reconcile(state, &mut effects);
+    let mut discard_preview_rows = false;
     if let Some(open) = &mut state.open
         && let Some(preview) = &open.preview
         && (preview.request != open.request
@@ -2129,10 +2137,13 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     {
         open.preview = None;
         if open.diff.ready().is_none() {
-            open.replace_rows(Arc::new(DiffRows::empty()));
             open.tree = Arc::default();
             open.scroll_to = None;
+            discard_preview_rows = true;
         }
+    }
+    if discard_preview_rows {
+        install_rows(state, Arc::new(DiffRows::empty()));
     }
     if let Some(shortcuts) = shortcuts
         && state.palette.is_some()
@@ -2142,6 +2153,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     }
     feedback::sync_checkout(state, &mut effects);
     request_outlines(state, &mut effects);
+    diff_map::refresh(state);
     effects
 }
 
@@ -5045,9 +5057,7 @@ fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64
         retain_seen_reveals(open, Some(&old), &diff);
         open.pending_context.clear();
         open.outlines = Outlines::default();
-        open.rows_generation = open.rows_generation.wrapping_add(1);
         open.composer_scroll = None;
-        open.rows = Arc::new(DiffRows::empty());
         open.filter = view.filter;
         open.collapsed = view.collapsed;
         open.collapsed_dirs = view.collapsed_dirs;
@@ -5067,7 +5077,11 @@ fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64
     }
     show_diff_stats(state, &name, diff.range.head.clone(), &diff);
     prune_hidden_selection(state);
-    rebuild_rows(state);
+    if cleared_expanded {
+        rebuild_with_context(state, BTreeMap::new());
+    } else {
+        rebuild_rows(state);
+    }
     rebuild_tree(state);
 }
 
@@ -6698,11 +6712,11 @@ fn edit_draft(state: &mut AppState, workspace: String, id: String, body: String)
     if entry.review_error.is_some() {
         return Vec::new();
     }
-    let (edit, target) = if let Some(draft) =
+    let (edit, new_target) = if let Some(draft) =
         entry.review.drafts.iter_mut().find(|draft| draft.id == id)
     {
         draft.body = body.clone();
-        (ReviewEdit::DraftEdited { id, body }, draft.target.clone())
+        (ReviewEdit::DraftEdited { id, body }, None)
     } else {
         let editor_open = state
             .open
@@ -6720,21 +6734,11 @@ fn edit_draft(state: &mut AppState, workspace: String, id: String, body: String)
         draft.body = body;
         entry.review.drafts.push(draft.clone());
         let target = draft.target.clone();
-        (ReviewEdit::DraftAdded(draft), target)
+        (ReviewEdit::DraftAdded(draft), Some(target))
     };
     let review = entry.review.clone();
-    match &edit {
-        ReviewEdit::DraftEdited { .. } => {
-            if draft_target_path(&target).is_some_and(|path| {
-                state
-                    .open
-                    .as_ref()
-                    .is_some_and(|open| open.name == workspace && file_has_folds(open, path))
-            }) {
-                rebuild_rows(state);
-            }
-        }
-        _ => rebuild_draft_rows(state, &workspace, [&target]),
+    if let Some(target) = &new_target {
+        rebuild_draft_rows(state, &workspace, [target]);
     }
     record_review_edit(state, &workspace, edit);
     vec![Effect::SaveReview {
@@ -7078,7 +7082,14 @@ fn rebuild_draft_rows<'a>(
     for file in files {
         rows.rebuild_outline(file, state.settings.layout, &view);
     }
-    open.replace_rows(Arc::new(rows));
+    install_rows(state, Arc::new(rows));
+}
+
+fn install_rows(state: &mut AppState, rows: Arc<DiffRows>) {
+    if let Some(open) = &mut state.open {
+        open.replace_rows(rows);
+    }
+    diff_map::refresh(state);
 }
 
 fn rebuild_rows(state: &mut AppState) {
@@ -7138,7 +7149,7 @@ fn rebuild_with_context(state: &mut AppState, expanded: BTreeMap<usize, Expanded
             expanded,
             ContextViews { outline, seen },
         ));
-        open.replace_rows(rows);
+        install_rows(state, rows);
     }
 }
 

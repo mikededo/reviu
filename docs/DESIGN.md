@@ -25,6 +25,8 @@ Use *ocultar* to leave files or workspaces out of view, *filtrar* to narrow a vi
 
 Align controls on a shared baseline. Reserve space for late data and hover actions so a target never moves under the pointer. Keep rows out of a list until they can appear in their final position. Label only the secondary group, and only when it has rows.
 
+The diff reserves a narrow lane flush with its right edge for the map: solid green and red for changes, a separate blue column for comments, a dim band for seen files, and a translucent thumb for the visible rows. The lane stays empty when the diff fits and is not reserved below 320 pt. Assistive technology skips it.
+
 When large files are still loading, keep the reader on the same line and show the loading status in place of review progress. Keep review actions disabled until the full patch arrives.
 
 Hold guide prose to a reading measure however wide the window is. Code, figures and tables take the width they need. Put old and new side by side only when a line fits in each half.

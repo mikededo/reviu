@@ -438,6 +438,7 @@ pub struct DiffRows {
     pub rows: RowIndex,
     pub file_starts: Vec<usize>,
     file_indices: Vec<usize>,
+    files_by_path: Arc<BTreeMap<String, usize>>,
     pub expanded: BTreeMap<usize, ExpandedFile>,
     pub(crate) seen: BTreeMap<usize, SeenFile>,
 }
@@ -699,6 +700,7 @@ impl DiffRows {
             rows: RowIndex::empty(),
             file_starts: Vec::new(),
             file_indices: Vec::new(),
+            files_by_path: Arc::default(),
             expanded: BTreeMap::new(),
             seen: BTreeMap::new(),
         }
@@ -801,6 +803,7 @@ impl DiffRows {
         let mut rows = RowIndex::empty();
         let mut file_starts = Vec::with_capacity(diff.files.len());
         let mut file_indices = Vec::with_capacity(diff.files.len());
+        let mut files_by_path = BTreeMap::new();
         let order = file_display_order(diff, &visible);
         for file_index in order {
             let Some(file) = diff.files.get(file_index) else {
@@ -808,6 +811,9 @@ impl DiffRows {
             };
             file_starts.push(rows.len());
             file_indices.push(file_index);
+            files_by_path
+                .entry(file.path.as_str().to_owned())
+                .or_insert(file_index);
             rows.push(1, RowKind::FileHeader { file: file_index });
             let changed = seen_view
                 .as_mut()
@@ -925,6 +931,7 @@ impl DiffRows {
             rows,
             file_starts,
             file_indices,
+            files_by_path: Arc::new(files_by_path),
             seen: seen_files,
         }
     }
@@ -992,6 +999,10 @@ impl DiffRows {
             .partition_point(|&start| start <= row)
             .checked_sub(1)?;
         self.file_indices.get(position).copied()
+    }
+
+    pub(super) fn file_for_path(&self, path: &str) -> Option<usize> {
+        self.files_by_path.get(path).copied()
     }
 
     pub fn row_of_file(&self, file: usize) -> Option<usize> {

@@ -5,6 +5,7 @@ mod publisher;
 pub(crate) use publisher::Publisher;
 #[cfg(test)]
 pub(crate) use publisher::Section;
+use reviu_core::app::diff_map::DiffMap;
 use reviu_core::app::diff_rows::FileNote;
 use reviu_core::app::palette::{PaletteGroup, PaletteItem};
 use reviu_core::app::state::{
@@ -600,6 +601,29 @@ fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
         ("files", count(progress.files)),
         ("hidden_files", count(hidden_files)),
         ("review_error", optional_text(review_error)),
+    ])
+}
+
+pub(crate) fn map_value(map: Option<&DiffMap>, state: &AppState) -> Value {
+    let Some(map) = map else {
+        return Value::record(std::iter::empty::<(&str, Value)>());
+    };
+    let buckets: Vec<Value> = map
+        .buckets
+        .iter()
+        .map(|bucket| {
+            Value::record([
+                ("added", Value::Bool(bucket.added)),
+                ("removed", Value::Bool(bucket.removed)),
+                ("comment", Value::Bool(bucket.comment)),
+                ("seen", Value::Bool(bucket.seen)),
+            ])
+        })
+        .collect();
+    Value::record([
+        ("key", Value::from(reading_key(state).as_str())),
+        ("rows", count(map.rows)),
+        ("buckets", Value::List(buckets.into())),
     ])
 }
 

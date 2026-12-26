@@ -1,5 +1,5 @@
 mod connectors;
-mod sent_code;
+pub(super) mod sent_code;
 
 pub use connectors::{
     SidebarConnector, SidebarConnectorStart, SidebarConnectors, stack_connectors,
@@ -808,6 +808,23 @@ pub struct DraftView {
     pub reply_to: Option<String>,
 }
 
+pub(super) fn draft_anchor_current(
+    lines: &FileLines<'_>,
+    anchor: &Anchor,
+    made_at: &CommitId,
+    range: &crate::domain::workspace::DiffRange,
+    path_exists: bool,
+) -> bool {
+    match lines.state(anchor) {
+        Some(status) => status == AnchorState::Valid,
+        None => {
+            path_exists
+                && anchor.context_base.as_ref() == Some(&range.base)
+                && *made_at == range.head
+        }
+    }
+}
+
 pub fn drafts(state: &AppState) -> Vec<DraftView> {
     let Route::Workspace { name, .. } = &state.route else {
         return Vec::new();
@@ -866,14 +883,13 @@ pub fn drafts(state: &AppState) -> Vec<DraftView> {
                 end: Some(anchor.end),
                 excerpt: anchor.excerpt.clone(),
                 outdated: line_maps.get(anchor.path.as_str()).is_none_or(|lines| {
-                    match lines.state(anchor) {
-                        Some(status) => status == AnchorState::Outdated,
-                        None => {
-                            !files.contains_key(anchor.path.as_str())
-                                || anchor.context_base.as_ref() != Some(&diff.range.base)
-                                || draft.made_at != diff.range.head
-                        }
-                    }
+                    !draft_anchor_current(
+                        lines,
+                        anchor,
+                        &draft.made_at,
+                        &diff.range,
+                        files.contains_key(anchor.path.as_str()),
+                    )
                 }),
                 point: None,
                 title: None,
@@ -1173,13 +1189,8 @@ pub(in crate::app) fn sent_line(
 /// and not hidden by the visibility settings.
 pub(in crate::app) fn reveal_file(state: &AppState, workspace: &str, path: &str) -> Option<usize> {
     let open = state.open.as_ref().filter(|open| open.name == workspace)?;
-    let file = open
-        .diff
-        .ready()?
-        .files
-        .iter()
-        .position(|file| file.path.as_str() == path)?;
-    open.rows.row_of_file(file).map(|_| file)
+    open.diff.ready()?;
+    open.rows.file_for_path(path)
 }
 
 /// Whether a comment on the guide at `point` has a stop to open. Before the

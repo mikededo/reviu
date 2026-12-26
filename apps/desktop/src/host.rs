@@ -119,6 +119,13 @@ pub(crate) fn install(
             Value::record(std::iter::empty::<(&str, Value)>()),
         ),
         rows_active: host.shared("diff.rows_active", Value::from("")),
+        diff_map: host.shared(
+            "diff.map",
+            Value::record(std::iter::empty::<(&str, Value)>()),
+        ),
+        published_map: RefCell::new(None),
+        #[cfg(test)]
+        map_encodes: Cell::new(0),
         row_keys: RefCell::new(None),
         warm_row_keys: RefCell::new(HashMap::new()),
         next_row_key_id: Cell::new(0),
@@ -270,6 +277,10 @@ pub(crate) struct Desktop {
     reading_rows: Shared,
     row_projection: Shared,
     rows_active: Shared,
+    diff_map: Shared,
+    published_map: RefCell<Option<Arc<reviu_core::app::diff_map::DiffMap>>>,
+    #[cfg(test)]
+    map_encodes: Cell<usize>,
     row_keys: RefCell<Option<RowKeys>>,
     warm_row_keys: RefCell<HashMap<String, RowKeys>>,
     next_row_key_id: Cell<u64>,
@@ -1929,6 +1940,21 @@ impl Desktop {
         self.runtime.batch(|| self.publish_model());
     }
 
+    fn publish_diff_map(&self, state: &AppState) {
+        let map = reviu_core::app::diff_map::diff_map(state);
+        let mut published = self.published_map.borrow_mut();
+        match (published.as_ref(), map.as_ref()) {
+            (None, None) => return,
+            (Some(old), Some(new)) if Arc::ptr_eq(old, new) => return,
+            _ => {}
+        }
+        #[cfg(test)]
+        self.map_encodes.set(self.map_encodes.get() + 1);
+        let value = model::map_value(map.as_deref(), state);
+        *published = map;
+        let _ = self.diff_map.set(value);
+    }
+
     fn publish_model(&self) {
         let system_dark = (self.system_dark)();
         let images_dir = {
@@ -1949,6 +1975,7 @@ impl Desktop {
             let state = self.state.borrow();
             self.sync_syntax_generation(&state);
             self.sync_code_version(&state);
+            self.publish_diff_map(&state);
             self.model_publisher.borrow_mut().publish(
                 &state,
                 system_dark,

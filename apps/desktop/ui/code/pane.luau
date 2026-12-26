@@ -439,6 +439,7 @@ local function diff_model(snapshot: Snapshot): any
 		compact_headers = snapshot.compact_headers == true,
 		wrap = snapshot.wrap ~= false,
 		strip_test_indent = snapshot.strip_test_indent == true,
+		state = snapshot.state,
 		count = snapshot.count,
 		sticky = snapshot.sticky,
 		version = snapshot.rows_version,

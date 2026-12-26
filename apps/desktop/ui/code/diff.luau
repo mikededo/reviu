@@ -11,6 +11,7 @@ local Comments = require("./comments")
 local Shortcuts = require("../shortcuts")
 local CollapseMotion = require("./collapse_motion")
 local NamePointing = require("./name_pointing")
+local Map = require("./map")
 
 type Layout = "split" | "unified"
 type Dispatch = (string, any) -> ()
@@ -35,6 +36,7 @@ export type Model = {
 	compact_headers: boolean?,
 	wrap: boolean?,
 	strip_test_indent: boolean?,
+	state: string,
 	count: number,
 	sticky: { number },
 	version: number,
@@ -178,6 +180,9 @@ local function view(
 	end
 	local list_ref = ui.ref()
 	local diff_ref = ui.ref()
+	local pane_ref = ui.ref()
+	local scroll_at_end = ui.use_state(false)
+	local map_viewport = ui.use_state({ first = 0, last = 0, overflowing = false } :: Map.Viewport)
 	ui.effect(function()
 		local width = list_ref.width
 		Comments.set_list_width(if type(width) == "number" and width > 0 then width else nil)
@@ -322,10 +327,24 @@ local function view(
 		end)
 	end)
 
+	local map_landing = ui.use_state(nil :: { version: number, row: number }?)
+	local function map_landing_row(): number?
+		local landing = map_landing:get()
+		-- At the end of the scroll the row asked for may sit lower than the top.
+		if not landing or landing.version ~= current_version() or scroll_at_end:get() then
+			return nil
+		end
+		return landing.row
+	end
+
 	local function current_row(): number?
 		local limit = current_count()
 		if limit <= 0 then
 			return nil
+		end
+		local landed = map_landing_row()
+		if landed then
+			return landed
 		end
 		local pending = jump:peek()
 		if
@@ -501,6 +520,30 @@ local function view(
 	end
 
 	-- Pin and push the header for this layout, before it is painted.
+	local function measure_map(shift: number)
+		local list = list_ref:peek()
+		if not list or not list.y or not list.height then
+			return
+		end
+		local first, last = math.huge, 0
+		local top, bottom = list.y + header_height() + shift, list.y + list.height
+		for entry in built_rows do
+			local row = entry.ref:peek()
+			if row and row.mounted and row.y and row.height and row.y < bottom and row.y + row.height > top then
+				local index = math.floor(entry.index:peek())
+				first = math.min(first, index)
+				last = math.max(last, index)
+			end
+		end
+		local scroll = list:scroll_info()
+		local overflowing = scroll ~= nil and scroll.range > 0.5
+		first = if last == 0 then 0 else first
+		local previous = map_viewport:peek()
+		if first ~= previous.first or last ~= previous.last or overflowing ~= previous.overflowing then
+			map_viewport:set({ first = first, last = last, overflowing = overflowing })
+		end
+	end
+
 	local function place_sticky()
 		local view = laid_view()
 		if not view then
@@ -509,13 +552,14 @@ local function view(
 		if view.top >= 1 and paint_top:peek() ~= view.top then
 			paint_top:set(view.top)
 		end
-		local current = math.floor(paint_top:peek())
+		local current = map_landing_row() or math.floor(paint_top:peek())
 		local value = sticky_shift_for_top(current, sticky_data(), function(index: number): any?
 			return view.headers[index]
 		end)
 		if sticky_shift:peek() ~= value then
 			sticky_shift:set(value)
 		end
+		measure_map(value)
 	end
 
 	ui.effect(function()
@@ -524,6 +568,7 @@ local function view(
 		local _bar = header_height()
 		local _info = sticky_info:get()
 		local _offset = scroll_offset:get()
+		local _height = list_ref.height
 		-- Until the list lays out this scroll, the rows stand where the last
 		-- layout put them: a header pinned from them shows a frame over the
 		-- next one. Place it in that layout, before it is painted.
@@ -824,7 +869,7 @@ local function view(
 
 	local active_sticky = ui.computed(function(): number?
 		local info = sticky_info:get()
-		local top = math.floor(paint_top:get())
+		local top = map_landing_row() or math.floor(paint_top:get())
 		return sticky_before(info.rows, top)
 	end)
 	local sticky_presence_key = ui.computed(function(): number?
@@ -1086,7 +1131,13 @@ local function view(
 	local fold_scroll = ui.use_state(0)
 	local wheeled = false
 	local last_offset = scroll_offset:peek()
+	local seek_serial = 0
+	local function cancel_map_seek()
+		seek_serial += 1
+		map_landing:set(nil)
+	end
 	local function heard_wheel()
+		cancel_map_seek()
 		Comments.cancel_composer_reveal()
 		name_pointing.clear()
 		wheeled = true
@@ -1455,6 +1506,7 @@ local function view(
 		end
 		local row = math.floor(request.row)
 		local id = request.id
+		cancel_map_seek()
 		applied_scroll:set(id)
 		if row < 1 or row > current_count() then
 			dispatch("scroll_applied", id)
@@ -1546,6 +1598,7 @@ local function view(
 		overscan = 36,
 		height = line_height(),
 		offset = scroll_offset,
+		at_end = scroll_at_end,
 		on_wheel = function(): boolean?
 			restore_row = nil
 			heard_wheel()
@@ -1580,6 +1633,61 @@ local function view(
 		row_text = row_text,
 	}
 
+	local function seek_map(fraction: number)
+		local list = list_ref:peek()
+		local count = projection_count_peek()
+		if not list or count == 0 then
+			return
+		end
+		restore_row = nil
+		heard_wheel()
+		fold:set(nil)
+		unfold_live:set(nil)
+		local row = math.min(count, math.floor(fraction * count) + 1)
+		local version = current_version()
+		if fraction < 1 then
+			map_landing:set({ version = version, row = row })
+		end
+		list:scroll_to_row(row, { align = if fraction == 1 then "end" else "start" })
+		if fraction < 1 and not sticky_contains(sticky_data().rows, row) then
+			local serial = seek_serial
+			ui.after(0, function()
+				if serial ~= seek_serial or tearing_down or generation ~= view_generation or version ~= current_version() then
+					return
+				end
+				for entry in built_rows do
+					if entry.index:peek() == row then
+						local element = entry.ref:peek()
+						local y = if element then element.y else nil
+						local top = list.y
+						if y and top then
+							local covered = top + header_height() - y
+							if covered > 0 then
+								scroll_offset:set(math.max(0, scroll_offset:peek() - covered))
+							end
+						end
+						break
+					end
+				end
+			end)
+		end
+	end
+	local function wheel_list(e: WheelEvent): boolean
+		restore_row = nil
+		heard_wheel()
+		local list = list_ref:peek()
+		local scroll = if list then list:scroll_info() else nil
+		if list and scroll then
+			local next_offset = scroll_offset:peek() + e.dy
+			if next_offset >= scroll.range and e.dy > 0 then
+				list:scroll_to_row(projection_count_peek(), { align = "end" })
+			else
+				scroll_offset:set(math.max(0, next_offset))
+			end
+		end
+		return true
+	end
+
 	local overlay = ui.div {
 		id = "diff-sticky",
 		absolute = true,
@@ -1609,16 +1717,16 @@ local function view(
 		},
 	}
 
-	return ui.row {
+	local content = ui.row {
 		id = "diff-surface",
 		ref = diff_ref,
-		w_full = true,
 		h_full = true,
 		grow = 1,
 		basis = 0,
 		min_w = 0,
 		min_h = 0,
 		direction = "column",
+		overflow = "hidden",
 		bg = "$reviu.surface",
 		relative = true,
 		selectable = true,
@@ -1635,6 +1743,7 @@ local function view(
 		end,
 		on_press = function(e: PointerEvent)
 			name_pointing.on_press(e)
+			cancel_map_seek()
 			if current_layout() ~= "split" then
 				return
 			end
@@ -1731,6 +1840,23 @@ local function view(
 			pointer_events = "none",
 		},
 		table.unpack(name_pointing.layers()),
+	}
+	return ui.row {
+		ref = pane_ref,
+		id = "diff-reading-pane",
+		w_full = true,
+		h_full = true,
+		grow = 1,
+		basis = 0,
+		min_w = 0,
+		min_h = 0,
+		bg = "$reviu.surface",
+		content,
+		Map.view(workspace_key, function(): number
+			return pane_ref.width or 0
+		end, function(): boolean
+			return read().state == "ready"
+		end, map_viewport, scroll_at_end, seek_map, wheel_list),
 	}
 end
 

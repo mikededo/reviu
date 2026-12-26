@@ -1,4 +1,5 @@
 pub mod context;
+pub mod diff_map;
 pub mod diff_rows;
 pub mod file_tree;
 pub mod guide_author;

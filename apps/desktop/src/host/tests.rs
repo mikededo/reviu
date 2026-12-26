@@ -1632,10 +1632,20 @@ fn mount_shell_at(harness: &Harness, size: Option<(f32, f32)>) -> (Rc<Desktop>, 
 }
 
 fn mount_shell_with_ports(ports: Ports, size: Option<(f32, f32)>) -> (Rc<Desktop>, TestApp) {
+    mount_shell_with_host(ports, size, |runtime| {
+        ScriptHost::bundled(runtime, &crate::UI, "app.luau")
+    })
+}
+
+fn mount_shell_with_host(
+    ports: Ports,
+    size: Option<(f32, f32)>,
+    make_host: impl FnOnce(&zgx::reactive::Runtime) -> ScriptHost,
+) -> (Rc<Desktop>, TestApp) {
     let slot: Rc<RefCell<Option<Rc<Desktop>>>> = Rc::new(RefCell::new(None));
     let set = slot.clone();
     let app = TestApp::with_desktop(move |runtime| {
-        let host = ScriptHost::bundled(runtime, &crate::UI, "app.luau");
+        let host = make_host(runtime);
         if let Some(size) = size {
             host.window_size(runtime.signal(size));
         }
@@ -6978,6 +6988,7 @@ fn collapse_all_folds_every_file_keeps_the_read_file_and_expands_back() {
 
 #[path = "tests/files.rs"]
 mod files;
+mod map;
 
 #[test]
 fn clicking_a_file_path_folds_and_unfolds_it_without_a_status_label() {

@@ -6,7 +6,7 @@ use crate::domain::workspace::{CommitId, RepoPath};
 
 use super::SentCodeState;
 
-pub(super) enum Evidence {
+pub(in crate::app) enum Evidence {
     Unknown,
     Unchanged(u32),
     Changed,
@@ -22,7 +22,7 @@ impl Evidence {
     }
 }
 
-pub(super) struct SentDiff<'a> {
+pub(in crate::app) struct SentDiff<'a> {
     open: &'a OpenWorkspace,
     base: &'a CommitId,
     shows_checkout: bool,
@@ -31,7 +31,7 @@ pub(super) struct SentDiff<'a> {
 }
 
 impl<'a> SentDiff<'a> {
-    pub(super) fn new(open: &'a OpenWorkspace, checkout: &CommitId) -> Option<Self> {
+    pub(in crate::app) fn new(open: &'a OpenWorkspace, checkout: &CommitId) -> Option<Self> {
         let diff = open.diff.ready()?;
         Some(Self {
             open,
@@ -53,7 +53,7 @@ impl<'a> SentDiff<'a> {
             .is_some_and(|&file| self.open.rows.row_of_file(file).is_some())
     }
 
-    pub(super) fn evidence(&mut self, anchor: &Anchor) -> Evidence {
+    pub(in crate::app) fn evidence(&mut self, anchor: &Anchor) -> Evidence {
         if !self.shows_checkout
             || (anchor.side == Side::Old
                 && (self.open.comparison != Comparison::Task

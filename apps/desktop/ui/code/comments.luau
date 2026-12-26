@@ -58,7 +58,6 @@ local preview = ui.state("comments.range_preview", nil :: any)
 local selection = ui.state("comments.selection", nil :: any)
 local anchor = ui.state("comments.anchor", nil :: any)
 local pending_state = ui.state("comments.pending_save", nil :: any)
-local input_ref = ui.ref()
 local composer_ref = ui.ref()
 local host_ref = ui.ref()
 local list_width = ui.state("comments.list_width", nil :: number?)
@@ -1773,6 +1772,7 @@ local function composer_body(
 	read: () -> any,
 	dispatch: Dispatch,
 	in_code: () -> boolean,
+	mode: PlacementMode,
 	max_width: (() -> number)?
 ): Node
 	local editing = function(): boolean
@@ -1790,25 +1790,27 @@ local function composer_body(
 	local visible = ui.computed(function(): boolean
 		return composer_progress:get() > 0 and (in_code() or stays_open())
 	end)
+	-- A resize may replace this input while the focus callback is queued.
+	-- Only record the placement once its own input has taken focus.
+	local input_ref = ui.ref()
 	ui.effect(function()
 		local session = composer_session:get()
 		local target = target_state:get()
 		if session == 0 or not visible:get() or type(target) ~= "table" then
 			return
 		end
-		local mode = composer_placement(read, inline_anchor_row(target, read()) ~= nil).mode
 		if focus_reserved_for_reader or (session == focused_session and mode == focus_placement) then
 			return
 		end
-		focused_session = session
-		focus_placement = mode
-		ui.after(0, function()
+		local cancel = ui.after(0, function()
 			local input = input_ref:peek()
 			if input and visible:peek() and not focus_reserved_for_reader
-				and composer_session:peek() == session and focus_placement == mode then
-				input:focus({ scroll = false })
+				and composer_session:peek() == session and input:focus({ scroll = false }) then
+				focused_session = session
+				focus_placement = mode
 			end
 		end)
+		ui.on_cleanup(cancel)
 	end)
 	return ui.column {
 		id = "comment-composer",
@@ -1818,7 +1820,6 @@ local function composer_body(
 			return if replying() then "Contestar comentario"
 				elseif editing() then "Editar comentario" else "Nuevo comentario"
 		end,
-		on_focus = function() focus_reserved_for_reader = false end,
 		on_key = function(e: KeyEvent): boolean
 			if Feedback.submit_key(e) then
 				if not e["repeat"] then try_save(read, dispatch) end
@@ -1889,6 +1890,8 @@ local function composer_body(
 			id = "comment-composer-input",
 			ref = input_ref,
 			value = body_state,
+			on_focus = function() focus_reserved_for_reader = false end,
+			on_blur = function() focus_reserved_for_reader = true end,
 			label = function(): string
 				return if replying() then "Respuesta"
 					elseif editing() then "Editar comentario" else "Comentario"
@@ -2069,7 +2072,7 @@ function M.composer(read: any, dispatch: Dispatch, in_code: () -> boolean): Node
 			end
 			return not active_inline()
 		end, function(): Node
-			return composer_body(read, dispatch, in_code, function(): number
+			return composer_body(read, dispatch, in_code, "docked", function(): number
 				return docked_placement().width
 			end)
 		end),
@@ -2266,7 +2269,7 @@ function M.composer_slot(
 				pb = "$space.4",
 				composer_body(read, dispatch, function(): boolean
 					return true
-				end, max_width),
+				end, "inline", max_width),
 			},
 		}
 	end)

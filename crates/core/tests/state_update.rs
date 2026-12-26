@@ -8164,7 +8164,14 @@ fn drafts_and_editors_rebuild_only_files_with_folds_and_reveal_their_lines() {
             body: "Changed".into(),
         },
     );
-    assert!(!Arc::ptr_eq(&before_edit, &open(&state).rows));
+    assert!(
+        Arc::ptr_eq(&before_edit, &open(&state).rows),
+        "editing the body does not change the rows, even in a file with folds"
+    );
+    assert!(
+        visible(&state, 1),
+        "the edited draft still reveals its line"
+    );
 
     update(
         &mut state,
