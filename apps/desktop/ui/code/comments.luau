@@ -3,6 +3,7 @@
 -- panel listing every draft, and one composer for new and edited text.
 
 local Metrics = require("../ds/metrics")
+local Markdown = require("../markdown/document")
 local Icon = require("../ds/icon")
 local Action = require("../ds/action")
 local IconAction = require("../ds/icon_action")
@@ -1373,12 +1374,17 @@ local function sent_card(item: any, path: string?, read: () -> any, dispatch: Di
 					weight = "$font.weight.medium",
 					color = "$text.tertiary",
 				},
-				ui.text {
+				if item.answer_formatted then Markdown.view {
+					id = `sent-answer-body-{id}`,
+					text = item.answer,
+					variant = "answer",
+				} else ui.text {
 					id = `sent-answer-body-{id}`,
 					item.answer,
 					literal = true,
 					wrap = true,
 					w_full = true,
+					selectable = true,
 					text_size = "$font.size.md",
 					line_height = "$font.line.md",
 					color = "$text.primary",

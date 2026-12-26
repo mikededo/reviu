@@ -5191,3 +5191,177 @@ fn unreadable_answers_do_not_block_the_review_or_drafts() {
     });
     assert_eq!(app.error(), None);
 }
+
+#[test]
+fn an_answer_renders_markdown_lists_without_loose_hyphens_and_keeps_its_height() {
+    let mut harness = code_harness(Settings::default());
+    let answers = Arc::new(super::FakeAnswers::default());
+    harness.answers = Some(answers.clone());
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(WorkspaceReview {
+        sent_comments: vec![sent_comment(
+            "one",
+            line_target("src/a.rs", 2, 2, "new"),
+            "Comentario enviado",
+        )],
+        ..WorkspaceReview::default()
+    });
+    let (desktop, mut app) = open_shell(&harness);
+    app.click("comments-toggle");
+    assert!(app.wait_until(|app| app.error().is_none() && app.shown("sent-card-one")));
+    answers.set(
+        "one",
+        "Hay dos cosas:\n\n- uno\n- dos\n\n![Texto de la captura](private.png)\n\n```rust\nfn main() { println!(\"hola\"); }\n```",
+    );
+    refresh_tick(&desktop, &mut app);
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none()
+                && app.shown("sent-answer-body-one")
+                && app.texts().iter().any(|text| text == "uno")
+                && app.texts().iter().any(|text| text == "dos")
+        }),
+        "formatted answer did not render: {}",
+        app.tree()
+    );
+    let texts = app.texts();
+    assert!(
+        texts
+            .iter()
+            .all(|text| !text.contains("- uno") && !text.contains("- dos")),
+        "loose list hyphens shown: {texts:?}"
+    );
+    assert!(texts.iter().any(|text| text == "•"), "{texts:?}");
+    assert!(
+        texts.iter().any(|text| text == "Texto de la captura"),
+        "{texts:?}"
+    );
+    assert_eq!(desktop.markdown_image_loads(), 0);
+    let height = app.bounds("sent-answer-one").height;
+    app.frames(8);
+    assert_eq!(
+        app.bounds("sent-answer-one").height,
+        height,
+        "answer height jumped after it appeared"
+    );
+    app.click("sent-answer-body-one");
+    app.ui.clear_text_selection();
+    assert!(app.ui.select_all());
+    let mut copied = String::new();
+    assert!(app.ui.copy_selection_from(|content| {
+        copied = content.text.clone();
+        true
+    }));
+    assert!(
+        copied.contains("uno") && copied.contains("dos") && copied.contains("fn main"),
+        "formatted answer copy was not sensible: {copied:?}"
+    );
+    assert!(
+        !copied.contains("**") && !copied.contains("- uno"),
+        "{copied:?}"
+    );
+
+    let prefix = "# Con formato\n\n";
+    let at_byte_limit = format!("{prefix}{}", "a".repeat(16 * 1024 - prefix.len()));
+    answers.set("one", &at_byte_limit);
+    refresh_tick(&desktop, &mut app);
+    assert!(app.wait_until(|app| app.texts().iter().any(|text| text == "Con formato")));
+
+    answers.set("one", &(at_byte_limit + "a"));
+    refresh_tick(&desktop, &mut app);
+    assert!(app.wait_until(|app| {
+        app.text("sent-answer-body-one")
+            .starts_with("# Con formato")
+    }));
+
+    let at_line_limit = format!("# Otra respuesta\n\n{}", "- punto\n".repeat(398));
+    answers.set("one", &at_line_limit);
+    refresh_tick(&desktop, &mut app);
+    assert!(app.wait_until(|app| app.texts().iter().any(|text| text == "Otra respuesta")));
+
+    answers.set("one", &(at_line_limit + "- una línea más\n"));
+    refresh_tick(&desktop, &mut app);
+    assert!(app.wait_until(|app| {
+        app.text("sent-answer-body-one")
+            .starts_with("# Otra respuesta")
+    }));
+
+    let table = |rows: usize| {
+        format!(
+            "# Tabla\n\n{}\n{}\n{}",
+            "|a".repeat(40),
+            "|-".repeat(40),
+            "|b\n".repeat(rows)
+        )
+    };
+    answers.set("one", &table(49));
+    refresh_tick(&desktop, &mut app);
+    assert!(app.wait_until(|app| app.texts().iter().any(|text| text == "Tabla")));
+
+    answers.set("one", &table(50));
+    refresh_tick(&desktop, &mut app);
+    assert!(app.wait_until(|app| app.text("sent-answer-body-one").starts_with("# Tabla")));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+#[ignore = "release rendering measurements"]
+fn measure_markdown_answers() {
+    use std::time::Instant;
+
+    let mut harness = code_harness(Settings::default());
+    let answers = Arc::new(super::FakeAnswers::default());
+    let sample = "Reviewed the branch and confirmed that the other view retains its place. The behavior needs no extra setting.\n";
+    let prose = sample.repeat(9);
+    let suffix = "\n- Checks pass.\n- **No extra writes.**\n\n```lua\nlocal ready = true\n```";
+    let body = format!("{}{}", &prose[..1024 - suffix.len()], suffix);
+    assert_eq!(body.len(), 1024);
+    let sent_comments = (0..50)
+        .map(|index| {
+            let id = format!("note-{index:02}");
+            answers.set(&id, &body);
+            sent_comment(
+                &id,
+                line_target("src/a.rs", 2, 2, "new"),
+                "Comentario enviado",
+            )
+        })
+        .collect();
+    harness.answers = Some(answers);
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(WorkspaceReview {
+        sent_comments,
+        ..WorkspaceReview::default()
+    });
+    let (desktop, mut app) = open_shell(&harness);
+    refresh_tick(&desktop, &mut app);
+    let mut renderer = zgx_gpu::GpuRenderer::new(1100, 720).expect("offscreen renderer");
+    renderer.install_text(&mut app.ui.scene.borrow_mut());
+    app.ui.refresh_text_geometry();
+    let mut draw = |app: &TestApp| {
+        let mut scene = app.ui.scene.borrow_mut();
+        let _ = scene.flush();
+        renderer
+            .render(&scene, &[Rect::new(0., 0., 1100., 720.)])
+            .expect("offscreen frame");
+    };
+    draw(&app);
+    let now = Instant::now();
+    app.click("comments-toggle");
+    app.frame();
+    draw(&app);
+    let initial = now.elapsed();
+    assert!(app.find("sent-answer-body-note-00").is_some());
+    assert!(app.find("sent-answer-body-note-49").is_some());
+    let now = Instant::now();
+    desktop.apply(Msg::SetTheme(reviu_core::app::state::ThemeChoice::Light));
+    app.frame();
+    draw(&app);
+    eprintln!(
+        "50 × 1 KiB: first panel frame {initial:.1?}; theme {:.1?}",
+        now.elapsed()
+    );
+    assert_eq!(app.error(), None);
+}

@@ -51,18 +51,24 @@ fn tables_count_the_cells_the_parser_fills_in() {
             "| b\n".repeat(rows)
         )
     };
-    assert!(tables_fit(&table(MAX_TABLE_COLUMNS, 100)));
-    assert!(tables_fit(&table(3, 5_000)));
-    assert!(!tables_fit(&table(MAX_TABLE_COLUMNS + 1, 1)));
+    assert!(tables_fit(&table(MAX_TABLE_COLUMNS, 100), MAX_TABLE_CELLS));
+    assert!(tables_fit(&table(3, 5_000), MAX_TABLE_CELLS));
+    assert!(!tables_fit(
+        &table(MAX_TABLE_COLUMNS + 1, 1),
+        MAX_TABLE_CELLS
+    ));
     let rows = MAX_TABLE_CELLS / MAX_TABLE_COLUMNS;
-    assert!(!tables_fit(&table(MAX_TABLE_COLUMNS, rows)));
+    assert!(!tables_fit(
+        &table(MAX_TABLE_COLUMNS, rows),
+        MAX_TABLE_CELLS
+    ));
     let quoted: String = table(MAX_TABLE_COLUMNS, rows)
         .lines()
         .map(|line| format!("> {line}\n"))
         .collect();
-    assert!(!tables_fit(&quoted));
+    assert!(!tables_fit(&quoted, MAX_TABLE_CELLS));
     let apart = format!("{}\n\n", table(3, 2)) + &"prose\n".repeat(MAX_TABLE_CELLS);
-    assert!(tables_fit(&apart));
+    assert!(tables_fit(&apart, MAX_TABLE_CELLS));
 }
 
 #[test]

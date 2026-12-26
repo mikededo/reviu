@@ -238,10 +238,10 @@ local function code_chunk(fence: Fence, first: number, last: number, props: Docu
 		min_w = 0,
 		items = "stretch",
 		gap = 0,
-		bg = "$surface.sunken",
+		bg = if props.variant == "answer" then "$hover" else "$surface.sunken",
 		-- With `rounded`, `border_sides` makes zgx draw icons at twice their size.
-		border = if head and tail and not fence.quiet then 1 else nil,
-		border_sides = if head and tail or fence.quiet then nil else { if head then 1 else 0, 1, if tail then 1 else 0, 1 },
+		border = if head and tail and not fence.quiet and props.variant ~= "answer" then 1 else nil,
+		border_sides = if head and tail or fence.quiet or props.variant == "answer" then nil else { if head then 1 else 0, 1, if tail then 1 else 0, 1 },
 		border_color = "$border.subtle",
 		rounded = if head and tail then "$radius.lg" else nil,
 		overflow = "hidden",
@@ -742,7 +742,7 @@ local function parse(props: DocumentProps): { any }
 end
 
 local Document = ui.component(function(input: Props): Node
-	local props = mount(input.text, input.variant, input.doc_path)
+	local props = mount(input.text, input.variant, if input.variant == "document" then input.doc_path else nil)
 	local children: { Node } = {}
 	for _, block in parse(props) do
 		table.insert(children, render_block(block, props, false))

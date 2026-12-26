@@ -26,6 +26,7 @@ use crate::app::state::{
 use crate::domain::config::LaunchApp;
 use crate::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
 use crate::domain::diff_detail::{FileDetail, MoveTarget, paired_line, word_marks};
+use crate::domain::markdown::{MAX_ANSWER_CELLS, tables_fit};
 use crate::domain::review::{
     Anchor, AnchorState, Comment, FileLines, ReviewStatus, Side, Target, file_lines,
     sent_comment_id,
@@ -1012,6 +1013,7 @@ pub struct ReviewGuideItemView {
     pub body: String,
     pub reply_to: Option<String>,
     pub answer: Option<String>,
+    pub answer_formatted: bool,
     /// Its stop is in the loaded guide, or the guide has yet to load.
     pub revealable: bool,
 }
@@ -1054,6 +1056,7 @@ pub struct SentItemView {
     pub range: Option<String>,
     pub body: String,
     pub answer: Option<String>,
+    pub answer_formatted: bool,
     pub side: Option<Side>,
     pub start: Option<u32>,
     pub end: Option<u32>,
@@ -1135,6 +1138,14 @@ impl ReviewPreview {
     }
 }
 
+fn format_answer(text: &str) -> bool {
+    const MAX_BYTES: usize = 16 * 1024;
+    const MAX_LINES: usize = 400;
+    text.len() <= MAX_BYTES
+        && text.lines().take(MAX_LINES + 1).count() <= MAX_LINES
+        && tables_fit(text, MAX_ANSWER_CELLS)
+}
+
 fn sent_review(
     state: &AppState,
     name: &str,
@@ -1157,6 +1168,7 @@ fn sent_review(
         let answer = answers
             .and_then(|answers| answers.get(&sent.id))
             .map(|answer| answer.body.clone());
+        let answer_formatted = answer.as_deref().is_some_and(format_answer);
         match &comment.target {
             Target::Guide { point, title } => guide.push(ReviewGuideItemView {
                 id: sent.id.clone(),
@@ -1168,6 +1180,7 @@ fn sent_review(
                 body: comment.body.clone(),
                 reply_to: comment.reply_to.clone(),
                 answer,
+                answer_formatted,
                 revealable: reveals_point(resolved, point),
             }),
             Target::Lines(anchor) => {
@@ -1179,6 +1192,7 @@ fn sent_review(
                         range: range_label(Some(anchor.side), Some(anchor.start), Some(anchor.end)),
                         body: comment.body.clone(),
                         answer,
+                        answer_formatted,
                         side: Some(anchor.side),
                         start: Some(anchor.start),
                         end: Some(anchor.end),
@@ -1193,6 +1207,7 @@ fn sent_review(
                 range: None,
                 body: comment.body.clone(),
                 answer,
+                answer_formatted,
                 side: None,
                 start: None,
                 end: None,
@@ -1309,6 +1324,7 @@ fn guide_items(drafts: &[DraftView], resolved: Option<&ResolvedGuide>) -> Vec<Re
                 body: draft.body.clone(),
                 reply_to: draft.reply_to.clone(),
                 answer: None,
+                answer_formatted: false,
                 revealable: reveals_point(resolved, point),
             })
         })

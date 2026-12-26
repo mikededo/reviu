@@ -778,6 +778,7 @@ fn review_value(preview: &view::ReviewPreview) -> Value {
                         ("range", optional_text(item.range.as_deref())),
                         ("body", Value::from(item.body.as_str())),
                         ("answer", optional_text(item.answer.as_deref())),
+                        ("answer_formatted", Value::Bool(item.answer_formatted)),
                         (
                             "side",
                             item.side.map_or(Value::Nil, |side| {
@@ -829,6 +830,7 @@ fn guide_item_value(item: &view::ReviewGuideItemView) -> Value {
         ("body", Value::from(item.body.as_str())),
         ("reply_to", optional_text(item.reply_to.as_deref())),
         ("answer", optional_text(item.answer.as_deref())),
+        ("answer_formatted", Value::Bool(item.answer_formatted)),
         ("revealable", Value::Bool(item.revealable)),
     ])
 }

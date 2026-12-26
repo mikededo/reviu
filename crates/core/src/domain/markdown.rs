@@ -10,6 +10,8 @@ pub const MAX_RENDER_LINES: usize = 5 * 1024;
 pub const MAX_RENDER_LINE_CHARS: usize = 20_000;
 pub const MAX_TABLE_COLUMNS: usize = 64;
 pub const MAX_TABLE_CELLS: usize = 32 * 1024;
+// An answer is drawn whole, a file only where it shows.
+pub const MAX_ANSWER_CELLS: usize = 2_000;
 pub const MAX_IMAGE_BYTES: u64 = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
@@ -58,7 +60,7 @@ pub fn fits_file(text: &FileText) -> bool {
 
 /// Whether the tables stay small once the parser fills their missing cells:
 /// every row gets as many as the header, however short its source is.
-pub fn tables_fit(text: &str) -> bool {
+pub fn tables_fit(text: &str, max_cells: usize) -> bool {
     let (mut columns, mut cells) = (0, 0);
     for line in text.lines() {
         let line = line.trim_matches([' ', '\t', '>']);
@@ -77,7 +79,7 @@ pub fn tables_fit(text: &str) -> bool {
                 .count();
         }
         cells += columns;
-        if columns > MAX_TABLE_COLUMNS || cells > MAX_TABLE_CELLS {
+        if columns > MAX_TABLE_COLUMNS || cells > max_cells {
             return false;
         }
     }

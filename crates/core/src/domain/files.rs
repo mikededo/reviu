@@ -51,7 +51,7 @@ impl FileText {
             }
         }
         let fingerprint = fnv1a_64(text.as_bytes());
-        let tables_fit = markdown::tables_fit(&text);
+        let tables_fit = markdown::tables_fit(&text, markdown::MAX_TABLE_CELLS);
         Self {
             text,
             starts,
