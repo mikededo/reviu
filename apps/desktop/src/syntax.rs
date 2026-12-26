@@ -271,6 +271,49 @@ impl SyntaxCache {
     }
 }
 
+pub(crate) fn supports_fence(lang: &str) -> bool {
+    zeron_syntax::language_for_alias(lang).is_some()
+}
+
+pub(crate) fn highlight_fenced(lang: &str, text: &str) -> HighlightedFile {
+    let limits = HighlightLimits::default();
+    if text.len() > limits.max_source_bytes {
+        return HighlightedFile::Plain;
+    }
+    let normalized;
+    let source = if text.contains("\r\n") {
+        normalized = text.replace("\r\n", "\n");
+        normalized.as_str()
+    } else {
+        text
+    };
+    let Ok(document) = highlight_with_limits(
+        HighlightRequest {
+            source,
+            path: None,
+            fence_tag: Some(lang),
+        },
+        limits,
+        None,
+    ) else {
+        return HighlightedFile::Plain;
+    };
+    let lines: Vec<Vec<SyntaxSpan>> = source
+        .split('\n')
+        .enumerate()
+        .map(|(index, line)| {
+            document
+                .lines
+                .get(index)
+                .map_or_else(Vec::new, |spans| convert_spans(line, spans))
+        })
+        .collect();
+    if lines.iter().all(Vec::is_empty) {
+        return HighlightedFile::Plain;
+    }
+    HighlightedFile::Text(Arc::new(TextHighlight::new(lines)))
+}
+
 pub(crate) fn highlight_text(path: &str, text: &str) -> HighlightedFile {
     let normalized;
     let source = if text.contains("\r\n") {

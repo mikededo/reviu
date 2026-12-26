@@ -3,6 +3,7 @@ use std::sync::Arc;
 use reviu_core::app::repo_tree::{RepoFiles, RepoRow, RepoRowKind};
 use reviu_core::app::state::{AppState, FileBrowser, Load, Route};
 use reviu_core::domain::files::FileContent;
+use reviu_core::domain::markdown::MarkdownPresentation;
 use reviu_core::domain::workspace::RepoPath;
 use zgx_script::Value;
 
@@ -30,6 +31,7 @@ struct Present {
     tabs: Vec<RepoPath>,
     active: Option<RepoPath>,
     file: FileInput,
+    markdown: MarkdownPresentation,
 }
 
 pub(crate) struct FilesInput {
@@ -50,6 +52,7 @@ impl FilesInput {
                 tabs: browser.tabs.iter().map(|tab| tab.path.clone()).collect(),
                 active: browser.active.clone(),
                 file: file_input(browser),
+                markdown: markdown_presentation(state, browser),
             }),
         }
     }
@@ -71,7 +74,16 @@ impl FilesInput {
             && tabs_match(&stored.tabs, browser)
             && stored.active == browser.active
             && file_matches(&stored.file, browser)
+            && stored.markdown == markdown_presentation(state, browser)
     }
+}
+
+fn markdown_presentation(state: &AppState, browser: &FileBrowser) -> MarkdownPresentation {
+    browser
+        .active_file()
+        .map_or_else(MarkdownPresentation::default, |tab| {
+            tab.markdown(state.settings.markdown_view)
+        })
 }
 
 fn files_key(state: &AppState) -> Option<String> {
@@ -200,32 +212,71 @@ fn section_with(state: &AppState, rows: Option<Value>) -> Value {
         })
         .collect();
     let file = browser.active_file().map_or(Value::Nil, |tab| {
-        let (state, error, bytes, lines, columns, version) = match &tab.content {
-            Load::Idle | Load::Loading => ("loading", None, None, None, None, None),
-            Load::Failed(text) => ("failed", Some(text.as_str()), None, None, None, None),
+        let (file_state, error, bytes, lines, columns, version, presentation) = match &tab.content {
+            Load::Idle | Load::Loading => (
+                "loading",
+                None,
+                None,
+                None,
+                None,
+                None,
+                MarkdownPresentation::default(),
+            ),
+            Load::Failed(text) => (
+                "failed",
+                Some(text.as_str()),
+                None,
+                None,
+                None,
+                None,
+                MarkdownPresentation::default(),
+            ),
             Load::Ready(content) => match content.as_ref() {
-                FileContent::Text(text) => (
-                    if tab.has_text_pane() {
-                        "text"
-                    } else {
-                        "empty_file"
-                    },
-                    None,
-                    None,
-                    Some(text.line_count()),
-                    Some(text.columns()),
-                    Some(format!("{:x}", text.fingerprint())),
-                ),
-                FileContent::Binary => ("binary", None, None, None, None, None),
-                FileContent::TooLarge { bytes } => {
-                    ("too_large", None, Some(*bytes), None, None, None)
+                FileContent::Text(text) => {
+                    let has_text = tab.has_text_pane();
+                    let presentation = tab.markdown(state.settings.markdown_view);
+                    (
+                        if has_text { "text" } else { "empty_file" },
+                        None,
+                        None,
+                        Some(text.line_count()),
+                        Some(text.columns()),
+                        Some(format!("{:x}", text.fingerprint())),
+                        presentation,
+                    )
                 }
-                FileContent::Missing => ("missing", None, None, None, None, None),
+                FileContent::Binary => (
+                    "binary",
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    MarkdownPresentation::default(),
+                ),
+                FileContent::TooLarge { bytes } => (
+                    "too_large",
+                    None,
+                    Some(*bytes),
+                    None,
+                    None,
+                    None,
+                    MarkdownPresentation::default(),
+                ),
+                FileContent::Missing => (
+                    "missing",
+                    None,
+                    None,
+                    None,
+                    None,
+                    None,
+                    MarkdownPresentation::default(),
+                ),
             },
         };
         Value::record([
             ("path", Value::from(tab.path.as_str())),
-            ("state", Value::from(state)),
+            ("state", Value::from(file_state)),
             ("error", super::optional_text(error)),
             (
                 "bytes",
@@ -234,6 +285,8 @@ fn section_with(state: &AppState, rows: Option<Value>) -> Value {
             ("lines", lines.map_or(Value::Nil, super::count)),
             ("columns", columns.map_or(Value::Nil, super::count)),
             ("version", super::optional_text(version.as_deref())),
+            ("markdown", Value::Bool(presentation.available)),
+            ("formatted", Value::Bool(presentation.formatted)),
         ])
     });
     Value::record([

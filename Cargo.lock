@@ -5512,6 +5512,7 @@ dependencies = [
  "jj-lib",
  "nix 0.31.4",
  "notify",
+ "pulldown-cmark",
  "reviu-core",
  "reviu-git",
  "reviu-jj",

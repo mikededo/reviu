@@ -3,6 +3,7 @@ pub mod diff;
 pub mod diff_detail;
 pub mod files;
 pub mod guide;
+pub mod markdown;
 pub use diff::fnv1a_64;
 pub mod names;
 pub mod review;

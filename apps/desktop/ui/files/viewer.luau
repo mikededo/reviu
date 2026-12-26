@@ -3,10 +3,12 @@
 
 local Action = require("../ds/action")
 local Empty = require("../ds/empty")
+local Segmented = require("../ds/segmented")
 local Rows = require("../code/rows")
 local Line = require("./line")
 local RowView = require("../code/row_view")
 local CodePane = require("../code/pane")
+local Markdown = require("../markdown/document")
 local Shortcuts = require("../shortcuts")
 
 export type Dispatch = (kind: string, value: unknown) -> ()
@@ -16,6 +18,7 @@ local LOADING_DELAY = 250
 local BLAME_DELAY = 300
 local INK_Y = 1
 local POSITIONS: { [string]: number } = {}
+local pending_blame: string? = nil
 local blame_version = ui.shared("app.files.blame.version", 0)
 
 local function snapshot_of(read: () -> any): any
@@ -108,7 +111,10 @@ local FileText = ui.component(function(props: {
 	local row_notes: { [number]: State<BlameNote?> } = {}
 	local hovered: number? = nil
 	local armed: number? = nil
-	local keyboard_line: number? = nil
+	local keyboard_line: number? = if pending_blame == position_key then (saved_row or 1) else nil
+	if pending_blame == position_key then
+		pending_blame = nil
+	end
 	local pressed_line: number? = nil
 	local hover_timer: (() -> ())? = nil
 
@@ -228,28 +234,35 @@ local FileText = ui.component(function(props: {
 			return
 		end
 		local row = saved_row
-		if row == nil then
+		if row == nil and keyboard_line == nil then
 			restoring = false
 			return
 		end
 		ui.after(0, function()
 			local el = list_ref:peek()
-			if el then
+			if el and row then
 				el:scroll_to_row(row, { align = "start" })
 			end
 			ui.after(0, function()
 				restoring = false
+				if keyboard_line then
+					show_note(keyboard_line)
+				end
 			end)
 		end)
 	end)
 
+	local tracked_offset = false
 	ui.effect(function()
 		local _ = offset:get()
 		if not wrap then
 			local _ = across_offset:get()
 		end
-		clear_hover()
-		clear_keyboard_note()
+		if tracked_offset and not restoring then
+			clear_hover()
+			clear_keyboard_note()
+		end
+		tracked_offset = true
 	end)
 
 	ui.effect(function()
@@ -465,6 +478,111 @@ local FileText = ui.component(function(props: {
 	}
 end)
 
+local MarkdownFile = ui.component(function(props: {
+	path: string,
+	scope: string,
+	lines: number,
+	dispatch: Dispatch,
+}): Node
+	local path = props.path
+	local lines = props.lines
+	local dispatch = props.dispatch
+	local position_key = `{props.scope}|{path}`
+	local saved = POSITIONS[position_key]
+	local saved_row: number? = if saved ~= nil and lines > 0 then math.clamp(math.floor(saved), 1, lines) else nil
+	local scroll_ref = ui.ref()
+	local offset = ui.use_state(0)
+	local source: any = ui.call_sync("files.markdown", path)
+	if type(source) ~= "table" then
+		return ui.div { id = "files-markdown-empty", w_full = true, grow = 1, basis = 0, min_h = 0 }
+	end
+	local text = tostring(source.text or "")
+	local front = if type(source.front) == "string" then source.front else nil
+
+	local function remember(line: number)
+		POSITIONS[position_key] = line
+	end
+
+	local function page(delta: number)
+		local el = scroll_ref:peek()
+		local height = if el and el.height and el.height > 0 then el.height else 360
+		offset:set(math.max(0, offset:peek() + delta * height * 0.875))
+	end
+
+	local function perform(action: string): boolean
+		if action == "next_line" then
+			offset:set(math.max(0, offset:peek() + line_height()))
+			return true
+		elseif action == "prev_line" then
+			offset:set(math.max(0, offset:peek() - line_height()))
+			return true
+		elseif action == "page_down" then
+			page(1)
+			return true
+		elseif action == "page_up" then
+			page(-1)
+			return true
+		elseif action == "blame_line" then
+			pending_blame = position_key
+			dispatch("files_blame", path)
+			return true
+		end
+		return false
+	end
+
+	Shortcuts.listen("file_viewer", perform)
+	Shortcuts.listen("files", perform)
+
+	local function on_scroll_key(e: KeyEvent): boolean
+		if e.editing or e.cmd or e.ctrl or e.meta or e.alt then
+			return false
+		end
+		local action = Shortcuts.resolve("file_viewer", e)
+		if action then
+			return perform(action)
+		elseif e.key == "ArrowDown" then
+			return perform("next_line")
+		elseif e.key == "ArrowUp" then
+			return perform("prev_line")
+		elseif e.key == "PageDown" then
+			return perform("page_down")
+		elseif e.key == "PageUp" then
+			return perform("page_up")
+		elseif e.key == "Home" then
+			offset:set(0)
+			return true
+		elseif e.key == "End" then
+			offset:set(1e12)
+			return true
+		end
+		return false
+	end
+
+	return ui.column {
+		id = "files-markdown",
+		w_full = true,
+		grow = 1,
+		basis = 0,
+		min_h = 0,
+		selectable = true,
+		selection_radius = 0,
+		focusable = true,
+		focus = { outline = 0 },
+		on_key = on_scroll_key,
+		Markdown.file {
+			text = text,
+			front = front,
+			path = path,
+			list_ref = scroll_ref,
+			offset = offset,
+			kinds = tostring(source.kinds or ""),
+			lines = if type(source.lines) == "table" then source.lines else {},
+			saved_line = saved_row,
+			remember = remember,
+		},
+	}
+end)
+
 local TextFile = ui.component(function(props: { read: () -> any, wrap: () -> boolean, dispatch: Dispatch }): Node
 	local read = props.read
 	local wrap = props.wrap
@@ -479,12 +597,22 @@ local TextFile = ui.component(function(props: { read: () -> any, wrap: () -> boo
 		local current = file()
 		local path = tostring(current.path or "")
 		local version = tostring(current.version or "")
-		return `{snapshot.key}|{path}|{version}|{if wrap() then "wrap" else "across"}`
+		local formatted = if current.formatted == true then "formatted" else "text"
+		return `{snapshot.key}|{path}|{version}|{if wrap() then "wrap" else "across"}|{formatted}`
 	end, function(_key: string): Node
 		local snapshot = snapshot_of(read)
 		local current = if type(snapshot.file) == "table" then snapshot.file else {}
+		local path = tostring(current.path or "")
+		if current.formatted == true then
+			return MarkdownFile {
+				path = path,
+				scope = tostring(snapshot.key or ""),
+				lines = tonumber(current.lines) or 0,
+				dispatch = dispatch,
+			}
+		end
 		return FileText {
-			path = tostring(current.path or ""),
+			path = path,
 			scope = tostring(snapshot.key or ""),
 			lines = tonumber(current.lines) or 0,
 			columns = tonumber(current.columns) or 0,
@@ -663,6 +791,43 @@ local Viewer = ui.component(function(props: { read: () -> any, wrap: () -> boole
 		return if loading_shown:get() then "loading" else "loading_idle"
 	end
 
+	local function current_file(): any
+		local snapshot = snapshot_of(read)
+		local current = snapshot.file
+		return if type(current) == "table" then current else {}
+	end
+
+	local header = ui.show(function(): boolean
+		return current_file().markdown == true
+	end, function(): Node
+		return ui.row {
+			id = "files-markdown-header",
+			w_full = true,
+			h = "$reviu.size.bar",
+			shrink = 0,
+			items = "center",
+			justify = "end",
+			px = "$reviu.size.contentInset",
+			bg = "$reviu.surface",
+			border_sides = { 0, 0, 1, 0 },
+			border_color = "$reviu.line",
+			Segmented.view {
+				id = "files-markdown-switch",
+				label = "Formato del archivo",
+				value = function(): string
+					return if current_file().formatted == true then "formatted" else "text"
+				end,
+				options = {
+					{ id = "markdown-formatted", label = "Formato", value = "formatted" },
+					{ id = "markdown-text", label = "Texto", value = "text" },
+				},
+				on_change = function(value: string)
+					dispatch("set_markdown_view", value)
+				end,
+			},
+		}
+	end)
+
 	return ui.column {
 		id = "files-viewer",
 		w_full = true,
@@ -670,6 +835,7 @@ local Viewer = ui.component(function(props: { read: () -> any, wrap: () -> boole
 		basis = 0,
 		min_h = 0,
 		bg = "$reviu.surface",
+		header,
 		ui.switch(kind, {
 			empty = function(): Node
 				return empty_view()

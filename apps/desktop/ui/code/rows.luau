@@ -1149,4 +1149,5 @@ return {
 	LINE_H = LINE_H,
 	GUTTER_W = GUTTER_W,
 	CODE_SIZE = CODE_SIZE,
+	syntax_color = token_color,
 }

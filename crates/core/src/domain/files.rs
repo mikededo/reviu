@@ -1,5 +1,5 @@
-use crate::domain::fnv1a_64;
 use crate::domain::workspace::CommitId;
+use crate::domain::{fnv1a_64, markdown};
 
 pub const MAX_FILE_BYTES: u64 = 2 * 1024 * 1024;
 const BINARY_PROBE_BYTES: usize = 8000;
@@ -32,24 +32,32 @@ pub struct FileText {
     text: String,
     starts: Vec<usize>,
     columns: usize,
+    longest_line_chars: usize,
+    tables_fit: bool,
     fingerprint: u64,
 }
 
 impl FileText {
     pub fn new(text: String) -> Self {
         let starts = line_starts(&text);
-        let columns = starts
-            .iter()
-            .enumerate()
-            .filter_map(|(index, _)| line_at(&text, &starts, index))
-            .map(line_columns)
-            .max()
-            .unwrap_or_default();
+        let (mut columns, mut longest_line_chars) = (0, 0);
+        for index in 0..starts.len() {
+            if let Some(line) = line_at(&text, &starts, index) {
+                let (chars, wide) = line.chars().fold((0, 0), |(chars, wide), ch| {
+                    (chars + 1, wide + usize::from(ch == '\t' || !ch.is_ascii()))
+                });
+                columns = columns.max(chars + wide);
+                longest_line_chars = longest_line_chars.max(chars);
+            }
+        }
         let fingerprint = fnv1a_64(text.as_bytes());
+        let tables_fit = markdown::tables_fit(&text);
         Self {
             text,
             starts,
             columns,
+            longest_line_chars,
+            tables_fit,
             fingerprint,
         }
     }
@@ -68,6 +76,14 @@ impl FileText {
 
     pub fn columns(&self) -> usize {
         self.columns
+    }
+
+    pub fn longest_line_chars(&self) -> usize {
+        self.longest_line_chars
+    }
+
+    pub fn tables_fit(&self) -> bool {
+        self.tables_fit
     }
 
     pub fn fingerprint(&self) -> u64 {

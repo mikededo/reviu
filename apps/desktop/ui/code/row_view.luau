@@ -70,6 +70,7 @@ export type FileHeader = {
 	-- Lines changed since the file was last seen: summary and view toggle.
 	seen_label: string?,
 	seen_toggle: string?,
+	markdown: boolean?,
 }
 
 export type HunkHeader = {

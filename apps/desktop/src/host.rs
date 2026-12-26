@@ -22,6 +22,7 @@ use reviu_core::app::view;
 use reviu_core::domain::config::LaunchApp;
 use reviu_core::domain::diff::{Diff, LineKind};
 use reviu_core::domain::files::{FileContent, relative_time};
+use reviu_core::domain::markdown::MarkdownView;
 use reviu_core::domain::review::Side;
 use reviu_core::domain::settings::{FileKind, TestBody};
 use reviu_core::domain::theme::{Appearance, ThemeId};
@@ -40,11 +41,11 @@ pub(crate) const UNSAVED_FEEDBACK: &str = "unsaved feedback";
 pub(crate) const UNSAVED_GUIDE_RULES: &str = "unsaved guide rules";
 const DISPATCH_ACTION: &str = "app.dispatch";
 const FILE_SYNTAX_WORKERS: usize = 2;
-
 mod drafts;
 mod feedback;
 mod find;
 mod images;
+mod markdown;
 mod names;
 mod refresh;
 mod update;
@@ -102,6 +103,7 @@ pub(crate) fn install(
         runtime: runtime.clone(),
         state: RefCell::new(AppState::new()),
         guide_images: RefCell::new(images::GuideImages::new(host)),
+        markdown: RefCell::new(markdown::Markdown::new(host)),
         diff_started: Cell::new(None),
         ports: RefCell::new(Arc::new(ports)),
         model: host.shared(model::MODEL_KEY, Value::Nil),
@@ -232,6 +234,7 @@ pub(crate) fn install(
     host.function("diff.find.box", call(find::match_box));
     host.function("files.line", call(Desktop::files_line));
     host.function("files.blame", call(Desktop::files_blame));
+    markdown::register(host, &desktop, &call);
     host.function("guide.syntax", |arg| guide_syntax(&arg));
     host.function("draft.trim", |body| {
         Value::from(as_text(&body).unwrap_or_default().trim())
@@ -274,6 +277,7 @@ pub(crate) fn install(
 pub(crate) struct Desktop {
     runtime: Runtime,
     guide_images: RefCell<images::GuideImages>,
+    markdown: RefCell<markdown::Markdown>,
     diff_started: Cell<Option<u64>>,
     state: RefCell<AppState>,
     ports: RefCell<Arc<Ports>>,
@@ -766,6 +770,7 @@ impl Desktop {
             Reply::Msg(msg) => self.apply(msg),
             Reply::UpdateBuildFinished(succeeded) => self.finish_update_build(succeeded),
             Reply::GuideImages => self.guide_images.borrow_mut().queue_ready(),
+            Reply::Markdown(done) => self.complete_markdown(done),
             Reply::Stats { owner, msg } => {
                 self.stats_fanout.borrow_mut().active -= 1;
                 if self.accepts_stats(&owner) {
@@ -2743,6 +2748,7 @@ enum Reply {
     Msg(Msg),
     UpdateBuildFinished(bool),
     GuideImages,
+    Markdown(markdown::Finished),
     Stats {
         owner: StatsOwner,
         msg: Msg,
@@ -2900,6 +2906,7 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "set_tab" => Some(Msg::SetTab(parse_tab(as_text(value?)?)?)),
         "set_compact_headers" => Some(Msg::SetCompactHeaders(as_bool(value?)?)),
         "set_wrap_code" => Some(Msg::SetWrapCode(as_bool(value?)?)),
+        "set_markdown_view" => Some(Msg::SetMarkdownView(MarkdownView::parse(as_text(value?)?)?)),
         "set_strip_test_indent" => Some(Msg::SetStripTestIndent(as_bool(value?)?)),
         "set_guide_rail_open" => Some(Msg::SetGuideRailOpen(as_bool(value?)?)),
         "set_comments_panel_width" => {
@@ -2995,6 +3002,13 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
                 return None;
             }
             Some(Msg::Files(FilesMsg::Open(RepoPath::new(path))))
+        }
+        "open_markdown_formatted" => {
+            let path = as_text(value?)?;
+            if path.is_empty() {
+                return None;
+            }
+            Some(Msg::OpenMarkdownFormatted(RepoPath::new(path)))
         }
         "files_close" => {
             let path = as_text(value?)?;

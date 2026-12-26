@@ -1185,6 +1185,34 @@ fn test_body_round_trips_without_writing_the_default() {
 }
 
 #[test]
+fn markdown_view_round_trips_and_stays_out_of_the_config_at_default() {
+    use reviu_core::domain::markdown::MarkdownView;
+
+    let dir = tempdir().unwrap();
+    let store = FsStore::new(dir.path().to_owned());
+    let toml = dir.path().join("config.toml");
+    let json = dir.path().join("settings.json");
+    let mut settings = load_settings(&store);
+    assert_eq!(settings.markdown_view, MarkdownView::Formatted);
+    settings.markdown_view = MarkdownView::Text;
+    save_settings(&store, &settings);
+    assert!(
+        fs::read_to_string(&toml)
+            .unwrap()
+            .contains(r#"markdown = "text""#)
+    );
+    let stored: serde_json::Value =
+        serde_json::from_str(&fs::read_to_string(&json).unwrap()).unwrap();
+    assert!(stored.get("markdown_view").is_none(), "{stored}");
+    assert_eq!(load_settings(&store).markdown_view, MarkdownView::Text);
+
+    settings.markdown_view = MarkdownView::Formatted;
+    save_settings(&store, &settings);
+    assert!(!fs::read_to_string(toml).unwrap().contains("markdown ="));
+    assert_eq!(load_settings(&store).markdown_view, MarkdownView::Formatted);
+}
+
+#[test]
 fn strip_test_indent_round_trips_without_writing_the_default() {
     let dir = tempdir().unwrap();
     let store = FsStore::new(dir.path().to_owned());

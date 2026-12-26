@@ -5,6 +5,7 @@ use serde::Serialize;
 
 use crate::app::repo_tree::{RepoFiles, RepoRow};
 use crate::domain::files::{FileBlame, FileContent};
+use crate::domain::markdown::{MarkdownPresentation, MarkdownView, fits_file, is_markdown_path};
 use crate::domain::workspace::{CommitId, RepoPath, Workspace, WorkspaceKey, WorkspaceKind};
 use crate::ports::Snapshot;
 
@@ -154,9 +155,21 @@ pub struct OpenFile {
     pub blame: Load<Arc<FileBlame>>,
     request: Option<u64>,
     blame_request: Option<u64>,
+    markdown_override: Option<MarkdownView>,
 }
 
 impl OpenFile {
+    pub fn markdown(&self, preference: MarkdownView) -> MarkdownPresentation {
+        let available = is_markdown_path(self.path.as_str())
+            && self.has_text_pane()
+            && matches!(self.content.ready().map(AsRef::as_ref), Some(FileContent::Text(text)) if fits_file(text));
+        MarkdownPresentation {
+            available,
+            formatted: available
+                && self.markdown_override.unwrap_or(preference) == MarkdownView::Formatted,
+        }
+    }
+
     pub fn has_text_pane(&self) -> bool {
         matches!(self.content.ready().map(AsRef::as_ref), Some(FileContent::Text(text))
             if text.line_count() > 0 && (text.line_count() > 1 || text.columns() > 0))
@@ -206,16 +219,19 @@ impl AppState {
         })
     }
 
-    pub fn file_browser(&self) -> Option<&FileBrowser> {
+    pub fn markdown_workspace(&self) -> Option<&Workspace> {
         let Route::Workspace { name, .. } = &self.route else {
             return None;
         };
-        let entry = self
-            .workspaces
+        self.workspaces
             .iter()
-            .find(|entry| &entry.workspace.name == name)?;
+            .find(|entry| &entry.workspace.name == name)
+            .map(|entry| &entry.workspace)
+    }
+
+    pub fn file_browser(&self) -> Option<&FileBrowser> {
         self.file_browsers
-            .get(&WorkspaceKey::from(&entry.workspace))
+            .get(&WorkspaceKey::from(self.markdown_workspace()?))
     }
 }
 
@@ -333,12 +349,11 @@ fn blame_file(state: &mut AppState, path: RepoPath) -> Vec<Effect> {
     if state.recovery.contains(&workspace.name) {
         return Vec::new();
     }
-    let Some(tab) = state.file_browsers.get(&checkout).and_then(|browser| {
-        browser
-            .tabs
-            .iter()
-            .find(|tab| tab.path == path && matches!(tab.blame, Load::Idle | Load::Failed(_)))
-    }) else {
+    let Some(tab) = state
+        .file_browsers
+        .get(&checkout)
+        .and_then(|browser| browser.tabs.iter().find(|tab| tab.path == path))
+    else {
         return Vec::new();
     };
     let Load::Ready(content) = &tab.content else {
@@ -347,8 +362,9 @@ fn blame_file(state: &mut AppState, path: RepoPath) -> Vec<Effect> {
     let FileContent::Text(text) = content.as_ref() else {
         return Vec::new();
     };
-    let text = text.as_str().to_owned();
-    let request = next_file_request(state);
+    let request_data =
+        matches!(tab.blame, Load::Idle | Load::Failed(_)).then(|| text.as_str().to_owned());
+    let request = request_data.as_ref().map(|_| next_file_request(state));
     let browser = state
         .file_browsers
         .get_mut(&checkout)
@@ -358,6 +374,10 @@ fn blame_file(state: &mut AppState, path: RepoPath) -> Vec<Effect> {
         .iter_mut()
         .find(|tab| tab.path == path)
         .expect("checked tab");
+    tab.markdown_override = Some(MarkdownView::Text);
+    let (Some(text), Some(request)) = (request_data, request) else {
+        return Vec::new();
+    };
     tab.blame = Load::Loading;
     tab.blame_request = Some(request);
     vec![Effect::Blame {
@@ -431,6 +451,7 @@ fn open_file(state: &mut AppState, path: RepoPath) -> Vec<Effect> {
             blame: Load::Idle,
             request: None,
             blame_request: None,
+            markdown_override: None,
         });
     }
     browser.active = Some(path.clone());
@@ -451,6 +472,59 @@ fn open_file(state: &mut AppState, path: RepoPath) -> Vec<Effect> {
         request,
         path,
     }]
+}
+
+pub(super) fn open_in_code(
+    state: &mut AppState,
+    path: RepoPath,
+    view: Option<MarkdownView>,
+) -> Vec<Effect> {
+    let Some((workspace, checkout)) = active_workspace(state) else {
+        return Vec::new();
+    };
+    if state.recovery.contains(&workspace.name) {
+        return Vec::new();
+    }
+    let browser = state
+        .file_browsers
+        .entry(checkout.clone())
+        .or_insert_with(|| FileBrowser::new(&workspace));
+    if !browser.tabs.iter().any(|tab| tab.path == path) {
+        browser.tabs.push(OpenFile {
+            path: path.clone(),
+            content: Load::Loading,
+            blame: Load::Idle,
+            request: None,
+            blame_request: None,
+            markdown_override: None,
+        });
+    }
+    if let Some(view) = view
+        && let Some(tab) = browser.tabs.iter_mut().find(|tab| tab.path == path)
+    {
+        tab.markdown_override = Some(view);
+    }
+    browser.active = Some(path.clone());
+    if add_ancestors(&mut browser.expanded, &path) {
+        rebuild_rows(browser);
+    }
+    if browser.files.ready().is_some() || browser.list_request.is_some() {
+        return read_tab(state, &checkout, workspace, path);
+    }
+    enter(state, Snapshot::Refresh)
+}
+
+pub(super) fn set_markdown_view(state: &mut AppState, view: MarkdownView) {
+    if let Some((_, key)) = active_workspace(state)
+        && let Some(browser) = state.file_browsers.get_mut(&key)
+        && let Some(tab) = browser
+            .tabs
+            .iter_mut()
+            .find(|tab| Some(&tab.path) == browser.active.as_ref())
+    {
+        tab.markdown_override = None;
+    }
+    state.settings.markdown_view = view;
 }
 
 fn close_file(state: &mut AppState, path: RepoPath) -> Vec<Effect> {

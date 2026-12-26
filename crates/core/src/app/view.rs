@@ -39,6 +39,37 @@ use crate::domain::workspace::{
 };
 use sent_code::{Evidence, SentDiff};
 
+pub(super) fn can_open_formatted(
+    state: &AppState,
+    open: &OpenWorkspace,
+    diff: &Diff,
+    file: &FileDiff,
+) -> bool {
+    use crate::domain::markdown::{MAX_RENDER_LINES, MarkdownView, is_markdown_path};
+    let Some(workspace) = state
+        .markdown_workspace()
+        .filter(|workspace| workspace.name == open.name)
+    else {
+        return false;
+    };
+    let current_endpoint = if workspace.checkout_path().is_some() {
+        !matches!(open.comparison, Comparison::Range { head: Some(_), .. })
+    } else {
+        diff.range.head == workspace.head.commit
+    };
+    current_endpoint
+        && is_markdown_path(file.path.as_str())
+        && file.status != FileStatus::Deleted
+        && !file.binary
+        && file.additions as usize <= MAX_RENDER_LINES
+        && state
+            .file_browser()
+            .and_then(|browser| browser.tabs.iter().find(|tab| tab.path == file.path))
+            .is_none_or(|tab| {
+                tab.content.ready().is_none() || tab.markdown(MarkdownView::Formatted).available
+            })
+}
+
 pub fn notice_text(state: &AppState) -> Option<&str> {
     if state.draft_undo_token().is_some() {
         return Some("Comentario eliminado");
@@ -1696,6 +1727,7 @@ pub enum RowView {
         seen_label: Option<String>,
         /// Action that switches between the whole diff and only what is new.
         seen_toggle: Option<&'static str>,
+        markdown: bool,
     },
     Tail {
         omitted: Option<u32>,
@@ -2310,6 +2342,7 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
                     ),
                 seen_label,
                 seen_toggle,
+                markdown: can_open_formatted(state, open, diff, file_diff),
             })
         }
         Row::Tail { file } => Some(RowView::Tail {

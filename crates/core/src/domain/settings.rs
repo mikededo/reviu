@@ -1,5 +1,6 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::domain::markdown::MarkdownView;
 use crate::domain::theme::{CustomTheme, ThemeId};
 use crate::domain::workspace::Repo;
 
@@ -158,6 +159,8 @@ pub struct Settings {
     pub comments_panel_width: Option<u32>,
     #[serde(skip_serializing_if = "is_true")]
     pub wrap_code: bool,
+    #[serde(skip_serializing_if = "MarkdownView::is_default")]
+    pub markdown_view: MarkdownView,
     /// Above this many changed lines a file waits behind a note until asked
     /// for; 0 shows every file.
     #[serde(skip_serializing_if = "is_default_large_diff_lines")]
@@ -196,6 +199,7 @@ impl Default for Settings {
             guide_rail_open: false,
             comments_panel_width: None,
             wrap_code: true,
+            markdown_view: MarkdownView::default(),
             large_diff_lines: DEFAULT_LARGE_DIFF_LINES,
             projects: Vec::new(),
         }
@@ -224,6 +228,7 @@ struct SettingsJson {
     guide_rail_open: bool,
     comments_panel_width: Option<u32>,
     wrap_code: bool,
+    markdown_view: MarkdownView,
     large_diff_lines: u32,
     projects: Vec<Repo>,
 }
@@ -251,6 +256,7 @@ impl Default for SettingsJson {
             guide_rail_open: defaults.guide_rail_open,
             comments_panel_width: defaults.comments_panel_width,
             wrap_code: defaults.wrap_code,
+            markdown_view: defaults.markdown_view,
             large_diff_lines: defaults.large_diff_lines,
             projects: defaults.projects,
         }
@@ -281,6 +287,7 @@ impl<'de> Deserialize<'de> for Settings {
             guide_rail_open: json.guide_rail_open,
             comments_panel_width: json.comments_panel_width,
             wrap_code: json.wrap_code,
+            markdown_view: json.markdown_view,
             large_diff_lines: json.large_diff_lines,
             projects: json.projects,
         };

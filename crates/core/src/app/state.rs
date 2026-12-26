@@ -45,9 +45,11 @@ use crate::app::stack::Stack;
 use crate::app::test_outline::PendingReveal;
 use crate::app::test_outline::{Outline, Outlines, RevealedTestGaps, Session, TestSort};
 use crate::app::updates::{self, Changelog, UpdateCommits};
+use crate::app::view;
 use crate::domain::config::{Config, LaunchApp};
 use crate::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
 use crate::domain::diff_detail::DiffDetail;
+use crate::domain::markdown::MarkdownView;
 use crate::domain::review::{
     Anchor, Comment, FeedbackAnswer, GuideRequest, ReviewMark, ReviewStatus, SeenMark, SentComment,
     Side, StopMark, Target, WorkspaceReview, file_lines,
@@ -1383,6 +1385,12 @@ pub enum Msg {
     SetGuideRailOpen(bool),
     SetCommentsPanelWidth(Option<u32>),
     SetWrapCode(bool),
+    SetMarkdownView(MarkdownView),
+    OpenMarkdownFormatted(RepoPath),
+    OpenMarkdownLink {
+        workspace: Workspace,
+        path: RepoPath,
+    },
     SetFileHidden {
         kind: FileKind,
         hidden: bool,
@@ -2572,6 +2580,37 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         Msg::SetWrapCode(wrap) => {
             state.settings.wrap_code = wrap;
             save_settings_if_loaded(state)
+        }
+        Msg::SetMarkdownView(view) => {
+            let changed = state.settings.markdown_view != view;
+            files::set_markdown_view(state, view);
+            if changed {
+                save_settings_if_loaded(state)
+            } else {
+                Vec::new()
+            }
+        }
+        Msg::OpenMarkdownFormatted(path) => {
+            let eligible = state.open.as_ref().and_then(|open| {
+                let diff = open.displayed_diff()?;
+                let file = diff.files.iter().find(|file| file.path == path)?;
+                Some(view::can_open_formatted(state, open, diff, file))
+            });
+            if eligible == Some(true) {
+                open_file_in_code(state, path, Some(MarkdownView::Formatted))
+            } else {
+                Vec::new()
+            }
+        }
+        Msg::OpenMarkdownLink { workspace, path } => {
+            if state
+                .markdown_workspace()
+                .is_some_and(|active| WorkspaceKey::from(active) == WorkspaceKey::from(&workspace))
+            {
+                open_file_in_code(state, path, None)
+            } else {
+                Vec::new()
+            }
         }
         Msg::SetGuideRailOpen(open) => {
             state.settings.guide_rail_open = open;
@@ -7673,6 +7712,23 @@ fn apply_file_visibility_change(state: &mut AppState, previous: &Settings) -> Ve
     } else {
         Vec::new()
     }
+}
+
+fn open_file_in_code(
+    state: &mut AppState,
+    path: RepoPath,
+    view: Option<MarkdownView>,
+) -> Vec<Effect> {
+    let Route::Workspace { tab, .. } = &mut state.route else {
+        return Vec::new();
+    };
+    if *tab != Tab::Files {
+        *tab = Tab::Files;
+        if let Some(open) = state.open.as_mut() {
+            open.clear_composer_scroll();
+        }
+    }
+    files::open_in_code(state, path, view)
 }
 
 fn save_settings_if_loaded(state: &AppState) -> Vec<Effect> {

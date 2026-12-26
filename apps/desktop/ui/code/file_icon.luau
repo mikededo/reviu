@@ -55,7 +55,7 @@ local function icon_for(name: string): (IconName, string)
 		return "file-sql", "green"
 	elseif ext == "vue" then
 		return "file-vue", "green"
-	elseif ext == "md" or ext == "mdx" then
+	elseif ext == "md" or ext == "mdx" or ext == "markdown" then
 		return "file-md", "gray"
 	elseif ext == "c" or ext == "h" then
 		return "file-c", "blue"

@@ -1918,3 +1918,730 @@ fn view_pills_use_fill_without_changing_label_ink_on_hover() {
         "the selected pill darkened under the pointer: {rest:?} -> {hovered:?}"
     );
 }
+
+fn markdown_runs_colored(app: &mut TestApp, target: &str) -> bool {
+    let root = app.find("files-viewer").expect("viewer");
+    app.ui.prepare_frame();
+    let scene = app.ui.scene.borrow();
+    let mut stack = vec![root];
+    while let Some(node) = stack.pop() {
+        match scene.kind(node) {
+            NodeKind::RichText { text } if text.text() == target => {
+                let colors = text.runs().iter().map(|run| run.color).collect::<Vec<_>>();
+                return colors.windows(2).any(|pair| pair[0] != pair[1]);
+            }
+            _ => stack.extend_from_slice(scene.children(node)),
+        }
+    }
+    false
+}
+
+#[test]
+fn markdown_files_open_formatted_switch_to_text_and_remember_the_choice() {
+    let mut fixture = harness();
+    let markdown = "# Título\n\nPárrafo con **negrita** y `código`.\n\n- uno\n- dos\n\n```lua\nlocal x = 1\n```\n";
+    set_files(
+        &mut fixture,
+        &[("README.md", markdown), ("src/a.rs", "fn main() {}\n")],
+    );
+    let (desktop, mut app) = mount(&fixture, 1000., 600.);
+    open_files_tab(&desktop, &mut app);
+    open_path(&desktop, &mut app, "README.md");
+    assert!(
+        app.wait_until(|app| app.shown("files-markdown") && app.shown("files-markdown-switch")),
+        "markdown file did not open formatted: {:?}",
+        app.error()
+    );
+    assert!(app.find("files-viewer-list").is_none());
+    let texts = app.texts();
+    assert!(texts.iter().any(|text| text == "Título"), "{texts:?}");
+    assert!(texts.iter().any(|text| text == "uno"), "{texts:?}");
+    assert!(!texts.iter().any(|text| text == "- uno"), "{texts:?}");
+    assert!(
+        app.wait_until(|app| markdown_runs_colored(app, "local x = 1")),
+        "code block did not use syntax colours: {}",
+        app.tree()
+    );
+
+    app.click("markdown-text");
+    assert!(
+        app.wait_until(|app| app.shown("files-viewer-list") && app.find("files-markdown").is_none()),
+        "switching to text did not show the line viewer: {:?}",
+        app.error()
+    );
+    assert_eq!(
+        desktop.state.borrow().settings.markdown_view,
+        reviu_core::domain::markdown::MarkdownView::Text
+    );
+    assert!(
+        app.wait_until(|app| app.texts().iter().any(|text| text == "# Título")),
+        "the text view did not show the markdown source: {:?}",
+        app.texts()
+    );
+
+    app.click(r#"role:treeitem "src""#);
+    assert!(app.wait_until(|app| app.find(r#"role:treeitem "a.rs""#).is_some()));
+    app.click(r#"role:treeitem "a.rs""#);
+    assert!(
+        app.wait_until(|_| active_file(&desktop).as_deref() == Some("src/a.rs")),
+        "rust file did not open: {:?}",
+        app.error()
+    );
+    assert!(
+        app.wait_until(|app| app.find("files-viewer-list").is_some()),
+        "rust file did not open as text"
+    );
+    assert!(app.find("files-markdown-switch").is_none());
+
+    open_path(&desktop, &mut app, "README.md");
+    assert!(
+        app.wait_until(|app| app.find("files-markdown-switch").is_some()),
+        "the markdown switch did not return"
+    );
+    app.click("markdown-formatted");
+    assert!(
+        app.wait_until(|app| app.shown("files-markdown")),
+        "switching back to formatted did not mount it: {:?}",
+        app.error()
+    );
+    assert_eq!(
+        desktop.state.borrow().settings.markdown_view,
+        reviu_core::domain::markdown::MarkdownView::Formatted
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn markdown_over_the_size_limit_opens_as_text_without_the_switch() {
+    let mut fixture = harness();
+    let mut content = String::from("# Grande\n\n");
+    while content.len() <= 512 * 1024 {
+        content.push_str("palabra larga para el documento\n");
+    }
+    set_files(&mut fixture, &[("grande.md", content.as_str())]);
+    let (desktop, mut app) = mount(&fixture, 1000., 600.);
+    open_files_tab(&desktop, &mut app);
+    app.click(r#"role:treeitem "grande.md""#);
+    assert!(app.wait_until(|_| active_file(&desktop).as_deref() == Some("grande.md")));
+    assert!(
+        app.wait_until(|app| app.find("files-viewer-list").is_some()),
+        "large markdown file did not open as text: {:?}",
+        app.error()
+    );
+    assert!(app.find("files-markdown").is_none());
+    assert!(app.find("files-markdown-switch").is_none());
+    let file = model_files(&desktop);
+    let record = file.field("file").expect("file");
+    assert_eq!(record.field("markdown").and_then(as_bool), Some(false));
+    assert_eq!(extra_bool(record, "formatted"), Some(false));
+    assert_eq!(app.error(), None);
+}
+
+fn as_bool(value: &zgx_script::Value) -> Option<bool> {
+    match value {
+        zgx_script::Value::Bool(value) => Some(*value),
+        _ => None,
+    }
+}
+
+fn extra_bool(value: &zgx_script::Value, field: &str) -> Option<bool> {
+    value.field(field).and_then(as_bool)
+}
+
+#[test]
+fn blame_from_formatted_markdown_switches_view_without_changing_the_preference() {
+    let mut fixture = harness();
+    set_files(&mut fixture, &[("a.md", "# One\n\nTwo")]);
+    set_blame(
+        &fixture,
+        "a.md",
+        FileBlame::new(
+            vec![0, 0, 0],
+            vec![committed_blame_line("Ana", 300, "example")],
+        ),
+    );
+    let (desktop, mut app) = mount(&fixture, 1000., 600.);
+    open_files_tab(&desktop, &mut app);
+    open_path(&desktop, &mut app, "a.md");
+    assert!(app.wait_until(|app| app.shown("files-markdown")));
+    app.keys("b");
+    assert!(
+        app.wait_until(|app| app.shown("files-blame-1")),
+        "{}",
+        app.tree()
+    );
+    assert_eq!(fixture.log.count("files.blame"), 1);
+    assert_eq!(
+        desktop.state.borrow().settings.markdown_view,
+        reviu_core::domain::markdown::MarkdownView::Formatted
+    );
+    assert_eq!(app.error(), None);
+}
+
+// Scrolls the formatted document until that row is the first one in view.
+fn scroll_markdown_to(app: &mut TestApp, row: &str) {
+    let list = app.find("files-markdown-body").expect("list");
+    for _ in 0..400 {
+        let top = app.bounds("files-markdown-body").y;
+        let step = app.find(row).map_or(400., |_| app.bounds(row).y - top);
+        if step.abs() < 1. {
+            return;
+        }
+        zgx_script::driver::scroll(&mut app.ui, list, step.min(400.));
+        app.frames(2);
+    }
+    panic!("{row} never reached the top");
+}
+
+#[test]
+fn switching_markdown_views_and_blame_keep_the_same_source_line() {
+    let paragraph = "Una línea del primer párrafo.\n".repeat(300);
+    let sections: String = (1..=100).map(|n| format!("\n## Apartado {n}\n")).collect();
+    let text = format!("---\ntitle: Notas\n---\n{paragraph}{sections}");
+    let line = text
+        .lines()
+        .position(|line| line == "## Apartado 10")
+        .expect("heading")
+        + 1;
+    let mut fixture = harness();
+    set_files(&mut fixture, &[("notas.md", &text)]);
+    let authors = (0..text.lines().count())
+        .map(|index| u32::from(index + 1 == line))
+        .collect();
+    set_blame(
+        &fixture,
+        "notas.md",
+        FileBlame::new(
+            authors,
+            vec![
+                committed_blame_line("Ana", 300, "otras"),
+                committed_blame_line("Berta", 300, "apartado diez"),
+            ],
+        ),
+    );
+    let (desktop, mut app) = mount(&fixture, 1000., 600.);
+    open_files_tab(&desktop, &mut app);
+    open_path(&desktop, &mut app, "notas.md");
+    assert!(app.wait_until(|app| app.shown("files-markdown-row-1")));
+    let heading = "files-markdown-row-12";
+    scroll_markdown_to(&mut app, heading);
+    assert!(app.texts().iter().any(|text| text == "Apartado 10"));
+
+    app.click("markdown-text");
+    let source = format!("files-line-{line}");
+    assert!(app.wait_until(|app| app.shown(&source)), "{}", app.tree());
+    app.frames(4);
+    let top = app.bounds("files-viewer-list").y;
+    assert!((app.bounds(&source).y - top).abs() < 1.);
+
+    app.click("markdown-formatted");
+    assert!(app.wait_until(|app| app.shown(heading)), "{}", app.tree());
+    app.frames(4);
+    let top = app.bounds("files-markdown-body").y;
+    assert!((app.bounds(heading).y - top).abs() < 1.);
+
+    app.keys("b");
+    let note = format!("files-blame-{line}");
+    assert!(app.wait_until(|app| app.shown(&note)), "{}", app.tree());
+    assert!(app.texts().iter().any(|text| text.contains("Berta")));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_short_markdown_fence_keeps_its_sideways_offset_after_leaving_the_window() {
+    let wide = "palabra ".repeat(60);
+    let rest: String = (0..200).map(|n| format!("\nPárrafo {n}\n")).collect();
+    let mut fixture = harness();
+    set_files(
+        &mut fixture,
+        &[("corto.md", &format!("```txt\n{wide}\n```\n{rest}"))],
+    );
+    let (desktop, mut app) = mount(&fixture, 1000., 600.);
+    open_files_tab(&desktop, &mut app);
+    open_path(&desktop, &mut app, "corto.md");
+    let row = "files-markdown-row-1";
+    let code = |app: &mut TestApp| {
+        let root = app.find(row).expect("fence");
+        let scene = app.ui.scene.borrow();
+        let mut nodes = vec![root];
+        while let Some(node) = nodes.pop() {
+            if matches!(scene.kind(node), NodeKind::Text { text, .. } if text.starts_with("palabra"))
+            {
+                return scene.bounds(node).x;
+            }
+            nodes.extend_from_slice(scene.children(node));
+        }
+        panic!("no code in the fence");
+    };
+    assert!(app.wait_until(|app| app.shown(row)));
+    let still = code(&mut app);
+    let area = app.bounds(row);
+    app.ui.dispatch(InputEvent::Scroll {
+        x: area.x + area.width / 2.,
+        y: area.y + area.height - 12.,
+        delta_x: 200.,
+        delta_y: 0.,
+    });
+    app.frames(3);
+    let panned = code(&mut app);
+    assert!(
+        panned < still - 100.,
+        "the fence did not move: {still} {panned}"
+    );
+
+    app.click("files-markdown-body");
+    app.keys("End");
+    assert!(app.wait_until(|app| app.find(row).is_none()));
+    app.keys("Home");
+    assert!(app.wait_until(|app| app.shown(row)));
+    app.frames(3);
+    assert_eq!(code(&mut app), panned);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn an_empty_ordered_item_keeps_its_number() {
+    let mut fixture = harness();
+    set_files(&mut fixture, &[("lista.md", "1. uno\n2.\n3. tres\n")]);
+    let (desktop, mut app) = mount(&fixture, 1000., 600.);
+    open_files_tab(&desktop, &mut app);
+    open_path(&desktop, &mut app, "lista.md");
+    assert!(app.wait_until(|app| app.shown("files-markdown-row-3")));
+    let markers: Vec<_> = app
+        .texts()
+        .into_iter()
+        .filter(|text| ["1.", "2.", "3."].contains(&text.as_str()))
+        .collect();
+    assert_eq!(markers, ["1.", "2.", "3."]);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn each_markdown_mount_queues_only_eight_images_and_a_changed_document_reads_again() {
+    let mut fixture = harness();
+    let source = (0..10)
+        .map(|index| format!("![Imagen {index}](picture-{index}.png)\n\n"))
+        .collect::<String>();
+    set_files(&mut fixture, &[("source.md", source.as_str())]);
+    let (desktop, mut app) = mount(&fixture, 1000., 600.);
+    open_files_tab(&desktop, &mut app);
+    open_path(&desktop, &mut app, "source.md");
+    assert!(app.wait_until(|_| desktop.markdown_image_loads() == 8));
+    assert!(app.texts().iter().any(|text| text == "Imagen 9"));
+    app.frames(8);
+    assert_eq!(desktop.markdown_image_loads(), 8);
+
+    set_content(
+        &fixture,
+        "source.md",
+        FileContent::Text(FileText::new(format!("# Actualizado\n\n{source}"))),
+    );
+    desktop.apply(Msg::Reload);
+    assert!(app.wait_until(|_| desktop.markdown_image_loads() == 16));
+    assert!(app.texts().iter().any(|text| text == "Actualizado"));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_linked_markdown_image_keeps_its_destination_without_relisting() {
+    let mut fixture = harness();
+    let root = tempfile::tempdir().expect("checkout");
+    std::fs::write(root.path().join("target.md"), "# Destino").expect("target file");
+    Arc::get_mut(&mut fixture.vcs)
+        .expect("unique vcs")
+        .workspaces
+        .as_mut()
+        .expect("workspaces")[1]
+        .path = root.path().to_owned();
+    set_files(
+        &mut fixture,
+        &[
+            (
+                "source.md",
+                "![Sin enlace](missing.png)\n\n[![Con enlace](missing.png)](target.md)",
+            ),
+            ("target.md", "# Destino"),
+        ],
+    );
+    let (desktop, mut app) = mount(&fixture, 1000., 600.);
+    open_files_tab(&desktop, &mut app);
+    open_path(&desktop, &mut app, "source.md");
+    let link = r#"role:link "Con enlace""#;
+    assert!(app.wait_until(|app| app.shown(link)), "{}", app.tree());
+    assert!(app.find(r#"role:link "Sin enlace""#).is_none());
+    let lists = fixture.log.count("files.list");
+    app.click(link);
+    assert!(app.wait_until(|_| active_file(&desktop).as_deref() == Some("target.md")));
+    assert_eq!(fixture.log.count("files.list"), lists);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_link_for_another_workspace_leaves_the_current_workspace_alone() {
+    let mut fixture = harness();
+    set_files(&mut fixture, &[("target.md", "# Target")]);
+    let (desktop, mut app) = mount(&fixture, 1000., 600.);
+    open_files_tab(&desktop, &mut app);
+    let stale = desktop
+        .state
+        .borrow()
+        .markdown_workspace()
+        .expect("workspace a")
+        .clone();
+    app.click("workspace-default");
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .markdown_workspace()
+            .is_some_and(|current| current.name == "default")
+    }));
+    let lists = fixture.log.count("files.list");
+    desktop.apply(Msg::OpenMarkdownLink {
+        workspace: stale,
+        path: RepoPath::new("target.md"),
+    });
+    app.frames(2);
+    assert_eq!(fixture.log.count("files.list"), lists);
+    assert!(active_file(&desktop).is_none());
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn markdown_emphasis_draws_more_ink_than_the_same_unstyled_word() {
+    use zgx::scene::Rect;
+    let mut fixture = harness();
+    set_files(&mut fixture, &[("a.md", "MMMM **MMMM**")]);
+    let (desktop, mut app) = mount(&fixture, 1000., 600.);
+    open_files_tab(&desktop, &mut app);
+    open_path(&desktop, &mut app, "a.md");
+    assert!(app.wait_until(|app| app.shown("files-markdown")));
+    let Ok(mut renderer) = zgx_gpu::GpuRenderer::new(1000, 600) else {
+        eprintln!("no offscreen GPU adapter");
+        return;
+    };
+    renderer.install_text(&mut app.ui.scene.borrow_mut());
+    app.ui.refresh_text_geometry();
+    let root = app.find("files-markdown-body").expect("formatted body");
+    let mut scene = app.ui.scene.borrow_mut();
+    let mut stack = vec![root];
+    let node = loop {
+        let node = stack.pop().expect("rendered emphasis");
+        if matches!(scene.kind(node), NodeKind::RichText { text } if text.text() == "MMMM MMMM") {
+            break node;
+        }
+        stack.extend_from_slice(scene.children(node));
+    };
+    let _ = scene.flush();
+    renderer
+        .render(&scene, &[Rect::new(0., 0., 1000., 600.)])
+        .expect("paint");
+    let pixels = renderer.readback().expect("offscreen pixels");
+    let ink = |range| {
+        let rect = scene.text_range_area(node, range).expect("word geometry");
+        (rect.y.ceil() as usize..(rect.y + rect.height).floor() as usize)
+            .flat_map(|y| {
+                (rect.x.ceil() as usize..(rect.x + rect.width).floor() as usize)
+                    .map(move |x| y * 1000 + x)
+            })
+            .filter(|pixel| {
+                pixels[*pixel * 4..*pixel * 4 + 3]
+                    .iter()
+                    .all(|value| *value > 128)
+            })
+            .count()
+    };
+    let plain = ink(0..4);
+    let bold = ink(5..9);
+    assert!(
+        plain > 0 && bold > plain,
+        "plain ink {plain}, bold ink {bold}"
+    );
+}
+
+#[test]
+fn reviu_readme_opens_formatted() {
+    let mut fixture = harness();
+    set_files(
+        &mut fixture,
+        &[("README.md", include_str!("../../../../../README.md"))],
+    );
+    let (desktop, mut app) = mount(&fixture, 1000., 600.);
+    open_files_tab(&desktop, &mut app);
+    open_path(&desktop, &mut app, "README.md");
+    assert!(app.wait_until(|app| app.shown("files-markdown-row-1")));
+    assert!(app.shown("files-markdown-switch"));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn markdown_mounts_a_window_of_quote_and_list_rows_and_copies_past_it() {
+    let text: String = (1..=5_000).map(|row| format!("> - Paso {row}\n")).collect();
+    let mut fixture = harness();
+    set_files(&mut fixture, &[("pasos.md", &text)]);
+    let (desktop, mut app) = mount(&fixture, 1000., 600.);
+    open_files_tab(&desktop, &mut app);
+    open_path(&desktop, &mut app, "pasos.md");
+    assert!(app.wait_until(|app| app.shown("files-markdown-row-1")));
+    assert!(app.find("files-markdown-row-100").is_none());
+    let first = app.bounds("files-markdown-row-1");
+    assert_eq!(first.y + first.height, app.bounds("files-markdown-row-2").y);
+    app.click("files-markdown-body");
+    assert!(app.ui.select_all());
+    let mut copied = String::new();
+    assert!(app.ui.copy_selection_from(|content| {
+        copied = content.text.clone();
+        true
+    }));
+    assert!(copied.starts_with("Paso 1\n"), "{:.80}", copied);
+    assert!(copied.contains("\nPaso 2500\n"));
+    assert!(!copied.contains(['>', '•']));
+    app.keys("End");
+    assert!(app.wait_until(|app| app.shown("files-markdown-row-5000")));
+    assert!(app.find("files-markdown-row-1").is_none());
+    assert!(app.texts().iter().any(|text| text == "Paso 5000"));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn markdown_copies_one_fence_whose_body_spans_rows() {
+    let code: String = (1..=40).map(|n| format!("\treturn {n}\n")).collect();
+    let mut fixture = harness();
+    let text = format!("```lua\n{code}```\n");
+    set_files(&mut fixture, &[("fence.md", &text)]);
+    let (desktop, mut app) = mount(&fixture, 1000., 600.);
+    open_files_tab(&desktop, &mut app);
+    open_path(&desktop, &mut app, "fence.md");
+    assert!(app.wait_until(|app| app.shown("files-markdown-row-2")));
+    let root = app.find("files-markdown-body").expect("list");
+    let copies = {
+        let scene = app.ui.scene.borrow();
+        let mut nodes = vec![root];
+        let mut copies = 0;
+        while let Some(node) = nodes.pop() {
+            if matches!(scene.kind(node), NodeKind::Text { text, .. } if text.as_ref() == "Copiar")
+            {
+                copies += 1;
+            }
+            nodes.extend_from_slice(scene.children(node));
+        }
+        copies
+    };
+    assert_eq!(copies, 1);
+    app.click("files-markdown-body");
+    assert!(app.ui.select_all());
+    let mut copied = String::new();
+    assert!(app.ui.copy_selection_from(|content| {
+        copied = content.text.clone();
+        true
+    }));
+    let lines: Vec<_> = copied
+        .lines()
+        .filter(|line| !line.is_empty())
+        .map(str::trim)
+        .collect();
+    let expected: Vec<_> = code.lines().map(str::trim).collect();
+    assert_eq!(lines, expected);
+    app.click(r#"role:button "Copiar código""#);
+    assert_eq!(
+        app.desktop
+            .as_ref()
+            .expect("headless clipboard")
+            .clipboard(),
+        code.trim_end_matches('\n')
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+#[ignore = "release rendering measurements"]
+fn measure_markdown_document() {
+    use reviu_core::domain::markdown::{
+        MAX_RENDER_BYTES, MAX_RENDER_LINE_CHARS, MAX_RENDER_LINES, MAX_TABLE_CELLS,
+        MAX_TABLE_COLUMNS, MarkdownView,
+    };
+    use std::time::Instant;
+
+    let words = "A review needs clear evidence and a place to read it. ";
+    let line = words.repeat(MAX_RENDER_LINE_CHARS / words.len() + 1);
+    let row = line[..MAX_RENDER_LINE_CHARS - 1].to_owned() + "\n";
+    let prose = row.repeat(MAX_RENDER_BYTES / row.len()) + &row[..MAX_RENDER_BYTES % row.len()];
+    let mut gpu = zgx_gpu::GpuRenderer::new(1100, 700).expect("offscreen renderer");
+    let frame = [zgx::scene::Rect::new(0., 0., 1100., 700.)];
+    let table = format!(
+        "| File | Result | Detail |\n| --- | --- | --- |\n{}",
+        "| Report | Pass | Reviewed the changes |\n".repeat(MAX_RENDER_LINES - 2)
+    );
+    let wide = format!(
+        "{}|\n{}|\n{}",
+        "| Column ".repeat(MAX_TABLE_COLUMNS),
+        "|---".repeat(MAX_TABLE_COLUMNS),
+        "| Short row\n".repeat(MAX_TABLE_CELLS / MAX_TABLE_COLUMNS - 1)
+    );
+    let list = "- review the change\n".repeat(MAX_RENDER_LINES);
+    let blocks = "> # Change\n\n".repeat(MAX_RENDER_LINES / 2);
+    let fences = format!(
+        "```lua\n{}```\n",
+        "local x = 1\n".repeat(MAX_RENDER_LINES - 2)
+    );
+    for (label, text) in [
+        ("single line", "a".repeat(MAX_RENDER_LINE_CHARS)),
+        ("paragraph", prose),
+        ("table", table),
+        ("wide table", wide),
+        ("list", list),
+        ("small blocks", blocks),
+        ("fences", fences),
+    ] {
+        let mut fixture = harness();
+        set_files(&mut fixture, &[("bench.md", &text)]);
+        let (desktop, mut app) = mount(&fixture, 1100., 700.);
+        open_files_tab(&desktop, &mut app);
+        desktop.apply(Msg::SetMarkdownView(MarkdownView::Text));
+        open_path(&desktop, &mut app, "bench.md");
+        assert!(app.wait_until(|app| app.shown("files-viewer-list")));
+        gpu.install_text(&mut app.ui.scene.borrow_mut());
+        app.ui.refresh_text_geometry();
+        app.frame();
+        let mut draw = |app: &TestApp| {
+            let mut scene = app.ui.scene.borrow_mut();
+            let _ = scene.flush();
+            gpu.render(&scene, &frame).expect("offscreen draw");
+        };
+        draw(&app);
+        let now = Instant::now();
+        desktop.apply(Msg::SetMarkdownView(MarkdownView::Formatted));
+        app.frame();
+        draw(&app);
+        let initial = now.elapsed();
+        assert!(app.shown("files-markdown"), "{label}: {}", app.tree());
+        let now = Instant::now();
+        desktop.apply(Msg::SetTheme(reviu_core::app::state::ThemeChoice::Light));
+        app.frame();
+        draw(&app);
+        let theme = now.elapsed();
+        let node = app.find("files-markdown-body").expect("list");
+        let scroll = (0..5)
+            .map(|_| {
+                let now = Instant::now();
+                zgx_script::driver::scroll(&mut app.ui, node, 150.);
+                app.frame();
+                draw(&app);
+                now.elapsed()
+            })
+            .max()
+            .expect("scroll measurements");
+        eprintln!("{label}: first {initial:.1?}; theme {theme:.1?}; scroll {scroll:.1?}");
+        assert_eq!(app.error(), None);
+    }
+}
+
+#[test]
+fn a_remote_image_in_markdown_shows_its_alt_text_and_loads_nothing() {
+    let mut fixture = harness();
+    let markdown =
+        "![Imagen remota](https://example.invalid/x.png)\n\n![Imagen local](captura.png)\n";
+    set_files(&mut fixture, &[("remota.md", markdown)]);
+    let (desktop, mut app) = mount(&fixture, 1000., 600.);
+    open_files_tab(&desktop, &mut app);
+    open_path(&desktop, &mut app, "remota.md");
+    assert!(
+        app.wait_until(|app| app.shown("files-markdown")),
+        "formatted markdown did not mount: {:?}",
+        app.error()
+    );
+    assert!(
+        app.wait_until(|app| app.texts().iter().any(|text| text == "Imagen remota")),
+        "remote image alt text missing: {:?}",
+        app.texts()
+    );
+    assert!(app.wait_until(|_| desktop.markdown_image_loads() == 1));
+    app.frames(4);
+    assert_eq!(desktop.markdown_image_loads(), 1);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn ver_con_formato_opens_the_changed_markdown_file_in_code() {
+    let mut fixture = harness();
+    let markdown = "# Guía\n\nHola\n";
+    set_files(
+        &mut fixture,
+        &[("docs/guia.md", markdown), ("other.md", "# Otra\n")],
+    );
+    Arc::get_mut(&mut fixture.vcs).expect("unique vcs").diff =
+        Box::new(|_, _| Ok(super::diff_of("docs/guia.md", "bbbbbbbbbbbb2222")));
+    let (desktop, mut app) = mount(&fixture, 1000., 600.);
+    open_files_tab(&desktop, &mut app);
+    open_path(&desktop, &mut app, "other.md");
+    assert!(app.wait_until(|app| app.shown("files-markdown")));
+    app.click("markdown-text");
+    assert!(app.wait_until(|app| app.shown("files-viewer-list")));
+    let lists = fixture.log.count("files.list");
+    assert_eq!(lists, 1);
+    app.click("tab-code");
+    assert!(
+        app.wait_until(|app| app.shown("code-ready") && app.find("format-file-0").is_some()),
+        "diff header did not offer the formatted view: {}",
+        app.tree()
+    );
+    app.click("format-file-0");
+    assert!(
+        app.wait_until(|_| active_file(&desktop).as_deref() == Some("docs/guia.md")),
+        "the markdown file did not open in Código: {:?}",
+        app.error()
+    );
+    assert!(
+        app.wait_until(|app| app.shown("files-markdown")),
+        "the opened markdown file was not formatted: {:?}",
+        app.error()
+    );
+    assert!(
+        app.wait_until(|app| app.texts().iter().any(|text| text == "Guía")),
+        "formatted heading missing: {:?}",
+        app.texts()
+    );
+    assert_eq!(fixture.log.count("files.list"), lists);
+    assert_eq!(
+        desktop.state.borrow().settings.markdown_view,
+        reviu_core::domain::markdown::MarkdownView::Text
+    );
+    app.click("files-tab-other.md");
+    assert!(app.wait_until(|app| app.shown("files-viewer-list")));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn deleted_markdown_files_do_not_offer_the_formatted_view() {
+    let mut fixture = harness();
+    let patch = "\
+diff --git a/keep.md b/keep.md
+new file mode 100644
+--- /dev/null
++++ b/keep.md
+@@ -0,0 +1 @@
++# New
+
+diff --git a/old.md b/old.md
+deleted file mode 100644
+--- a/old.md
++++ /dev/null
+@@ -1 +0,0 @@
+-# Viejo
+";
+    Arc::get_mut(&mut fixture.vcs).expect("unique vcs").diff = Box::new(move |_, _| {
+        Ok(reviu_core::domain::diff::Diff {
+            range: reviu_core::domain::workspace::DiffRange {
+                base: CommitId::new("aaaaaaaaaaaa1111"),
+                head: CommitId::new("bbbbbbbbbbbb2222"),
+            },
+            files: reviu_core::domain::diff::parse_git_patch(patch)
+                .expect("patch with two Markdown files"),
+        })
+    });
+    let (_desktop, mut app) = mount(&fixture, 1000., 600.);
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.find("format-file-0").is_some()));
+    assert!(app.find("format-file-1").is_none());
+    assert_eq!(app.error(), None);
+}

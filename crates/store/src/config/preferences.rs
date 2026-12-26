@@ -1,3 +1,4 @@
+use reviu_core::domain::markdown::MarkdownView;
 use reviu_core::domain::settings::{DiffLayout, Settings, TestBody, ThemeChoice};
 use reviu_core::ports::PortError;
 use toml_edit::{DocumentMut, Item, Table, TableLike, Value};
@@ -86,6 +87,13 @@ impl FileConfigStore {
         settings.files.generated = hidden("generated", defaults.files.generated)?;
         settings.files.vendored = hidden("vendored", defaults.files.vendored)?;
         settings.files.agent_config = hidden("agent_config", defaults.files.agent_config)?;
+        if let Some(item) = code.get("markdown") {
+            owns = true;
+            settings.markdown_view = item
+                .as_str()
+                .and_then(MarkdownView::parse)
+                .ok_or_else(|| self.invalid("code.markdown must be formatted or text"))?;
+        }
         if let Some(item) = visibility.get("test_body") {
             owns = true;
             settings.test_body = item
@@ -148,6 +156,11 @@ impl FileConfigStore {
             },
         );
         set(code, "wrap", settings.wrap_code);
+        if settings.markdown_view == MarkdownView::default() {
+            code.remove("markdown");
+        } else {
+            set(code, "markdown", settings.markdown_view.as_str());
+        }
         if settings.strip_test_indent {
             set(code, "strip_test_indent", true);
         } else {

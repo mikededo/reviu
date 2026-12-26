@@ -2,7 +2,7 @@
 -- Shared 14-point seen checkbox for file headers and tree rows.
 
 require("./theme")
-local Icon = require("./icon")
+local Checkbox = require("./checkbox_shape")
 local Tooltip = require("./tooltip")
 
 export type Props = {
@@ -38,7 +38,7 @@ return ui.component(function(props: Props): Node
 		props.on_toggle()
 	end
 	local function rest_border(): string
-		return if not is_disabled() and hovered:get() then "$text.tertiary" else "$reviu.line.strong"
+		return if not is_disabled() and hovered:get() then "$text.tertiary" else Checkbox.stroke
 	end
 	local tip = props.tooltip
 	local tooltip = if tip ~= nil then Tooltip.view(tip) else nil
@@ -56,13 +56,13 @@ return ui.component(function(props: Props): Node
 		disabled = is_disabled,
 		selectable = false,
 		cursor = "pointer",
-		rounded = "$radius.sm",
+		rounded = Checkbox.radius,
 		border = 1,
 		bg = function(): string
-			return if is_seen() then "$reviu.add.gut" else "transparent"
+			return if is_seen() then Checkbox.checked_fill else "transparent"
 		end,
 		border_color = function(): string
-			return if is_seen() then "$reviu.add.line" else rest_border()
+			return if is_seen() then Checkbox.checked_stroke else rest_border()
 		end,
 		color = "$reviu.add",
 		opacity = function(): number
@@ -78,7 +78,7 @@ return ui.component(function(props: Props): Node
 		on_blur = props.on_blur,
 		on_click = toggle,
 		ui.show(is_seen, function(): Node
-			return Icon.view("check", 10)
+			return Checkbox.mark(10)
 		end),
 	}
 end)

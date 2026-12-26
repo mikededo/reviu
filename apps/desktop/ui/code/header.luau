@@ -35,6 +35,7 @@ local function standard_ease(): string
 end
 
 local COMPACT_W = ui.raw(92, "room for collapse, comment, seen and the compact menu")
+local COMPACT_MARKDOWN_W = ui.raw(118, "compact actions including formatted Markdown")
 
 local function path_nodes(payload: FileHeader): { Node }
 	local path = payload.path
@@ -243,6 +244,20 @@ local Header = ui.component(function(props: { payload: FileHeader, current: (() 
 		focused:set(false)
 	end
 
+	local function format_button(): Node
+		return IconAction {
+			id = if env.preview then nil else `format-file-{payload.file}`,
+			label = "Ver con formato",
+			tooltip = "Ver con formato",
+			size = 20,
+			icon = icon.view("file-md", 13),
+			on_focus = focus_on,
+			on_blur = focus_off,
+			on_click = function()
+				dispatch("open_markdown_formatted", payload.path)
+			end,
+		}
+	end
 	local function comment_button(): Node
 		return IconAction {
 			label = "Comentar archivo",
@@ -331,7 +346,9 @@ local Header = ui.component(function(props: { payload: FileHeader, current: (() 
 			relative = true,
 			items = "center",
 			justify = "end",
-			w = COMPACT_W,
+			w = function(): number
+				return if live().markdown == true then COMPACT_MARKDOWN_W else COMPACT_W
+			end,
 			ui.row {
 				ref = actions_ref,
 				absolute = true,
@@ -343,6 +360,11 @@ local Header = ui.component(function(props: { payload: FileHeader, current: (() 
 				opacity = actions_opacity,
 				x = actions_slide,
 				compact_collapse_button(payload, live, dispatch, focus_on, focus_off),
+				ui.show(function(): boolean
+					return live().markdown == true
+				end, function(): Node
+					return format_button()
+				end),
 				comment_button(),
 				seen_button(payload, live, dispatch, env.comment_disabled, focus_on, focus_off),
 			},
@@ -549,6 +571,11 @@ local Header = ui.component(function(props: { payload: FileHeader, current: (() 
 			shrink = 0,
 			items = "center",
 			gap = "$space.3",
+			ui.show(function(): boolean
+				return live().markdown == true
+			end, function(): Node
+				return format_button()
+			end),
 			comment_button(),
 			seen_button(payload, live, dispatch, env.comment_disabled),
 		}

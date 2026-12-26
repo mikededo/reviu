@@ -902,6 +902,7 @@ pub(crate) fn row_view_value(
             held,
             seen_label,
             seen_toggle,
+            markdown,
         } => Value::record([
             ("type", Value::from("file_header")),
             row_field,
@@ -919,6 +920,7 @@ pub(crate) fn row_view_value(
             ("held", Value::Bool(*held)),
             ("seen_label", optional_text(seen_label.as_deref())),
             ("seen_toggle", optional_text(seen_toggle.as_deref())),
+            ("markdown", Value::Bool(*markdown)),
         ]),
         RowView::Tail { omitted } => Value::record([
             ("type", Value::from("tail")),
