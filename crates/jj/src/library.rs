@@ -5,7 +5,7 @@ use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use futures::StreamExt as _;
 use futures::TryStreamExt as _;
@@ -197,9 +197,27 @@ pub(super) struct Library {
 }
 
 struct CachedSession {
-    repo: FileIdentity,
-    working_copy: FileIdentity,
+    repo: DirIdentity,
+    working_copy: DirIdentity,
     session: Arc<Mutex<Session>>,
+}
+
+/// Linux can give a new directory the inode of one just deleted, so the inode
+/// alone does not tell them apart.
+#[derive(PartialEq, Eq)]
+struct DirIdentity {
+    file: FileIdentity,
+    created: Option<SystemTime>,
+}
+
+impl DirIdentity {
+    fn of(path: &Path) -> Result<Self, PortError> {
+        let path = path.canonicalize()?;
+        Ok(Self {
+            created: std::fs::metadata(&path)?.created().ok(),
+            file: FileIdentity::from_symlink_path(path)?,
+        })
+    }
 }
 
 struct Session {
@@ -445,9 +463,8 @@ impl Library {
         let loader = default_workspace_loader_factory()
             .create(root)
             .map_err(load_error)?;
-        let repo = FileIdentity::from_symlink_path(loader.repo_path().canonicalize()?)?;
-        let working_copy =
-            FileIdentity::from_symlink_path(root.join(".jj/working_copy").canonicalize()?)?;
+        let repo = DirIdentity::of(loader.repo_path())?;
+        let working_copy = DirIdentity::of(&root.join(".jj/working_copy"))?;
         let mut sessions = self
             .sessions
             .lock()
