@@ -88,7 +88,6 @@ struct Alphas {
     accent_line: u8,
     selection: u8,
     selection_inactive: u8,
-    found: u8,
     change_bg: u8,
     change_gutter: u8,
     mark_line: u8,
@@ -105,7 +104,6 @@ const DARK_ALPHAS: Alphas = Alphas {
     accent_line: 0x66,
     selection: 0x59,
     selection_inactive: 0x2e,
-    found: 0x57,
     change_bg: 0x1a,
     change_gutter: 0x24,
     mark_line: 0x4d,
@@ -122,7 +120,6 @@ const LIGHT_ALPHAS: Alphas = Alphas {
     accent_line: 0x42,
     selection: 0x3d,
     selection_inactive: 0x1f,
-    found: 0x33,
     change_bg: 0x12,
     change_gutter: 0x1a,
     mark_line: 0x42,
@@ -197,6 +194,12 @@ fn tokens(palette: &Palette, base: Appearance) -> BTreeMap<String, String> {
     let alphas = derived.alphas;
     let syntax = &palette.syntax;
     let hues = &palette.hues;
+    // Tint towards the far end of each theme's background rather than
+    // towards the ink: several syntax colours already start below 3:1.
+    let found = match base {
+        Appearance::Dark => solid(mix(palette.accent, BLACK, 92)),
+        Appearance::Light => solid(mix(palette.accent, WHITE, 98)),
+    };
     [
         ("reviu.window", solid(palette.window)),
         ("reviu.sidebar", solid(derived.sidebar)),
@@ -237,7 +240,7 @@ fn tokens(palette: &Palette, base: Appearance) -> BTreeMap<String, String> {
             faded(palette.accent, alphas.selection_inactive),
         ),
         ("reviu.ring", faded(palette.accent, RING_ALPHA)),
-        ("reviu.match", faded(palette.accent, alphas.found)),
+        ("reviu.match", found),
         ("reviu.add", solid(palette.add)),
         ("reviu.add.bg", faded(palette.add, alphas.change_bg)),
         ("reviu.add.gut", faded(palette.add, alphas.change_gutter)),

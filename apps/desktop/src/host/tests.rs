@@ -1049,6 +1049,7 @@ fn mount_fixture(ports: Ports, system_dark: bool, fixture: &'static str) -> Test
         host
     });
     let desktop = slot.borrow().clone().expect("desktop installed");
+    desktop.attach_find_scene(app.handle.clone(), &app.ui.scene);
     app.executor.borrow_mut().spawn(desktop.clone().run());
     desktop.start();
     app.frames(1);
@@ -1656,6 +1657,7 @@ fn mount_shell_with_host(
     });
     let desktop = slot.borrow().clone().expect("desktop installed");
     desktop.attach_name_scene(&app.ui.scene);
+    desktop.attach_find_scene(app.handle.clone(), &app.ui.scene);
     app.executor.borrow_mut().spawn(desktop.clone().run());
     desktop.start();
     app.frames(1);
@@ -3197,6 +3199,9 @@ fn cold_loading_reserves_the_tree_and_diff_without_previous_contents() {
     assert_same_rect("warm diff", loading_diff, app.bounds("code-ready-diff"));
     assert_eq!(app.error(), None);
 }
+
+#[path = "tests/find.rs"]
+mod find;
 
 #[path = "tests/palette.rs"]
 mod palette;

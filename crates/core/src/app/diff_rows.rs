@@ -7,8 +7,8 @@ use crate::domain::review::{
 };
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, OnceLock};
 
 use serde::Serialize;
 
@@ -434,12 +434,13 @@ pub struct RowRestore {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DiffRows {
     waiting: BTreeSet<usize>,
-    pub(crate) outlines: BTreeMap<usize, Arc<Outline>>,
+    pub(crate) outlines: BTreeMap<usize, ProjectedOutline>,
     pub rows: RowIndex,
     pub file_starts: Vec<usize>,
-    file_indices: Vec<usize>,
     files_by_path: Arc<BTreeMap<String, usize>>,
-    pub expanded: BTreeMap<usize, ExpandedFile>,
+    pub(crate) file_indices: Arc<[usize]>,
+    file_positions: Vec<usize>,
+    pub expanded: Arc<BTreeMap<usize, ExpandedFile>>,
     pub(crate) seen: BTreeMap<usize, SeenFile>,
 }
 
@@ -562,7 +563,11 @@ impl OutlineView<'_> {
         file_index: usize,
         parsed: &Arc<Outline>,
     ) -> Arc<Outline> {
-        let (outline, drafts, targeted) = parsed.with_drafts(self.drafts);
+        let reveal = self
+            .outlines
+            .line_reveal
+            .and_then(|(file, side, line)| (file == file_index).then_some((side, line)));
+        let (outline, drafts, targeted) = parsed.with_targets(self.drafts, reveal);
         let sort = self.session.sort;
         rows.push(
             1,
@@ -653,6 +658,96 @@ impl OutlineView<'_> {
     }
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct ProjectedOutline {
+    outline: Arc<Outline>,
+    find_rows: OnceLock<Arc<[OutlineRun]>>,
+}
+
+impl ProjectedOutline {
+    fn new(outline: Arc<Outline>) -> Self {
+        Self {
+            outline,
+            find_rows: OnceLock::new(),
+        }
+    }
+}
+
+impl std::ops::Deref for ProjectedOutline {
+    type Target = Outline;
+
+    fn deref(&self) -> &Outline {
+        &self.outline
+    }
+}
+
+impl PartialEq for ProjectedOutline {
+    fn eq(&self, other: &Self) -> bool {
+        self.outline == other.outline
+    }
+}
+
+impl Eq for ProjectedOutline {}
+
+#[derive(Debug)]
+struct OutlineRun {
+    hunk: usize,
+    lines: std::ops::Range<usize>,
+    row: usize,
+    first: usize,
+    last: usize,
+    through: usize,
+}
+
+fn index_outline_runs(
+    rows: &RowIndex,
+    header: usize,
+    end: usize,
+    outline: &Outline,
+) -> Arc<[OutlineRun]> {
+    let mut runs = Vec::new();
+    let first = rows.chunk_at(header).expect("outline header") + 1;
+    for (i, chunk) in rows
+        .chunks
+        .iter()
+        .enumerate()
+        .skip(first)
+        .take_while(|(_, chunk)| chunk.start < end)
+    {
+        let finish = rows.chunks.get(i + 1).map_or(end, |next| next.start);
+        let mut record = |hunk, start| {
+            let end = start + finish - chunk.start;
+            runs.push(OutlineRun {
+                hunk,
+                lines: start..end,
+                row: chunk.start - header,
+                first: outline.source_index(hunk, start),
+                last: outline.source_index(hunk, end - 1),
+                through: 0,
+            });
+        };
+        match chunk.kind {
+            RowKind::Unified { hunk, start, .. }
+            | RowKind::Removed { hunk, start, .. }
+            | RowKind::Added { hunk, start, .. } => record(hunk, start),
+            RowKind::Paired {
+                hunk, left, right, ..
+            } => {
+                record(hunk, left);
+                record(hunk, right);
+            }
+            _ => {}
+        }
+    }
+    runs.sort_unstable_by_key(|run| run.first);
+    let mut through = 0;
+    for run in &mut runs {
+        through = through.max(run.last);
+        run.through = through;
+    }
+    runs.into()
+}
+
 impl DiffRows {
     pub(crate) fn rebuild_outline(
         &mut self,
@@ -674,7 +769,7 @@ impl DiffRows {
             .unwrap_or(self.rows.len());
         let mut body = RowIndex::empty();
         let outline = view.push_tests(&mut body, layout, file, parsed);
-        self.outlines.insert(file, outline);
+        self.outlines.insert(file, ProjectedOutline::new(outline));
         let chunks = &mut self.rows.chunks;
         let first = chunks.partition_point(|c| c.start < start);
         let after = chunks.partition_point(|c| c.start < end);
@@ -699,9 +794,10 @@ impl DiffRows {
             outlines: BTreeMap::new(),
             rows: RowIndex::empty(),
             file_starts: Vec::new(),
-            file_indices: Vec::new(),
             files_by_path: Arc::default(),
-            expanded: BTreeMap::new(),
+            file_indices: Arc::default(),
+            file_positions: Vec::new(),
+            expanded: Arc::default(),
             seen: BTreeMap::new(),
         }
     }
@@ -790,9 +886,10 @@ impl DiffRows {
         collapsed: &BTreeSet<RepoPath>,
         visible: impl Fn(&FileDiff) -> bool,
         held: impl Fn(&FileDiff) -> bool,
-        expanded: BTreeMap<usize, ExpandedFile>,
+        expanded: impl Into<Arc<BTreeMap<usize, ExpandedFile>>>,
         views: ContextViews<'_>,
     ) -> DiffRows {
+        let expanded = expanded.into();
         let ContextViews {
             mut outline,
             seen: mut seen_view,
@@ -804,11 +901,13 @@ impl DiffRows {
         let mut file_starts = Vec::with_capacity(diff.files.len());
         let mut file_indices = Vec::with_capacity(diff.files.len());
         let mut files_by_path = BTreeMap::new();
+        let mut file_positions = vec![usize::MAX; diff.files.len()];
         let order = file_display_order(diff, &visible);
         for file_index in order {
             let Some(file) = diff.files.get(file_index) else {
                 continue;
             };
+            file_positions[file_index] = file_starts.len();
             file_starts.push(rows.len());
             file_indices.push(file_index);
             files_by_path
@@ -874,7 +973,7 @@ impl DiffRows {
                     Body::Normal => {}
                     Body::Tests(outline) => {
                         let outline = view.push_tests(&mut rows, layout, file_index, &outline);
-                        outlines.insert(file_index, outline);
+                        outlines.insert(file_index, ProjectedOutline::new(outline));
                         remember_seen(seen_info);
                         continue;
                     }
@@ -930,8 +1029,9 @@ impl DiffRows {
             expanded,
             rows,
             file_starts,
-            file_indices,
             files_by_path: Arc::new(files_by_path),
+            file_indices: file_indices.into(),
+            file_positions,
             seen: seen_files,
         }
     }
@@ -1005,13 +1105,132 @@ impl DiffRows {
         self.files_by_path.get(path).copied()
     }
 
+    pub(crate) fn row_for_patch_offset(
+        &self,
+        file: usize,
+        offset: (usize, usize),
+        side: Side,
+    ) -> Option<usize> {
+        let position = self.position_of(file)?;
+        let index = &self.rows;
+        let first = index.chunk_at(self.file_starts[position])? + 1;
+        let end = self
+            .file_starts
+            .get(position + 1)
+            .and_then(|&row| index.chunk_at(row))
+            .unwrap_or(index.chunks.len());
+        let chunks = &index.chunks[first..end];
+        let after = chunks.partition_point(|chunk| match chunk.kind {
+            RowKind::HunkHeader { hunk, .. } => hunk <= offset.0,
+            RowKind::Unified { hunk, start, .. }
+            | RowKind::Removed { hunk, start, .. }
+            | RowKind::Added { hunk, start, .. }
+            | RowKind::SeenGap { hunk, start, .. } => (hunk, start) <= offset,
+            RowKind::Paired { hunk, left, .. } => (hunk, left) <= offset,
+            _ => false,
+        });
+        (after.saturating_sub(2)..after).rev().find_map(|i| {
+            let chunk = chunks[i];
+            let (hunk, from) = match chunk.kind {
+                RowKind::Unified { hunk, start, .. } => (hunk, start),
+                RowKind::Paired {
+                    hunk, left, right, ..
+                } => (hunk, if side == Side::Old { left } else { right }),
+                RowKind::Removed { hunk, start, .. } if side == Side::Old => (hunk, start),
+                RowKind::Added { hunk, start, .. } if side == Side::New => (hunk, start),
+                _ => return None,
+            };
+            let row = chunk.start + offset.1.checked_sub(from)?;
+            let next = index
+                .chunks
+                .get(first + i + 1)
+                .map_or(index.len, |next| next.start);
+            (hunk == offset.0 && row < next).then_some(row)
+        })
+    }
+
+    pub(crate) fn find_outline_row(&self, file: usize, side: Side, number: u32) -> Option<usize> {
+        let outline = self.outlines.get(&file)?;
+        let source = outline.source_offset(side, number)?;
+        let position = self.position_of(file)?;
+        let header = self.file_starts[position];
+        let runs = outline.find_rows.get_or_init(|| {
+            let end = self
+                .file_starts
+                .get(position + 1)
+                .copied()
+                .unwrap_or(self.rows.len());
+            index_outline_runs(&self.rows, header, end, outline)
+        });
+        let first = runs.partition_point(|run| run.through < source);
+        runs[first..]
+            .iter()
+            .take_while(|run| run.first <= source)
+            .filter(|run| run.last >= source)
+            .filter_map(|run| {
+                let lines = &outline.source.hunks[run.hunk].lines[run.lines.clone()];
+                let key = |line: &Line| outline.line_source_index(line);
+                let offset = lines.binary_search_by_key(&source, key).ok()?;
+                Some(header + run.row + offset)
+            })
+            .min()
+    }
+
+    pub(crate) fn row_for_line(
+        &self,
+        diff: &Diff,
+        file: usize,
+        side: Side,
+        number: u32,
+    ) -> Option<usize> {
+        let shown = self.file(diff, file)?;
+        let start = self.row_of_file(file)? + 1;
+        let index = self.rows.chunk_at(start)?;
+        for (i, chunk) in self.rows.chunks.iter().enumerate().skip(index) {
+            let (hunk, first, contiguous) = match chunk.kind {
+                RowKind::FileHeader { .. } => break,
+                RowKind::Unified { hunk, start, .. } => (hunk, start, false),
+                RowKind::Paired {
+                    hunk, left, right, ..
+                } => (hunk, if side == Side::Old { left } else { right }, true),
+                RowKind::Removed { hunk, start, .. } if side == Side::Old => (hunk, start, true),
+                RowKind::Added { hunk, start, .. } if side == Side::New => (hunk, start, true),
+                _ => continue,
+            };
+            let end = self
+                .rows
+                .chunks
+                .get(i + 1)
+                .map_or(self.rows.len, |next| next.start);
+            let lines = &shown.hunks[hunk].lines[first..first + end - chunk.start];
+            let line_number = |line: &Line| match side {
+                Side::Old => line.old_no,
+                Side::New => line.new_no,
+            };
+            if contiguous {
+                if let Ok(offset) = lines.binary_search_by_key(&Some(number), line_number) {
+                    return Some(chunk.start + offset);
+                }
+            } else if let Some(offset) = lines
+                .iter()
+                .position(|line| line_number(line) == Some(number))
+            {
+                return Some(chunk.start + offset);
+            }
+        }
+        None
+    }
+
     pub fn row_of_file(&self, file: usize) -> Option<usize> {
         let position = self.position_of(file)?;
         self.file_starts.get(position).copied()
     }
 
     fn position_of(&self, file: usize) -> Option<usize> {
-        self.file_indices.iter().position(|&index| index == file)
+        self.file_positions
+            .get(file)
+            .copied()
+            .filter(|&position| position != usize::MAX)
     }
 
     /// Keep the reader on the same row when the same patch is projected
@@ -1934,6 +2153,104 @@ mod tests {
                 new_mode: None,
             }],
         }
+    }
+
+    #[test]
+    fn an_outline_indexes_runs_only_when_find_needs_to_locate_a_match() {
+        use crate::domain::workspace::{ChangeId, Revision};
+
+        let body = 4096;
+        let source = format!("it('works', () => {{\n{}}});", "  work();\n".repeat(body));
+        let mut diff = synthetic_diff(
+            source
+                .lines()
+                .enumerate()
+                .map(|(i, text)| Line {
+                    kind: LineKind::Added,
+                    old_no: None,
+                    new_no: Some((i + 1) as u32),
+                    text: text.to_owned().into(),
+                    no_newline: false,
+                })
+                .collect(),
+        );
+        let file = &mut diff.files[0];
+        file.path = RepoPath::new("a.test.ts");
+        file.additions = body as u32 + 2;
+        file.hunks[0].new_len = file.additions;
+        let outline = Outline::from_patch(file).expect("test outline");
+        let workspace = Workspace {
+            name: "a".into(),
+            path: "/repo/a".into(),
+            head: Revision {
+                commit: diff.range.head.clone(),
+                change: ChangeId::new("change"),
+                description: String::new(),
+            },
+            is_default: false,
+            kind: Default::default(),
+            active_at: None,
+        };
+        let session = Session {
+            open: BTreeMap::from([(outline.identity(&workspace, 0), true)]),
+            ..Session::default()
+        };
+        let mut outlines = Outlines {
+            loaded: BTreeMap::from([(0, Some(outline))]),
+            ..Outlines::default()
+        };
+        let view = OutlineView {
+            workspace: &workspace,
+            outlines: &mut outlines,
+            session: &session,
+            drafts: &[],
+            test_body: TestBody::Changes,
+            composer: None,
+        };
+        let layout = DiffLayout::Unified;
+        let mut rows = DiffRows::with_context(
+            &diff,
+            layout,
+            &BTreeSet::new(),
+            |_| true,
+            |_| false,
+            BTreeMap::new(),
+            ContextViews {
+                outline: Some(OutlineView {
+                    outlines: &mut *view.outlines,
+                    ..view
+                }),
+                seen: None,
+            },
+        );
+        let indexed_runs = |rows: &DiffRows| {
+            rows.outlines[&0]
+                .find_rows
+                .get()
+                .map_or(0, |runs| runs.len())
+        };
+        let last = body as u32 + 2;
+        assert_eq!(indexed_runs(&rows), 0);
+        assert_eq!(rows.row_for_line(&diff, 0, Side::New, last), Some(body + 4));
+        assert_eq!(
+            indexed_runs(&rows),
+            0,
+            "ordinary use populated the find cache"
+        );
+        assert_eq!(rows.find_outline_row(0, Side::New, last), Some(body + 4));
+        assert_eq!(
+            indexed_runs(&rows),
+            1,
+            "one displayed run, not thousands of lines"
+        );
+        rows.rebuild_outline(0, layout, &view);
+        assert_eq!(
+            indexed_runs(&rows),
+            0,
+            "a rebuilt outline kept its old index"
+        );
+        assert_eq!(rows.find_outline_row(0, Side::New, 1), Some(3));
+        assert_eq!(indexed_runs(&rows), 1);
     }
 
     #[test]

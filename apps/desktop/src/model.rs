@@ -546,22 +546,7 @@ fn code_value(
                 .collect()
         })
         .unwrap_or_default();
-    let scroll_to = open
-        .and_then(|open| open.scroll_to)
-        .map_or(Value::Nil, |scroll| {
-            Value::record([
-                ("id", Value::Num(scroll.id as f64)),
-                ("row", Value::Num((scroll.row + 1) as f64)),
-                (
-                    "align",
-                    Value::from(match scroll.align {
-                        ScrollAlign::Start => "start",
-                        ScrollAlign::Nearest => "nearest",
-                    }),
-                ),
-                ("delta", scroll.delta.map_or(Value::Nil, Value::Num)),
-            ])
-        });
+    let scroll_to = scroll_value(open.and_then(|open| open.scroll_to));
     let filter = open.map_or("", |open| open.filter.as_str());
     let tree: Vec<Value> = view::tree(state).iter().map(tree_value).collect();
     let selected_count = open.map_or(0, |open| open.selected.len());
@@ -660,6 +645,48 @@ pub(crate) fn map_value(map: Option<&DiffMap>, state: &AppState) -> Value {
         ("key", Value::from(reading_key(state).as_str())),
         ("rows", count(map.rows)),
         ("buckets", Value::List(buckets.into())),
+    ])
+}
+
+fn scroll_value(scroll: Option<reviu_core::app::state::ScrollRequest>) -> Value {
+    scroll.map_or(Value::Nil, |scroll| {
+        Value::record([
+            ("id", Value::Num(scroll.id as f64)),
+            ("row", Value::Num((scroll.row + 1) as f64)),
+            (
+                "align",
+                Value::from(match scroll.align {
+                    ScrollAlign::Start => "start",
+                    ScrollAlign::Nearest => "nearest",
+                }),
+            ),
+            ("delta", scroll.delta.map_or(Value::Nil, Value::Num)),
+        ])
+    })
+}
+
+pub(crate) fn find_value(state: &AppState) -> Value {
+    let Some(find) = view::find(state) else {
+        return Value::Nil;
+    };
+    Value::record([
+        ("query", Value::from(find.query.as_str())),
+        (
+            "count",
+            find.count.as_deref().map_or(Value::Nil, Value::from),
+        ),
+        ("current", count(find.current)),
+        ("total", count(find.total)),
+        ("capped", Value::Bool(find.capped)),
+        ("has_matches", Value::Bool(find.has_matches)),
+        ("pending", Value::Bool(find.pending)),
+        ("focus_token", Value::Num(find.focus_token as f64)),
+        ("select_all", Value::Bool(find.select_all)),
+        ("version", Value::Num(find.version as f64)),
+        (
+            "jump",
+            find.jump.map_or(Value::Nil, |id| Value::Num(id as f64)),
+        ),
     ])
 }
 

@@ -617,8 +617,6 @@ local Tree = ui.component(function(props: {
 		local action = Shortcuts.resolve("code_tree", e)
 		if action then
 			return perform(action)
-		elseif e.cmd and not e.shift and not e.alt and key == "f" then
-			return perform("focus_file_search")
 		end
 		if e.cmd or e.ctrl or e.meta or e.alt or e.shift then
 			return nil

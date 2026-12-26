@@ -14,6 +14,7 @@ local Width = require("../ds/width")
 local Guide = require("./guide")
 local RequestStatus = require("../guide/request_status")
 local Pane = require("../code/pane")
+local Diff = require("../code/diff")
 local FilesPane = require("../files/pane")
 local Comments = require("../code/comments")
 local Tooltip = require("../ds/tooltip")
@@ -650,7 +651,7 @@ local function workspace_view(
 			ui.show(function(): boolean
 				local code = read_code()
 				return code == nil or code.state ~= "preview"
-			end, Comments.panel(read_code, dispatch)),
+			end, Comments.panel(read_code, dispatch, Diff.find_clearance)),
 			Comments.composer(read_code, dispatch, function(): boolean
 				return current_tab(read) == "code"
 			end),

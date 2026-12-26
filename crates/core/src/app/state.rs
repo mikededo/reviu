@@ -32,9 +32,13 @@ use serde::Serialize;
 use crate::app::context::{self, ExpandedFile};
 use crate::app::diff_map;
 use crate::app::diff_rows::{
-    ComposerLines, ContextViews, DiffRows, OutlineView, Row, SeenCache, SeenView, held_back,
+    ComposerLines, ContextViews, DiffRows, FileNote, OutlineView, Row, SeenCache, SeenView,
+    held_back,
 };
 use crate::app::file_tree::{TreeKind, TreeRow, file_tree_filtered_seen};
+use crate::app::find::{
+    FindMatch, FindMsg, FindOutcome, FindSource, FindStart, FindState, address,
+};
 use crate::app::palette::{self, Command, PaletteMsg, PaletteState};
 use crate::app::projects::ProjectSlot;
 use crate::app::stack::Stack;
@@ -527,6 +531,8 @@ pub struct OpenWorkspace {
     pub revisions_request: Option<u64>,
     pub pending_comparison: Option<Comparison>,
     pub rows: Arc<DiffRows>,
+    pub find: Option<FindState>,
+    pub find_version: u64,
     pub(crate) detail: DiffDetail,
     pub tree: Arc<Vec<TreeRow>>,
     pub filter: String,
@@ -599,6 +605,8 @@ impl OpenWorkspace {
             revisions_request: None,
             pending_comparison: None,
             rows: Arc::new(DiffRows::empty()),
+            find: None,
+            find_version: 0,
             detail: DiffDetail::default(),
             tree: Arc::new(Vec::new()),
             filter: String::new(),
@@ -786,6 +794,7 @@ pub struct AppState {
     deleted_draft: Option<comment_editors::DeletedDraft>,
     pub comment_buffers: comment_editors::Buffers,
     pub next_request: u64,
+    pub next_find: u64,
     pub next_scroll: u64,
     cwd: Option<PathBuf>,
     repo_load_path: Option<PathBuf>,
@@ -871,6 +880,7 @@ impl AppState {
             deleted_draft: None,
             comment_buffers: comment_editors::Buffers::default(),
             next_request: 0,
+            next_find: 0,
             next_scroll: 0,
             cwd: None,
             repo_load_path: None,
@@ -1610,6 +1620,11 @@ pub enum Msg {
     SetGuideCommand(String),
     ShowHidden(bool),
     Palette(PaletteMsg),
+    Find(FindMsg),
+    FindMatches {
+        request: u64,
+        result: FindOutcome,
+    },
     Theme(ThemeMsg),
     Feedback(FeedbackMsg),
     Files(FilesMsg),
@@ -1715,6 +1730,11 @@ pub enum Effect {
         repo: Repo,
         workspace: Workspace,
         snapshot: Snapshot,
+    },
+    FindMatches {
+        request: u64,
+        query: String,
+        source: Arc<FindSource>,
     },
     ListFiles {
         workspace: Workspace,
@@ -1828,6 +1848,14 @@ pub fn run_effect_with_preview(
     match effect {
         Effect::Names(_) => unreachable!("the host runs name searches"),
         Effect::InstallUpdate => Msg::UpdateBuildFinished { succeeded: false },
+        Effect::FindMatches {
+            request,
+            query,
+            source,
+        } => Msg::FindMatches {
+            request,
+            result: crate::app::find::search(&source, &query),
+        },
         Effect::LoadUpdateDetails(target) => Msg::UpdateDetailsLoaded {
             target,
             commits: None,
@@ -2138,6 +2166,12 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     names::reconcile(state, &mut effects);
     let mut discard_preview_rows = false;
     if let Some(open) = &mut state.open
+        && open.find.is_some()
+        && !matches!(&state.route, Route::Workspace { name, tab: Tab::Code } if *name == open.name)
+    {
+        close_find(open);
+    }
+    if let Some(open) = &mut state.open
         && let Some(preview) = &open.preview
         && (preview.request != open.request
             || !open.diff.is_loading()
@@ -2145,6 +2179,8 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     {
         open.preview = None;
         if open.diff.ready().is_none() {
+            close_find(open);
+            open.replace_rows(Arc::new(DiffRows::empty()));
             open.tree = Arc::default();
             open.scroll_to = None;
             discard_preview_rows = true;
@@ -2308,6 +2344,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             effects
         }
         Msg::SettingsLoaded(result) => {
+            let mut visibility_effects = Vec::new();
             match result {
                 Ok(settings) => {
                     guide_rules::settings_loaded(state, &settings);
@@ -2316,7 +2353,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                     if previous.files != state.settings.files
                         || previous.set_apart != state.settings.set_apart
                     {
-                        apply_file_visibility_change(state, &previous);
+                        visibility_effects = apply_file_visibility_change(state, &previous);
                     } else {
                         if previous.layout != state.settings.layout
                             || previous.simplified_tests != state.settings.simplified_tests
@@ -2337,7 +2374,8 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                     );
                 }
             }
-            let mut effects = guide::settle_all(state);
+            let mut effects = visibility_effects;
+            effects.extend(guide::settle_all(state));
             effects.extend(projects::settings_ready(state));
             effects
         }
@@ -2459,6 +2497,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 });
                 rebuild_rows(state);
                 rebuild_tree(state);
+                return find_reissue(state, false);
             }
             Vec::new()
         }
@@ -2494,6 +2533,9 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             *tab = new_tab;
             if changed && let Some(open) = state.open.as_mut() {
                 open.clear_composer_scroll();
+                if new_tab != Tab::Code {
+                    close_find(open);
+                }
             }
             match new_tab {
                 Tab::Guide => guide::guide_load_effect(state, true),
@@ -2511,11 +2553,13 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             update(state, Msg::SetLayout(layout))
         }
         Msg::SetLayout(layout) => {
+            let mut effects = Vec::new();
             if state.settings.layout != layout {
                 state.settings.layout = layout;
                 rebuild_rows(state);
             }
-            save_settings_if_loaded(state)
+            effects.extend(save_settings_if_loaded(state));
+            effects
         }
         Msg::SetTheme(theme) => {
             state.settings.theme = theme;
@@ -2541,27 +2585,33 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             save_settings_if_loaded(state)
         }
         Msg::SetFileHidden { kind, hidden } => {
+            let mut effects = Vec::new();
             if state.settings.files.hidden(kind) != hidden {
                 let previous = state.settings.clone();
                 state.settings.files.set(kind, hidden);
-                apply_file_visibility_change(state, &previous);
+                effects.extend(apply_file_visibility_change(state, &previous));
             }
-            save_settings_if_loaded(state)
+            effects.extend(save_settings_if_loaded(state));
+            effects
         }
         Msg::SetApart(apart) => {
+            let mut effects = Vec::new();
             if state.settings.set_apart != apart {
                 let previous = state.settings.clone();
                 state.settings.set_apart = apart;
-                apply_file_visibility_change(state, &previous);
+                effects.extend(apply_file_visibility_change(state, &previous));
             }
-            save_settings_if_loaded(state)
+            effects.extend(save_settings_if_loaded(state));
+            effects
         }
         Msg::SetSimplifiedTests(enabled) => {
+            let mut effects = Vec::new();
             if enabled != state.settings.simplified_tests {
                 state.settings.simplified_tests = enabled;
                 rebuild_rows(state);
             }
-            save_settings_if_loaded(state)
+            effects.extend(save_settings_if_loaded(state));
+            effects
         }
         Msg::SetTestBody(body) => {
             if body != state.settings.test_body {
@@ -2636,6 +2686,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             outline,
         } => {
             state.outline_reads.remove(&request);
+            let mut effects = Vec::new();
             if state.settings.simplified_tests
                 && let Some(open) = &mut state.open
                 && open.outlines.pending.get(&file) == Some(&request)
@@ -2654,27 +2705,34 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                         tab: Tab::Code,
                     } = state.route.clone()
                 {
-                    return match pending {
+                    effects.extend(match pending {
                         PendingReveal::Comment(id) => reveal_any(state, &name, &id),
+                        PendingReveal::Find(request) => {
+                            let hit = state
+                                .open
+                                .as_ref()
+                                .and_then(|open| open.find.as_ref())
+                                .filter(|find| find.request == request)
+                                .and_then(FindState::current_match)
+                                .map(|(_, hit)| hit.clone());
+                            hit.map_or_else(Vec::new, |hit| reveal_find_match(state, &hit))
+                        }
                         PendingReveal::Move {
                             path,
                             side,
                             line,
                             label,
                         } => reveal_move(state, &name, path, side, line, label),
-                    };
+                    });
                 }
             }
-            Vec::new()
+            effects
         }
         Msg::ContextLoaded {
             request,
             file,
             result,
-        } => {
-            context_loaded(state, request, file, result);
-            Vec::new()
-        }
+        } => context_loaded(state, request, file, result),
         Msg::SortTests(sort) => {
             state.tests.sort = sort;
             rebuild_rows(state);
@@ -2930,6 +2988,8 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             Vec::new()
         }
         Msg::Palette(msg) => palette_update(state, msg),
+        Msg::Find(msg) => find_update(state, msg),
+        Msg::FindMatches { request, result } => find_matches(state, request, result),
         Msg::PaletteShortcutHandled(id) => {
             if state
                 .palette_shortcut
@@ -3725,7 +3785,7 @@ pub fn refresh_workspaces(
     Some(effects)
 }
 
-fn restore_ready_task(state: &mut AppState, name: &str, request: u64) -> bool {
+fn restore_ready_task(state: &mut AppState, name: &str, request: u64) -> Option<Vec<Effect>> {
     // Reserve the destination before caching the departing task can evict it.
     // A listing newer than the cached read may show another head: never paint it.
     let destination = take_cached(state, name).filter(|cached| {
@@ -3737,22 +3797,22 @@ fn restore_ready_task(state: &mut AppState, name: &str, request: u64) -> bool {
     if state.open.as_ref().is_some_and(|open| open.name != name) {
         leave_open(state);
     }
+    let mut effects = Vec::new();
     if let Some(open) = state.open.as_mut()
         && open.name == name
         && open.comparison == Comparison::Task
         && open.diff.ready().is_some()
     {
         if let Some(cached) = destination {
-            adopt_cached_open(state, cached, request);
+            effects.extend(adopt_cached_open(state, cached, request));
         } else {
             open.request = request;
         }
-    } else if let Some(cached) = destination {
-        restore_cached_open(state, cached, request);
     } else {
-        return false;
+        let cached = destination?;
+        restore_cached_open(state, cached, request);
     }
-    true
+    Some(effects)
 }
 
 fn initial_comparison(parent: Option<&WorkspaceParent>) -> Comparison {
@@ -3902,8 +3962,11 @@ fn open_workspace_with_comparison(
         .filter(|open| open.name == name)
         .map(|open| std::mem::take(&mut open.shown_large))
         .unwrap_or_default();
+    let mut restored_effects = Vec::new();
     if comparison == Comparison::Task {
-        if !restore_ready_task(state, &name, request) {
+        if let Some(effects) = restore_ready_task(state, &name, request) {
+            restored_effects = effects;
+        } else {
             state.open = Some(OpenWorkspace::new(name.clone(), request));
         }
     } else if !state.open.as_ref().is_some_and(|open| {
@@ -3938,12 +4001,13 @@ fn open_workspace_with_comparison(
         {
             open.diff = Load::Failed("El workspace ya no está disponible".into());
         }
-        return Vec::new();
+        return restored_effects;
     }
     if state.provisional_listing.is_some() {
-        return Vec::new();
+        return restored_effects;
     }
-    let mut effects = vec![comparison_effect(comparison, request, repo, workspace)];
+    let mut effects = restored_effects;
+    effects.push(comparison_effect(comparison, request, repo, workspace));
     if let Some(effect) = state.request_answers_if_sent() {
         effects.push(effect);
     }
@@ -4027,24 +4091,24 @@ fn reload(state: &mut AppState) -> Vec<Effect> {
         }
         return effects;
     }
-    if !restore_ready_task(state, &name, request) {
-        if let Some(open) = state.open.as_mut().filter(|open| open.name == name) {
-            open.request = request;
-            open.diff = Load::Loading;
-        } else {
-            state.open = Some(OpenWorkspace::new(name, request));
-        }
+    let mut effects = restore_ready_task(state, &name, request).unwrap_or_default();
+    if state.open.as_ref().is_none_or(|open| open.name != name) {
+        state.open = Some(OpenWorkspace::new(name, request));
     }
     if let Some(open) = state.open.as_mut() {
         open.comparison = Comparison::Task;
         open.pending_comparison = None;
+        if open.diff.ready().is_none() {
+            open.request = request;
+            open.diff = Load::Loading;
+        }
     }
-    let mut effects = vec![Effect::LoadDiff {
+    effects.push(Effect::LoadDiff {
         request,
         repo,
         workspace,
         snapshot: Snapshot::Refresh,
-    }];
+    });
     effects.extend(parents);
     if matches!(
         &state.route,
@@ -4637,10 +4701,7 @@ fn diff_loaded(state: &mut AppState, request: u64, result: Result<Diff, String>)
             });
             let mut effects = match choice.clone() {
                 Comparison::Task => accept_task_diff(state, diff),
-                comparison => {
-                    accept_comparison_diff(state, diff, comparison);
-                    Vec::new()
-                }
+                comparison => accept_comparison_diff(state, diff, comparison),
             };
             // Choosing a fixed range doesn't move the checkout. Avoid hiding
             // and rebuilding its header control on every comparison.
@@ -4711,11 +4772,14 @@ fn accept_task_diff(state: &mut AppState, diff: Diff) -> Vec<Effect> {
         return Vec::new();
     };
     let palette_selection = selected_palette(state);
+    let mut cached_find = None;
     if let Some(cached) = take_cached(state, &name)
-        && let Some(open) = &state.open
+        && let Some(open) = &mut state.open
         && open.comparison != Comparison::Task
     {
-        restore_cached_open(state, cached, open.request);
+        cached_find = open.find.take().map(|find| (find, open.find_version));
+        let request = open.request;
+        restore_cached_open(state, cached, request);
     }
     state.stats_requests.remove(&name);
     let comparison_changed = state
@@ -4727,13 +4791,19 @@ fn accept_task_diff(state: &mut AppState, diff: Diff) -> Vec<Effect> {
         open.pending_comparison = None;
     }
     set_read_stats(state, &name, diff.range.head.clone(), &diff);
-    install_open_diff(state, diff, palette_selection, comparison_changed);
-    let mut effects = Vec::new();
+    let mut effects = install_open_diff(state, diff, palette_selection, comparison_changed);
+    if let Some((find, version)) = cached_find
+        && let Some(open) = &mut state.open
+    {
+        open.find = Some(find);
+        open.find_version = version;
+        effects.extend(find_reissue(state, false));
+    }
     effects.extend(guide::settle_effect(state, &name));
     effects
 }
 
-fn accept_comparison_diff(state: &mut AppState, diff: Diff, comparison: Comparison) {
+fn accept_comparison_diff(state: &mut AppState, diff: Diff, comparison: Comparison) -> Vec<Effect> {
     let palette_selection = selected_palette(state);
     let comparison_changed = state
         .open
@@ -4749,7 +4819,7 @@ fn accept_comparison_diff(state: &mut AppState, diff: Diff, comparison: Comparis
         open.comparison = comparison;
         open.pending_comparison = None;
     }
-    install_open_diff(state, diff, palette_selection, comparison_changed);
+    install_open_diff(state, diff, palette_selection, comparison_changed)
 }
 
 struct FoldState<'a> {
@@ -4827,9 +4897,9 @@ fn install_open_diff(
     diff: Diff,
     palette_selection: Option<PaletteSelection>,
     comparison_changed: bool,
-) {
+) -> Vec<Effect> {
     let Some(open) = state.open.as_ref() else {
-        return;
+        return Vec::new();
     };
     let name = open.name.clone();
     if let Some(scope) = state.workspace_scope(&name) {
@@ -4878,7 +4948,11 @@ fn install_open_diff(
             }
         }
         refresh_palette_preserving(state, palette_selection);
-        return;
+        return if range_changed || comparison_changed {
+            find_reissue(state, false)
+        } else {
+            Vec::new()
+        };
     }
     if let Some(open) = &mut state.open
         && open.preview.is_some()
@@ -4961,11 +5035,13 @@ fn install_open_diff(
     }
     rebuild_with_context(state, BTreeMap::new());
     refresh_palette_preserving(state, palette_selection);
+    find_reissue(state, false)
 }
 
 fn leave_open(state: &mut AppState) {
     let mut revealed = false;
     if let Some(open) = state.open.as_mut() {
+        close_find(open);
         open.scroll_to = None;
         open.composer_scroll = None;
         open.composer_session = None;
@@ -4993,7 +5069,7 @@ fn remember_open(state: &mut AppState) {
                 open.name.clone(),
                 Arc::clone(diff),
                 CachedView {
-                    expanded: open.rows.expanded.clone(),
+                    expanded: open.rows.expanded.as_ref().clone(),
                     revealed_test_gaps: open.outlines.revealed.clone(),
                     filter: open.filter.clone(),
                     collapsed: open.collapsed.clone(),
@@ -5038,7 +5114,7 @@ fn take_cached(state: &mut AppState, name: &str) -> Option<CachedWorkspace> {
     state.take_cached_of(&root, name)
 }
 
-fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64) {
+fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64) -> Vec<Effect> {
     let CachedWorkspace {
         name,
         diff,
@@ -5058,7 +5134,7 @@ fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64
             review,
             &state.settings,
             CachedView {
-                expanded: open.rows.expanded.clone(),
+                expanded: open.rows.expanded.as_ref().clone(),
                 revealed_test_gaps: RevealedTestGaps::new(),
                 filter: open.filter.clone(),
                 collapsed: open.collapsed.clone(),
@@ -5097,6 +5173,7 @@ fn adopt_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64
         rebuild_rows(state);
     }
     rebuild_tree(state);
+    find_reissue(state, false)
 }
 
 fn restore_cached_open(state: &mut AppState, cached: CachedWorkspace, request: u64) {
@@ -5281,6 +5358,7 @@ fn click_file(state: &mut AppState, file: usize, shift: bool, toggle: bool) {
     if let Some(row) = open.rows.row_of_file(file) {
         *next_scroll += 1;
         open.composer_scroll = None;
+        clear_find_jump(open);
         open.scroll_to = Some(ScrollRequest {
             id: *next_scroll,
             row,
@@ -5400,12 +5478,12 @@ fn context_loaded(
     request: u64,
     file: usize,
     result: Result<ExpandedFile, String>,
-) {
+) -> Vec<Effect> {
     let Some(open) = &mut state.open else {
-        return;
+        return Vec::new();
     };
     if open.pending_context.get(&file) != Some(&request) {
-        return;
+        return Vec::new();
     }
     open.pending_context.remove(&file);
     let Ok(projection) = result else {
@@ -5413,9 +5491,9 @@ fn context_loaded(
             NoticeKind::ContextLoad,
             "No se pudo cargar el contexto del archivo",
         );
-        return;
+        return Vec::new();
     };
-    let mut expanded = open.rows.expanded.clone();
+    let mut expanded = open.rows.expanded.as_ref().clone();
     expanded.insert(file, projection);
     let measured = match &open.diff {
         Load::Ready(diff) => expanded_bytes(&expanded, diff),
@@ -5435,6 +5513,7 @@ fn context_loaded(
         state.sync_notice();
     }
     rebuild_with_context(state, expanded);
+    find_reissue(state, false)
 }
 
 fn toggle_collapsed(state: &mut AppState, file_index: usize) {
@@ -5898,43 +5977,8 @@ fn reveal_at(
     let Some(file) = crate::app::view::reveal_file(state, workspace, path) else {
         return Vec::new();
     };
-    let Some(open) = state.open.as_mut() else {
-        return Vec::new();
-    };
     if let Some((side, number)) = line {
-        open.collapsed.remove(&RepoPath::new(path));
-        // A comment on a line asks for that line, whatever the file's size.
-        // Only a held file is shown: one on screen keeps following the limit.
-        if let Some((held, fingerprint)) = open
-            .diff
-            .ready()
-            .and_then(|diff| diff.files.get(file))
-            .filter(|target| held_back(target, state.settings.large_diff_lines, &open.shown_large))
-            .map(|target| (target.path.clone(), target.fingerprint))
-        {
-            open.shown_large.insert(held, fingerprint);
-        }
-        if state.settings.simplified_tests
-            && let Some(Some(outline)) = open.outlines.loaded.get(&file)
-            && let Some(entry) = state
-                .workspaces
-                .iter()
-                .find(|e| e.workspace.name == workspace)
-        {
-            let key = (0..outline.tests.len())
-                .find(|&index| outline.covers(index, side, number..=number))
-                .and_then(|index| outline.tests[index].key.clone());
-            state.tests.open.insert(
-                (
-                    WorkspaceKey::from(&entry.workspace),
-                    RepoPath::new(path),
-                    key,
-                ),
-                true,
-            );
-        }
-        rebuild_rows(state);
-        open_seen_gap_hiding(state, file, side, number);
+        open_line(state, file, side, number);
     }
     let effects = update(state, Msg::SetTab(Tab::Code));
     let row = line
@@ -5964,6 +6008,40 @@ fn reveal_at(
     effects
 }
 
+fn open_line(state: &mut AppState, file: usize, side: Side, number: u32) {
+    let Some(open) = state.open.as_mut() else {
+        return;
+    };
+    let Some(target) = open.displayed_diff().and_then(|diff| diff.files.get(file)) else {
+        return;
+    };
+    let path = target.path.clone();
+    let held = held_back(target, state.settings.large_diff_lines, &open.shown_large)
+        .then_some(target.fingerprint);
+    open.collapsed.remove(&path);
+    if let Some(fingerprint) = held {
+        open.shown_large.insert(path.clone(), fingerprint);
+    }
+    if state.settings.simplified_tests
+        && let Some(Some(outline)) = open.outlines.loaded.get(&file)
+        && let Some(entry) = state
+            .workspaces
+            .iter()
+            .find(|entry| entry.workspace.name == open.name)
+    {
+        let key = (0..outline.tests.len())
+            .find(|&index| outline.covers(index, side, number..=number))
+            .and_then(|index| outline.tests[index].key.clone());
+        state
+            .tests
+            .open
+            .insert((WorkspaceKey::from(&entry.workspace), path, key), true);
+        open.outlines.line_reveal = Some((file, side, number));
+    }
+    rebuild_rows(state);
+    open_seen_gap_hiding(state, file, side, number);
+}
+
 fn open_seen_gap_hiding(state: &mut AppState, file: usize, side: Side, number: u32) {
     let Some(open) = state.open.as_mut() else {
         return;
@@ -5971,17 +6049,20 @@ fn open_seen_gap_hiding(state: &mut AppState, file: usize, side: Side, number: u
     let Some(diff) = open.diff.ready() else {
         return;
     };
-    let Some((path, key)) = open
-        .rows
-        .seen_gap_hiding(diff, file, side, number)
-        .and_then(|row| open.rows.seen_gap_key(diff, row))
-    else {
+    if !open.rows.seen.contains_key(&file) {
+        return;
+    }
+    let Some(row) = open.rows.seen_gap_hiding(diff, file, side, number) else {
         return;
     };
-    open.seen_revealed
-        .entry(path.clone())
-        .or_default()
-        .insert(key);
+    if let Some((path, key)) = open.rows.seen_gap_key(diff, row) {
+        open.seen_revealed
+            .entry(path.clone())
+            .or_default()
+            .insert(key);
+    } else if let Some(file) = diff.files.get(file) {
+        open.seen_show_all.insert(file.path.clone());
+    }
     rebuild_rows(state);
 }
 
@@ -6266,6 +6347,7 @@ fn scroll_composer(state: &mut AppState, row: usize, session: u64, delta: Option
         return;
     }
     open.clear_composer_scroll();
+    clear_find_jump(open);
     *next_scroll += 1;
     let id = *next_scroll;
     open.composer_scroll = Some(ComposerScroll {
@@ -6286,10 +6368,6 @@ fn scroll_composer(state: &mut AppState, row: usize, session: u64, delta: Option
 }
 
 fn set_scroll(state: &mut AppState, row: Option<usize>) {
-    set_scroll_aligned(state, row, ScrollAlign::Start);
-}
-
-fn set_scroll_aligned(state: &mut AppState, row: Option<usize>, align: ScrollAlign) {
     let Some(row) = row else {
         return;
     };
@@ -6300,20 +6378,24 @@ fn set_scroll_aligned(state: &mut AppState, row: Option<usize>, align: ScrollAli
         return;
     };
     open.composer_scroll = None;
+    clear_find_jump(open);
     *next_scroll += 1;
     open.scroll_to = Some(ScrollRequest {
         id: *next_scroll,
         row,
-        align,
+        align: ScrollAlign::Start,
         delta: None,
     });
 }
 
 fn scroll_applied(state: &mut AppState, id: u64) {
-    if let Some(open) = state.open.as_mut()
-        && let Some(request) = &open.scroll_to
-        && request.id == id
-    {
+    let Some(open) = state.open.as_mut() else {
+        return;
+    };
+    if let Some(find) = open.find.as_mut() {
+        find.jump.take_if(|(request, _)| *request == id);
+    }
+    if open.scroll_to.is_some_and(|request| request.id == id) {
         open.scroll_to = None;
         if open
             .composer_scroll
@@ -6882,6 +6964,261 @@ fn delete_draft(state: &mut AppState, workspace: String, id: String) -> Vec<Effe
     ]
 }
 
+fn close_find(open: &mut OpenWorkspace) {
+    if open.find.take().is_some() {
+        open.find_version = open.find_version.wrapping_add(1);
+        if matches!(
+            open.outlines.pending_reveal,
+            Some((_, PendingReveal::Find(_), _))
+        ) {
+            open.outlines.pending_reveal = None;
+        }
+    }
+}
+
+fn clear_find_jump(open: &mut OpenWorkspace) {
+    if let Some(find) = &mut open.find {
+        find.jump = None;
+    }
+}
+
+fn set_find_jump(state: &mut AppState, hit: FindMatch) {
+    let Some(open) = &mut state.open else {
+        return;
+    };
+    if let Some(find) = &mut open.find {
+        state.next_scroll += 1;
+        find.jump = Some((state.next_scroll, hit));
+        open.composer_scroll = None;
+        open.scroll_to = None;
+    }
+}
+
+fn find_update(state: &mut AppState, msg: FindMsg) -> Vec<Effect> {
+    let Route::Workspace { tab: Tab::Code, .. } = state.route else {
+        return Vec::new();
+    };
+    let Some(open) = state.open.as_mut() else {
+        return Vec::new();
+    };
+    match msg {
+        FindMsg::Open if !open.rows.rows.is_empty() => {
+            state.next_find += 1;
+            if let Some(find) = open.find.as_mut() {
+                find.focus_token = state.next_find;
+                find.select_all = true;
+            } else {
+                open.find = Some(FindState {
+                    focus_token: state.next_find,
+                    ..FindState::default()
+                });
+            }
+            open.find_version = open.find_version.wrapping_add(1);
+        }
+        FindMsg::Close => close_find(open),
+        FindMsg::Query(query) => {
+            if let Some(find) = open.find.as_mut()
+                && find.query != query
+            {
+                find.query = query;
+                if find.query.is_empty() {
+                    find.anchor = None;
+                }
+                return find_reissue(state, true);
+            }
+        }
+        FindMsg::Next => return find_step(state, 1),
+        FindMsg::Prev => return find_step(state, -1),
+        FindMsg::Open => {}
+    }
+    Vec::new()
+}
+
+fn find_reissue(state: &mut AppState, typing: bool) -> Vec<Effect> {
+    let Some(open) = state.open.as_mut() else {
+        return Vec::new();
+    };
+    if open.find.is_none() {
+        return Vec::new();
+    }
+    let start = find_start(open, state.palette_diff_row);
+    let diff = open.displayed_diff().cloned();
+    let Some(find) = open.find.as_mut() else {
+        return Vec::new();
+    };
+    find.result = None;
+    open.find_version = open.find_version.wrapping_add(1);
+    find.jump = None;
+    find.current = None;
+    find.shown = false;
+    find.pending = false;
+    let Some(diff) = diff.filter(|_| !find.query.is_empty()) else {
+        return Vec::new();
+    };
+    state.next_find += 1;
+    find.request = state.next_find;
+    find.pending = true;
+    find.typing = typing;
+    vec![Effect::FindMatches {
+        request: find.request,
+        query: find.query.clone(),
+        source: Arc::new(FindSource {
+            diff,
+            order: open.rows.file_indices.clone(),
+            expanded: open.rows.expanded.clone(),
+            start,
+            anchor: find.anchor.clone(),
+        }),
+    }]
+}
+
+fn find_start(open: &OpenWorkspace, row: usize) -> FindStart {
+    let Some((diff, entry)) = open.displayed_diff().zip(open.rows.rows.get(row)) else {
+        return FindStart::First;
+    };
+    let from = |file, hunk, line| {
+        open.rows
+            .file(diff, file)
+            .and_then(|shown| shown.hunks.get(hunk))
+            .and_then(|hunk: &crate::domain::diff::Hunk| hunk.lines.get(line))
+            .and_then(address)
+            .map_or(FindStart::File(file), |(side, number)| {
+                FindStart::Line(file, side, number)
+            })
+    };
+    match entry {
+        Row::Line { file, hunk, line } => from(file, hunk, line),
+        Row::SplitLine {
+            file,
+            hunk,
+            left,
+            right,
+        } => from(file, hunk, left.or(right).unwrap_or(0)),
+        Row::SeenGap {
+            file, hunk, start, ..
+        }
+        | Row::TestGap {
+            file, hunk, start, ..
+        } => from(file, hunk, start),
+        Row::HunkHeader { file, hunk } => from(file, hunk, 0),
+        Row::Test { file, index, .. } => from(file, index, 0),
+        Row::Tail { file }
+        | Row::Note {
+            file,
+            note: FileNote::Binary | FileNote::ModeOnly | FileNote::RenamedOnly | FileNote::Empty,
+        } => FindStart::AfterFile(file),
+        Row::FileHeader { file } | Row::TestHeader { file, .. } | Row::Note { file, .. } => {
+            FindStart::File(file)
+        }
+    }
+}
+
+pub(crate) fn visible_find_row(open: &OpenWorkspace, hit: &FindMatch) -> Option<usize> {
+    if open.rows.outlines.contains_key(&hit.file) {
+        open.rows.find_outline_row(hit.file, hit.side, hit.number)
+    } else {
+        open.rows
+            .row_for_patch_offset(hit.file, hit.offset, hit.side)
+    }
+}
+
+fn select_find_match(open: &mut OpenWorkspace, index: usize) -> Option<FindMatch> {
+    let find = open.find.as_ref()?;
+    let hit = find.result.as_ref()?.matches.get(index)?.clone();
+    let anchor = hit.anchor(open.displayed_diff()?, &open.rows.expanded);
+    let find = open.find.as_mut()?;
+    find.current = Some(index);
+    find.jump = None;
+    find.anchor = Some(anchor);
+    open.find_version = open.find_version.wrapping_add(1);
+    Some(hit)
+}
+
+fn find_matches(state: &mut AppState, request: u64, outcome: FindOutcome) -> Vec<Effect> {
+    let Some(open) = state.open.as_mut() else {
+        return Vec::new();
+    };
+    let Some(find) = open
+        .find
+        .as_mut()
+        .filter(|find| find.pending && find.request == request)
+    else {
+        return Vec::new();
+    };
+    let typing = find.typing;
+    let current = outcome.current;
+    find.pending = false;
+    find.result = Some(Arc::new(outcome));
+    if let Some(hit) = current.and_then(|index| select_find_match(open, index)) {
+        let row = visible_find_row(open, &hit);
+        if let Some(find) = &mut open.find {
+            find.shown = row.is_some();
+        }
+        if typing && row.is_some() {
+            set_find_jump(state, hit);
+        }
+    } else if let Some(find) = &mut open.find {
+        find.anchor = None;
+        open.find_version = open.find_version.wrapping_add(1);
+    }
+    Vec::new()
+}
+
+fn find_step(state: &mut AppState, delta: isize) -> Vec<Effect> {
+    let Some(open) = state.open.as_mut() else {
+        return Vec::new();
+    };
+    let Some(find) = open.find.as_ref() else {
+        return Vec::new();
+    };
+    let Some((current, _)) = find.current_match() else {
+        return Vec::new();
+    };
+    let len = find
+        .result
+        .as_ref()
+        .map_or(0, |result| result.matches.len());
+    let index = if find.shown {
+        (current as isize + delta).rem_euclid(len as isize) as usize
+    } else {
+        current
+    };
+    let Some(hit) = select_find_match(open, index) else {
+        return Vec::new();
+    };
+    reveal_find_match(state, &hit)
+}
+
+fn reveal_find_match(state: &mut AppState, hit: &FindMatch) -> Vec<Effect> {
+    let Some(open) = state.open.as_ref() else {
+        return Vec::new();
+    };
+    let mut row = visible_find_row(open, hit);
+    if row.is_none() {
+        open_line(state, hit.file, hit.side, hit.number);
+        row = state
+            .open
+            .as_ref()
+            .and_then(|open| visible_find_row(open, hit));
+    }
+    if row.is_some() {
+        if let Some(find) = state.open.as_mut().and_then(|open| open.find.as_mut()) {
+            find.shown = true;
+        }
+        set_find_jump(state, hit.clone());
+    } else if let Some(open) = state.open.as_mut()
+        && open.rows.waiting_for(hit.file)
+        && let Some(find) = open.find.as_ref()
+    {
+        open.outlines.pending_reveal = Some((
+            hit.file,
+            PendingReveal::Find(find.request),
+            state.next_scroll,
+        ));
+    }
+    Vec::new()
+}
+
 fn palette_update(state: &mut AppState, msg: PaletteMsg) -> Vec<Effect> {
     match msg {
         PaletteMsg::Open => {
@@ -7162,7 +7499,10 @@ fn rebuild_rows(state: &mut AppState) {
     }
 }
 
-fn rebuild_with_context(state: &mut AppState, expanded: BTreeMap<usize, ExpandedFile>) {
+fn rebuild_with_context(
+    state: &mut AppState,
+    expanded: impl Into<Arc<BTreeMap<usize, ExpandedFile>>>,
+) {
     let AppState {
         open,
         settings,
@@ -7312,7 +7652,12 @@ fn set_hide_empty(state: &mut AppState, hide: bool) -> Vec<Effect> {
     save_settings_if_loaded(state)
 }
 
-fn apply_file_visibility_change(state: &mut AppState, previous: &Settings) {
+fn apply_file_visibility_change(state: &mut AppState, previous: &Settings) -> Vec<Effect> {
+    let before = state
+        .open
+        .as_ref()
+        .filter(|open| open.find.is_some())
+        .map(|open| open.rows.file_indices.clone());
     if !state.settings.set_apart {
         collapse_folded(state, previous);
     }
@@ -7320,6 +7665,14 @@ fn apply_file_visibility_change(state: &mut AppState, previous: &Settings) {
     rebuild_rows(state);
     rebuild_tree(state);
     refresh_palette(state);
+    if before
+        .zip(state.open.as_ref())
+        .is_some_and(|(before, open)| before != open.rows.file_indices)
+    {
+        find_reissue(state, false)
+    } else {
+        Vec::new()
+    }
 }
 
 fn save_settings_if_loaded(state: &AppState) -> Vec<Effect> {

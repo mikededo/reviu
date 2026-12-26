@@ -767,8 +767,19 @@ impl Outline {
         }
     }
 
+    pub(crate) fn source_offset(&self, side: Side, number: u32) -> Option<usize> {
+        let numbers = match side {
+            Side::Old => &self.old,
+            Side::New => &self.new,
+        };
+        numbers.get(number.checked_sub(1)? as usize).copied()
+    }
+
     pub(crate) fn source_index(&self, hunk: usize, line: usize) -> usize {
-        let line = &self.source.hunks[hunk].lines[line];
+        self.line_source_index(&self.source.hunks[hunk].lines[line])
+    }
+
+    pub(crate) fn line_source_index(&self, line: &Line) -> usize {
         match (line.old_no, line.new_no) {
             (Some(n), _) => self.old[n as usize - 1],
             (_, Some(n)) => self.new[n as usize - 1],
@@ -776,9 +787,10 @@ impl Outline {
         }
     }
 
-    pub(crate) fn with_drafts(
+    pub(crate) fn with_targets(
         self: &Arc<Self>,
         drafts: &[Comment],
+        reveal: Option<(Side, u32)>,
     ) -> (Arc<Self>, Vec<bool>, Vec<bool>) {
         let file = self.verified.file.as_ref();
         let mut anchors = drafts
@@ -788,7 +800,7 @@ impl Outline {
                 _ => None,
             })
             .peekable();
-        if anchors.peek().is_none() {
+        if anchors.peek().is_none() && reveal.is_none() {
             return (self.clone(), vec![false; self.tests.len()], Vec::new());
         }
         let lines = &file.hunks[0].lines;
@@ -796,6 +808,10 @@ impl Outline {
         let mut targeted = vec![false; lines.len()];
         for anchor in anchors {
             self.mark_context(anchor, &mut context, &mut targeted);
+        }
+        if let Some(index) = reveal.and_then(|(side, number)| self.source_offset(side, number)) {
+            targeted[index] = true;
+            context[index] |= !self.owned[index];
         }
         let outline = if context.contains(&true) {
             let mut outline = self.as_ref().clone();
@@ -889,6 +905,7 @@ pub(crate) type RevealedTestGaps = BTreeMap<(usize, usize), Vec<std::ops::Range<
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum PendingReveal {
     Comment(String),
+    Find(u64),
     Move {
         path: RepoPath,
         side: Side,
@@ -904,6 +921,7 @@ pub(crate) struct Outlines {
     pub needed: Vec<usize>,
     pub loaded: BTreeMap<usize, Option<Arc<Outline>>>,
     pub revealed: RevealedTestGaps,
+    pub line_reveal: Option<(usize, Side, u32)>,
 }
 
 pub(crate) enum Body {
@@ -917,6 +935,7 @@ impl Outlines {
         self.needed.clear();
         self.pending.clear();
         self.pending_reveal = None;
+        self.line_reveal = None;
         // An identical patch on a different base doesn't verify the same context.
         if previous.range.base != current.range.base {
             self.loaded.clear();

@@ -10,6 +10,7 @@ use std::thread::JoinHandle;
 
 use reviu_core::app::context::ExpandedFile;
 use reviu_core::app::diff_rows::{DiffRows, Row, RowIndex};
+use reviu_core::app::find::{FindMark, FindMsg};
 use reviu_core::app::palette::PaletteMsg;
 use reviu_core::app::state::feedback::{FeedbackEffect, FeedbackMsg};
 use reviu_core::app::state::{
@@ -42,6 +43,7 @@ const FILE_SYNTAX_WORKERS: usize = 2;
 
 mod drafts;
 mod feedback;
+mod find;
 mod images;
 mod names;
 mod refresh;
@@ -145,6 +147,9 @@ pub(crate) fn install(
         cwd,
         system_dark: Box::new(system_dark),
         results: Queue::new(),
+        find_worker: find::FindWorker::default(),
+        find_model: host.shared("diff.find.model", Value::Nil),
+        find_scene: RefCell::default(),
         stats_fanout: RefCell::new(StatsFanout::default()),
         overview_reads: RefCell::new(OverviewReads::default()),
         repo_generation: Arc::new(AtomicU64::new(0)),
@@ -222,6 +227,9 @@ pub(crate) fn install(
     host.function("names.paint", call(Desktop::name_paint));
     host.function("names.site", call(Desktop::name_site));
     host.function("names.line", call(Desktop::name_line));
+    host.function("diff.find", call(Desktop::find_marks));
+    host.function("diff.find.row", call(Desktop::find_jump_row));
+    host.function("diff.find.box", call(find::match_box));
     host.function("files.line", call(Desktop::files_line));
     host.function("files.blame", call(Desktop::files_blame));
     host.function("guide.syntax", |arg| guide_syntax(&arg));
@@ -293,6 +301,9 @@ pub(crate) struct Desktop {
     cwd: PathBuf,
     system_dark: Box<dyn Fn() -> bool>,
     results: Arc<Queue<Reply>>,
+    find_worker: find::FindWorker,
+    find_model: Shared,
+    find_scene: RefCell<Option<find::FindScene>>,
     stats_fanout: RefCell<StatsFanout>,
     overview_reads: RefCell<OverviewReads>,
     repo_generation: Arc<AtomicU64>,
@@ -1013,6 +1024,27 @@ impl Desktop {
         })
     }
 
+    fn find_jump_row(&self, arg: Value) -> Value {
+        as_u64(&arg)
+            .and_then(|id| view::find_jump_row(&self.state.borrow(), id))
+            .map_or(Value::Nil, |row| Value::Num((row + 1) as f64))
+    }
+
+    fn find_marks(&self, arg: Value) -> Value {
+        let Some(index) = one_based_index(&arg) else {
+            return Value::Nil;
+        };
+        let state = self.state.borrow();
+        let Some(marks) = view::find_row_marks(&state, index) else {
+            return Value::Nil;
+        };
+        Value::record([
+            ("unified", find_marks_value(&marks.unified)),
+            ("left", find_marks_value(&marks.left)),
+            ("right", find_marks_value(&marks.right)),
+        ])
+    }
+
     fn files_line(&self, arg: Value) -> Value {
         let Some(path) = arg.field("path").and_then(as_text) else {
             return Value::Nil;
@@ -1726,6 +1758,21 @@ impl Desktop {
             .unwrap_or(0)
     }
 
+    fn reduce_at_reading_row<R>(
+        &self,
+        state: &mut AppState,
+        msg: Msg,
+        row: Option<usize>,
+        reduce: impl FnOnce(&mut AppState, Msg) -> R,
+    ) -> R {
+        if matches!(msg, Msg::Palette(_) | Msg::Find(_))
+            || state.open.as_ref().is_some_and(|open| open.find.is_some())
+        {
+            state.palette_diff_row = row.unwrap_or_else(|| self.palette_diff_row(state));
+        }
+        reduce(state, msg)
+    }
+
     pub(crate) fn apply(&self, msg: Msg) {
         self.apply_at(msg, None);
     }
@@ -1804,10 +1851,6 @@ impl Desktop {
             } else {
                 None
             };
-            if matches!(msg, Msg::Palette(_)) {
-                state.palette_diff_row =
-                    reading_row.unwrap_or_else(|| self.palette_diff_row(&state));
-            }
             let repaired = match &mut msg {
                 Msg::RepoLoaded(Ok((repo, entries))) => {
                     self.merge_repaired_reviews(&state, repo, entries)
@@ -1815,7 +1858,7 @@ impl Desktop {
                 _ => BTreeSet::new(),
             };
             let had_names = state.name_reading().is_some();
-            let mut effects = update(&mut state, msg);
+            let mut effects = self.reduce_at_reading_row(&mut state, msg, reading_row, update);
             self.names.reconcile_trees(&state);
             if had_names && state.name_reading().is_none() {
                 self.names.dirty.set(true);
@@ -1984,6 +2027,8 @@ impl Desktop {
                 images_dir.as_deref(),
             )
         };
+        let find = model::find_value(&self.state.borrow());
+        let _ = self.find_model.set(find);
         if let Some(value) = value {
             let _ = self.model.set(value);
             self.model
@@ -1992,10 +2037,29 @@ impl Desktop {
     }
 
     fn spawn_effects(&self, effects: Vec<Effect>) {
+        self.find_worker.retain(
+            self.state
+                .borrow()
+                .open
+                .as_ref()
+                .and_then(|open| open.find.as_ref())
+                .filter(|find| find.pending)
+                .map_or(0, |find| find.request),
+        );
         let mut stats_tickets = HashMap::new();
         for effect in effects {
             if let Effect::Names(work) = effect {
                 self.spawn_name_work(*work);
+                continue;
+            }
+            if let Effect::FindMatches {
+                request,
+                query,
+                source,
+            } = effect
+            {
+                self.find_worker
+                    .submit(request, query, source, self.results.clone());
                 continue;
             }
             if let Effect::LoadUpdateDetails(target) = effect {
@@ -2732,6 +2796,24 @@ fn is_save(effect: &Effect) -> bool {
     )
 }
 
+fn find_marks_value(marks: &[FindMark]) -> Value {
+    if marks.is_empty() {
+        return Value::Nil;
+    }
+    Value::List(
+        marks
+            .iter()
+            .map(|mark| {
+                Value::record([
+                    ("start", Value::Num(mark.start as f64)),
+                    ("finish", Value::Num(mark.end as f64)),
+                    ("current", Value::Bool(mark.current)),
+                ])
+            })
+            .collect(),
+    )
+}
+
 fn row_file(row: &Row) -> usize {
     match row {
         Row::FileHeader { file }
@@ -2894,6 +2976,11 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "names_escape" => Some(Msg::Names(Box::new(
             reviu_core::app::state::names::Message::Escape,
         ))),
+        "find_open" => Some(Msg::Find(FindMsg::Open)),
+        "find_close" => Some(Msg::Find(FindMsg::Close)),
+        "find_query" => Some(Msg::Find(FindMsg::Query(as_text(value?)?.to_string()))),
+        "find_next" => Some(Msg::Find(FindMsg::Next)),
+        "find_prev" => Some(Msg::Find(FindMsg::Prev)),
         "files_filter" => Some(Msg::Files(FilesMsg::Filter(as_text(value?)?.to_string()))),
         "files_toggle_dir" => {
             let path = as_text(value?)?;

@@ -301,10 +301,7 @@ impl AppState {
                 self.stack_refresh = Some(self.next_request);
                 let effects = match comparison {
                     Comparison::Task => accept_task_diff(self, diff),
-                    choice => {
-                        accept_comparison_diff(self, diff, choice);
-                        Vec::new()
-                    }
+                    choice => accept_comparison_diff(self, diff, choice),
                 };
                 Some(effects)
             }

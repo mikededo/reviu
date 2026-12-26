@@ -12,13 +12,16 @@ local Comments = require("./code/comments")
 local GuideComments = require("./guide/comments")
 local Shortcuts = require("./shortcuts")
 
+local find_model = ui.shared("diff.find.model", nil :: Diff.FindModel?)
 local shared = ui.shared("app.model", nil :: any)
 local model = ui.computed(function(): any
 	return shared:get()
 end)
 
 local function host_dispatch(kind: string, value: any?)
-	local row = if string.sub(kind, 1, 8) == "palette_" then Diff.current_row() else nil
+	local row = if string.sub(kind, 1, 8) == "palette_" or string.sub(kind, 1, 5) == "find_"
+		then Diff.current_row()
+		else nil
 	ui.invoke("app.dispatch", { kind = kind, value = value, reading_row = row })
 end
 
@@ -36,6 +39,10 @@ end
 
 local function is_w(e: KeyEvent): boolean
 	return string.lower(e.key) == "w" or e.code == "KeyW"
+end
+
+local function is_f(e: KeyEvent): boolean
+	return string.lower(e.key) == "f" or e.code == "KeyF"
 end
 
 local comparison_open = ui.state("comparison.open", false)
@@ -187,6 +194,22 @@ local function on_key(e: KeyEvent): boolean
 				open_project()
 			end
 			return true
+		elseif is_f(e) then
+			local snapshot = model:peek()
+			if
+				snapshot ~= nil
+				and snapshot.route == "workspace"
+				and snapshot.tab == "code"
+				and not dialog_open()
+				and not comparison_open:peek()
+				and not settings_open:peek()
+			then
+				if not e["repeat"] then
+					dispatch("find_open")
+				end
+				return true
+			end
+			return false
 		end
 	end
 	if e.ctrl and not e.meta and not e.alt and (e.key == "Tab" or e.code == "Tab") then
@@ -238,6 +261,18 @@ local function on_key(e: KeyEvent): boolean
 	local snapshot = model:peek()
 	if snapshot == nil or snapshot.route ~= "workspace" then
 		return false
+	end
+	local find_open = find_model:peek() ~= nil
+	if find_open and e.key == "Escape" then
+		dispatch("find_close")
+		Diff.request_focus()
+		return true
+	end
+	if find_open and e.cmd and not e.alt and string.lower(e.key) == "g" then
+		if not e["repeat"] then
+			dispatch(if e.shift then "find_prev" else "find_next")
+		end
+		return true
 	end
 	local workspace_action = Shortcuts.resolve("workspace", e)
 	if workspace_action ~= nil then

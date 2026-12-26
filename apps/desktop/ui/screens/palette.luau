@@ -12,6 +12,7 @@ local Icon = require("../ds/icon")
 local FileIcon = require("../code/file_icon")
 local StatusCircle = require("../ds/status_circle")
 local Sidebar = require("./sidebar")
+local visible = ui.shared("palette.visible", false)
 
 export type Item = {
 	group: string,
@@ -604,6 +605,9 @@ local function view(model: any, dispatch: Dispatch, settings_open: State<boolean
 		end
 		return key_pressed(e, dispatch, read().palette ~= nil)
 	end
+	ui.effect(function()
+		if read().palette ~= nil then visible:set(true) end
+	end)
 	return Dialog {
 		id = "command-palette",
 		label = "Paleta de comandos",
@@ -618,7 +622,10 @@ local function view(model: any, dispatch: Dispatch, settings_open: State<boolean
 		close = function()
 			dispatch("palette_close")
 		end,
-		after_close = Sidebar.restore_focus,
+		after_close = function()
+			Sidebar.restore_focus()
+			visible:set(false)
+		end,
 		top = top_inset,
 		body = function(opacity, scale): Node
 			return Body { read = read, dispatch = dispatch, opacity = opacity, scale = scale }

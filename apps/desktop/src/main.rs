@@ -223,7 +223,8 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
             let _ = host.reload();
             #[cfg(debug_assertions)]
             cx.tasks.spawn(host.watch(Duration::from_millis(250)));
-            cx.render(host.view());
+            let view = cx.render(host.view());
+            desktop.attach_find_scene(view, &cx.ui.scene);
         })?;
     Ok(ExitCode::SUCCESS)
 }

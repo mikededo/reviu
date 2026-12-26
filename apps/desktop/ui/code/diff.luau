@@ -3,6 +3,8 @@
 -- with a sticky file header overlay tracking the top visible row.
 
 local Metrics = require("../ds/metrics")
+local Icon = require("../ds/icon")
+local IconAction = require("../ds/icon_action")
 local header = require("./header")
 local rows = require("./rows")
 local Tests = require("./tests")
@@ -21,6 +23,20 @@ export type ScrollTo = {
 	row: number,
 	align: string?,
 	delta: number?,
+}
+
+export type FindModel = {
+	query: string,
+	count: string?,
+	current: number,
+	total: number,
+	capped: boolean,
+	has_matches: boolean,
+	pending: boolean,
+	focus_token: number,
+	select_all: boolean,
+	version: number,
+	jump: number?,
 }
 
 export type Model = {
@@ -80,6 +96,175 @@ local jump = ui.state(
 		offset: number,
 	}
 )
+local focus_request = ui.state("diff.focus_request", 0)
+local applied_focus = 0
+local applied_find_focus = 0
+local find_model = ui.shared("diff.find.model", nil :: FindModel?)
+local find_mark_version = ui.computed(function(): number?
+	local find = find_model:get()
+	return if find and find.has_matches then find.version else nil
+end)
+local palette_visible = ui.shared("palette.visible", false)
+
+local function request_diff_focus()
+	focus_request:set(focus_request:peek() + 1)
+end
+
+local FIND_BAR_WIDTH = 414
+local FIND_INSET = 8
+local FIND_HEIGHT = 32
+
+local function find_clearance(): number
+	return if find_model:get() then header_height() + FIND_INSET + FIND_HEIGHT else 0
+end
+
+local FindBar = ui.component(function(props: { dispatch: Dispatch, width: () -> number, ref: Ref }): Node
+	local dispatch = props.dispatch
+	local input_ref = ui.ref()
+	local function close()
+		dispatch("find_close", nil)
+		request_diff_focus()
+	end
+	local function step(delta: number)
+		dispatch(if delta > 0 then "find_next" else "find_prev", nil)
+	end
+	local function on_key(e: KeyEvent): boolean
+		if e.key == "Escape" then
+			if not e["repeat"] then
+				close()
+			end
+			return true
+		elseif e.key == "Enter" then
+			if not e["repeat"] then
+				step(if e.shift then -1 else 1)
+			end
+			return true
+		elseif e.cmd and not e.alt and string.lower(e.key) == "g" then
+			if not e["repeat"] then
+				step(if e.shift then -1 else 1)
+			end
+			return true
+		end
+		return false
+	end
+	ui.effect(function()
+		local info = find_model:get()
+		if info == nil or info.focus_token == applied_find_focus or palette_visible:get() or not input_ref:get() then
+			return
+		end
+		local token = info.focus_token
+		ui.after(0, function()
+			local current = find_model:peek()
+			local field = input_ref:peek()
+			if current and current.focus_token == token and applied_find_focus ~= token and not palette_visible:peek() and field then
+				applied_find_focus = token
+				field:focus({ scroll = false })
+				if current.select_all then
+					field:select_all()
+				end
+			end
+		end)
+	end)
+	local function count_text(): string
+		local info = find_model:get()
+		if info == nil or type(info.count) ~= "string" then
+			return ""
+		end
+		return info.count
+	end
+	local function has_matches(): boolean
+		local info = find_model:get()
+		return info ~= nil and info.has_matches == true
+	end
+	return ui.row {
+		id = "diff-find",
+		absolute = true,
+		top = header_height() + FIND_INSET,
+		right = FIND_INSET,
+		ref = props.ref,
+		w = props.width,
+		h = FIND_HEIGHT,
+		px = "$space.1",
+		gap = "$space.1",
+		items = "center",
+		bg = "$surface.overlay",
+		border = 1,
+		border_color = "$border.strong",
+		rounded = "$radius.md",
+		z = 6,
+		selectable = false,
+		ui.input {
+			id = "diff-find-input",
+			ref = input_ref,
+			value = function(): string
+				local info = find_model:get()
+				return if info ~= nil and type(info.query) == "string" then info.query else ""
+			end,
+			on_change = function(text: string)
+				dispatch("find_query", text)
+			end,
+			label = "Buscar en los cambios",
+			placeholder = "Buscar…",
+			placeholder_color = "$text.tertiary",
+			grow = 1,
+			basis = 0,
+			min_w = 0,
+			h = 26,
+			px = "$space.2",
+			py = 0,
+			bg = "transparent",
+			border = 0,
+			rounded = "$radius.sm",
+			color = "$text.primary",
+			font = "$font.sans",
+			text_size = "$font.size.md",
+			focus = { border = 0, outline = 0 },
+			on_key = on_key,
+		},
+		ui.text {
+			id = "diff-find-count",
+			count_text,
+			w = ui.raw(92, "reserves the count width so the buttons never move"),
+			shrink = 0,
+			align = "right",
+			truncate = true,
+			text_size = "$font.size.sm",
+			color = "$text.secondary",
+			tabular = true,
+		},
+		IconAction {
+			id = "diff-find-prev",
+			label = "Coincidencia anterior",
+			tooltip = "Coincidencia anterior",
+			icon = Icon.view("up", 14),
+			disabled = function(): boolean
+				return not has_matches()
+			end,
+			on_click = function()
+				step(-1)
+			end,
+		},
+		IconAction {
+			id = "diff-find-next",
+			label = "Coincidencia siguiente",
+			tooltip = "Coincidencia siguiente",
+			icon = Icon.view("down", 14),
+			disabled = function(): boolean
+				return not has_matches()
+			end,
+			on_click = function()
+				step(1)
+			end,
+		},
+		IconAction {
+			id = "diff-find-close",
+			label = "Cerrar búsqueda",
+			tooltip = "Cerrar",
+			icon = Icon.view("x", 14),
+			on_click = close,
+		},
+	}
+end)
 
 local view_generation = 0
 
@@ -183,6 +368,24 @@ local function view(
 	local pane_ref = ui.ref()
 	local scroll_at_end = ui.use_state(false)
 	local map_viewport = ui.use_state({ first = 0, last = 0, overflowing = false } :: Map.Viewport)
+	local find_bar_ref = ui.ref()
+	ui.effect(function()
+		local token = focus_request:get()
+		local root = diff_ref:get()
+		if root == nil or token == applied_focus then
+			return
+		end
+		applied_focus = token
+		ui.after(0, function()
+			if focus_request:peek() ~= token then
+				return
+			end
+			local element = diff_ref:peek()
+			if element then
+				element:focus({ scroll = false })
+			end
+		end)
+	end)
 	ui.effect(function()
 		local width = list_ref.width
 		Comments.set_list_width(if type(width) == "number" and width > 0 then width else nil)
@@ -434,6 +637,8 @@ local function view(
 			return Comments.resize_range(action == "grow_comment")
 		elseif action == "toggle_layout" then
 			dispatch(action)
+		elseif action == "find" then
+			dispatch("find_open", nil)
 		else
 			local at = if action == "toggle_seen" then current_file() else current_row()
 			if at then
@@ -786,8 +991,19 @@ local function view(
 				entry.line_ref = line_ref
 				local syntax: rows.SyntaxPaint = {}
 				entry.syntax = syntax
+				local marks_version: number? = nil
+				local marks: rows.FindMarks? = nil
+				local function find(): rows.FindMarks?
+					local version = find_mark_version:get()
+					if version ~= marks_version then
+						marks_version = version
+						marks = if version then ui.call_sync("diff.find", current_at) else nil
+					end
+					return marks
+				end
 				local node = rows.render(current_payload, {
 					syntax = syntax,
+					find = find,
 					generation = function(): number
 						return rows_generation
 					end,
@@ -849,7 +1065,8 @@ local function view(
 			ref = entry.ref,
 			on_visible = set_visible,
 			ui.presence(function(): string
-				return `{row_now()}|{if read().wrap == false then "across" else "wrap"}|{read().strip_test_indent == true}`
+				local at = row_now()
+				return `{at}|{if read().wrap == false then "across" else "wrap"}|{read().strip_test_indent == true}`
 			end, function(_key: string): Node
 				local current_at = row_now_peek()
 				local current_payload = fetch_row(current_at) or payload
@@ -1480,9 +1697,72 @@ local function view(
 		unfold_live:set(unfold_count)
 	end)
 
-	local scroll_request = ui.computed(function(): any
-		return read().scroll_to
+	local find_jump = ui.computed(function(): number?
+		local find = find_model:get()
+		return if find then find.jump else nil
 	end)
+
+	local function land_find(id: number, attempt: number)
+		local list = list_ref:peek()
+		local bar = find_bar_ref:peek()
+		if generation ~= view_generation or find_jump:peek() ~= id or not list then
+			return
+		end
+		local row: any = ui.call_sync("diff.find.row", id)
+		local function retry()
+			if attempt < LANDING_PASSES then
+				ui.after(16, function() land_find(id, attempt + 1) end)
+			else
+				dispatch("scroll_applied", id)
+			end
+		end
+		if type(row) ~= "number" or not bar then
+			retry()
+			return
+		end
+		local x, y, width, height = list.x, list.y, list.width, list.height
+		local bar_y, bar_height = bar.y, bar.height
+		if not x or not y or not width or not height or not bar_y or not bar_height or bar_height <= 0 then
+			retry()
+			return
+		end
+		local marks: any = ui.call_sync("diff.find", row)
+		local right = x + width - Comments.covered(read())
+		local box: any = rows.match_box(row, marks, right)
+		if type(box) ~= "table" then
+			list:scroll_to_row(row, { align = "nearest" })
+			retry()
+			return
+		end
+		local top = math.max(y + header_height(), bar_y + bar_height)
+		local bottom = y + height
+		local dy = if box.y < top or box.height > bottom - top then box.y - top - 2
+			elseif box.y + box.height > bottom then box.y + box.height - bottom + 2 else 0
+		local payload = fetch_row(row)
+		local across = if payload and (payload.type == "line" or payload.type == "split_line") then payload.across else nil
+		local shifted = across and rows.reveal_match_across(workspace_key, across.path, box, right)
+		local before = scroll_offset:peek()
+		if math.abs(dy) > 0.5 and attempt < LANDING_PASSES then
+			scroll_offset:set(math.max(0, before + dy))
+		end
+		if shifted or before ~= scroll_offset:peek() then
+			retry()
+		else
+			dispatch("scroll_applied", id)
+		end
+	end
+
+	ui.effect(function()
+		local id = find_jump:get()
+		if id and rows_ready:get() and list_ref:get() then
+			restore_row = nil
+			unfold_live:set(nil)
+			fold:set(nil)
+			ui.after(0, function() land_find(id, 0) end)
+		end
+	end)
+
+	local scroll_request = ui.computed(function(): ScrollTo? return read().scroll_to end)
 
 	ui.effect(function()
 		local request: any = scroll_request:get()
@@ -1521,8 +1801,7 @@ local function view(
 				dispatch("scroll_applied", id)
 				return
 			end
-			local snapshot = read()
-			local active = if type(snapshot) == "table" then (snapshot :: any).scroll_to else nil
+			local active: ScrollTo? = scroll_request:peek()
 			if type(active) ~= "table" or active.id ~= id then
 				return
 			end
@@ -1545,8 +1824,7 @@ local function view(
 						if applied_scroll:peek() ~= id then
 							return
 						end
-						local latest = read()
-						local current = if type(latest) == "table" then (latest :: any).scroll_to else nil
+						local current = scroll_request:peek()
 						if type(current) ~= "table" or current.id ~= id then
 							return
 						end
@@ -1614,7 +1892,7 @@ local function view(
 				return fold:get() ~= nil and fold_drift:get() > 0 and math.floor(index:get()) == fold_pinned:get().row
 			end
 			-- Rows after a folding body ride up with its bottom edge.
-			return ui.div {
+			return ui.column {
 				w_full = true,
 				z = function(): number
 					return if pinned() then 1 else 0
@@ -1628,6 +1906,12 @@ local function view(
 					return if pinned() then math.max(y, -fold_pinned:get().y) else y
 				end,
 				build_row(key, index),
+				-- Give the first source lines room even at offset zero.
+				ui.presence(function(): boolean?
+					return if index:get() == 1 and find_model:get() then true else nil
+				end, function(): Node
+					return ui.div { h = FIND_INSET + FIND_HEIGHT, shrink = 0 }
+				end),
 			}
 		end,
 		row_text = row_text,
@@ -1828,6 +2112,17 @@ local function view(
 			end)
 		end),
 		overlay,
+		ui.presence(function(): string?
+			return if find_model:get() then "find" else nil
+		end, function(): Node
+			return FindBar {
+				dispatch = dispatch,
+				ref = find_bar_ref,
+				width = function(): number
+					return math.clamp((list_ref.width or 0) - 2 * FIND_INSET, 0, FIND_BAR_WIDTH)
+				end,
+			}
+		end),
 		ui.div {
 			ref = layout_ref,
 			absolute = true,
@@ -1868,4 +2163,6 @@ end
 return {
 	view = view,
 	current_row = current_row,
+	find_clearance = find_clearance,
+	request_focus = request_diff_focus,
 }

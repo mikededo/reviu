@@ -48,6 +48,7 @@ pub struct Binding {
     key: &'static str,
     shift: bool,
     repeat: bool,
+    command: bool,
 }
 
 const fn bare(
@@ -64,6 +65,7 @@ const fn bare(
         key,
         shift: false,
         repeat: !matches!(surface, Surface::Guide | Surface::Workspace),
+        command: false,
     }
 }
 
@@ -103,6 +105,12 @@ const BINDINGS: &[Binding] = &[
         "toggle_layout",
         "Alternar vista dividida",
     ),
+    Binding {
+        hint: "⌘F",
+        command: true,
+        repeat: false,
+        ..bare(Surface::Code, "f", "find", "Buscar en los cambios")
+    },
     Binding {
         repeat: false,
         ..bare(
@@ -246,7 +254,8 @@ pub fn resolve(surface: Surface, key: Key<'_>) -> Option<&'static str> {
     BINDINGS
         .iter()
         .find(|binding| {
-            binding.surface == surface
+            !binding.command
+                && binding.surface == surface
                 && (binding.shift == key.shift || binding.key == "/")
                 && (binding.repeat || !key.repeat)
                 && binding.key.eq_ignore_ascii_case(key.key)
@@ -408,7 +417,7 @@ fn can_run(state: &AppState, surface: Surface, action: &str, row: usize) -> bool
                 return false;
             };
             match action {
-                "focus_file_search" | "toggle_layout" | "point_name" => true,
+                "focus_file_search" | "toggle_layout" | "point_name" | "find" => true,
                 "next_tree_item" | "prev_tree_item" => !open.tree.is_empty(),
                 "next_file" => open
                     .rows

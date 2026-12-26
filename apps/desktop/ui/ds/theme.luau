@@ -41,7 +41,7 @@ local LIGHT_TOKENS: { [string]: any } = {
 	-- would paint its own near-opaque grey over the code.
 	["reviu.selection.inactive"] = "#8250df1f",
 	["reviu.ring"] = "#8250df99",
-	["reviu.match"] = "#8250df33",
+	["reviu.match"] = "#8250df3a",
 	["reviu.add"] = "#1a7f37",
 	["reviu.add.bg"] = "#1a7f3712",
 	["reviu.add.gut"] = "#1a7f371a",
@@ -207,7 +207,7 @@ local DARK_REVIU: { [string]: any } = {
 	["selection"] = "#9277b059",
 	["selection.inactive"] = "#9277b02e",
 	["ring"] = "#9277b099",
-	["match"] = "#9277b057",
+	["match"] = "#9277b060",
 	["add"] = "#5dc496",
 	["add.bg"] = "#5dc4961a",
 	["add.gut"] = "#5dc49624",

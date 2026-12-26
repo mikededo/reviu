@@ -1683,7 +1683,7 @@ local function panel_body(read: () -> any, dispatch: Dispatch, edge_color: () ->
 	}
 end
 
-function M.panel(read: () -> any, dispatch: Dispatch): Node
+function M.panel(read: () -> any, dispatch: Dispatch, top: () -> number): Node
 	local hovered = ui.use_state(false)
 	local drag: { x: number, width: number }? = nil
 	local function save_width(width: number)
@@ -1704,7 +1704,7 @@ function M.panel(read: () -> any, dispatch: Dispatch): Node
 	return ui.column {
 		id = "comments-panel-slot",
 		absolute = true,
-		top = 0,
+		top = top,
 		right = 0,
 		bottom = 0,
 		w = function(): number return panel_width(read()) end,

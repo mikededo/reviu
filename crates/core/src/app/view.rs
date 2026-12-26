@@ -15,6 +15,7 @@ use serde::Serialize;
 use crate::app::context;
 use crate::app::diff_rows::{FileNote, Row};
 use crate::app::file_tree::{TreeKind, TreeRow};
+use crate::app::find;
 pub use crate::app::guide_view::*;
 use crate::app::state::guide::{GuideLoad, ResolvedGuide, stop_for_point};
 use crate::app::state::{
@@ -2188,57 +2189,7 @@ pub fn composer_row(state: &AppState, anchor: ComposerAnchor<'_>) -> Option<usiz
         .files
         .iter()
         .position(|file| file.path.as_str() == anchor.path)?;
-    let shown = open.rows.file(diff, file)?;
-    if shown.path.as_str() != anchor.path {
-        return None;
-    }
-    let start = open.rows.row_of_file(file)?;
-    for index in start..open.rows.rows.len() {
-        let Some(entry) = open.rows.rows.get(index) else {
-            continue;
-        };
-        if index > start && matches!(entry, Row::FileHeader { .. }) {
-            break;
-        }
-        let (hunk, line_index) = match entry {
-            Row::Line {
-                file: row_file,
-                hunk,
-                line,
-            } if row_file == file => (hunk, Some(line)),
-            Row::SplitLine {
-                file: row_file,
-                hunk,
-                left,
-                right,
-            } if row_file == file => {
-                let side = match anchor.side {
-                    Side::Old => left,
-                    Side::New => right,
-                };
-                (hunk, side)
-            }
-            _ => continue,
-        };
-        let Some(line_index) = line_index else {
-            continue;
-        };
-        let Some(line) = shown
-            .hunks
-            .get(hunk)
-            .and_then(|hunk| hunk.lines.get(line_index))
-        else {
-            continue;
-        };
-        let number = match anchor.side {
-            Side::Old => line.old_no,
-            Side::New => line.new_no,
-        };
-        if number == Some(anchor.line) {
-            return Some(index);
-        }
-    }
-    None
+    open.rows.row_for_line(diff, file, anchor.side, anchor.line)
 }
 
 pub fn draft_row(state: &AppState, workspace: &str, id: &str) -> Option<usize> {
@@ -2464,6 +2415,128 @@ pub fn row_view_of(state: &AppState, row: Row) -> Option<RowView> {
             Some(RowView::Note { file, note })
         }
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FindView {
+    pub query: String,
+    pub count: Option<String>,
+    pub current: usize,
+    pub total: usize,
+    pub capped: bool,
+    pub has_matches: bool,
+    pub pending: bool,
+    pub focus_token: u64,
+    pub select_all: bool,
+    pub version: u64,
+    pub jump: Option<u64>,
+}
+
+fn find_thousands(value: usize) -> String {
+    let digits = value.to_string();
+    let mut out = String::with_capacity(digits.len() + digits.len() / 3);
+    let first = digits.len() % 3;
+    let mut index = 0;
+    while index < digits.len() {
+        if index > 0 && (index == first || (index > first && (index - first).is_multiple_of(3))) {
+            out.push('.');
+        }
+        out.push(digits.as_bytes()[index] as char);
+        index += 1;
+    }
+    out
+}
+
+pub fn find(state: &AppState) -> Option<FindView> {
+    let open = state.open.as_ref()?;
+    let find = open.find.as_ref()?;
+    let result = find.result.as_ref();
+    let total = result.map_or(0, |result| result.matches.len());
+    let capped = result.is_some_and(|result| result.capped);
+    let current = find.current.filter(|&index| index < total).unwrap_or(0);
+    let count = if find.query.is_empty() || result.is_none() {
+        None
+    } else if total == 0 {
+        Some("Sin resultados".to_string())
+    } else if capped {
+        Some(format!(
+            "{} de 10.000+",
+            find_thousands(current.saturating_add(1))
+        ))
+    } else {
+        Some(format!(
+            "{} de {}",
+            find_thousands(current.saturating_add(1)),
+            find_thousands(total)
+        ))
+    };
+    Some(FindView {
+        query: find.query.clone(),
+        count,
+        current,
+        total,
+        capped,
+        has_matches: total > 0,
+        pending: find.pending,
+        focus_token: find.focus_token,
+        select_all: find.select_all,
+        version: open.find_version,
+        jump: find.jump.as_ref().map(|(id, _)| *id),
+    })
+}
+
+pub fn find_jump_row(state: &AppState, id: u64) -> Option<usize> {
+    let open = state.open.as_ref()?;
+    let (request, hit) = open.find.as_ref()?.jump.as_ref()?;
+    if *request != id {
+        return None;
+    }
+    super::state::visible_find_row(open, hit)
+}
+
+pub fn find_row_marks(state: &AppState, row_index: usize) -> Option<find::FindRowMarks> {
+    let open = state.open.as_ref()?;
+    let find = open.find.as_ref()?;
+    let result = find.result.as_ref()?;
+    let diff = open.displayed_diff()?;
+    let row = open.rows.rows.get(row_index)?;
+    let mut marks = find::FindRowMarks::default();
+    let file_index = open.rows.file_at(row_index)?;
+    let file = open.rows.file(diff, file_index)?;
+    let marks_for = |hunk: usize, index: usize, side: Side| {
+        let line = &file.hunks[hunk].lines[index];
+        let Some(range) = result.on_line(&file.path, line) else {
+            return Vec::new();
+        };
+        let (_, offset) = display_line(line, test_indent(state, file_index, hunk, side));
+        let offsets = expanded_byte_offsets(line.text.as_str());
+        range
+            .filter_map(|index| {
+                let hit = &result.matches[index];
+                let (start, end) = offset.span(offsets[hit.start], offsets[hit.end])?;
+                Some(find::FindMark {
+                    start,
+                    end,
+                    current: find.current == Some(index),
+                })
+            })
+            .collect()
+    };
+    match row {
+        Row::Line { hunk, line, .. } => {
+            let (side, _) = find::address(&file.hunks[hunk].lines[line])?;
+            marks.unified = marks_for(hunk, line, side);
+        }
+        Row::SplitLine {
+            hunk, left, right, ..
+        } => {
+            marks.left = left.map_or_else(Vec::new, |line| marks_for(hunk, line, Side::Old));
+            marks.right = right.map_or_else(Vec::new, |line| marks_for(hunk, line, Side::New));
+        }
+        _ => return None,
+    }
+    (!marks.unified.is_empty() || !marks.left.is_empty() || !marks.right.is_empty())
+        .then_some(marks)
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize)]

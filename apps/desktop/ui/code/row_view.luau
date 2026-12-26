@@ -16,6 +16,12 @@ export type TextMark = {
 	finish: number,
 }
 
+export type FindMark = {
+	start: number,
+	finish: number,
+	current: boolean,
+}
+
 export type Treatment = "plain" | "whitespace" | "moved"
 
 export type MoveLink = {

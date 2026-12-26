@@ -344,7 +344,9 @@ impl Desktop {
                 });
                 repaired = self.merge_repaired_reviews(&state, repo, entries);
             }
-            let Some(mut effects) = state.accept_background(msg) else {
+            let Some(mut effects) =
+                self.reduce_at_reading_row(&mut state, msg, None, AppState::accept_background)
+            else {
                 return continue_pass;
             };
             super::extend_repaired_review_saves(&state, repaired, &mut effects);

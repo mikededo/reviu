@@ -18,10 +18,17 @@ type Inset = string | number | (() -> number)
 
 export type SyntaxPaint = { [string]: { rv.SyntaxSpan } }
 
+export type FindMarks = {
+	unified: { rv.FindMark }?,
+	left: { rv.FindMark }?,
+	right: { rv.FindMark }?,
+}
+
 export type Env = {
 	generation: () -> number,
 	row_index: () -> number,
 	layout: Layout,
+	find: (() -> FindMarks?)?,
 	-- The workspace the rows belong to.
 	scope: string,
 	attach_top: boolean,
@@ -108,8 +115,9 @@ local ACROSS_SLACK = 32
 local char_w = Metrics.code_char
 
 -- Every line gets the same width, or the short ones would hold back the long ones.
-local function scrolled(code: Node, across: Across): Node
+local function scrolled(code: Node, across: Across, id: string?): Node
 	return ui.scroll_x {
+		id = id,
 		grow = 1,
 		shrink = 1,
 		basis = 0,
@@ -141,9 +149,10 @@ local function columns_of(text: string): number
 	return columns
 end
 
-local function code_props(pl: Inset?, wrap: boolean): { [any]: any }
+local function code_props(pl: Inset?, wrap: boolean, id: string?): { [any]: any }
 	if not wrap then
 		return {
+			id = id,
 			literal = true,
 			grow = 1,
 			shrink = 0,
@@ -159,6 +168,7 @@ local function code_props(pl: Inset?, wrap: boolean): { [any]: any }
 		}
 	end
 	return {
+		id = id,
 		literal = true,
 		grow = 1,
 		shrink = 1,
@@ -185,10 +195,19 @@ local function mark_background(kind: rv.LineKind): string?
 	return nil
 end
 
+local function faded_color(token: string, opacity: number): () -> string
+	return function(): string
+		local hex = ui.theme.get(string.sub(token, 2)) :: string
+		local alpha = tonumber(string.sub(hex, 8, 9), 16) or 255
+		return string.format("%s%02x", string.sub(hex, 1, 7), math.round(alpha * opacity))
+	end
+end
+
 local function paint_code(
 	text: string,
 	spans: { rv.SyntaxSpan }?,
 	marks: { rv.TextMark }?,
+	find_marks: { rv.FindMark }?,
 	pl: Inset?,
 	wrap: boolean,
 	mark_bg: string?,
@@ -197,7 +216,9 @@ local function paint_code(
 ): Node
 	local display = rv.expand_tabs(text)
 	local props = base or code_props(pl, wrap)
-	if opacity ~= nil then
+	local has_find_marks = find_marks ~= nil and #find_marks > 0
+	local fade_runs = opacity ~= nil and has_find_marks
+	if not fade_runs then
 		props.opacity = opacity
 	end
 	local length = #display
@@ -208,7 +229,8 @@ local function paint_code(
 	local span_list: { rv.SyntaxSpan } = if spans ~= nil then spans else {}
 	local mark_list: { rv.TextMark } = if marks ~= nil then marks else {}
 	local has_spans = #span_list > 0
-	local has_marks = #mark_list > 0 and mark_bg ~= nil
+	local has_word_marks = #mark_list > 0 and mark_bg ~= nil
+	local has_marks = has_word_marks or has_find_marks
 	if not has_marks then
 		if not has_spans then
 			props[1] = display
@@ -267,11 +289,22 @@ local function paint_code(
 			end
 		end
 	end
-	for _, mark in mark_list do
-		local from, to = cut(mark.start), cut(mark.finish)
-		if from < to then
-			table.insert(cuts, from)
-			table.insert(cuts, to)
+	if has_word_marks then
+		for _, mark in mark_list do
+			local from, to = cut(mark.start), cut(mark.finish)
+			if from < to then
+				table.insert(cuts, from)
+				table.insert(cuts, to)
+			end
+		end
+	end
+	if find_marks then
+		for _, mark in find_marks do
+			local from, to = cut(mark.start), cut(mark.finish)
+			if from < to then
+				table.insert(cuts, from)
+				table.insert(cuts, to)
+			end
 		end
 	end
 	table.sort(cuts)
@@ -283,6 +316,7 @@ local function paint_code(
 	end
 	local span_index = if has_spans then 1 else 0
 	local mark_index = 1
+	local find_index = 1
 	local function token_at(at: number): string?
 		if span_index == 0 then
 			return nil
@@ -301,6 +335,9 @@ local function paint_code(
 		return nil
 	end
 	local function marked(at: number): boolean
+		if not has_word_marks then
+			return false
+		end
 		while mark_index <= #mark_list do
 			local mark = mark_list[mark_index]
 			local from, to = cut(mark.start), cut(mark.finish)
@@ -314,16 +351,40 @@ local function paint_code(
 		end
 		return false
 	end
+	local function find_color(at: number): string?
+		if not find_marks then
+			return nil
+		end
+		while find_index <= #find_marks do
+			local mark = find_marks[find_index]
+			local from, to = cut(mark.start), cut(mark.finish)
+			if to <= at then
+				find_index += 1
+			elseif from <= at then
+				return if mark.current then "$accent" else "$reviu.match"
+			else
+				return nil
+			end
+		end
+		return nil
+	end
 	for index = 1, #points - 1 do
 		local from, to = points[index], points[index + 1]
 		if from < to then
 			local token = token_at(from)
+			local match_bg = find_color(from)
+			local current = match_bg == "$accent"
+			local ink = if current then "$accent.text" else token_color(token)
+			local bg = match_bg or (if marked(from) then mark_bg else nil)
+			local fade = if fade_runs and not current then opacity else nil
 			table.insert(props, ui.span {
 				string.sub(display, from + 1, to),
 				literal = true,
-				color = token_color(token),
-				italic = token == "comment",
-				bg = if marked(from) then mark_bg else nil,
+				color = if fade then faded_color(ink, fade) else ink,
+				italic = not current and token == "comment",
+				bg = if fade and bg and not match_bg then faded_color(bg, fade) else bg,
+				underline_color = if match_bg == "$reviu.match" then "$accent" else nil,
+				underline_thickness = if match_bg == "$reviu.match" then 1 else nil,
 			})
 		end
 	end
@@ -343,19 +404,22 @@ local function render_code(
 		text,
 		spans,
 		marks,
+		nil,
 		pl,
 		across == nil,
 		if kind then mark_background(kind) else nil,
 		nil,
 		if treatment then treatment_opacity(treatment) else nil
 	)
-	return if across then scrolled(code, across) else code
+	return if across then scrolled(code, across, nil) else code
 end
 
 local function code_text(
 	text: string,
 	spans: { rv.SyntaxSpan }?,
 	marks: { rv.TextMark }?,
+	find_marks: { rv.FindMark }?,
+	id: string?,
 	pl: Inset?,
 	row: rv.RowView?,
 	side: string?,
@@ -366,12 +430,9 @@ local function code_text(
 ): Node
 	local slot = side or "unified"
 	local paint = env.syntax
-	if env.preview then
-		return paint_code(text, spans or (paint and paint[slot]), marks, pl, wrap, mark_bg, nil, opacity)
-	end
-	local row_number = if row then row.row else nil
-	if row_number == nil or spans ~= nil or text == "" then
-		return paint_code(text, spans, marks, pl, wrap, mark_bg, nil, opacity)
+	spans = spans or (paint and paint[slot])
+	if env.preview or not row or row.row == nil or spans ~= nil or text == "" then
+		return paint_code(text, spans, marks, find_marks, pl, wrap, mark_bg, if id then code_props(pl, wrap, id) else nil, opacity)
 	end
 	local function current_row_number(): number
 		return env.row_index()
@@ -403,15 +464,15 @@ local function code_text(
 		return if resolved ~= nil and #resolved > 0 then "colored" else `plain:{line_code:get()}`
 	end, function(mode: string): Node
 		if mode == "colored" then
-			return paint_code(text, resolved, marks, pl, wrap, mark_bg, nil, opacity)
+			return paint_code(text, resolved, marks, find_marks, pl, wrap, mark_bg, if id then code_props(pl, wrap, id) else nil, opacity)
 		end
-		local props = code_props(pl, wrap)
+		local props = code_props(pl, wrap, id)
 		props.visible_margin = syntax_margin()
 		props.on_visible = function(visible: boolean)
 			near:set(visible)
 		end
-		if marks and #marks > 0 and mark_bg ~= nil then
-			return paint_code(text, nil, marks, pl, wrap, mark_bg, props, opacity)
+		if (marks and #marks > 0 and mark_bg ~= nil) or (find_marks and #find_marks > 0) then
+			return paint_code(text, nil, marks, find_marks, pl, wrap, mark_bg, props, opacity)
 		end
 		if opacity ~= nil then
 			props.opacity = opacity
@@ -433,22 +494,115 @@ local function row_code(
 	treatment: rv.Treatment
 ): Node
 	local across = row.across
-	local code = code_text(
-		text,
-		spans,
-		marks,
-		pl,
-		row,
-		side,
-		env,
-		across == nil,
-		mark_background(kind),
-		treatment_opacity(treatment)
-	)
-	if across == nil then
-		return code
+	local slot = side or "unified"
+	local function build(found: { rv.FindMark }?): Node
+		local target: string? = nil
+		if found then
+			for _, mark in found do
+				if mark.current then
+					target = `{slot}-{env.row_index()}`
+					break
+				end
+			end
+		end
+		local code = code_text(
+			text, spans, marks, found, if target then `find-code-{target}` else nil,
+			pl, row, side, env, across == nil, mark_background(kind), treatment_opacity(treatment)
+		)
+		if across == nil then
+			return code
+		end
+		return scrolled(code, { offset = file_offset(env.scope, across.path), columns = across.columns }, if target then `find-across-{target}` else nil)
 	end
-	return scrolled(code, { offset = file_offset(env.scope, across.path), columns = across.columns })
+	local find = env.find
+	if not find then
+		return build(nil)
+	end
+	local function cell_marks(): { rv.FindMark }?
+		local found = find()
+		local cell = if not found then nil elseif side == nil then found.unified
+			elseif side == "left" then found.left else found.right
+		return if cell and #cell > 0 then cell else nil
+	end
+	return ui.show(function(): boolean
+		return cell_marks() ~= nil
+	end, function(): Node
+		local found: { rv.FindMark }? = nil
+		return ui.presence(function(): string
+			found = cell_marks()
+			if not found then
+				return ""
+			end
+			local key = {}
+			for _, mark in found do
+				table.insert(key, `{mark.start}:{mark.finish}:{mark.current}`)
+			end
+			return table.concat(key, "|")
+		end, function(_key: string): Node
+			return build(found)
+		end)
+	end, function(): Node
+		return build(nil)
+	end)
+end
+
+local function match_box(row: number, marks: any, visible_right: number): any
+	if type(marks) ~= "table" then
+		return nil
+	end
+	local reachable: any = nil
+	local partial: any = nil
+	local fallback: any = nil
+	for _, slot in { "unified", "right", "left" } do
+		for _, mark in marks[slot] or {} do
+			if mark.current then
+				local box = ui.call_sync("diff.find.box", {
+					id = `find-code-{slot}-{row}`,
+					viewport = `find-across-{slot}-{row}`,
+					start = mark.start,
+					finish = mark.finish,
+				})
+				if type(box) == "table" then
+					local left = box.left or -math.huge
+					local right = math.min(box.right or visible_right, visible_right)
+					local available = right - left
+					if box.x >= left and (box.x + box.width <= right or (box.width > available and box.x < right)) then
+						return box
+					end
+					if box.left and available > 0 then
+						if box.width <= available then
+							reachable = reachable or box
+						else
+							partial = partial or box
+						end
+					end
+					fallback = fallback or box
+				end
+			end
+		end
+	end
+	return reachable or partial or fallback
+end
+
+local function reveal_match_across(scope: string, path: string, box: any, visible_right: number): boolean
+	local left = box.left
+	if type(left) ~= "number" or type(box.right) ~= "number" then
+		return false
+	end
+	local right = math.min(box.right, visible_right)
+	if right <= left then
+		return false
+	end
+	local delta = if box.x < left then box.x - left
+		elseif box.width > right - left then (if box.x >= right then box.x - left else 0)
+		elseif box.x + box.width > right then box.x + box.width - right else 0
+	if math.abs(delta) <= 0.5 then
+		return false
+	end
+	local offset = file_offset(scope, path)
+	local before = offset:peek()
+	offset:set(math.max(0, before + delta))
+	return before ~= offset:peek()
 end
 
 -- Leave enough room after the context action for a meaningful range.
@@ -985,6 +1139,8 @@ end
 return {
 	render = render,
 	code_start = code_start,
+	match_box = match_box,
+	reveal_match_across = reveal_match_across,
 	render_code = render_code,
 	columns_of = columns_of,
 	char_w = function(): number
