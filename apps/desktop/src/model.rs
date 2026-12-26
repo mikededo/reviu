@@ -502,6 +502,10 @@ fn code_value(state: &AppState, version: u64, rows_version: u64) -> Value {
                     "title",
                     draft.title.as_deref().map_or(Value::Nil, Value::from),
                 ),
+                (
+                    "reply_to",
+                    draft.reply_to.as_deref().map_or(Value::Nil, Value::from),
+                ),
             ])
         })
         .collect();
@@ -659,6 +663,7 @@ fn review_value(preview: &view::ReviewPreview) -> Value {
                         ("excerpt", Value::from(item.excerpt.as_str())),
                         ("body", Value::from(item.body.as_str())),
                         ("outdated", Value::Bool(item.outdated)),
+                        ("reply_to", optional_text(item.reply_to.as_deref())),
                         ("revealable", Value::Bool(item.revealable)),
                     ])
                 })
@@ -685,6 +690,18 @@ fn review_value(preview: &view::ReviewPreview) -> Value {
                         ("id", Value::from(item.id.as_str())),
                         ("range", optional_text(item.range.as_deref())),
                         ("body", Value::from(item.body.as_str())),
+                        ("answer", optional_text(item.answer.as_deref())),
+                        (
+                            "side",
+                            item.side.map_or(Value::Nil, |side| {
+                                Value::from(match side {
+                                    reviu_core::domain::review::Side::Old => "old",
+                                    reviu_core::domain::review::Side::New => "new",
+                                })
+                            }),
+                        ),
+                        ("start", item.start.map_or(Value::Nil, number)),
+                        ("end", item.end.map_or(Value::Nil, number)),
                         ("code", Value::from(item.code.as_str())),
                         ("revealable", Value::Bool(item.revealable)),
                     ])
@@ -721,7 +738,10 @@ fn guide_item_value(item: &view::ReviewGuideItemView) -> Value {
         ("id", Value::from(item.id.as_str())),
         ("point", Value::from(item.point.as_str())),
         ("stop_title", Value::from(item.stop_title.as_str())),
+        ("title", Value::from(item.title.as_str())),
         ("body", Value::from(item.body.as_str())),
+        ("reply_to", optional_text(item.reply_to.as_deref())),
+        ("answer", optional_text(item.answer.as_deref())),
         ("revealable", Value::Bool(item.revealable)),
     ])
 }

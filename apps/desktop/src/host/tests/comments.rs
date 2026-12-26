@@ -618,6 +618,7 @@ fn persisted_draft_edits_and_deletes_via_comments_list_in_split_and_unified() {
         id: "draft-loaded".to_string(),
         target: expected_target.clone(),
         body: "Borrador inicial".to_string(),
+        reply_to: None,
         made_at: CommitId::new("bbbbbbbbbbbb2222"),
     };
     Arc::get_mut(&mut harness.reviews)
@@ -1291,6 +1292,7 @@ fn harness_with_draft() -> super::Harness {
             old_path: None,
         }),
         body: "Borrador inicial".to_string(),
+        reply_to: None,
         made_at: CommitId::new("bbbbbbbbbbbb2222"),
     };
     Arc::get_mut(&mut harness.reviews)
@@ -1316,6 +1318,7 @@ fn line_draft(id: &str, start: u32, end: u32, excerpt: &str, body: &str) -> Comm
             old_path: None,
         }),
         body: body.to_string(),
+        reply_to: None,
         made_at: CommitId::new("bbbbbbbbbbbb2222"),
     }
 }
@@ -2255,6 +2258,7 @@ fn editing_a_distant_draft_in_guide_does_not_queue_a_code_scroll() {
             old_path: None,
         }),
         body: "Lejano".to_string(),
+        reply_to: None,
         made_at: CommitId::new("bbbbbbbbbbbb2222"),
     };
     Arc::get_mut(&mut harness.reviews)
@@ -2317,6 +2321,7 @@ fn editing_a_distant_draft_in_guide_stays_docked_after_switching_to_code_without
             old_path: None,
         }),
         body: "Lejano".to_string(),
+        reply_to: None,
         made_at: CommitId::new("bbbbbbbbbbbb2222"),
     };
     Arc::get_mut(&mut harness.reviews)
@@ -2623,6 +2628,7 @@ fn editing_a_draft_scrolls_its_anchor_row_into_view_before_opening_inline() {
             old_path: None,
         }),
         body: "Lejano".to_string(),
+        reply_to: None,
         made_at: CommitId::new("bbbbbbbbbbbb2222"),
     };
     Arc::get_mut(&mut harness.reviews)
@@ -3379,6 +3385,7 @@ fn a_fold_keeps_inline_draft_paint_but_not_its_actions() {
                 old_path: None,
             }),
             body: "Borrador en el diff".to_string(),
+            reply_to: None,
             made_at: CommitId::new("bbbbbbbbbbbb2222"),
         }],
         ..Default::default()
@@ -3538,6 +3545,7 @@ fn comments_panel_keeps_the_note_in_the_header_and_withdraws_a_guide_draft() {
             old_path: None,
         }),
         body: "Borrador inicial".to_string(),
+        reply_to: None,
         made_at: CommitId::new("bbbbbbbbbbbb2222"),
     };
     let guide_draft = Comment {
@@ -3547,6 +3555,7 @@ fn comments_panel_keeps_the_note_in_the_header_and_withdraws_a_guide_draft() {
             title: "La tarjeta decía una fecha equivocada".to_string(),
         },
         body: "Falta el caso".to_string(),
+        reply_to: None,
         made_at: CommitId::new("bbbbbbbbbbbb2222"),
     };
     Arc::get_mut(&mut harness.reviews)
@@ -4126,6 +4135,7 @@ fn marking_an_earlier_file_seen_does_not_re_reveal_an_open_composer() {
             old_path: None,
         }),
         body: "Lejano".to_string(),
+        reply_to: None,
         made_at: CommitId::new("bbbbbbbbbbbb2222"),
     };
     Arc::get_mut(&mut harness.reviews)
@@ -4203,6 +4213,7 @@ fn cancelling_edit_before_the_distant_draft_jump_applies_does_not_scroll() {
             old_path: None,
         }),
         body: "Lejano".to_string(),
+        reply_to: None,
         made_at: CommitId::new("bbbbbbbbbbbb2222"),
     };
     Arc::get_mut(&mut harness.reviews)
@@ -4322,6 +4333,7 @@ fn closing_panel_with_a_scrolled_away_docked_anchor_keeps_the_docked_editor_visi
             old_path: None,
         }),
         body: "Lejano".to_string(),
+        reply_to: None,
         made_at: CommitId::new("bbbbbbbbbbbb2222"),
     };
     Arc::get_mut(&mut harness.reviews)
@@ -4416,6 +4428,7 @@ fn inline_edit_near_the_viewport_bottom_scrolls_with_the_editor_instead_of_jumpi
                 old_path: None,
             }),
             body: "Borrador inicial".to_string(),
+            reply_to: None,
             made_at: CommitId::new("bbbbbbbbbbbb2222"),
         }],
         ..Default::default()
@@ -4460,6 +4473,7 @@ fn sent_comment(id: &str, target: Target, body: &str) -> SentComment {
             id: id.to_string(),
             target,
             body: body.to_string(),
+            reply_to: None,
             made_at: CommitId::new("bbbbbbbbbbbb2222"),
         },
         head: CommitId::new("bbbbbbbbbbbb2222"),
@@ -4706,5 +4720,469 @@ fn shift_click_resolves_the_composer_line_after_a_file_above_collapses() {
         "Nuevo comentario · f.rs · L8–L9",
         "shift-click across the gap must not extend the range"
     );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_mounted_panel_shows_an_answer_written_while_it_is_open_and_replies_to_it() {
+    let mut harness = code_harness(Settings::default());
+    let answers = Arc::new(super::FakeAnswers::default());
+    harness.answers = Some(answers.clone());
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(WorkspaceReview {
+        sent_comments: vec![sent_comment(
+            "one",
+            line_target("src/a.rs", 2, 2, "new"),
+            "Comentario enviado",
+        )],
+        ..WorkspaceReview::default()
+    });
+    let (desktop, mut app) = open_shell(&harness);
+    app.click("comments-toggle");
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.shown("sent-card-one")),
+        "sent card missing: {}",
+        app.tree()
+    );
+    assert!(!app.shown("sent-answer-one"));
+    assert!(
+        !app.shown("sent-reply-one"),
+        "no Contestar before an answer"
+    );
+
+    answers.set("one", "Respuesta del agente\nEn dos lines");
+    refresh_tick(&desktop, &mut app);
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none()
+                && app.shown("sent-answer-one")
+                && app.shown("sent-reply-one")
+                && app.text("sent-answer-label-one") == "Respuesta"
+                && app.text("sent-answer-body-one") == "Respuesta del agente\nEn dos lines"
+        }),
+        "answer did not render while the panel was open: {}",
+        app.tree()
+    );
+    assert_eq!(
+        desktop
+            .state
+            .borrow()
+            .workspaces
+            .iter()
+            .find(|entry| entry.workspace.name == "a")
+            .unwrap()
+            .review
+            .sent_comments
+            .len(),
+        1,
+        "an answer never resolves a sent comment"
+    );
+
+    settle_motion(&mut app);
+    app.click("sent-reply-one");
+    assert!(
+        app.wait_until(|app| {
+            app.shown("comment-composer")
+                && app.shown("comment-composer-input")
+                && app.find("#sent-card-one >> #comment-composer").is_none()
+        }),
+        "reply editor did not open in the dock: {}",
+        app.tree()
+    );
+    settle_motion(&mut app);
+    wait_composer(&mut app, "Contestar comentario · src/a.rs · L2");
+    app.fill("comment-composer-input", "Lo reviso ahora");
+    app.frames(2);
+    app.click("comment-composer-save");
+    wait_saved(&harness, &mut app, |review| {
+        review.drafts.len() == 1
+            && review.drafts[0].body == "Lo reviso ahora"
+            && review.drafts[0].reply_to.as_deref() == Some("one")
+    });
+    assert!(
+        app.wait_until(|app| {
+            app.texts()
+                .iter()
+                .any(|text| text == "En respuesta a tu comentario enviado")
+                && app.texts().iter().any(|text| text == "Lo reviso ahora")
+        }),
+        "the reply draft does not say what it answers: {}",
+        app.tree()
+    );
+    assert!(
+        app.wait_until(|app| app.shown("sent-card-one")),
+        "the sent comment stays after replying"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_reply_stays_in_the_dock_through_resolves_panel_and_workspace_changes() {
+    let mut harness = code_harness(Settings::default());
+    let answers = Arc::new(super::FakeAnswers::default());
+    answers.set("one", "Respuesta inicial");
+    harness.answers = Some(answers.clone());
+    Arc::get_mut(&mut harness.vcs)
+        .expect("unique vcs")
+        .workspaces = Ok(["a", "b"]
+        .map(|name| super::workspace(name, "bbbbbbbbbbbb2222"))
+        .to_vec());
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(WorkspaceReview {
+        sent_comments: vec![
+            sent_comment("one", line_target("src/a.rs", 2, 2, "new"), "Primero"),
+            sent_comment("two", line_target("src/a.rs", 3, 3, "added"), "Segundo"),
+        ],
+        ..WorkspaceReview::default()
+    });
+    let (desktop, mut app) = open_shell(&harness);
+    app.click("comments-toggle");
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none()
+                && app.shown("sent-card-one")
+                && app.shown("sent-card-two")
+                && app.shown("sent-reply-one")
+        }),
+        "sent cards did not render: {}",
+        app.tree()
+    );
+    settle_motion(&mut app);
+    app.click("sent-reply-one");
+    assert!(
+        app.wait_until(|app| {
+            app.shown("comment-composer-input")
+                && app.find("#sent-card-one >> #comment-composer").is_none()
+        }),
+        "reply editor did not open in the dock: {}",
+        app.tree()
+    );
+    wait_composer(&mut app, "Contestar comentario · src/a.rs · L2");
+    let reply = "  Texto exacto sin guardar  ";
+    app.fill("comment-composer-input", reply);
+    assert_eq!(composer_value(&mut app).as_deref(), Some(reply));
+    // Like an edit, an open reply is not replaced by a click on another line.
+    app.click("line-gutter-new-5");
+    wait_composer(&mut app, "Contestar comentario · src/a.rs · L2");
+    assert_eq!(composer_value(&mut app).as_deref(), Some(reply));
+
+    answers.set("one", "Respuesta nueva");
+    refresh_tick(&desktop, &mut app);
+    assert!(
+        app.wait_until(|app| app.shown("sent-answer-body-one")
+            && app.text("sent-answer-body-one") == "Respuesta nueva"),
+        "the new answer did not arrive: {}",
+        app.tree()
+    );
+    assert_eq!(composer_value(&mut app).as_deref(), Some(reply));
+
+    settle_motion(&mut app);
+    app.click("sent-resolve-two");
+    wait_saved(&harness, &mut app, |review| {
+        review
+            .sent_comments
+            .iter()
+            .map(|sent| sent.id.as_str())
+            .collect::<Vec<_>>()
+            == ["one"]
+    });
+    assert!(app.wait_until(|app| app.shown("comment-composer-input")));
+    assert_eq!(composer_value(&mut app).as_deref(), Some(reply));
+    assert!(
+        desktop
+            .state
+            .borrow()
+            .workspaces
+            .iter()
+            .find(|entry| entry.workspace.name == "a")
+            .unwrap()
+            .review
+            .drafts
+            .is_empty()
+    );
+
+    settle_motion(&mut app);
+    app.click("sent-resolve-all");
+    wait_saved(&harness, &mut app, |review| review.sent_comments.is_empty());
+    assert!(app.wait_until(|app| app.shown("comment-composer-input")));
+    assert_eq!(composer_value(&mut app).as_deref(), Some(reply));
+
+    app.click("comments-close");
+    assert!(app.wait_until(|app| !app.shown("comments-panel")));
+    assert!(app.shown("comment-composer-input"));
+    assert_eq!(composer_value(&mut app).as_deref(), Some(reply));
+    app.click("comments-toggle");
+    assert!(app.wait_until(|app| app.shown("comments-panel")));
+    assert!(app.shown("comment-composer-input"));
+    assert_eq!(composer_value(&mut app).as_deref(), Some(reply));
+
+    app.click("workspace-b");
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.text("workspace-title") == "b"),
+        "workspace b did not open: {}",
+        app.tree()
+    );
+    app.click("workspace-a");
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.text("workspace-title") == "a"),
+        "workspace a did not reopen: {}",
+        app.tree()
+    );
+    assert!(
+        app.wait_until(|app| app.shown("comment-composer-input")),
+        "the docked reply did not return: {}",
+        app.tree()
+    );
+    assert_eq!(composer_value(&mut app).as_deref(), Some(reply));
+
+    // Its card is gone, so closing the editor keeps the text as a draft.
+    app.click("comment-composer-cancel");
+    wait_saved(&harness, &mut app, |review| {
+        review.drafts.len() == 1
+            && review.drafts[0].body == "Texto exacto sin guardar"
+            && review.drafts[0].reply_to.as_deref() == Some("one")
+    });
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_parked_reply_on_resolve_one_saves_one_follow_up_and_clears_the_buffer() {
+    let mut harness = code_harness(Settings::default());
+    let answers = Arc::new(super::FakeAnswers::default());
+    answers.set("one", "Respuesta inicial");
+    harness.answers = Some(answers);
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(WorkspaceReview {
+        drafts: vec![line_draft("draft-loaded", 2, 3, "new", "Borrador inicial")],
+        sent_comments: vec![sent_comment(
+            "one",
+            line_target("src/a.rs", 2, 2, "new"),
+            "Primero",
+        )],
+        ..WorkspaceReview::default()
+    });
+    let (desktop, mut app) = open_shell(&harness);
+    app.click("comments-toggle");
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none() && app.shown("sent-card-one") && app.shown("sent-reply-one")
+        }),
+        "sent card did not render: {}",
+        app.tree()
+    );
+    settle_motion(&mut app);
+    app.click("sent-reply-one");
+    assert!(app.wait_until(|app| app.shown("comment-composer-input")));
+    app.fill("comment-composer-input", "Respuesta aparcada");
+    settle_motion(&mut app);
+    app.click("comment-list-edit-draft-loaded");
+    assert!(
+        app.wait_until(|app| {
+            app.shown("comment-composer-input")
+                && app
+                    .text("comment-composer-target")
+                    .contains("Editar comentario")
+        }),
+        "another editor did not open: {}",
+        app.tree()
+    );
+    assert_eq!(
+        composer_value(&mut app).as_deref(),
+        Some("Borrador inicial")
+    );
+    assert!(
+        desktop.state.borrow().comment_buffers.has_diff_buffers(),
+        "the reply text was not parked"
+    );
+
+    settle_motion(&mut app);
+    app.click("sent-resolve-one");
+    wait_saved(&harness, &mut app, |review| {
+        review.sent_comments.is_empty()
+            && review.drafts.len() == 2
+            && review.drafts.iter().any(|draft| {
+                draft.body == "Respuesta aparcada" && draft.reply_to.as_deref() == Some("one")
+            })
+    });
+    assert!(
+        !desktop.state.borrow().comment_buffers.has_diff_buffers(),
+        "resolving left the parked reply buffer behind"
+    );
+    assert_eq!(
+        desktop.state.borrow().workspaces[0]
+            .review
+            .drafts
+            .iter()
+            .filter(|draft| draft.reply_to.is_some())
+            .count(),
+        1
+    );
+    refresh_tick(&desktop, &mut app);
+    assert_eq!(
+        desktop.state.borrow().workspaces[0]
+            .review
+            .drafts
+            .iter()
+            .filter(|draft| draft.reply_to.as_deref() == Some("one"))
+            .count(),
+        1,
+        "the parked reply is saved once"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn parked_replies_on_resolve_all_save_each_follow_up_once() {
+    let mut harness = code_harness(Settings::default());
+    let answers = Arc::new(super::FakeAnswers::default());
+    answers.set("one", "Respuesta inicial");
+    answers.set("two", "Respuesta inicial");
+    harness.answers = Some(answers);
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(WorkspaceReview {
+        sent_comments: vec![
+            sent_comment("one", line_target("src/a.rs", 2, 2, "new"), "Primero"),
+            sent_comment("two", line_target("src/a.rs", 3, 3, "added"), "Segundo"),
+        ],
+        ..WorkspaceReview::default()
+    });
+    let (desktop, mut app) = open_shell(&harness);
+    app.click("comments-toggle");
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none()
+                && app.shown("sent-card-one")
+                && app.shown("sent-card-two")
+                && app.shown("sent-reply-one")
+                && app.shown("sent-reply-two")
+        }),
+        "sent cards did not render: {}",
+        app.tree()
+    );
+    settle_motion(&mut app);
+    app.click("sent-reply-one");
+    assert!(app.wait_until(|app| app.shown("comment-composer-input")));
+    app.fill("comment-composer-input", "Respuesta uno");
+    settle_motion(&mut app);
+    app.click("sent-reply-two");
+    assert!(
+        app.wait_until(|app| {
+            app.shown("comment-composer-input") && composer_value(app).as_deref() == Some("")
+        }),
+        "the second reply editor did not open: {}",
+        app.tree()
+    );
+    app.fill("comment-composer-input", "Respuesta dos");
+    settle_motion(&mut app);
+    app.click("sent-reply-one");
+    assert!(
+        app.wait_until(|app| { composer_value(app).as_deref() == Some("Respuesta uno") }),
+        "the first reply text was not parked in its buffer: {}",
+        app.tree()
+    );
+    settle_motion(&mut app);
+    app.click("sent-reply-two");
+    assert!(
+        app.wait_until(|app| { composer_value(app).as_deref() == Some("Respuesta dos") }),
+        "the second reply text was not parked in its buffer: {}",
+        app.tree()
+    );
+    // Park the open reply by opening another editor.
+    settle_motion(&mut app);
+    app.click("comment-composer-cancel");
+    assert!(app.wait_until(|app| !app.shown("comment-composer-input")));
+    assert!(desktop.state.borrow().comment_buffers.has_diff_buffers());
+
+    app.click("sent-resolve-all");
+    wait_saved(&harness, &mut app, |review| {
+        review.sent_comments.is_empty() && review.drafts.len() == 2
+    });
+    let drafts = desktop.state.borrow().workspaces[0].review.drafts.clone();
+    for (id, body) in [("one", "Respuesta uno"), ("two", "Respuesta dos")] {
+        assert_eq!(
+            drafts
+                .iter()
+                .filter(|draft| draft.reply_to.as_deref() == Some(id))
+                .collect::<Vec<_>>()
+                .len(),
+            1,
+            "one follow-up for {id}"
+        );
+        assert!(
+            drafts
+                .iter()
+                .any(|draft| draft.reply_to.as_deref() == Some(id) && draft.body == body)
+        );
+    }
+    assert!(!desktop.state.borrow().comment_buffers.has_diff_buffers());
+    refresh_tick(&desktop, &mut app);
+    assert_eq!(
+        desktop.state.borrow().workspaces[0].review.drafts.len(),
+        2,
+        "parked replies are saved once"
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn unreadable_answers_do_not_block_the_review_or_drafts() {
+    let mut harness = code_harness(Settings::default());
+    let answers = Arc::new(super::FakeAnswers::default());
+    answers.fail("unreadable answers");
+    harness.answers = Some(answers);
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(WorkspaceReview {
+        drafts: vec![line_draft("draft-loaded", 2, 3, "new", "Borrador inicial")],
+        sent_comments: vec![sent_comment(
+            "one",
+            line_target("src/a.rs", 2, 2, "new"),
+            "Comentario enviado",
+        )],
+        ..WorkspaceReview::default()
+    });
+    let (desktop, mut app) = open_shell(&harness);
+    app.click("comments-toggle");
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none()
+                && app.shown("sent-card-one")
+                && app.shown("comment-list-card-draft-loaded")
+                && !app.shown("sent-answer-one")
+                && !app.shown("sent-reply-one")
+        }),
+        "unreadable answers affected the panel: {}",
+        app.tree()
+    );
+    assert!(
+        desktop
+            .state
+            .borrow()
+            .workspaces
+            .iter()
+            .find(|entry| entry.workspace.name == "a")
+            .unwrap()
+            .review_error
+            .is_none()
+    );
+    settle_motion(&mut app);
+    app.click("comment-list-edit-draft-loaded");
+    assert!(
+        app.wait_until(|app| app.shown("comment-composer-input")),
+        "draft editor did not open: {}",
+        app.tree()
+    );
+    app.fill("comment-composer-input", "Sigue editándose");
+    app.click("comment-composer-save");
+    wait_saved(&harness, &mut app, |review| {
+        review
+            .drafts
+            .iter()
+            .any(|draft| draft.body == "Sigue editándose")
+    });
     assert_eq!(app.error(), None);
 }

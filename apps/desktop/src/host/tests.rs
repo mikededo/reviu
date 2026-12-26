@@ -11,7 +11,7 @@ use reviu_core::app::state::{Effect, Load, Msg, Ports, WorkspaceEntry};
 use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::files::{FileBlame, FileContent};
 use reviu_core::domain::guide::Guide;
-use reviu_core::domain::review::WorkspaceReview;
+use reviu_core::domain::review::{FeedbackAnswer, WorkspaceReview};
 use reviu_core::domain::settings::{FileKind, Settings};
 use reviu_core::domain::workspace::{
     BookmarkLevel, ChangeId, CommitId, DiffRange, HistoryCommit, RefsVersion, Repo, RepoPath,
@@ -19,13 +19,13 @@ use reviu_core::domain::workspace::{
     WorkspaceParent,
 };
 use reviu_core::ports::{
-    GuideStore, PortError, ReviewStore, SettingsStore, Snapshot, Threads, Vcs,
+    AnswerStore, GuideStore, PortError, ReviewStore, SettingsStore, Snapshot, Threads, Vcs,
 };
 use zgx::scene::{Insets, NodeKind, Rect};
 use zgx_script::testing::TestApp;
 use zgx_script::{ScriptHost, Value};
 
-use super::{Desktop, NoThreads, install};
+use super::{Desktop, NoAnswers, NoThreads, install};
 
 const FIXTURE: &str = r#"
 local store = ui.shared("app.model", nil :: any)
@@ -735,6 +735,57 @@ impl SettingsStore for AnsweredSettings {
     }
 }
 
+struct FakeAnswers {
+    answers: Mutex<Result<BTreeMap<String, FeedbackAnswer>, String>>,
+    loads: AtomicUsize,
+}
+
+impl Default for FakeAnswers {
+    fn default() -> Self {
+        Self {
+            answers: Mutex::new(Ok(BTreeMap::new())),
+            loads: AtomicUsize::new(0),
+        }
+    }
+}
+
+impl FakeAnswers {
+    fn set(&self, id: &str, body: &str) {
+        let mut stored = self.answers.lock().expect("answers lock");
+        let mut map = match &*stored {
+            Ok(map) => map.clone(),
+            Err(_) => BTreeMap::new(),
+        };
+        map.insert(
+            id.to_string(),
+            FeedbackAnswer {
+                body: body.to_string(),
+                written_at: "2026-12-26T00:00:00Z".to_string(),
+            },
+        );
+        *stored = Ok(map);
+    }
+
+    fn fail(&self, message: &str) {
+        *self.answers.lock().expect("answers lock") = Err(message.to_string());
+    }
+}
+
+impl AnswerStore for FakeAnswers {
+    fn load(
+        &self,
+        _repo: &Repo,
+        _workspace: &str,
+    ) -> Result<BTreeMap<String, FeedbackAnswer>, PortError> {
+        self.loads.fetch_add(1, Ordering::SeqCst);
+        self.answers
+            .lock()
+            .expect("answers lock")
+            .clone()
+            .map_err(port_err)
+    }
+}
+
 struct FakeGuideStore;
 
 impl GuideStore for FakeGuideStore {
@@ -776,6 +827,7 @@ struct Harness {
     reviews: Arc<FakeReviewStore>,
     settings: Arc<FakeSettingsStore>,
     guides: Option<Arc<dyn GuideStore>>,
+    answers: Option<Arc<FakeAnswers>>,
     threads: Option<Arc<dyn Threads>>,
     log: Log,
 }
@@ -789,6 +841,10 @@ impl Harness {
                 .guides
                 .clone()
                 .unwrap_or_else(|| Arc::new(FakeGuideStore) as Arc<dyn GuideStore>),
+            answers: self.answers.clone().map_or_else(
+                || Arc::new(NoAnswers) as Arc<dyn AnswerStore>,
+                |answers| answers as Arc<dyn AnswerStore>,
+            ),
             threads: self
                 .threads
                 .clone()
@@ -949,6 +1005,7 @@ fn harness() -> Harness {
             log: log.clone(),
         }),
         guides: None,
+        answers: None,
         threads: None,
         log,
     }
@@ -2647,6 +2704,7 @@ fn a_repaired_review_unlocks_and_only_merges_pending_drafts_and_marks() {
                     id: "local".into(),
                     body: "Local".into(),
                     target: Target::File(RepoPath::new("src/a.rs")),
+                    reply_to: None,
                     made_at: CommitId::new("bbbbbbbbbbbb2222"),
                 };
                 let initial = WorkspaceReview {

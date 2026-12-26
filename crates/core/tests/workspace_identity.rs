@@ -324,6 +324,7 @@ fn draft_review() -> WorkspaceReview {
             id: "draft".into(),
             target: Target::File(RepoPath::new("a.rs")),
             body: "Saved comment".into(),
+            reply_to: None,
             made_at: CommitId::new("before"),
         }],
         ..WorkspaceReview::default()

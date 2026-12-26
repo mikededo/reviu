@@ -8,7 +8,7 @@ use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use reviu_core::app::state::{Msg, Ports};
-use reviu_core::ports::{GuideStore, ReviewStore, SettingsStore, Threads};
+use reviu_core::ports::{AnswerStore, GuideStore, ReviewStore, SettingsStore, Threads};
 use reviu_store::{FileConfigStore, FsStore};
 use reviu_t3::T3Threads;
 use zgx::theme::Appearance;
@@ -78,6 +78,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         vcs: repository::vcs(&vcs_dir, Some(&patch_cache)),
         reviews: store.clone() as Arc<dyn ReviewStore>,
         guides: store.clone() as Arc<dyn GuideStore>,
+        answers: store.clone() as Arc<dyn AnswerStore>,
         threads: Arc::new(T3Threads::new()) as Arc<dyn Threads>,
         settings: store.clone() as Arc<dyn SettingsStore>,
         config: Arc::new(config),
@@ -90,6 +91,14 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         let mut out = std::io::stdout();
         let mut err = std::io::stderr();
         return Ok(cli::run(args, &ports, &cwd, thread, &mut out, &mut err));
+    }
+    if args.get(1).is_some_and(|arg| arg == "feedback") {
+        let mut input = std::io::stdin();
+        let mut out = std::io::stdout();
+        let mut err = std::io::stderr();
+        return Ok(cli::run_with_input(
+            args, &ports, &cwd, thread, &mut input, &mut out, &mut err,
+        ));
     }
     if args.get(1).is_some_and(|arg| arg == "open") {
         return Ok(open(&args[2..], &cwd, &data_dir, thread, launched_at_ms));

@@ -153,6 +153,7 @@ fn draft(id: &str, path: &str, made_at: &str) -> Comment {
         id: id.to_string(),
         target: Target::File(RepoPath::new(path)),
         body: "body".to_string(),
+        reply_to: None,
         made_at: CommitId::new(made_at),
     }
 }

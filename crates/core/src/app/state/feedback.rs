@@ -1,7 +1,6 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::app::view::review_preview;
 use crate::domain::review::{
     Comment, FeedbackThread, SentComment, WorkspaceReview, sent_comment_id,
 };
@@ -282,7 +281,7 @@ impl Feedback {
         self.next_id
     }
 
-    fn changed(&mut self) {
+    pub(super) fn changed(&mut self) {
         self.version += 1;
     }
 
@@ -702,7 +701,7 @@ fn send(state: &mut AppState, ticket: u64) -> Vec<Effect> {
     } else {
         return Vec::new();
     };
-    let message = review_preview(state).message;
+    let message = crate::app::view::thread_message(state, &head);
     if message.is_empty() {
         return Vec::new();
     }

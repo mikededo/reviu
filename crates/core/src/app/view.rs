@@ -23,6 +23,7 @@ use crate::domain::config::LaunchApp;
 use crate::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
 use crate::domain::review::{
     Anchor, AnchorState, Comment, FileLines, ReviewStatus, Side, Target, file_lines,
+    sent_comment_id,
 };
 use crate::domain::theme::{
     Appearance, CustomTheme, ThemeId, ThemeNameError, TokenGroup, TokenKind, catalog,
@@ -800,6 +801,7 @@ pub struct DraftView {
     pub outdated: bool,
     pub point: Option<String>,
     pub title: Option<String>,
+    pub reply_to: Option<String>,
 }
 
 pub fn drafts(state: &AppState) -> Vec<DraftView> {
@@ -871,6 +873,7 @@ pub fn drafts(state: &AppState) -> Vec<DraftView> {
                 }),
                 point: None,
                 title: None,
+                reply_to: draft.reply_to.clone(),
             },
             Target::File(path) => DraftView {
                 id: draft.id.clone(),
@@ -883,6 +886,7 @@ pub fn drafts(state: &AppState) -> Vec<DraftView> {
                 outdated: !files.contains_key(path.as_str()),
                 point: None,
                 title: None,
+                reply_to: draft.reply_to.clone(),
             },
             Target::Guide { point, title } => DraftView {
                 id: draft.id.clone(),
@@ -895,6 +899,7 @@ pub fn drafts(state: &AppState) -> Vec<DraftView> {
                 outdated: false,
                 point: Some(point.clone()),
                 title: Some(title.clone()),
+                reply_to: draft.reply_to.clone(),
             },
         })
         .collect()
@@ -926,6 +931,7 @@ pub struct ReviewItemView {
     pub excerpt: String,
     pub body: String,
     pub outdated: bool,
+    pub reply_to: Option<String>,
     /// Its file is in the displayed diff, so its header can take the reader there.
     pub revealable: bool,
 }
@@ -937,6 +943,8 @@ pub struct ReviewGuideItemView {
     pub title: String,
     pub stop_title: String,
     pub body: String,
+    pub reply_to: Option<String>,
+    pub answer: Option<String>,
     /// Its stop is in the loaded guide, or the guide has yet to load.
     pub revealable: bool,
 }
@@ -978,6 +986,10 @@ pub struct SentItemView {
     pub id: String,
     pub range: Option<String>,
     pub body: String,
+    pub answer: Option<String>,
+    pub side: Option<Side>,
+    pub start: Option<u32>,
+    pub end: Option<u32>,
     pub code: SentCodeState,
     pub revealable: bool,
 }
@@ -1013,50 +1025,23 @@ pub fn review_preview(state: &AppState) -> ReviewPreview {
         .as_ref()
         .filter(|open| open.name == *name)
         .and_then(|open| open.diff.ready());
-    let old_paths: BTreeMap<_, _> = entry
-        .review
-        .drafts
-        .iter()
-        .filter_map(|draft| {
-            let Target::Lines(anchor) = &draft.target else {
-                return None;
-            };
-            if anchor.side != Side::Old {
-                return None;
-            }
-            let old_path = anchor.old_path.as_ref().or_else(|| {
-                diff?
-                    .files
-                    .iter()
-                    .find(|file| file.path == anchor.path && file.status == FileStatus::Renamed)?
-                    .old_path
-                    .as_ref()
-            })?;
-            Some((draft.id.as_str(), old_path.as_str()))
-        })
-        .collect();
+    let old_paths = old_paths(entry, diff.map(|diff| diff.as_ref()));
     let revision = diff
         .map(|diff| diff.range.head.short())
         .unwrap_or_else(|| entry.workspace.head.commit.short());
-    let location = if entry.workspace.checkout_path().is_none() {
-        Some(format!(
-            "Bookmark: {name} (sin workspace propio; repo: {})",
-            entry.workspace.path.display()
-        ))
-    } else {
-        super::state::feedback::new_thread_path(state)
-            .map(|path| format!("Ruta del workspace: {}", path.display()))
-    };
+    let location = preview_location(state, name, entry);
     ReviewPreview {
-        message: review_message(
+        message: review_message(ReviewMessage {
             name,
-            &revision,
+            revision: &revision,
             location,
-            &files,
-            &old_paths,
-            &guide,
-            &entry.review.note,
-        ),
+            files: &files,
+            old_paths: &old_paths,
+            guide: &guide,
+            note: &entry.review.note,
+            sent_ids: None,
+            footer: None,
+        }),
         revision,
         note: entry.review.note.clone(),
         editable: entry.review_error.is_none() && state.repo.ready().is_some(),
@@ -1096,8 +1081,15 @@ fn sent_review(
         .as_ref()
         .filter(|open| open.name == name && !entry.review.sent_comments.is_empty())
         .and_then(|open| SentDiff::new(open, &entry.workspace.head.commit));
+    let answers = state
+        .repo
+        .ready()
+        .and_then(|repo| state.answers_for(&repo.root, &entry.workspace));
     for sent in &entry.review.sent_comments {
         let comment = &sent.comment;
+        let answer = answers
+            .and_then(|answers| answers.get(&sent.id))
+            .map(|answer| answer.body.clone());
         match &comment.target {
             Target::Guide { point, title } => guide.push(ReviewGuideItemView {
                 id: sent.id.clone(),
@@ -1107,6 +1099,8 @@ fn sent_review(
                     .map_or_else(|| title.clone(), |stop| stop.title.clone()),
                 title: title.clone(),
                 body: comment.body.clone(),
+                reply_to: comment.reply_to.clone(),
+                answer,
                 revealable: reveals_point(resolved, point),
             }),
             Target::Lines(anchor) => {
@@ -1117,6 +1111,10 @@ fn sent_review(
                         id: sent.id.clone(),
                         range: range_label(Some(anchor.side), Some(anchor.start), Some(anchor.end)),
                         body: comment.body.clone(),
+                        answer,
+                        side: Some(anchor.side),
+                        start: Some(anchor.start),
+                        end: Some(anchor.end),
                         code: diff
                             .as_mut()
                             .map_or(SentCodeState::Unknown, |diff| diff.evidence(anchor).state()),
@@ -1127,6 +1125,10 @@ fn sent_review(
                 id: sent.id.clone(),
                 range: None,
                 body: comment.body.clone(),
+                answer,
+                side: None,
+                start: None,
+                end: None,
                 code: SentCodeState::Unknown,
                 revealable: diff.as_ref().is_some_and(|diff| diff.reveals(path)),
             }),
@@ -1194,6 +1196,7 @@ fn grouped_files(drafts: &[DraftView], revealable: impl Fn(&str) -> bool) -> Vec
                 excerpt: draft.excerpt.clone(),
                 body: draft.body.clone(),
                 outdated: draft.outdated,
+                reply_to: draft.reply_to.clone(),
                 revealable: revealable(&draft.path),
             });
     }
@@ -1242,21 +1245,55 @@ fn guide_items(drafts: &[DraftView], resolved: Option<&ResolvedGuide>) -> Vec<Re
                     .map_or_else(|| title.clone(), |stop| stop.title.clone()),
                 title,
                 body: draft.body.clone(),
+                reply_to: draft.reply_to.clone(),
+                answer: None,
                 revealable: reveals_point(resolved, point),
             })
         })
         .collect()
 }
 
-fn review_message(
-    name: &str,
-    revision: &str,
+struct ReviewMessage<'a> {
+    name: &'a str,
+    revision: &'a str,
     location: Option<String>,
-    files: &[ReviewFileGroup],
-    old_paths: &BTreeMap<&str, &str>,
-    guide: &[ReviewGuideItemView],
-    note: &str,
-) -> String {
+    files: &'a [ReviewFileGroup],
+    old_paths: &'a BTreeMap<&'a str, &'a str>,
+    guide: &'a [ReviewGuideItemView],
+    note: &'a str,
+    sent_ids: Option<&'a BTreeMap<&'a str, String>>,
+    footer: Option<&'a str>,
+}
+
+fn review_message(message: ReviewMessage<'_>) -> String {
+    let ReviewMessage {
+        name,
+        revision,
+        location,
+        files,
+        old_paths,
+        guide,
+        note,
+        sent_ids,
+        footer,
+    } = message;
+    let thread = sent_ids.is_some();
+    let reply_prefix = |reply_to: &Option<String>| {
+        if !thread {
+            return String::new();
+        }
+        reply_to
+            .as_deref()
+            .map(|id| format!("Sobre tu respuesta a {id} · "))
+            .unwrap_or_default()
+    };
+    let mut printed_id = false;
+    let mut with_id = |line: &mut String, id: &str| {
+        if let Some(id) = sent_ids.and_then(|ids| ids.get(id)) {
+            line.push_str(&format!(" · {id}"));
+            printed_id = true;
+        }
+    };
     let mut body = Vec::new();
     for group in files {
         for item in &group.items {
@@ -1271,7 +1308,8 @@ fn review_message(
             if item.outdated {
                 location.push_str(" · desactualizado");
             }
-            body.push(location);
+            with_id(&mut location, &item.id);
+            body.push(format!("{}{location}", reply_prefix(&item.reply_to)));
             if !item.excerpt.trim().is_empty() {
                 body.extend(item.excerpt.lines().map(|line| format!("> {line}")));
             }
@@ -1282,7 +1320,9 @@ fn review_message(
     if !guide.is_empty() {
         body.push("Sobre la guía".to_string());
         for item in guide {
-            body.push(item.title.clone());
+            let mut title = format!("{}{}", reply_prefix(&item.reply_to), item.title);
+            with_id(&mut title, &item.id);
+            body.push(title);
             body.push(item.body.clone());
             body.push(String::new());
         }
@@ -1302,7 +1342,104 @@ fn review_message(
     lines.extend(location);
     lines.push(String::new());
     lines.extend(body);
+    if let Some(footer) = footer.filter(|_| printed_id) {
+        lines.push(String::new());
+        lines.push(footer.to_string());
+    }
     lines.join("\n")
+}
+
+fn old_paths<'a>(entry: &'a WorkspaceEntry, diff: Option<&'a Diff>) -> BTreeMap<&'a str, &'a str> {
+    entry
+        .review
+        .drafts
+        .iter()
+        .filter_map(|draft| {
+            let Target::Lines(anchor) = &draft.target else {
+                return None;
+            };
+            if anchor.side != Side::Old {
+                return None;
+            }
+            let old_path = anchor.old_path.as_ref().or_else(|| {
+                diff?
+                    .files
+                    .iter()
+                    .find(|file| file.path == anchor.path && file.status == FileStatus::Renamed)?
+                    .old_path
+                    .as_ref()
+            })?;
+            Some((draft.id.as_str(), old_path.as_str()))
+        })
+        .collect()
+}
+
+fn preview_location(state: &AppState, name: &str, entry: &WorkspaceEntry) -> Option<String> {
+    if entry.workspace.checkout_path().is_none() {
+        Some(format!(
+            "Bookmark: {name} (sin workspace propio; repo: {})",
+            entry.workspace.path.display()
+        ))
+    } else {
+        super::state::feedback::new_thread_path(state)
+            .map(|path| format!("Ruta del workspace: {}", path.display()))
+    }
+}
+
+pub fn thread_message(state: &AppState, head: &CommitId) -> String {
+    let Route::Workspace { name, .. } = &state.route else {
+        return String::new();
+    };
+    let Some(entry) = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == *name)
+    else {
+        return String::new();
+    };
+    if state.previewing(name) {
+        return String::new();
+    }
+    let preview = review_preview(state);
+    let Some(checkout) = entry.workspace.checkout_path() else {
+        return preview.message;
+    };
+    let diff = state
+        .open
+        .as_ref()
+        .filter(|open| open.name == *name)
+        .and_then(|open| open.diff.ready());
+    let paths = old_paths(entry, diff.map(|diff| diff.as_ref()));
+    let ids: BTreeMap<&str, String> = entry
+        .review
+        .drafts
+        .iter()
+        .map(|draft| {
+            (
+                draft.id.as_str(),
+                sent_comment_id(&draft.id, &draft.target, &draft.body, head),
+            )
+        })
+        .collect();
+    let base = state
+        .guide_command
+        .strip_suffix(" guide")
+        .unwrap_or(&state.guide_command);
+    let quoted = crate::app::guide_author::shell_quote(&checkout.to_string_lossy());
+    let footer = format!(
+        "Para responder a cada comentario ejecuta:\n\n```sh\n{base} feedback reply <id> \"<respuesta>\" --workspace {quoted}\n```\n\nResponder no resuelve el comentario: solo «Resuelto» lo hace. Lo que necesite más discusión va en el hilo."
+    );
+    review_message(ReviewMessage {
+        name,
+        revision: &preview.revision,
+        location: preview_location(state, name, entry),
+        files: &preview.files,
+        old_paths: &paths,
+        guide: &preview.guide,
+        note: &entry.review.note,
+        sent_ids: Some(&ids),
+        footer: Some(&footer),
+    })
 }
 
 fn draft_view_without_diff(draft: &Comment) -> DraftView {
@@ -1318,6 +1455,7 @@ fn draft_view_without_diff(draft: &Comment) -> DraftView {
             outdated: false,
             point: None,
             title: None,
+            reply_to: draft.reply_to.clone(),
         },
         Target::File(path) => DraftView {
             id: draft.id.clone(),
@@ -1330,6 +1468,7 @@ fn draft_view_without_diff(draft: &Comment) -> DraftView {
             outdated: false,
             point: None,
             title: None,
+            reply_to: draft.reply_to.clone(),
         },
         Target::Guide { point, title } => DraftView {
             id: draft.id.clone(),
@@ -1342,6 +1481,7 @@ fn draft_view_without_diff(draft: &Comment) -> DraftView {
             outdated: false,
             point: Some(point.clone()),
             title: Some(title.clone()),
+            reply_to: draft.reply_to.clone(),
         },
     }
 }

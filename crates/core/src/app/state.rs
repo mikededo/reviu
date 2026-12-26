@@ -41,8 +41,8 @@ use crate::app::updates::{self, Changelog, UpdateCommits};
 use crate::domain::config::{Config, LaunchApp};
 use crate::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
 use crate::domain::review::{
-    Anchor, Comment, GuideRequest, ReviewMark, ReviewStatus, SeenMark, Side, StopMark, Target,
-    WorkspaceReview, file_lines,
+    Anchor, Comment, FeedbackAnswer, GuideRequest, ReviewMark, ReviewStatus, SeenMark, SentComment,
+    Side, StopMark, Target, WorkspaceReview, file_lines,
 };
 use crate::domain::workspace::{
     CommitId, HistoryCommit, RefsVersion, Repo, RepoPath, Workspace, WorkspaceBookmarks,
@@ -792,6 +792,10 @@ pub struct AppState {
     deferred_deliveries: BTreeMap<WorkspaceIdentity, Vec<DeferredDelivery>>,
     review_load_mark: Option<u64>,
     feedback: Feedback,
+    answers: BTreeMap<WorkspaceIdentity, BTreeMap<String, FeedbackAnswer>>,
+    answer_requests: BTreeMap<WorkspaceIdentity, u64>,
+    next_answer_request: u64,
+    resolved_sent_comments: BTreeMap<WorkspaceIdentity, BTreeMap<String, SentComment>>,
     pub guide_command: String,
     pub guide_rules: GuideRulesState,
     guide_sends: BTreeMap<u64, guide::GuideSend>,
@@ -867,6 +871,10 @@ impl AppState {
             deferred_deliveries: BTreeMap::new(),
             review_load_mark: None,
             feedback: Feedback::default(),
+            answers: BTreeMap::new(),
+            answer_requests: BTreeMap::new(),
+            next_answer_request: 0,
+            resolved_sent_comments: BTreeMap::new(),
             guide_command: "reviu guide".to_string(),
             guide_rules: GuideRulesState::default(),
             guide_sends: BTreeMap::new(),
@@ -1101,6 +1109,15 @@ impl AppState {
                 {
                     review.drafts.push(draft.clone());
                 }
+            }
+            // The file on disk may predate a «Resuelto» whose save failed.
+            if let Some(resolved) = self
+                .resolved_sent_comments
+                .get(&WorkspaceIdentity::new(&repo.root, &entry.workspace))
+            {
+                review
+                    .sent_comments
+                    .retain(|sent| !resolved.contains_key(&sent.id));
             }
             let sent_count = review.sent_comments.len();
             for sent in &held.sent_comments {
@@ -1461,6 +1478,10 @@ pub enum Msg {
         workspace: String,
         id: String,
     },
+    ParkReply {
+        workspace: String,
+        sent_id: String,
+    },
     ResolveAllSent {
         workspace: String,
     },
@@ -1489,6 +1510,12 @@ pub enum Msg {
         workspace: String,
         point: String,
         title: String,
+        body: String,
+    },
+    AddReplyDraft {
+        id: String,
+        workspace: String,
+        sent_id: String,
         body: String,
     },
     AddGuideLineDraft {
@@ -1551,6 +1578,12 @@ pub enum Msg {
     Theme(ThemeMsg),
     Feedback(FeedbackMsg),
     Files(FilesMsg),
+    AnswersLoaded {
+        request: u64,
+        repo_root: PathBuf,
+        workspace: Workspace,
+        result: Result<BTreeMap<String, FeedbackAnswer>, String>,
+    },
     Saved(Result<(), String>),
     DismissNotice,
     ProjectActionStarted,
@@ -1680,6 +1713,11 @@ pub enum Effect {
         head: Option<CommitId>,
         snapshot: Snapshot,
     },
+    LoadAnswers {
+        request: u64,
+        repo: Repo,
+        workspace: Workspace,
+    },
     SaveReview {
         repo: Repo,
         workspace: String,
@@ -1734,6 +1772,7 @@ pub struct Ports {
     pub vcs: Arc<dyn Vcs>,
     pub reviews: Arc<dyn ReviewStore>,
     pub guides: Arc<dyn crate::ports::GuideStore>,
+    pub answers: Arc<dyn crate::ports::AnswerStore>,
     pub threads: Arc<dyn Threads>,
     pub settings: Arc<dyn crate::ports::SettingsStore>,
     pub config: Arc<dyn crate::ports::ConfigStore>,
@@ -1951,6 +1990,22 @@ pub fn run_effect_with_preview(
             }
             .map_err(vcs_error);
             Msg::DiffLoaded { request, result }
+        }
+        Effect::LoadAnswers {
+            request,
+            repo,
+            workspace,
+        } => {
+            let result = ports
+                .answers
+                .load(&repo, &workspace.name)
+                .map_err(|error| error.to_string());
+            Msg::AnswersLoaded {
+                request,
+                repo_root: repo.root,
+                workspace,
+                result,
+            }
         }
         Effect::SaveReview {
             repo,
@@ -2721,6 +2776,12 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             id,
             body,
         } => edit_draft(state, workspace, id, body),
+        Msg::AddReplyDraft {
+            id,
+            workspace,
+            sent_id,
+            body,
+        } => add_reply_draft(state, id, workspace, sent_id, body),
         Msg::DeleteDraft { workspace, id } => delete_draft(state, workspace, id),
         Msg::UndoDraftDelete(token) => comment_editors::undo(state, token),
         Msg::DismissDraftUndo(token) | Msg::DraftUndoExpired(token) => {
@@ -2733,6 +2794,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         }
         Msg::RevealDraft { workspace, id } => reveal_draft(state, &workspace, &id),
         Msg::ResolveSentComment { workspace, id } => resolve_sent(state, &workspace, vec![id]),
+        Msg::ParkReply { workspace, sent_id } => park_reply(state, &workspace, &sent_id),
         Msg::ResolveAllSent { workspace } => resolve_all_sent(state, &workspace),
         Msg::RevealSent { workspace, id } => reveal_sent(state, &workspace, &id),
         Msg::ScrollToComposer {
@@ -2790,6 +2852,15 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         | Msg::GuidesSettled { .. }
         | Msg::CheckGuideExpiry { .. }
         | Msg::SetGuideCommand(_)) => guide::handle(state, msg),
+        Msg::AnswersLoaded {
+            request,
+            repo_root,
+            workspace,
+            result,
+        } => {
+            answers_loaded(state, request, &repo_root, &workspace, result);
+            Vec::new()
+        }
         Msg::Palette(msg) => palette_update(state, msg),
         Msg::PaletteShortcutHandled(id) => {
             if state
@@ -3047,6 +3118,7 @@ fn reconcile_deliveries(state: &mut AppState, repo: &Repo) -> Vec<Effect> {
         rebuild_rows(state);
         rebuild_tree(state);
     }
+    effects.extend(save_unreachable_replies(state, repo));
     effects
 }
 
@@ -3408,6 +3480,9 @@ fn repo_loaded(
         };
         effects.extend(files::reload_files(state, file_snapshot));
     }
+    if let Some(effect) = state.request_answers_if_sent() {
+        effects.push(effect);
+    }
     effects
 }
 
@@ -3631,6 +3706,102 @@ pub(crate) fn level_comparison(
     })
 }
 
+impl AppState {
+    fn request_answers_if_sent(&mut self) -> Option<Effect> {
+        let Route::Workspace { name, .. } = &self.route else {
+            return None;
+        };
+        let entry = self
+            .workspaces
+            .iter()
+            .find(|entry| &entry.workspace.name == name)?;
+        if entry.review.sent_comments.is_empty() || self.recovery.contains(name) {
+            return None;
+        }
+        self.request_answers()
+    }
+
+    pub(super) fn request_answers(&mut self) -> Option<Effect> {
+        let repo = self.repo.ready()?.clone();
+        let Route::Workspace { name, .. } = &self.route else {
+            return None;
+        };
+        if self.recovery.contains(name) {
+            return None;
+        }
+        let entry = self
+            .workspaces
+            .iter()
+            .find(|entry| &entry.workspace.name == name)?;
+        let identity = WorkspaceIdentity::new(&repo.root, &entry.workspace);
+        self.next_answer_request += 1;
+        let request = self.next_answer_request;
+        self.answer_requests.insert(identity, request);
+        Some(Effect::LoadAnswers {
+            request,
+            repo,
+            workspace: entry.workspace.clone(),
+        })
+    }
+
+    pub(crate) fn answers_for(
+        &self,
+        root: &Path,
+        workspace: &Workspace,
+    ) -> Option<&BTreeMap<String, FeedbackAnswer>> {
+        self.answers.get(&WorkspaceIdentity::new(root, workspace))
+    }
+}
+
+fn answers_loaded(
+    state: &mut AppState,
+    request: u64,
+    repo_root: &Path,
+    workspace: &Workspace,
+    result: Result<BTreeMap<String, FeedbackAnswer>, String>,
+) -> bool {
+    let Some(repo) = state.repo.ready() else {
+        return false;
+    };
+    if repo.root != repo_root {
+        return false;
+    }
+    let Route::Workspace { name, .. } = &state.route else {
+        return false;
+    };
+    if name != &workspace.name {
+        return false;
+    }
+    let Some(entry) = state.workspaces.iter().find(|entry| {
+        entry.workspace.name == workspace.name
+            && entry.workspace.path == workspace.path
+            && entry.workspace.kind == workspace.kind
+    }) else {
+        return false;
+    };
+    let identity = WorkspaceIdentity::new(repo_root, &entry.workspace);
+    if state.answer_requests.get(&identity) != Some(&request) {
+        return false;
+    }
+    let Ok(answers) = result else {
+        return false;
+    };
+    let unchanged = match state.answers.get(&identity) {
+        Some(saved) => *saved == answers,
+        None => answers.is_empty(),
+    };
+    if unchanged {
+        return false;
+    }
+    if answers.is_empty() {
+        state.answers.remove(&identity);
+    } else {
+        state.answers.insert(identity, answers);
+    }
+    state.feedback.changed();
+    true
+}
+
 fn open_workspace(state: &mut AppState, name: String) -> Vec<Effect> {
     state.finish_pending_open(&name);
     let comparison = initial_comparison(state.parents.get(&name));
@@ -3704,7 +3875,11 @@ fn open_workspace_with_comparison(
     if state.provisional_listing.is_some() {
         return Vec::new();
     }
-    vec![comparison_effect(comparison, request, repo, workspace)]
+    let mut effects = vec![comparison_effect(comparison, request, repo, workspace)];
+    if let Some(effect) = state.request_answers_if_sent() {
+        effects.push(effect);
+    }
+    effects
 }
 
 fn resume_repo_reload(state: &mut AppState, cwd: PathBuf) -> Vec<Effect> {
@@ -5700,7 +5875,7 @@ fn resolve_sent(state: &mut AppState, workspace: &str, ids: Vec<String>) -> Vec<
     let Some(repo) = state.repo.ready().cloned() else {
         return Vec::new();
     };
-    let review = {
+    let (identity, removed) = {
         let Some(entry) = state
             .workspaces
             .iter_mut()
@@ -5711,19 +5886,181 @@ fn resolve_sent(state: &mut AppState, workspace: &str, ids: Vec<String>) -> Vec<
         if entry.review_error.is_some() {
             return Vec::new();
         }
+        let identity = WorkspaceIdentity::new(&repo.root, &entry.workspace);
         let before = entry.review.sent_comments.len();
-        entry.review.resolve_sent_comments(&ids);
+        let mut removed = Vec::new();
+        entry.review.sent_comments.retain(|sent| {
+            if ids.iter().any(|id| id == &sent.id) {
+                removed.push(sent.clone());
+                false
+            } else {
+                true
+            }
+        });
         if entry.review.sent_comments.len() == before {
             return Vec::new();
         }
-        entry.review.clone()
+        (identity, removed)
     };
+    let drafts = take_parked_replies(state, workspace, &removed);
+    let ids = removed.iter().map(|sent| sent.id.clone()).collect();
+    state
+        .resolved_sent_comments
+        .entry(identity)
+        .or_default()
+        .extend(removed.into_iter().map(|sent| (sent.id.clone(), sent)));
     record_review_edit(state, workspace, ReviewEdit::SentResolved { ids });
+    save_with_drafts(state, repo, workspace, drafts)
+}
+
+/// Text the reviewer left in a closed reply editor, as one draft per comment.
+/// Only for comments leaving the review: their card is the way back to the editor.
+/// Text already saved as a follow-up is dropped, not saved twice.
+fn take_parked_replies(
+    state: &mut AppState,
+    workspace: &str,
+    resolved: &[SentComment],
+) -> Vec<Comment> {
+    let Some(scope) = state.workspace_scope(workspace) else {
+        return Vec::new();
+    };
+    let mut drafts = Vec::new();
+    for sent in resolved {
+        let Some(text) = state
+            .comment_buffers
+            .take(&scope, &format!("diff:reply:{}", sent.id))
+        else {
+            continue;
+        };
+        let body = text.trim();
+        let saved = state.workspaces.iter().any(|entry| {
+            entry.workspace.name == workspace
+                && entry.review.drafts.iter().any(|draft| {
+                    draft.reply_to.as_deref() == Some(sent.id.as_str()) && draft.body == body
+                })
+        });
+        if body.is_empty() || saved {
+            continue;
+        }
+        drafts.push(Comment {
+            id: reply_draft_id(state, &sent.id),
+            target: sent.comment.target.clone(),
+            body: body.to_owned(),
+            reply_to: Some(sent.id.clone()),
+            made_at: sent.comment.made_at.clone(),
+        });
+    }
+    drafts
+}
+
+/// Not the id of a draft, of one «Deshacer» can bring back, or of a sent comment,
+/// whose receipt id derives from it.
+fn reply_draft_id(state: &AppState, sent_id: &str) -> String {
+    let mut id = format!("reply-{sent_id}");
+    while comment_editors::undo_holds(state, &id)
+        || state.workspaces.iter().any(|entry| {
+            let review = &entry.review;
+            review.drafts.iter().any(|draft| draft.id == id)
+                || review
+                    .sent_comments
+                    .iter()
+                    .any(|sent| sent.comment.id == id)
+        })
+    {
+        id.push('+');
+    }
+    id
+}
+
+fn save_with_drafts(
+    state: &mut AppState,
+    repo: Repo,
+    workspace: &str,
+    drafts: Vec<Comment>,
+) -> Vec<Effect> {
+    let Some(entry) = state
+        .workspaces
+        .iter_mut()
+        .find(|entry| entry.workspace.name == workspace)
+    else {
+        return Vec::new();
+    };
+    entry.review.drafts.extend(drafts.iter().cloned());
+    let review = entry.review.clone();
+    if !drafts.is_empty() {
+        rebuild_draft_rows(state, workspace, drafts.iter().map(|draft| &draft.target));
+    }
+    for draft in drafts {
+        record_review_edit(state, workspace, ReviewEdit::DraftAdded(draft));
+    }
     vec![Effect::SaveReview {
         repo,
         workspace: workspace.to_owned(),
         review,
     }]
+}
+
+/// The reply editor closed with text in it. While its comment is under «Enviados»
+/// the text waits there; once resolved, nothing would lead back to it. An unreadable
+/// review keeps the text waiting until `save_unreachable_replies`.
+fn park_reply(state: &mut AppState, workspace: &str, sent_id: &str) -> Vec<Effect> {
+    let Some(repo) = state.repo.ready().cloned() else {
+        return Vec::new();
+    };
+    let Some(entry) = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == workspace && entry.review_error.is_none())
+    else {
+        return Vec::new();
+    };
+    let Some(sent) = state
+        .resolved_sent_comments
+        .get(&WorkspaceIdentity::new(&repo.root, &entry.workspace))
+        .and_then(|resolved| resolved.get(sent_id))
+        .cloned()
+    else {
+        return Vec::new();
+    };
+    let drafts = take_parked_replies(state, workspace, &[sent]);
+    if drafts.is_empty() {
+        return Vec::new();
+    }
+    save_with_drafts(state, repo, workspace, drafts)
+}
+
+/// Replies closed while the review could not be read, once it can.
+fn save_unreachable_replies(state: &mut AppState, repo: &Repo) -> Vec<Effect> {
+    let unreachable: Vec<(String, Vec<SentComment>)> = state
+        .workspaces
+        .iter()
+        .filter(|entry| entry.review_error.is_none())
+        .filter_map(|entry| {
+            let resolved = state
+                .resolved_sent_comments
+                .get(&WorkspaceIdentity::new(&repo.root, &entry.workspace))?;
+            let gone = resolved
+                .values()
+                .filter(|sent| {
+                    !entry
+                        .review
+                        .sent_comments
+                        .iter()
+                        .any(|kept| kept.id == sent.id)
+                })
+                .cloned()
+                .collect();
+            Some((entry.workspace.name.clone(), gone))
+        })
+        .collect();
+    let mut effects = Vec::new();
+    for (workspace, gone) in unreachable {
+        let drafts = take_parked_replies(state, &workspace, &gone);
+        if !drafts.is_empty() {
+            effects.extend(save_with_drafts(state, repo.clone(), &workspace, drafts));
+        }
+    }
+    effects
 }
 
 fn resolve_all_sent(state: &mut AppState, workspace: &str) -> Vec<Effect> {
@@ -6154,7 +6491,90 @@ fn add_draft(state: &mut AppState, draft: DraftInput) -> Vec<Effect> {
         id,
         target,
         body,
+        reply_to: None,
         made_at,
+    };
+    let Some(entry) = state
+        .workspaces
+        .iter_mut()
+        .find(|entry| entry.workspace.name == workspace)
+    else {
+        return Vec::new();
+    };
+    entry.review.drafts.push(comment.clone());
+    let review = entry.review.clone();
+    rebuild_draft_rows(state, &workspace, [&comment.target]);
+    record_review_edit(state, &workspace, ReviewEdit::DraftAdded(comment));
+    vec![Effect::SaveReview {
+        repo,
+        workspace,
+        review,
+    }]
+}
+
+fn add_reply_draft(
+    state: &mut AppState,
+    id: String,
+    workspace: String,
+    sent_id: String,
+    body: String,
+) -> Vec<Effect> {
+    const EMPTY_BODY: &str = "El comentario no puede estar vacío";
+    const FAILED: &str = "No se pudo añadir el borrador";
+    const GONE: &str = "El comentario enviado ya no está en la revisión";
+    let body = body.trim().to_string();
+    if body.is_empty() {
+        return reject_add_draft(state, EMPTY_BODY);
+    }
+    if id.trim().is_empty() {
+        return reject_add_draft(state, FAILED);
+    }
+    let duplicate = state
+        .workspaces
+        .iter()
+        .any(|entry| entry.review.drafts.iter().any(|draft| draft.id == id));
+    if duplicate {
+        return reject_add_draft(state, FAILED);
+    }
+    let Some(repo) = state.repo.ready().cloned() else {
+        return reject_add_draft(state, FAILED);
+    };
+    if !matches!(&state.route, Route::Workspace { name, .. } if name == &workspace) {
+        return reject_add_draft(state, FAILED);
+    }
+    let Some(entry) = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == workspace)
+    else {
+        return reject_add_draft(state, FAILED);
+    };
+    if entry.review_error.is_some() {
+        return reject_add_draft(state, FAILED);
+    }
+    let identity = WorkspaceIdentity::new(&repo.root, &entry.workspace);
+    let Some(sent) = entry
+        .review
+        .sent_comments
+        .iter()
+        .find(|sent| sent.id == sent_id)
+        .cloned()
+        .or_else(|| {
+            state
+                .resolved_sent_comments
+                .get(&identity)
+                .and_then(|resolved| resolved.get(&sent_id))
+                .cloned()
+        })
+    else {
+        return reject_add_draft(state, GONE);
+    };
+    let comment = Comment {
+        id,
+        target: sent.comment.target.clone(),
+        body,
+        reply_to: Some(sent_id),
+        made_at: sent.comment.made_at.clone(),
     };
     let Some(entry) = state
         .workspaces

@@ -1,8 +1,8 @@
-use std::collections::VecDeque;
+use std::collections::{BTreeSet, VecDeque};
 
 use reviu_core::app::state::feedback::{Choice, FeedbackEffect, FeedbackMsg, FeedbackPanel, panel};
 use reviu_core::app::state::{AppState, Msg, Route, refresh_workspaces, update};
-use reviu_core::app::view::{SentCodeState, review_preview};
+use reviu_core::app::view::{SentCodeState, review_preview, thread_message};
 use reviu_core::domain::review::{
     Anchor, Comment, FeedbackThread, ReviewMark, SentComment, Side, Target,
 };
@@ -58,11 +58,18 @@ impl Threads for FeedbackPort {
     }
 }
 
-fn fixture(
+fn fixture_harness(
     candidates: Vec<ThreadInfo>,
     review: WorkspaceReview,
-) -> (AppState, Ports, Arc<FeedbackPort>) {
-    let mut ports = new_harness().ports();
+) -> (
+    AppState,
+    Ports,
+    Arc<FeedbackPort>,
+    Arc<super::FakeReviewStore>,
+) {
+    let harness = new_harness();
+    let reviews = harness.reviews.clone();
+    let mut ports = harness.ports();
     let threads = Arc::new(FeedbackPort {
         candidates: Mutex::new(Ok(candidates)),
         results: Mutex::default(),
@@ -80,6 +87,14 @@ fn fixture(
     for effect in update(&mut state, Msg::OpenWorkspace("a".into())) {
         update(&mut state, run_effect(&ports, effect));
     }
+    (state, ports, threads, reviews)
+}
+
+fn fixture(
+    candidates: Vec<ThreadInfo>,
+    review: WorkspaceReview,
+) -> (AppState, Ports, Arc<FeedbackPort>) {
+    let (state, ports, threads, _) = fixture_harness(candidates, review);
     (state, ports, threads)
 }
 
@@ -119,6 +134,16 @@ fn send(state: &mut AppState) -> Vec<Effect> {
     update(state, Msg::Feedback(FeedbackMsg::Send(ticket)))
 }
 
+fn sent_message(state: &AppState) -> String {
+    let head = state
+        .open
+        .as_ref()
+        .and_then(|open| open.diff.ready())
+        .map(|diff| diff.range.head.clone())
+        .unwrap_or_else(|| CommitId::new("head"));
+    thread_message(state, &head)
+}
+
 fn open(state: &mut AppState, ports: &Ports) -> FeedbackPanel {
     let load = only(update(state, Msg::Feedback(FeedbackMsg::Open)));
     update(state, run_effect(ports, load));
@@ -135,6 +160,7 @@ fn draft(id: &str, body: &str) -> Comment {
         id: id.into(),
         target: Target::File(RepoPath::new("a.rs")),
         body: body.into(),
+        reply_to: None,
         made_at: CommitId::new("head"),
     }
 }
@@ -314,11 +340,11 @@ fn a_manual_choice_overrides_the_handoff_on_reopen_and_send() {
         open(&mut state, &ports).target.id.as_deref(),
         Some("manual")
     );
-    let preview = review_preview(&state).message;
+    let message = sent_message(&state);
     run_effect(&ports, only(send(&mut state)));
     assert_eq!(
         threads.calls.lock().unwrap().last(),
-        Some(&Call::Send("manual".into(), preview))
+        Some(&Call::Send("manual".into(), message))
     );
 }
 
@@ -372,6 +398,11 @@ fn existing_send_matches_the_preview_and_clears_only_the_snapshot_across_a_reloa
     let (mut state, ports, threads) = fixture(vec![here("own")], initial.clone());
     open(&mut state, &ports);
     let preview = review_preview(&state).message;
+    let message = sent_message(&state);
+    assert_ne!(
+        preview, message,
+        "only the thread message carries the reply format"
+    );
     let remote = only(send(&mut state));
     assert!(send(&mut state).is_empty());
     let sending = panel(&state).unwrap();
@@ -380,7 +411,7 @@ fn existing_send_matches_the_preview_and_clears_only_the_snapshot_across_a_reloa
     let result = run_effect(&ports, remote);
     assert_eq!(
         threads.calls.lock().unwrap().last(),
-        Some(&Call::Send("own".into(), preview))
+        Some(&Call::Send("own".into(), message))
     );
 
     let pending_request = state.open.as_ref().unwrap().request;
@@ -655,8 +686,8 @@ fn a_new_thread_uses_the_same_preview_with_the_checkout_path_and_receives_a_rece
     let note_only = panel(&state).unwrap();
     assert!(note_only.show_empty && note_only.can_copy && !note_only.can_send);
     choose(&mut state, Choice::New);
-    let preview = review_preview(&state).message;
-    assert!(preview.contains("\nRuta del workspace: /repo/a\n\n"));
+    let message = sent_message(&state);
+    assert!(message.contains("\nRuta del workspace: /repo/a\n\n"));
     let effect = only(send(&mut state));
     update(&mut state, run_effect(&ports, effect));
     assert_eq!(
@@ -664,7 +695,7 @@ fn a_new_thread_uses_the_same_preview_with_the_checkout_path_and_receives_a_rece
         Some(&Call::Start(
             "/repo".into(),
             "Feedback de a".into(),
-            preview
+            message
         ))
     );
     let delivered = panel(&state).unwrap();
@@ -726,12 +757,12 @@ fn a_candidates_list_started_before_delivery_cannot_redirect_the_next_send() {
     ));
     update(&mut state, run_effect(&ports, lookup));
     assert_eq!(panel(&state).unwrap().target.id.as_deref(), Some("started"));
-    let preview = review_preview(&state).message;
+    let message = sent_message(&state);
     let next = only(send(&mut state));
     run_effect(&ports, next);
     assert_eq!(
         threads.calls.lock().unwrap().last(),
-        Some(&Call::Send("started".into(), preview))
+        Some(&Call::Send("started".into(), message))
     );
 }
 
@@ -1135,6 +1166,7 @@ fn sent_target(id: &str, target: Target, body: &str) -> SentComment {
             id: id.into(),
             target,
             body: body.into(),
+            reply_to: None,
             made_at: CommitId::new("head"),
         },
         head: CommitId::new("head"),
@@ -1620,4 +1652,734 @@ fn a_replayed_sent_edit_does_not_duplicate_the_sent_comment() {
     assert!(review.drafts.is_empty());
     assert_eq!(review.sent_comments.len(), 1);
     assert_eq!(review.sent_comments[0].thread, "first-thread");
+}
+
+#[test]
+fn thread_message_ids_match_stored_sent_ids_for_every_target_and_delivery() {
+    let line = Comment {
+        id: "line".into(),
+        target: Target::Lines(Anchor {
+            path: RepoPath::new("a.rs"),
+            side: Side::New,
+            start: 1,
+            end: 1,
+            excerpt: "x".into(),
+            following_lines: Vec::new(),
+            context_base: None,
+            old_path: None,
+        }),
+        body: "Line body".into(),
+        reply_to: None,
+        made_at: CommitId::new("head"),
+    };
+    let file = Comment {
+        id: "file".into(),
+        target: Target::File(RepoPath::new("a.rs")),
+        body: "File body".into(),
+        reply_to: None,
+        made_at: CommitId::new("head"),
+    };
+    let guide = Comment {
+        id: "guide".into(),
+        target: Target::Guide {
+            point: "fecha".into(),
+            title: "La fecha".into(),
+        },
+        body: "Guide body".into(),
+        reply_to: None,
+        made_at: CommitId::new("head"),
+    };
+    let drafts = vec![line, file, guide];
+    for deferred in [false, true] {
+        let initial = WorkspaceReview {
+            drafts: drafts.clone(),
+            ..WorkspaceReview::default()
+        };
+        let (mut state, ports, threads, reviews) =
+            fixture_harness(vec![here("own")], initial.clone());
+        open(&mut state, &ports);
+        let preview = review_preview(&state);
+        assert_eq!(
+            preview.message,
+            "\
+Feedback de revisión · a (rev head)
+
+a.rs:L1
+> x
+Line body
+
+a.rs:Archivo
+File body
+
+Sobre la guía
+La fecha
+Guide body"
+        );
+        let preview_message = preview.message.clone();
+        let effect = only(send(&mut state));
+        if deferred {
+            let mut unreadable = entry("a", WorkspaceReview::default());
+            unreadable.review_error = Some("unreadable".into());
+            reviu_core::app::state::refresh_workspaces(&mut state, &repo(), vec![unreadable])
+                .unwrap();
+            let delivered = run_effect(&ports, effect);
+            assert!(update(&mut state, delivered).is_empty());
+            let effects = reviu_core::app::state::refresh_workspaces(
+                &mut state,
+                &repo(),
+                vec![entry("a", initial)],
+            )
+            .unwrap();
+            let save = effects
+                .into_iter()
+                .find(|effect| matches!(effect, Effect::SaveReview { .. }))
+                .expect("deferred delivery saves the review");
+            update(&mut state, run_effect(&ports, save));
+        } else {
+            let saved = update(&mut state, run_effect(&ports, effect));
+            let save = only(saved);
+            assert!(matches!(save, Effect::SaveReview { .. }));
+            update(&mut state, run_effect(&ports, save));
+        }
+        let calls = threads.calls.lock().unwrap();
+        let Some(Call::Send(_, sent_message)) = calls.last() else {
+            panic!("expected a send");
+        };
+        let saved = reviews
+            .saved
+            .lock()
+            .unwrap()
+            .iter()
+            .rev()
+            .find(|(workspace, _)| workspace == "a")
+            .expect("saved review")
+            .1
+            .clone();
+        assert_eq!(saved.sent_comments.len(), 3);
+        let line_sent = saved
+            .sent_comments
+            .iter()
+            .find(|sent| sent.comment.body == "Line body")
+            .expect("line sent comment");
+        let file_sent = saved
+            .sent_comments
+            .iter()
+            .find(|sent| sent.comment.body == "File body")
+            .expect("file sent comment");
+        let guide_sent = saved
+            .sent_comments
+            .iter()
+            .find(|sent| sent.comment.body == "Guide body")
+            .expect("guide sent comment");
+        for (sent, location) in [
+            (line_sent, "a.rs:L1"),
+            (file_sent, "a.rs:Archivo"),
+            (guide_sent, "La fecha"),
+        ] {
+            let location_line = format!("{location} · {}", sent.id);
+            assert!(
+                sent_message.lines().any(|line| line == location_line),
+                "missing {location_line:?} in:
+{sent_message}"
+            );
+            assert!(
+                sent_message
+                    .lines()
+                    .any(|line| line == sent.comment.body.as_str()),
+                "missing body {:?} in:
+{sent_message}",
+                sent.comment.body
+            );
+            assert!(
+                !preview_message.contains(&sent.id),
+                "the copied preview carries ids"
+            );
+        }
+        assert_eq!(
+            sent_message,
+            &format!(
+                "\
+Feedback de revisión · a (rev head)
+
+a.rs:L1 · {line_id}
+> x
+Line body
+
+a.rs:Archivo · {file_id}
+File body
+
+Sobre la guía
+La fecha · {guide_id}
+Guide body
+
+Para responder a cada comentario ejecuta:
+
+```sh
+reviu feedback reply <id> \"<respuesta>\" --workspace /repo/a
+```
+
+Responder no resuelve el comentario: solo «Resuelto» lo hace. Lo que necesite más discusión va en el hilo.",
+                line_id = line_sent.id,
+                file_id = file_sent.id,
+                guide_id = guide_sent.id,
+            )
+        );
+        assert!(saved.drafts.is_empty());
+    }
+}
+#[test]
+fn a_reply_draft_round_trips_and_sends_with_its_reference_without_resolving() {
+    let sent = sent_target(
+        "orig",
+        Target::File(RepoPath::new("a.rs")),
+        "Comentario original",
+    );
+    let initial = WorkspaceReview {
+        sent_comments: vec![sent],
+        ..WorkspaceReview::default()
+    };
+    let (mut state, ports, _) = fixture(vec![here("own")], initial);
+    open(&mut state, &ports);
+    let effects = update(
+        &mut state,
+        Msg::AddReplyDraft {
+            id: "reply".into(),
+            workspace: "a".into(),
+            sent_id: "orig".into(),
+            body: "  Te contesto  ".into(),
+        },
+    );
+    let Effect::SaveReview { review, .. } = only(effects) else {
+        panic!("expected a reply draft save");
+    };
+    let [reply] = review.drafts.as_slice() else {
+        panic!("expected one draft");
+    };
+    assert_eq!(reply.body, "Te contesto");
+    assert_eq!(reply.reply_to.as_deref(), Some("orig"));
+    assert_eq!(
+        review
+            .sent_comments
+            .iter()
+            .map(|sent| sent.id.as_str())
+            .collect::<Vec<_>>(),
+        ["orig"],
+        "the sent comment stays unresolved"
+    );
+    let json = serde_json::to_string(&review).unwrap();
+    assert!(json.contains("\"reply_to\":\"orig\""));
+    let reloaded: WorkspaceReview = serde_json::from_str(&json).unwrap();
+    assert_eq!(reloaded.drafts[0].reply_to.as_deref(), Some("orig"));
+
+    update(
+        &mut state,
+        Msg::EditDraft {
+            workspace: "a".into(),
+            id: "reply".into(),
+            body: "Te contesto mejor".into(),
+        },
+    );
+    assert_eq!(
+        state.workspaces[0].review.drafts[0].reply_to.as_deref(),
+        Some("orig")
+    );
+
+    let message = sent_message(&state);
+    let preview = review_preview(&state);
+    assert!(
+        message
+            .lines()
+            .any(|line| line.starts_with("Sobre tu respuesta a orig · ")),
+        "{message}"
+    );
+    assert_eq!(preview.files[0].items[0].reply_to.as_deref(), Some("orig"));
+    assert_eq!(
+        preview.message,
+        "Feedback de revisión · a (rev head)\n\na.rs:Archivo\nTe contesto mejor"
+    );
+    assert!(!preview.message.contains("Sobre tu respuesta"));
+
+    let effect = only(send(&mut state));
+    update(&mut state, run_effect(&ports, effect));
+    let review = &state.workspaces[0].review;
+    assert!(review.drafts.is_empty());
+    assert_eq!(
+        review
+            .sent_comments
+            .iter()
+            .map(|sent| sent.id.as_str())
+            .collect::<Vec<_>>()
+            .len(),
+        2,
+        "original plus the follow-up"
+    );
+    assert!(
+        review.sent_comments.iter().any(|sent| sent.id == "orig"),
+        "the original sent comment is not resolved by a follow-up"
+    );
+    let follow_up = review
+        .sent_comments
+        .iter()
+        .find(|sent| sent.id != "orig")
+        .expect("follow-up sent comment");
+    assert_eq!(follow_up.comment.reply_to.as_deref(), Some("orig"));
+    assert_eq!(follow_up.comment.body, "Te contesto mejor");
+}
+
+#[test]
+fn deleting_and_undoing_a_reply_draft_keeps_its_reference() {
+    let sent = sent_target(
+        "orig",
+        Target::File(RepoPath::new("a.rs")),
+        "Comentario original",
+    );
+    let initial = WorkspaceReview {
+        sent_comments: vec![sent],
+        ..WorkspaceReview::default()
+    };
+    let (mut state, _, _) = fixture(vec![here("own")], initial);
+    open(&mut state, &ports_for_fixture());
+    let effects = update(
+        &mut state,
+        Msg::AddReplyDraft {
+            id: "reply".into(),
+            workspace: "a".into(),
+            sent_id: "orig".into(),
+            body: "Borrador".into(),
+        },
+    );
+    assert!(matches!(effects.as_slice(), [Effect::SaveReview { .. }]));
+    let effects = update(
+        &mut state,
+        Msg::DeleteDraft {
+            workspace: "a".into(),
+            id: "reply".into(),
+        },
+    );
+    let token = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::ExpireDraftUndo { token, .. } => Some(*token),
+            _ => None,
+        })
+        .expect("undo offer");
+    assert!(state.workspaces[0].review.drafts.is_empty());
+    let effects = update(&mut state, Msg::UndoDraftDelete(token));
+    let Effect::SaveReview { review, .. } = only(effects) else {
+        panic!("expected restore save");
+    };
+    assert_eq!(review.drafts[0].reply_to.as_deref(), Some("orig"));
+}
+
+fn ports_for_fixture() -> Ports {
+    new_harness().ports()
+}
+
+#[test]
+fn thread_message_footer_needs_an_id_and_uses_its_own_fenced_block() {
+    let head = CommitId::new("head");
+    let (mut state, ports, _) = fixture(
+        vec![here("own")],
+        WorkspaceReview {
+            note: "Solo nota".into(),
+            ..WorkspaceReview::default()
+        },
+    );
+    open(&mut state, &ports);
+    let note = thread_message(&state, &head);
+    assert_eq!(
+        note,
+        "Feedback de revisión · a (rev head)\n\nNota general\nSolo nota"
+    );
+    assert!(!note.contains("feedback reply"));
+
+    let (mut state, ports, _) = fixture(
+        vec![here("own")],
+        WorkspaceReview {
+            drafts: vec![draft("d", "Comentario")],
+            ..WorkspaceReview::default()
+        },
+    );
+    open(&mut state, &ports);
+    let message = thread_message(&state, &head);
+    assert!(message.contains(
+        "Para responder a cada comentario ejecuta:\n\n```sh\nreviu feedback reply <id> \"<respuesta>\" --workspace /repo/a\n```\n\nResponder no resuelve el comentario: solo «Resuelto» lo hace. Lo que necesite más discusión va en el hilo."
+    ));
+    assert!(!message.contains("ejecuta `reviu feedback"));
+}
+
+#[test]
+fn two_follow_ups_to_the_same_comment_keep_separate_ids_and_both_references() {
+    let sent = sent_target(
+        "orig",
+        Target::File(RepoPath::new("a.rs")),
+        "Comentario original",
+    );
+    let initial = WorkspaceReview {
+        sent_comments: vec![sent],
+        ..WorkspaceReview::default()
+    };
+    let (mut state, ports, _) = fixture(vec![here("own")], initial);
+    open(&mut state, &ports);
+    for (id, body) in [("one", "Primera respuesta"), ("two", "Segunda respuesta")] {
+        update(
+            &mut state,
+            Msg::AddReplyDraft {
+                id: id.into(),
+                workspace: "a".into(),
+                sent_id: "orig".into(),
+                body: body.into(),
+            },
+        );
+    }
+    let effect = only(send(&mut state));
+    update(&mut state, run_effect(&ports, effect));
+    let review = &state.workspaces[0].review;
+    let follow_ups: Vec<_> = review
+        .sent_comments
+        .iter()
+        .filter(|sent| sent.id != "orig")
+        .collect();
+    assert_eq!(follow_ups.len(), 2);
+    assert_ne!(follow_ups[0].id, follow_ups[1].id);
+    for sent in follow_ups {
+        assert_eq!(sent.comment.reply_to.as_deref(), Some("orig"));
+    }
+    assert!(review.sent_comments.iter().any(|sent| sent.id == "orig"));
+}
+
+#[test]
+fn a_follow_up_on_a_moved_unloaded_range_is_outdated() {
+    let sent = sent_target(
+        "orig",
+        Target::Lines(Anchor {
+            path: RepoPath::new("a.rs"),
+            side: Side::New,
+            start: 100,
+            end: 100,
+            excerpt: "vieja".into(),
+            following_lines: Vec::new(),
+            context_base: Some(CommitId::new("base")),
+            old_path: None,
+        }),
+        "Comentario original",
+    );
+    let mut sent = sent;
+    sent.comment.made_at = CommitId::new("old-head");
+    let initial = WorkspaceReview {
+        sent_comments: vec![sent],
+        ..WorkspaceReview::default()
+    };
+    let (mut state, ports, _) = fixture(vec![here("own")], initial);
+    open(&mut state, &ports);
+    update(
+        &mut state,
+        Msg::AddReplyDraft {
+            id: "reply".into(),
+            workspace: "a".into(),
+            sent_id: "orig".into(),
+            body: "Sigue".into(),
+        },
+    );
+    let preview = review_preview(&state);
+    assert_eq!(preview.files[0].items[0].reply_to.as_deref(), Some("orig"));
+    assert!(
+        preview.files[0].items[0].outdated,
+        "the follow-up keeps the sent comment's made_at"
+    );
+}
+
+#[test]
+fn resolving_sent_comments_keeps_resolved_targets_and_saves_parked_replies_once() {
+    let one = sent_target("one", Target::File(RepoPath::new("a.rs")), "Primero");
+    let two = sent_target("two", Target::File(RepoPath::new("a.rs")), "Segundo");
+    let initial = WorkspaceReview {
+        sent_comments: vec![one.clone(), two.clone()],
+        ..WorkspaceReview::default()
+    };
+    let (mut state, ports, _) = fixture(vec![here("own")], initial);
+    open(&mut state, &ports);
+    let scope = state.workspace_scope("a").expect("workspace scope");
+    state
+        .comment_buffers
+        .keep(&scope, "diff:reply:one", "Respuesta aparcada", "");
+    state
+        .comment_buffers
+        .keep(&scope, "diff:reply:two", "   ", "");
+    let effects = update(
+        &mut state,
+        Msg::ResolveSentComment {
+            workspace: "a".into(),
+            id: "one".into(),
+        },
+    );
+    assert!(
+        matches!(effects.as_slice(), [Effect::SaveReview { review, .. }] if review.sent_comments.len() == 1)
+    );
+    let review = &state.workspaces[0].review;
+    assert_eq!(review.drafts.len(), 1);
+    assert_eq!(review.drafts[0].body, "Respuesta aparcada");
+    assert_eq!(review.drafts[0].reply_to.as_deref(), Some("one"));
+    assert_eq!(review.drafts[0].made_at, one.comment.made_at);
+    assert_eq!(
+        state.comment_buffers.read(&scope, "diff:reply:two"),
+        Some("   "),
+        "resolving one comment leaves another's buffer alone"
+    );
+
+    let effects = update(
+        &mut state,
+        Msg::ResolveSentComment {
+            workspace: "a".into(),
+            id: "two".into(),
+        },
+    );
+    let Effect::SaveReview { review, .. } = only(effects) else {
+        panic!("expected a save");
+    };
+    assert_eq!(review.drafts.len(), 1, "a blank buffer makes no draft");
+    assert!(review.sent_comments.is_empty());
+    assert!(!state.comment_buffers.has_diff_buffers());
+
+    let again = update(
+        &mut state,
+        Msg::ResolveSentComment {
+            workspace: "a".into(),
+            id: "one".into(),
+        },
+    );
+    assert!(again.is_empty());
+    assert_eq!(state.workspaces[0].review.drafts.len(), 1);
+
+    let effects = update(
+        &mut state,
+        Msg::AddReplyDraft {
+            id: "active".into(),
+            workspace: "a".into(),
+            sent_id: "one".into(),
+            body: "Sigue abierto".into(),
+        },
+    );
+    let Effect::SaveReview { review, .. } = only(effects) else {
+        panic!("expected a save");
+    };
+    let active = review
+        .drafts
+        .iter()
+        .find(|draft| draft.id == "active")
+        .expect("active reply draft");
+    assert_eq!(active.reply_to.as_deref(), Some("one"));
+    assert_eq!(active.made_at, one.comment.made_at);
+}
+
+#[test]
+fn closing_a_reply_editor_saves_its_text_only_once_its_comment_is_resolved() {
+    let target = Target::File(RepoPath::new("a.rs"));
+    let initial = WorkspaceReview {
+        sent_comments: vec![
+            sent_target("one", target.clone(), "Primero"),
+            sent_target("two", target, "Segundo"),
+        ],
+        ..WorkspaceReview::default()
+    };
+    let (mut state, ports, _) = fixture(vec![here("own")], initial);
+    open(&mut state, &ports);
+    let scope = state.workspace_scope("a").expect("workspace scope");
+    let park = |state: &mut AppState, id: &str| {
+        state
+            .comment_buffers
+            .keep(&scope, &format!("diff:reply:{id}"), "Misma respuesta", "");
+        update(
+            state,
+            Msg::ParkReply {
+                workspace: "a".into(),
+                sent_id: id.into(),
+            },
+        )
+    };
+    assert!(park(&mut state, "one").is_empty());
+    assert!(state.comment_buffers.has_diff_buffers());
+
+    update(
+        &mut state,
+        Msg::ResolveAllSent {
+            workspace: "a".into(),
+        },
+    );
+    assert_eq!(state.workspaces[0].review.drafts.len(), 1);
+    assert!(matches!(
+        park(&mut state, "two").as_slice(),
+        [Effect::SaveReview { review, .. }] if review.drafts.len() == 2
+    ));
+    assert!(!state.comment_buffers.has_diff_buffers());
+    let drafts = &state.workspaces[0].review.drafts;
+    assert_eq!(
+        drafts
+            .iter()
+            .map(|draft| (draft.body.as_str(), draft.reply_to.as_deref()))
+            .collect::<Vec<_>>(),
+        [
+            ("Misma respuesta", Some("one")),
+            ("Misma respuesta", Some("two"))
+        ]
+    );
+    let head = CommitId::new("head");
+    let sent_id = |draft: &Comment| {
+        reviu_core::domain::review::sent_comment_id(&draft.id, &draft.target, &draft.body, &head)
+    };
+    assert_ne!(
+        sent_id(&drafts[0]),
+        sent_id(&drafts[1]),
+        "equal follow-ups to different comments keep their own receipt"
+    );
+}
+
+#[test]
+fn repairing_an_older_file_keeps_a_comment_resolved_and_its_reply_once() {
+    let initial = WorkspaceReview {
+        sent_comments: vec![sent_comment("one", "First", "own")],
+        ..WorkspaceReview::default()
+    };
+    let (mut state, ports, _) = fixture(vec![here("own")], initial.clone());
+    open(&mut state, &ports);
+    let scope = state.workspace_scope("a").expect("workspace scope");
+    state
+        .comment_buffers
+        .keep(&scope, "diff:reply:one", "Respuesta", "");
+    update(
+        &mut state,
+        Msg::ResolveSentComment {
+            workspace: "a".into(),
+            id: "one".into(),
+        },
+    );
+    state.workspaces[0].review_error = Some("unreadable".into());
+    let mut listed = vec![entry("a", initial)];
+    assert_eq!(
+        state
+            .merge_repaired_reviews(&repo(), &mut listed, |_| true)
+            .len(),
+        1
+    );
+    assert!(listed[0].review.sent_comments.is_empty());
+    assert_eq!(listed[0].review.drafts.len(), 1);
+}
+
+#[test]
+fn a_reply_closed_while_the_review_is_unreadable_becomes_a_draft_once_it_reads() {
+    let initial = WorkspaceReview {
+        sent_comments: vec![sent_comment("one", "First", "own")],
+        ..WorkspaceReview::default()
+    };
+    let (mut state, ports, _) = fixture(vec![here("own")], initial);
+    open(&mut state, &ports);
+    let scope = state.workspace_scope("a").expect("workspace scope");
+    update(
+        &mut state,
+        Msg::ResolveSentComment {
+            workspace: "a".into(),
+            id: "one".into(),
+        },
+    );
+    let saved = state.workspaces[0].review.clone();
+    let mut unreadable = entry("a", WorkspaceReview::default());
+    unreadable.review_error = Some("unreadable".into());
+    refresh_workspaces(&mut state, &repo(), vec![unreadable]).expect("the error shows");
+
+    state
+        .comment_buffers
+        .keep(&scope, "diff:reply:one", "Respuesta", "");
+    let park = Msg::ParkReply {
+        workspace: "a".into(),
+        sent_id: "one".into(),
+    };
+    assert!(update(&mut state, park).is_empty());
+    assert!(state.comment_buffers.has_diff_buffers());
+
+    let effects =
+        refresh_workspaces(&mut state, &repo(), vec![entry("a", saved)]).expect("the repair shows");
+    assert!(effects.iter().any(|effect| matches!(
+        effect,
+        Effect::SaveReview { review, .. }
+            if review.drafts.len() == 1
+                && review.drafts[0].body == "Respuesta"
+                && review.drafts[0].reply_to.as_deref() == Some("one")
+    )));
+    assert!(!state.comment_buffers.has_diff_buffers());
+}
+
+#[test]
+fn a_parked_follow_up_is_saved_once_and_never_reuses_an_id() {
+    let initial = WorkspaceReview {
+        sent_comments: vec![sent_comment("one", "First", "own")],
+        ..WorkspaceReview::default()
+    };
+    let (mut state, ports, _) = fixture(vec![here("own")], initial);
+    open(&mut state, &ports);
+    let scope = state.workspace_scope("a").expect("workspace scope");
+    update(
+        &mut state,
+        Msg::ResolveSentComment {
+            workspace: "a".into(),
+            id: "one".into(),
+        },
+    );
+    let park = |state: &mut AppState, body: &str| {
+        state
+            .comment_buffers
+            .keep(&scope, "diff:reply:one", body, "");
+        update(
+            state,
+            Msg::ParkReply {
+                workspace: "a".into(),
+                sent_id: "one".into(),
+            },
+        )
+    };
+    update(
+        &mut state,
+        Msg::AddReplyDraft {
+            id: "typed".into(),
+            workspace: "a".into(),
+            sent_id: "one".into(),
+            body: "Guardada".into(),
+        },
+    );
+    assert!(park(&mut state, " Guardada ").is_empty());
+    assert!(!state.comment_buffers.has_diff_buffers());
+    assert_eq!(state.workspaces[0].review.drafts.len(), 1);
+
+    park(&mut state, "Primera");
+    let first = state.workspaces[0].review.drafts[1].clone();
+    let deleted = update(
+        &mut state,
+        Msg::DeleteDraft {
+            workspace: "a".into(),
+            id: first.id.clone(),
+        },
+    );
+    let token = deleted
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::ExpireDraftUndo { token, .. } => Some(*token),
+            _ => None,
+        })
+        .expect("undo offer");
+    park(&mut state, "Segunda");
+    update(&mut state, Msg::UndoDraftDelete(token));
+    let bodies: BTreeSet<&str> = state.workspaces[0]
+        .review
+        .drafts
+        .iter()
+        .map(|draft| draft.body.as_str())
+        .collect();
+    assert_eq!(bodies, ["Guardada", "Primera", "Segunda"].into());
+
+    let review = &mut state.workspaces[0].review;
+    review.drafts.clear();
+    let mut receipt = sent_comment("receipt", "Primera", "own");
+    receipt.comment.id = first.id.clone();
+    review.sent_comments.push(receipt);
+    park(&mut state, "Primera");
+    assert_ne!(state.workspaces[0].review.drafts[0].id, first.id);
 }

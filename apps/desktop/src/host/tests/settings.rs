@@ -16,7 +16,7 @@ use zgx::theme::{SystemPreferences, Themes};
 use zgx_script::ScriptHost;
 use zgx_script::testing::TestApp;
 
-use crate::host::{Desktop, NoThreads, install};
+use crate::host::{Desktop, NoAnswers, NoThreads, install};
 
 type DiffFn = Box<dyn Fn(&Workspace, Snapshot) -> Result<Diff, String> + Send + Sync>;
 
@@ -142,6 +142,7 @@ impl Harness {
             vcs: self.vcs.clone(),
             reviews: self.reviews.clone(),
             guides: Arc::new(FakeGuides) as Arc<dyn GuideStore>,
+            answers: Arc::new(NoAnswers),
             threads: Arc::new(NoThreads) as Arc<dyn crate::host::Threads>,
             settings: self.settings.clone(),
             config: Arc::new(crate::project::MemoryConfig::with_projects(vec![

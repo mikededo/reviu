@@ -871,6 +871,7 @@ fn partial_rows_are_navigable_but_never_authorize_review_or_survive_a_failed_rea
         id: "saved".into(),
         target: Target::File(RepoPath::new("one.rs")),
         body: "pending".into(),
+        reply_to: None,
         made_at: CommitId::new("working"),
     });
     state.workspaces[0].review = review.clone();
@@ -5654,6 +5655,7 @@ fn refresh_workspaces_preserves_in_memory_review_errors_threads_and_stats() {
             id: "draft-1".to_string(),
             target: Target::File(RepoPath::new("a.rs")),
             body: "pending note".to_string(),
+            reply_to: None,
             made_at: CommitId::new("reviewed"),
         }],
         ..WorkspaceReview::default()
@@ -6613,6 +6615,7 @@ fn unchanged_sibling_draft_is_valid_and_reveal_reopens_its_test() {
     state.workspaces[0].review.drafts.push(Comment {
         id: "mine".into(),
         body: "Check".into(),
+        reply_to: None,
         made_at: CommitId::new("a-head"),
         target: Target::Lines(Anchor {
             path: RepoPath::new("a.test.ts"),
@@ -6633,6 +6636,7 @@ fn unchanged_sibling_draft_is_valid_and_reveal_reopens_its_test() {
     state.workspaces[0].review.drafts.push(Comment {
         id: "outside".into(),
         body: "Header".into(),
+        reply_to: None,
         made_at: CommitId::new("a-head"),
         target: Target::Lines(Anchor {
             path: RepoPath::new("a.test.ts"),
@@ -6787,6 +6791,7 @@ fn pending_outline_reveal_yields_to_newer_navigation() {
                 id: id.into(),
                 target,
                 body: "Check".into(),
+                reply_to: None,
                 made_at: CommitId::new("a-head"),
             });
         }
@@ -6934,6 +6939,7 @@ fn stale_outside_draft_does_not_expose_context_or_open_unrelated_changes() {
     state.workspaces[0].review.drafts.push(Comment {
         id: "stale".into(),
         body: "Check".into(),
+        reply_to: None,
         made_at: CommitId::new("earlier"),
         target: Target::Lines(Anchor {
             path: RepoPath::new("a.test.ts"),
@@ -7104,6 +7110,7 @@ fn test_rows_keep_draft_targets_open_and_user_choices_across_refreshes() {
     state.workspaces[0].review.drafts.push(Comment {
         id: "mine".into(),
         body: "Check".into(),
+        reply_to: None,
         made_at: CommitId::new("a-head"),
         target: Target::Lines(Anchor {
             path: RepoPath::new(path),
@@ -8388,6 +8395,7 @@ fn revealing_a_sent_comment_opens_the_fold_that_hides_its_line() {
                     old_path: None,
                 }),
                 body: "body".into(),
+                reply_to: None,
                 made_at: before.range.head.clone(),
             },
             head: before.range.head.clone(),

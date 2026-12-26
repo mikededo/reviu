@@ -149,6 +149,9 @@ impl AppState {
         if !self.awaits_guide() {
             reads.extend(self.background_guide_reads(turn));
         }
+        if let Some(effect) = self.request_answers_if_sent() {
+            reads.push(effect);
+        }
         reads.extend(super::files::background_reads(self, snapshotted));
         reads
     }
@@ -357,6 +360,14 @@ impl AppState {
                     (None, None) => None,
                     (listed, polled) => Some(listed.into_iter().chain(polled).flatten().collect()),
                 }
+            }
+            Msg::AnswersLoaded {
+                request,
+                repo_root,
+                workspace,
+                result,
+            } => {
+                super::answers_loaded(self, request, &repo_root, &workspace, result).then(Vec::new)
             }
             msg @ (Msg::GuideLoaded { .. }
             | Msg::GuideCandidatesLoaded { .. }

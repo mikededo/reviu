@@ -8,14 +8,14 @@ use reviu_core::domain::guide::{
     GUIDE_SCHEMA, Guide, GuideDraft, GuideImage, GuideSource, ImagesVisual, Stop, Visual,
 };
 use reviu_core::domain::review::{
-    Anchor, Comment, FeedbackThread, SeenMark, Side, StopFingerprint, StopMark, Target,
-    WorkspaceReview,
+    Anchor, Comment, FeedbackAnswer, FeedbackThread, SeenMark, Side, StopFingerprint, StopMark,
+    Target, WorkspaceReview,
 };
 use reviu_core::domain::settings::{DiffLayout, FileRules, Settings, ThemeChoice};
 use reviu_core::domain::theme::{Appearance, CustomTheme, ThemeId};
 use reviu_core::domain::workspace::{CommitId, Repo, RepoPath};
 use reviu_core::ports::{
-    ConfigStore, GuideStore, PortError, ReviewStore, SettingsStore, ThreadCandidates,
+    AnswerStore, ConfigStore, GuideStore, PortError, ReviewStore, SettingsStore, ThreadCandidates,
 };
 use reviu_store::{FileConfigStore, FsStore};
 use tempfile::tempdir;
@@ -144,6 +144,7 @@ fn review_round_trip_and_default() {
                 old_path: None,
             }),
             body: "Consider this.".to_string(),
+            reply_to: None,
             made_at: head("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
         }],
         note: "nota".to_string(),
@@ -1286,4 +1287,89 @@ fn invalid_preferences_block_both_writes() {
         assert_eq!(fs::read_to_string(&toml).unwrap(), input);
         assert_eq!(fs::read_to_string(&json).unwrap(), legacy);
     }
+}
+
+#[test]
+fn answers_round_trip_prune_and_unreadable_answers_leave_the_review_alone() {
+    use reviu_core::domain::review::{SentComment, Target};
+
+    fn sent(id: &str) -> SentComment {
+        SentComment {
+            id: id.to_string(),
+            comment: Comment {
+                id: id.to_string(),
+                target: Target::File(RepoPath::new("src/a.rs")),
+                body: "Comentario".into(),
+                reply_to: None,
+                made_at: head("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+            },
+            head: head("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+            thread: "thread-1".into(),
+        }
+    }
+
+    let dir = tempdir().unwrap();
+    let store = FsStore::new(dir.path().to_path_buf());
+    let repo = repo("demo", "/tmp/one/demo");
+    let review = WorkspaceReview {
+        note: "Sigue aquí".into(),
+        sent_comments: vec![sent("one"), sent("two")],
+        ..WorkspaceReview::default()
+    };
+    save_review(&store, &repo, "ws", &review);
+    let first = FeedbackAnswer {
+        body: "Primera".into(),
+        written_at: "2026-12-26T00:00:00Z".into(),
+    };
+    let second = FeedbackAnswer {
+        body: "Segunda".into(),
+        written_at: "2026-12-26T00:01:00Z".into(),
+    };
+    AnswerStore::reply(&store, &repo, "ws", "one", &first).unwrap();
+    assert_eq!(
+        AnswerStore::load(&store, &repo, "ws").unwrap()["one"],
+        first
+    );
+    let replaced = FeedbackAnswer {
+        body: "Otra".into(),
+        ..first.clone()
+    };
+    AnswerStore::reply(&store, &repo, "ws", "one", &replaced).unwrap();
+    assert_eq!(
+        AnswerStore::load(&store, &repo, "ws").unwrap()["one"],
+        replaced
+    );
+
+    AnswerStore::reply(&store, &repo, "ws", "two", &second).unwrap();
+    assert_eq!(AnswerStore::load(&store, &repo, "ws").unwrap().len(), 2);
+    let one_left = WorkspaceReview {
+        sent_comments: vec![sent("one")],
+        ..review.clone()
+    };
+    save_review(&store, &repo, "ws", &one_left);
+    let unknown = FeedbackAnswer {
+        body: "Tarde".into(),
+        written_at: "2026-12-26T00:02:00Z".into(),
+    };
+    let error = AnswerStore::reply(&store, &repo, "ws", "two", &unknown).unwrap_err();
+    assert!(matches!(error, PortError::UnknownSentComment));
+    assert!(
+        AnswerStore::load(&store, &repo, "ws")
+            .unwrap()
+            .contains_key("two"),
+        "a rejected answer writes nothing"
+    );
+    AnswerStore::reply(&store, &repo, "ws", "one", &replaced).unwrap();
+    let stored = AnswerStore::load(&store, &repo, "ws").unwrap();
+    assert!(!stored.contains_key("two"), "resolved answers are pruned");
+    assert_eq!(stored["one"], replaced);
+
+    let file =
+        workspace_dir(dir.path(), "demo", "/tmp/one/demo", "ws").join("feedback-answers.json");
+    fs::write(&file, "{broken").unwrap();
+    let error = AnswerStore::load(&store, &repo, "ws").unwrap_err();
+    assert!(matches!(error, PortError::InvalidData(_)));
+    assert!(error.to_string().contains("feedback-answers.json"));
+    assert_eq!(load_review(&store, &repo, "ws"), one_left);
+    save_review(&store, &repo, "ws", &one_left);
 }

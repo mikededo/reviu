@@ -18,7 +18,7 @@ use reviu_core::ports::{
 use zgx_script::ScriptHost;
 use zgx_script::testing::TestApp;
 
-use super::{Desktop, NoThreads, install};
+use super::{Desktop, NoAnswers, NoThreads, install};
 
 const FIXTURE: &str = r#"
 local store = ui.shared("app.model", nil :: any)
@@ -452,6 +452,7 @@ fn mount_with_config(
         vcs,
         reviews: reviews as Arc<dyn ReviewStore>,
         guides: Arc::new(FakeGuides) as Arc<dyn GuideStore>,
+        answers: Arc::new(NoAnswers),
         threads: Arc::new(NoThreads) as Arc<dyn Threads>,
         settings: settings as Arc<dyn SettingsStore>,
         config,
@@ -1289,6 +1290,7 @@ fn failed_draft_save_keeps_the_project_open_until_a_successful_retry() {
             id: "local".into(),
             body: "before".into(),
             target: Target::File(RepoPath::new("a.rs")),
+            reply_to: None,
             made_at: CommitId::new("a-head"),
         }],
         ..Default::default()

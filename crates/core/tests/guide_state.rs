@@ -213,6 +213,8 @@ struct FakeGuides {
     log: CallLog,
 }
 
+impl reviu_core::ports::AnswerStore for FakeGuides {}
+
 impl GuideStore for FakeGuides {
     fn load(&self, _repo: &Repo, workspace: &str) -> Result<Option<Guide>, PortError> {
         self.log.push(format!("guide.load:{workspace}"));
@@ -400,6 +402,7 @@ impl Harness {
             vcs: self.vcs.clone(),
             reviews: self.reviews.clone(),
             guides: self.guides.clone(),
+            answers: self.guides.clone() as Arc<dyn reviu_core::ports::AnswerStore>,
             threads: self.threads.clone(),
             settings: Arc::new(FakeSettings),
             config: Arc::new(NoConfig),
@@ -2523,6 +2526,7 @@ fn revealing_a_guide_comment_resolves_its_containing_stop_even_before_the_guide_
                 title: "Ya no está".into(),
             },
             body: "Revisar".into(),
+            reply_to: None,
             made_at: reviu_core::domain::workspace::CommitId::new("a-head"),
         });
     let revealable: Vec<(String, bool)> = view::review_preview(&state)

@@ -172,7 +172,8 @@ end
 local function buffer(target: any, op: string, body: string?): any
 	return ui.call_sync("draft.buffer", {
 		op = op, workspace = target.workspace_key,
-		place = if target.mode == "edit" then `diff:edit:{target.id}` else nil,
+		place = if target.mode == "edit" then `diff:edit:{target.id}`
+			elseif target.mode == "reply" then `diff:reply:{target.reply_to}` else nil,
 		diff = if target.mode == "create" then target else nil,
 		body = body, original = target.original_body or "",
 	})
@@ -311,7 +312,7 @@ local function draft_title(draft: any): string
 end
 
 local function draft_key(draft: any): string
-	return `{draft.id}|{draft.side}|{draft_path(draft)}|{tostring(draft.start)}|{tostring(draft["end"])}|{tostring(draft.outdated)}|{tostring(draft.point)}|{draft_title(draft)}|{draft_body(draft)}`
+	return `{draft.id}|{draft.side}|{draft_path(draft)}|{tostring(draft.start)}|{tostring(draft["end"])}|{tostring(draft.outdated)}|{tostring(draft.point)}|{draft_title(draft)}|{draft_body(draft)}|{tostring(draft.reply_to)}`
 end
 
 local function draft_label(draft: any): string
@@ -346,10 +347,13 @@ end
 local function target_label(target: any): string
 	local path = if type(target) == "table" and type(target.path) == "string" then target.path else ""
 	local range = target_range(target)
+	local title = if type(target) == "table" and type(target.title) == "string" then target.title else ""
 	if path ~= "" and range ~= "" then
 		return `{path} · {range}`
 	elseif path ~= "" then
 		return path
+	elseif title ~= "" then
+		return title
 	end
 	return range
 end
@@ -420,6 +424,9 @@ end
 
 local function inline_anchor_row(target: any, snapshot: any): number?
 	if type(target) ~= "table" or type(snapshot) ~= "table" then
+		return nil
+	end
+	if target.mode == "reply" then
 		return nil
 	end
 	if target.side ~= "old" and target.side ~= "new" then
@@ -602,8 +609,16 @@ local function close_composer()
 end
 
 local function park_composer()
-	keep_body(target_state:peek())
+	local target = target_state:peek()
+	keep_body(target)
 	close_composer()
+	if type(target) == "table" and target.mode == "reply" and session_dispatch then
+		session_dispatch("park_reply", {
+			workspace = target.workspace,
+			workspace_key = target.workspace_key,
+			id = target.reply_to,
+		})
+	end
 end
 
 local function trim_body(body: string): string
@@ -717,6 +732,49 @@ local function resolve_all_sent(read: () -> any, dispatch: Dispatch)
 		workspace = workspace,
 		workspace_key = workspace_key,
 	})
+end
+
+local function reply_sent(item: any, path: string?, read: () -> any)
+	local snapshot = read()
+	local workspace = workspace_of(snapshot)
+	local workspace_key = snapshot_key(snapshot)
+	if
+		workspace == ""
+		or workspace_key == ""
+		or type(item) ~= "table"
+		or type(item.id) ~= "string"
+	then
+		return
+	end
+	activate_scope(workspace_key)
+	local current = target_state:peek()
+	if type(current) == "table" then
+		if current.mode == "reply" and current.reply_to == item.id then
+			return
+		end
+		park_composer()
+	end
+	anchor:set(nil)
+	selection:set(nil)
+	pending_state:set(nil)
+	local target = {
+		mode = "reply",
+		reply_to = item.id,
+		original_body = "",
+		workspace_key = workspace_key,
+		workspace = workspace,
+		base = if type(snapshot.base) == "string" then snapshot.base else "",
+		head = if type(snapshot.head) == "string" then snapshot.head else "",
+		path = if type(path) == "string" then path else "",
+		side = item.side,
+		start = item.start,
+		["end"] = item["end"],
+		title = item.stop_title or item.title or "",
+	}
+	body_state:set(take_body(target))
+	target_state:set(target)
+	new_composer_session()
+	remember_composer_focus()
 end
 
 local NOTE_SAVE_DELAY = 600
@@ -893,6 +951,25 @@ local function try_save(read: () -> any, dispatch: Dispatch)
 		})
 		return
 	end
+	if target.mode == "reply" then
+		local seen = seen_draft_ids(snap)
+		dispatch("add_reply_draft", {
+			workspace = target.workspace,
+			workspace_key = workspace_key,
+			sent_id = target.reply_to,
+			body = body,
+		})
+		pending_state:set({
+			mode = "reply",
+			workspace = target.workspace,
+			workspace_key = workspace_key,
+			reply_to = target.reply_to,
+			body = trimmed,
+			raw_body = body,
+			seen = seen,
+		})
+		return
+	end
 	local seen = seen_draft_ids(snap)
 	dispatch(if target.side == nil then "add_file_draft" else "add_draft", {
 		workspace = target.workspace,
@@ -935,6 +1012,13 @@ local function pending_confirmed(pending: any, snapshot: any): boolean
 				if draft.id == pending.id and draft.body == pending.body then
 					return true
 				end
+			elseif pending.mode == "reply" then
+				if not pending.seen[draft.id]
+					and draft.reply_to == pending.reply_to
+					and draft.body == pending.body
+				then
+					return true
+				end
 			elseif
 				not pending.seen[draft.id]
 				and draft.path == pending.path
@@ -963,6 +1047,9 @@ local function pending_matches_composer(pending: any): boolean
 	end
 	if pending.mode == "edit" then
 		return current.id == pending.id and current.workspace == pending.workspace
+	end
+	if pending.mode == "reply" then
+		return current.reply_to == pending.reply_to and current.workspace == pending.workspace
 	end
 	return current.workspace == pending.workspace
 		and current.path == pending.path
@@ -1116,6 +1203,17 @@ local function list_card(item: any, path: string?, read: () -> any, dispatch: Di
 				color = "$text.secondary",
 			} else nil,
 		},
+		if type(item.reply_to) == "string" and item.reply_to ~= "" then ui.row {
+			w_full = true,
+			px = "$reviu.space.compact",
+			pt = "$reviu.space.compact",
+			ui.text {
+				id = `comment-list-reply-{id}`,
+				"En respuesta a tu comentario enviado",
+				text_size = "$font.size.xs",
+				color = "$reviu.mine.text",
+			},
+		} else nil,
 		ui.text {
 			item.body,
 			literal = true,
@@ -1201,7 +1299,7 @@ local function file_group(group: any, read: () -> any, dispatch: Dispatch): Node
 end
 
 local function sent_key(item: any): string
-	return `{item.id}|{item.body or ""}|{item.range or ""}|{item.stop_title or ""}|{tostring(item.code)}|{tostring(item.revealable)}`
+	return `{item.id}|{item.body or ""}|{item.answer or ""}|{item.range or ""}|{item.stop_title or ""}|{tostring(item.code)}|{tostring(item.revealable)}`
 end
 
 local function sent_card(item: any, path: string?, read: () -> any, dispatch: Dispatch): Node
@@ -1257,6 +1355,37 @@ local function sent_card(item: any, path: string?, read: () -> any, dispatch: Di
 			line_height = "$font.line.md",
 			color = "$text.secondary",
 		},
+		if type(item.answer) == "string" and item.answer ~= "" then ui.column {
+			id = `sent-answer-{id}`,
+			w_full = true,
+			px = "$reviu.space.compact",
+			pb = "$space.3",
+			ui.column {
+				w_full = true,
+				gap = "$space.1",
+				px = "$space.4",
+				py = "$space.3",
+				bg = "$surface.sunken",
+				rounded = "$radius.md",
+				ui.text {
+					id = `sent-answer-label-{id}`,
+					"Respuesta",
+					text_size = "$font.size.xs",
+					weight = "$font.weight.medium",
+					color = "$text.tertiary",
+				},
+				ui.text {
+					id = `sent-answer-body-{id}`,
+					item.answer,
+					literal = true,
+					wrap = true,
+					w_full = true,
+					text_size = "$font.size.md",
+					line_height = "$font.line.md",
+					color = "$text.primary",
+				},
+			},
+		} else nil,
 		ui.row {
 			w_full = true,
 			items = "center",
@@ -1278,6 +1407,18 @@ local function sent_card(item: any, path: string?, read: () -> any, dispatch: Di
 				ui.text { "El código ha cambiado", text_size = "$font.size.xs", color = "$warning" },
 			} else nil,
 			ui.div { grow = 1, min_w = 0 },
+			if type(item.answer) == "string" and item.answer ~= "" then Action {
+				tone = "inline",
+				id = `sent-reply-{id}`,
+				label = "Contestar al comentario",
+				text = "Contestar",
+				disabled = function(): boolean
+					return not review_editable(read())
+				end,
+				on_click = function()
+					reply_sent(item, path, read)
+				end,
+			} else nil,
 			Action {
 				tone = "inline",
 				id = `sent-resolve-{id}`,
@@ -1638,8 +1779,16 @@ local function composer_body(
 		local target = target_state:get() or closing_target:get()
 		return type(target) == "table" and target.mode == "edit"
 	end
+	local replying = function(): boolean
+		local target = target_state:get() or closing_target:get()
+		return type(target) == "table" and target.mode == "reply"
+	end
+	local stays_open = function(): boolean
+		local target = target_state:get() or closing_target:get()
+		return type(target) == "table" and target.mode ~= "create"
+	end
 	local visible = ui.computed(function(): boolean
-		return composer_progress:get() > 0 and (in_code() or editing())
+		return composer_progress:get() > 0 and (in_code() or stays_open())
 	end)
 	ui.effect(function()
 		local session = composer_session:get()
@@ -1666,7 +1815,8 @@ local function composer_body(
 		ref = composer_ref,
 		role = "group",
 		label = function(): string
-			return if editing() then "Editar comentario" else "Nuevo comentario"
+			return if replying() then "Contestar comentario"
+				elseif editing() then "Editar comentario" else "Nuevo comentario"
 		end,
 		on_focus = function() focus_reserved_for_reader = false end,
 		on_key = function(e: KeyEvent): boolean
@@ -1708,7 +1858,8 @@ local function composer_body(
 					if type(target) ~= "table" then
 						return ""
 					end
-					local lead = if target.mode == "edit" then "Editar comentario" else "Nuevo comentario"
+					local lead = if target.mode == "reply" then "Contestar comentario"
+						elseif target.mode == "edit" then "Editar comentario" else "Nuevo comentario"
 					return if target_label(target) ~= "" then `{lead} ·` else lead
 				end,
 				literal = true,
@@ -1739,9 +1890,12 @@ local function composer_body(
 			ref = input_ref,
 			value = body_state,
 			label = function(): string
-				return if editing() then "Editar comentario" else "Comentario"
+				return if replying() then "Respuesta"
+					elseif editing() then "Editar comentario" else "Comentario"
 			end,
-			placeholder = "Escribe un comentario…",
+			placeholder = function(): string
+				return if replying() then "Escribe tu respuesta…" else "Escribe un comentario…"
+			end,
 			wrap = true,
 			h = COMPOSER_INPUT_H,
 			w_full = true,
@@ -2207,7 +2361,7 @@ end
 local function compose(target: Target, first: Target?)
 	activate_scope(target.workspace_key)
 	local current = target_state:peek()
-	if type(current) == "table" and (current.mode == "edit" or current.side == nil) then
+	if type(current) == "table" and (current.mode ~= "create" or current.side == nil) then
 		return
 	end
 	local selected = {

@@ -2335,6 +2335,7 @@ mod tests {
                 old_path: None,
             }),
             body: "review".into(),
+            reply_to: None,
             made_at: CommitId::new("head"),
         });
         let revealed = BTreeMap::new();

@@ -16,7 +16,7 @@ use reviu_core::domain::review::WorkspaceReview;
 use reviu_core::domain::workspace::{
     ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace, WorkspaceKind,
 };
-use reviu_core::ports::Snapshot;
+use reviu_core::ports::{AnswerStore, Snapshot};
 
 fn repo() -> Repo {
     Repo {
@@ -1474,6 +1474,8 @@ impl reviu_core::ports::Vcs for FakeVcs {
 
 struct EmptyStore;
 
+impl reviu_core::ports::AnswerStore for EmptyStore {}
+
 impl reviu_core::ports::ReviewStore for EmptyStore {
     fn load(
         &self,
@@ -1606,6 +1608,7 @@ fn run_effect_lists_files_and_reads_content() {
         vcs: vcs.clone(),
         reviews: store.clone(),
         guides: store.clone(),
+        answers: store.clone() as Arc<dyn AnswerStore>,
         threads: store.clone(),
         settings: store,
         config: Arc::new(NoConfig),

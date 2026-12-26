@@ -37,6 +37,15 @@ Opening never discards your work. If there is feedback Reviu could not save, the
 
 All of them take `--workspace <path>`. A draft that does not pass validation never replaces the guide you already have.
 
+## `reviu feedback`
+
+| Command | What it does |
+| --- | --- |
+| `reviu feedback list` | Lists the unresolved sent comments with their id, location, text and answer |
+| `reviu feedback reply <id> <text>` | Stores the answer to one sent comment |
+
+Both take `--workspace <path>`, and `-` as `<text>` reads the answer from stdin. Replying again replaces the earlier answer. Empty text, an unknown id or a resolved comment is an error that writes nothing and points to `reviu feedback list`. Answering does not write the review file, works with the Reviu window open or closed, and never resolves the comment. Answers live in `feedback-answers.json` in the workspace's folder beside `guide-plan.json`.
+
 ## Tell your agent
 
 Add something like this to the instructions your agent reads:

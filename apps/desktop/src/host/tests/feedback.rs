@@ -182,8 +182,26 @@ fn keyboard_picker_and_send_follow_the_selected_thread_and_show_a_receipt() {
     app.frames(1);
 
     let message = reviu_core::app::view::review_preview(&desktop.state.borrow()).message;
+    assert_eq!(
+        message,
+        "Feedback de revisión · a (rev bbbbbbbbbbbb)\n\nNota general\nRevisa este cambio."
+    );
+    let thread_text = {
+        let state = desktop.state.borrow();
+        let head = state
+            .open
+            .as_ref()
+            .and_then(|open| open.diff.ready())
+            .map(|diff| diff.range.head.clone())
+            .expect("diff loaded");
+        reviu_core::app::view::thread_message(&state, &head)
+    };
+    assert_eq!(thread_text, message);
     app.click("feedback-copy");
-    assert_eq!(app.desktop.as_ref().unwrap().clipboard(), message);
+    assert_eq!(
+        app.desktop.as_ref().unwrap().clipboard(),
+        "Feedback de revisión · a (rev bbbbbbbbbbbb)\n\nNota general\nRevisa este cambio."
+    );
     assert_eq!(app.text("feedback-copy-hint"), "Copiado");
     app.click("comments-close");
     app.frames(20);
@@ -228,7 +246,7 @@ fn keyboard_picker_and_send_follow_the_selected_thread_and_show_a_receipt() {
     assert!(!app.shown("feedback-picker"));
     let sent = threads.messages.lock().unwrap();
     assert_eq!(sent.len(), 1);
-    assert_eq!(sent[0], ("two".to_string(), message));
+    assert_eq!(sent[0], ("two".to_string(), thread_text));
 }
 
 #[test]
@@ -331,6 +349,7 @@ fn command_enter_saves_a_code_edit_instead_of_sending_an_enabled_review() {
             id: "editing".into(),
             target: Target::File(RepoPath::new("a.rs")),
             body: "Versión original".into(),
+            reply_to: None,
             made_at: CommitId::new("bbbbbbbbbbbb2222"),
         });
     let threads = Arc::new(ThreadsFake {
@@ -376,6 +395,7 @@ fn save_open_edit_after_delivery(visit_home: bool) {
         id: "editing".into(),
         target: Target::File(RepoPath::new("a.rs")),
         body: "Versión enviada".into(),
+        reply_to: None,
         made_at: CommitId::new("bbbbbbbbbbbb2222"),
     };
     Arc::get_mut(&mut harness.reviews)
@@ -521,6 +541,7 @@ fn delivery_outcome_survives_review_reads_and_only_a_saved_receipt_closes() {
                         id: "submitted".into(),
                         target: Target::File(RepoPath::new("a.rs")),
                         body: "Comentario enviado".into(),
+                        reply_to: None,
                         made_at: CommitId::new("bbbbbbbbbbbb2222"),
                     });
                 let (threads, started, unblock) = gated();
@@ -648,6 +669,7 @@ fn sent_deliveries_survive_edits_deferral_and_repair() {
                         id: "draft".into(),
                         target: Target::File(RepoPath::new("a.rs")),
                         body: "Original".into(),
+                        reply_to: None,
                         made_at: CommitId::new("bbbbbbbbbbbb2222"),
                     }],
                     ..WorkspaceReview::default()

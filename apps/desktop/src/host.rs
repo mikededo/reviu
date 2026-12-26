@@ -47,6 +47,12 @@ mod update;
 mod watch;
 
 #[cfg(test)]
+pub(crate) struct NoAnswers;
+
+#[cfg(test)]
+impl reviu_core::ports::AnswerStore for NoAnswers {}
+
+#[cfg(test)]
 pub(crate) struct NoThreads;
 
 #[cfg(test)]
@@ -2891,9 +2897,11 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "mark_selected_seen" => Some(Msg::MarkSelectedSeen),
         "add_draft" => drafts::parse_add_draft(state, value?),
         "add_file_draft" => drafts::parse_add_file_draft(state, value?),
+        "add_reply_draft" => drafts::parse_add_reply_draft(state, value?),
         "edit_draft" => drafts::parse_edit_draft(state, value?),
         "scroll_to_draft" => drafts::parse_scroll_to_draft(state, value?),
         "reveal_draft" => drafts::parse_reveal_draft(state, value?),
+        "park_reply" => drafts::parse_park_reply(state, value?),
         "resolve_sent_comment" => drafts::parse_resolve_sent_comment(state, value?),
         "resolve_all_sent" => drafts::parse_resolve_all_sent(state, value?),
         "reveal_sent_comment" => drafts::parse_reveal_sent(state, value?),

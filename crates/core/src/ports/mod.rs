@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -7,7 +8,7 @@ use crate::domain::config::Config;
 use crate::domain::diff::Diff;
 use crate::domain::files::{FileBlame, FileContent};
 use crate::domain::guide::Guide;
-use crate::domain::review::WorkspaceReview;
+use crate::domain::review::{FeedbackAnswer, WorkspaceReview};
 use crate::domain::settings::Settings;
 use crate::domain::workspace::{
     CommitId, HistoryCommit, RefsVersion, Repo, RepoPath, StackGraph, Workspace, WorkspaceLayout,
@@ -39,6 +40,8 @@ pub enum PortError {
     ThreadAwaitingUser,
     #[error("the message was used as an answer to a thread question")]
     ThreadAnswered,
+    #[error("unknown or resolved sent comment")]
+    UnknownSentComment,
     #[error("thread delivery could not be confirmed")]
     ThreadDeliveryUnknown,
 }
@@ -151,6 +154,26 @@ pub trait ReviewStore: Send + Sync {
     fn load(&self, repo: &Repo, workspace: &str) -> Result<WorkspaceReview, PortError>;
     fn save(&self, repo: &Repo, workspace: &str, review: &WorkspaceReview)
     -> Result<(), PortError>;
+}
+
+pub trait AnswerStore: Send + Sync {
+    fn load(
+        &self,
+        _repo: &Repo,
+        _workspace: &str,
+    ) -> Result<BTreeMap<String, FeedbackAnswer>, PortError> {
+        Ok(BTreeMap::new())
+    }
+    /// Store one answer after dropping any whose comment left the review; one written while its comment is resolved is harmless and pruned next.
+    fn reply(
+        &self,
+        _repo: &Repo,
+        _workspace: &str,
+        _id: &str,
+        _answer: &FeedbackAnswer,
+    ) -> Result<(), PortError> {
+        Ok(())
+    }
 }
 
 pub trait GuideStore: Send + Sync {

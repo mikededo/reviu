@@ -66,6 +66,10 @@ fn draft_value(draft: &DraftView) -> Value {
             "title",
             draft.title.as_deref().map_or(Value::Nil, Value::from),
         ),
+        (
+            "reply_to",
+            draft.reply_to.as_deref().map_or(Value::Nil, Value::from),
+        ),
     ])
 }
 

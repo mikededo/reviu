@@ -13,7 +13,7 @@ use reviu_core::app::state::{
 };
 use reviu_core::domain::diff::{Diff, parse_git_patch};
 use reviu_core::domain::guide::Guide;
-use reviu_core::domain::review::WorkspaceReview;
+use reviu_core::domain::review::{FeedbackAnswer, WorkspaceReview};
 use reviu_core::domain::settings::{DiffLayout, Settings, ThemeChoice};
 use reviu_core::domain::workspace::{
     ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace,
@@ -132,6 +132,7 @@ struct FakeReviewStore {
     handoffs: BTreeMap<PathBuf, String>,
     load: Result<WorkspaceReview, String>,
     save: Result<(), String>,
+    saved: Mutex<Vec<(String, WorkspaceReview)>>,
     log: CallLog,
 }
 
@@ -150,15 +151,39 @@ impl ReviewStore for FakeReviewStore {
         &self,
         _repo: &Repo,
         workspace: &str,
-        _review: &WorkspaceReview,
+        review: &WorkspaceReview,
     ) -> Result<(), PortError> {
         self.log.push(format!("review.save:{workspace}"));
-        self.save.clone().map_err(port_err)
+        match &self.save {
+            Ok(()) => {
+                self.saved
+                    .lock()
+                    .expect("saved lock")
+                    .push((workspace.to_string(), review.clone()));
+                Ok(())
+            }
+            Err(text) => Err(port_err(text.clone())),
+        }
     }
 }
 
 struct FakeGuideStore {
     log: CallLog,
+    answers: Mutex<Result<BTreeMap<String, FeedbackAnswer>, String>>,
+}
+
+impl reviu_core::ports::AnswerStore for FakeGuideStore {
+    fn load(
+        &self,
+        _repo: &Repo,
+        _workspace: &str,
+    ) -> Result<BTreeMap<String, FeedbackAnswer>, PortError> {
+        self.answers
+            .lock()
+            .expect("answers lock")
+            .clone()
+            .map_err(port_err)
+    }
 }
 
 impl GuideStore for FakeGuideStore {
@@ -275,6 +300,7 @@ impl Harness {
             vcs: self.vcs.clone(),
             reviews: self.reviews.clone(),
             guides: self.guides.clone(),
+            answers: self.guides.clone() as Arc<dyn reviu_core::ports::AnswerStore>,
             threads: self.threads.clone(),
             settings: self.settings.clone(),
             config: Arc::new(NoConfig),
@@ -357,9 +383,13 @@ fn new_harness() -> Harness {
             handoffs: BTreeMap::new(),
             load: Ok(WorkspaceReview::default()),
             save: Ok(()),
+            saved: Mutex::new(Vec::new()),
             log: log.clone(),
         }),
-        guides: Arc::new(FakeGuideStore { log: log.clone() }),
+        guides: Arc::new(FakeGuideStore {
+            log: log.clone(),
+            answers: Mutex::new(Ok(BTreeMap::new())),
+        }),
         threads: Arc::new(FakeThreads {
             threads: Ok(vec![thread("t1")]),
             log: log.clone(),
@@ -1029,4 +1059,297 @@ fn a_launch_failure_explains_which_app_failed() {
     );
     assert!(update(&mut state, failed).is_empty());
     assert_eq!(state.notice.unwrap().text, "No se pudo abrir en Zed");
+}
+
+fn answer_test_sent(id: &str) -> reviu_core::domain::review::SentComment {
+    use reviu_core::domain::review::{Comment, SentComment, Target};
+    SentComment {
+        id: id.to_string(),
+        comment: Comment {
+            id: id.to_string(),
+            target: Target::File(RepoPath::new("a.rs")),
+            body: "Comentario".into(),
+            reply_to: None,
+            made_at: CommitId::new("a-head"),
+        },
+        head: CommitId::new("a-head"),
+        thread: "thread".into(),
+    }
+}
+
+#[test]
+fn answers_load_on_open_keep_shown_and_drop_stale_reads() {
+    use reviu_core::app::state::feedback::FeedbackMsg;
+    use reviu_core::domain::review::{Comment, Target, WorkspaceReview};
+
+    let mut harness = new_harness();
+    let review = WorkspaceReview {
+        drafts: vec![Comment {
+            id: "draft".into(),
+            target: Target::File(RepoPath::new("a.rs")),
+            body: "Borrador".into(),
+            reply_to: None,
+            made_at: CommitId::new("a-head"),
+        }],
+        sent_comments: vec![answer_test_sent("sent")],
+        ..WorkspaceReview::default()
+    };
+    let answers = BTreeMap::from([(
+        "sent".to_string(),
+        FeedbackAnswer {
+            body: "Claro".into(),
+            written_at: "2026-12-26T00:00:00Z".into(),
+        },
+    )]);
+    Arc::get_mut(&mut harness.guides).unwrap().answers = Mutex::new(Ok(answers));
+    let guides = harness.guides.clone();
+    let ports = harness.ports();
+    let mut state = AppState::new();
+    update(&mut state, Msg::SettingsLoaded(Ok(Settings::default())));
+    let entry = |name: &str, review: WorkspaceReview| WorkspaceEntry {
+        workspace: workspace(name),
+        review,
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    };
+    let b_review = WorkspaceReview {
+        sent_comments: vec![answer_test_sent("sent")],
+        ..WorkspaceReview::default()
+    };
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((
+            repo(),
+            vec![entry("a", review.clone()), entry("b", b_review)],
+        ))),
+    );
+    let effects = update(&mut state, Msg::OpenWorkspace("a".into()));
+    let load = effects
+        .iter()
+        .find(|effect| matches!(effect, Effect::LoadAnswers { .. }))
+        .cloned()
+        .expect("answers load on open");
+    update(&mut state, run_effect(&ports, load));
+    let preview = reviu_core::app::view::review_preview(&state);
+    assert_eq!(
+        preview.sent.files[0].items[0].answer.as_deref(),
+        Some("Claro")
+    );
+
+    update(&mut state, Msg::Feedback(FeedbackMsg::Open));
+    let version = state.feedback_version();
+    *guides.answers.lock().unwrap() = Err("unreadable".into());
+    let next = state
+        .background_reads(0)
+        .into_iter()
+        .find(|effect| matches!(effect, Effect::LoadAnswers { .. }))
+        .expect("background pass watches answers");
+    let msg = run_effect(&ports, next);
+    assert!(state.accept_background(msg).is_none());
+    assert_eq!(
+        reviu_core::app::view::review_preview(&state).sent.files[0].items[0]
+            .answer
+            .as_deref(),
+        Some("Claro"),
+        "an unreadable answers file keeps the answers already shown"
+    );
+    assert_eq!(state.feedback_version(), version);
+    assert_eq!(state.workspaces[0].review, review);
+    assert!(state.workspaces[0].review_error.is_none());
+    assert!(state.notice.is_none());
+
+    *guides.answers.lock().unwrap() = Ok(BTreeMap::from([(
+        "sent".to_string(),
+        FeedbackAnswer {
+            body: "Tarde".into(),
+            written_at: "2026-12-26T00:00:01Z".into(),
+        },
+    )]));
+    let late = state
+        .background_reads(0)
+        .into_iter()
+        .find(|effect| matches!(effect, Effect::LoadAnswers { .. }))
+        .expect("a slow read starts");
+    let late_msg = run_effect(&ports, late);
+    *guides.answers.lock().unwrap() = Ok(BTreeMap::from([(
+        "sent".to_string(),
+        FeedbackAnswer {
+            body: "Actual".into(),
+            written_at: "2026-12-26T00:00:02Z".into(),
+        },
+    )]));
+    let current = state
+        .background_reads(0)
+        .into_iter()
+        .find(|effect| matches!(effect, Effect::LoadAnswers { .. }))
+        .expect("a newer read starts");
+    let current_msg = run_effect(&ports, current);
+    assert!(state.accept_background(current_msg).is_some());
+    assert_eq!(
+        reviu_core::app::view::review_preview(&state).sent.files[0].items[0]
+            .answer
+            .as_deref(),
+        Some("Actual")
+    );
+    assert!(state.accept_background(late_msg).is_none());
+    assert_eq!(
+        reviu_core::app::view::review_preview(&state).sent.files[0].items[0]
+            .answer
+            .as_deref(),
+        Some("Actual"),
+        "a late non-empty answer does not replace a different current one"
+    );
+
+    let stale_effect = {
+        let effects = update(&mut state, Msg::OpenWorkspace("a".into()));
+        effects
+            .iter()
+            .find(|effect| matches!(effect, Effect::LoadAnswers { .. }))
+            .cloned()
+            .expect("answers load for a")
+    };
+    let stale_msg = run_effect(&ports, stale_effect);
+    update(&mut state, Msg::OpenWorkspace("b".into()));
+    assert!(update(&mut state, stale_msg).is_empty());
+    update(
+        &mut state,
+        Msg::EditDraft {
+            workspace: "a".into(),
+            id: "draft".into(),
+            body: "Sigue editable".into(),
+        },
+    );
+}
+
+#[test]
+fn answer_background_reads_only_bump_on_change_and_survive_a_cleaned_guide() {
+    use reviu_core::app::state::feedback::FeedbackMsg;
+    use reviu_core::domain::review::WorkspaceReview;
+
+    let harness = new_harness();
+    let guides = harness.guides.clone();
+    let ports = harness.ports();
+    let mut state = AppState::new();
+    update(&mut state, Msg::SettingsLoaded(Ok(Settings::default())));
+    let review = WorkspaceReview {
+        sent_comments: vec![answer_test_sent("sent")],
+        ..WorkspaceReview::default()
+    };
+    let entry = |name: &str, review: WorkspaceReview| WorkspaceEntry {
+        workspace: workspace(name),
+        review,
+        review_error: None,
+        threads: Vec::new(),
+        stats: Load::Idle,
+    };
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((
+            repo(),
+            vec![entry("a", review), entry("b", WorkspaceReview::default())],
+        ))),
+    );
+    let effects = update(&mut state, Msg::OpenWorkspace("a".into()));
+    let initial = effects
+        .iter()
+        .find(|effect| matches!(effect, Effect::LoadAnswers { .. }))
+        .cloned()
+        .expect("answers load on open");
+    update(&mut state, run_effect(&ports, initial));
+    let baseline = state.feedback_version();
+
+    for missing in [true, false] {
+        *guides.answers.lock().unwrap() = if missing {
+            Ok(BTreeMap::new())
+        } else {
+            Err("unreadable".into())
+        };
+        for _ in 0..2 {
+            let effect = state
+                .background_reads(0)
+                .into_iter()
+                .find(|effect| matches!(effect, Effect::LoadAnswers { .. }))
+                .expect("background pass reads answers");
+            let msg = run_effect(&ports, effect);
+            assert!(state.accept_background(msg).is_none());
+            assert_eq!(state.feedback_version(), baseline);
+        }
+    }
+
+    let shown = BTreeMap::from([(
+        "sent".to_string(),
+        FeedbackAnswer {
+            body: "Claro".into(),
+            written_at: "2026-12-26T00:00:00Z".into(),
+        },
+    )]);
+    *guides.answers.lock().unwrap() = Ok(shown);
+    let effect = state
+        .background_reads(0)
+        .into_iter()
+        .find(|effect| matches!(effect, Effect::LoadAnswers { .. }))
+        .expect("answer arrives");
+    let msg = run_effect(&ports, effect);
+    assert!(state.accept_background(msg).is_some());
+    assert_eq!(
+        reviu_core::app::view::review_preview(&state).sent.files[0].items[0]
+            .answer
+            .as_deref(),
+        Some("Claro")
+    );
+    let changed = state.feedback_version();
+    for _ in 0..2 {
+        let effect = state
+            .background_reads(0)
+            .into_iter()
+            .find(|effect| matches!(effect, Effect::LoadAnswers { .. }))
+            .expect("background pass reads answers");
+        let msg = run_effect(&ports, effect);
+        assert!(state.accept_background(msg).is_none());
+        assert_eq!(
+            state.feedback_version(),
+            changed,
+            "an unchanged read is quiet"
+        );
+    }
+
+    update(
+        &mut state,
+        Msg::GuideSettled {
+            repo: repo(),
+            workspace: workspace("a"),
+            result: Ok(true),
+        },
+    );
+    update(&mut state, Msg::Feedback(FeedbackMsg::Open));
+    *guides.answers.lock().unwrap() = Ok(BTreeMap::from([(
+        "sent".to_string(),
+        FeedbackAnswer {
+            body: "Después".into(),
+            written_at: "2026-12-26T00:00:03Z".into(),
+        },
+    )]));
+    let effect = state
+        .background_reads(0)
+        .into_iter()
+        .find(|effect| matches!(effect, Effect::LoadAnswers { .. }))
+        .expect("answers are read after the guide was cleaned up");
+    let msg = run_effect(&ports, effect);
+    assert!(state.accept_background(msg).is_some());
+    assert_eq!(
+        reviu_core::app::view::review_preview(&state).sent.files[0].items[0]
+            .answer
+            .as_deref(),
+        Some("Después")
+    );
+
+    update(&mut state, Msg::OpenWorkspace("b".into()));
+    assert!(
+        !state
+            .background_reads(0)
+            .iter()
+            .any(|effect| matches!(effect, Effect::LoadAnswers { .. })),
+        "a workspace without sent comments does not read answers"
+    );
 }

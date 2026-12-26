@@ -25,11 +25,13 @@ src/checkout/total.ts:L19
 Pon nombre a este cálculo: el resumen también necesita saber cuánto queda por pagar antes del envío.
 ```
 
-If you do not use T3 Code, **Copiar** gives you the same text to paste wherever your agent is.
+If you do not use T3 Code, **Copiar** copies the review text without the ids and instructions that sending to a thread adds, to paste wherever your agent is.
 
 ## Check the sent comments
 
 Once delivery is confirmed, the sent comments move under **Enviados** in the same panel, grouped by file with their range and text. They stay there until you mark them **Resuelto**, one by one or with **Resolver todos**. A sent comment does not count as a draft, is not sent again and does not keep the workspace open.
+
+Comments sent to a thread from a workspace with its own checkout carry an id in the message the agent received. The agent answers one from the command line with `reviu feedback reply <id> "<answer>" --workspace <path>`; Reviu shows the answer under that comment as **Respuesta** while the panel is open. Answering never resolves the comment: only **Resuelto** does. When a comment has an answer, **Contestar** opens the same comment editor in the docked composer and saves a draft on the same target. That draft shows **En respuesta a tu comentario enviado** and is sent with the reference to the answer; the original sent comment stays under **Enviados** until you resolve it.
 
 Click a sent comment to go back to its place, even if its lines have moved. The card keeps the original line numbers. Reviu says **El código ha cambiado** only when the original range is loaded and the text no longer appears in the loaded lines. If the comparison cannot tell, the card shows no warning. Comments on the guide appear there too.
 

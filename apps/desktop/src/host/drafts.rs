@@ -307,6 +307,20 @@ fn parse_code_key(value: &Value) -> Option<CodeKey> {
     }
 }
 
+pub(super) fn parse_add_reply_draft(state: &AppState, value: &Value) -> Option<Msg> {
+    let workspace = field_text(value, "workspace")?.to_string();
+    let workspace_key = field_text(value, "workspace_key")?;
+    if !matches_active_workspace(state, &workspace, workspace_key) {
+        return None;
+    }
+    Some(Msg::AddReplyDraft {
+        id: new_id(),
+        workspace,
+        sent_id: field_text(value, "sent_id")?.to_string(),
+        body: field_text(value, "body")?.to_string(),
+    })
+}
+
 pub(super) fn parse_edit_draft(state: &AppState, value: &Value) -> Option<Msg> {
     let workspace = field_text(value, "workspace")?.to_string();
     let workspace_key = field_text(value, "workspace_key")?;
@@ -345,6 +359,11 @@ pub(super) fn parse_reveal_draft(state: &AppState, value: &Value) -> Option<Msg>
 pub(super) fn parse_resolve_sent_comment(state: &AppState, value: &Value) -> Option<Msg> {
     let (workspace, id) = draft_navigation_target(state, value)?;
     Some(Msg::ResolveSentComment { workspace, id })
+}
+
+pub(super) fn parse_park_reply(state: &AppState, value: &Value) -> Option<Msg> {
+    let (workspace, sent_id) = draft_navigation_target(state, value)?;
+    Some(Msg::ParkReply { workspace, sent_id })
 }
 
 pub(super) fn parse_reveal_sent(state: &AppState, value: &Value) -> Option<Msg> {

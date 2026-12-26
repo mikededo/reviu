@@ -15,10 +15,10 @@ use std::time::SystemTime;
 
 use reviu_core::domain::fnv1a_64;
 use reviu_core::domain::guide::{GUIDE_SCHEMA, Guide, GuideDraft, GuideImage, Visual};
-use reviu_core::domain::review::WorkspaceReview;
+use reviu_core::domain::review::{FeedbackAnswer, WorkspaceReview};
 use reviu_core::domain::settings::Settings;
 use reviu_core::domain::workspace::{CommitId, Repo};
-use reviu_core::ports::{GuideStore, PortError, ReviewStore, SettingsStore};
+use reviu_core::ports::{AnswerStore, GuideStore, PortError, ReviewStore, SettingsStore};
 use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 use time::OffsetDateTime;
@@ -162,6 +162,11 @@ impl FsStore {
     /// Beside the guide's folder: expiry looks at what is inside it.
     fn plan_path(&self, repo: &Repo, workspace: &str) -> PathBuf {
         self.workspace_dir(repo, workspace).join("guide-plan.json")
+    }
+
+    fn answers_path(&self, repo: &Repo, workspace: &str) -> PathBuf {
+        self.workspace_dir(repo, workspace)
+            .join("feedback-answers.json")
     }
 
     fn rules_path(&self, repo: &Repo) -> PathBuf {
@@ -396,6 +401,70 @@ impl SettingsStore for FsStore {
     fn save_guide_rules(&self, repo: &Repo, rules: &str) -> Result<(), PortError> {
         write_atomic(&self.rules_path(repo), rules)
     }
+}
+
+impl AnswerStore for FsStore {
+    fn load(
+        &self,
+        repo: &Repo,
+        workspace: &str,
+    ) -> Result<BTreeMap<String, FeedbackAnswer>, PortError> {
+        read_answers(&self.answers_path(repo, workspace))
+    }
+
+    fn reply(
+        &self,
+        repo: &Repo,
+        workspace: &str,
+        id: &str,
+        answer: &FeedbackAnswer,
+    ) -> Result<(), PortError> {
+        let dir = self.workspace_dir(repo, workspace);
+        let _lock = lock_answers(&dir)?;
+        let review = ReviewStore::load(self, repo, workspace)?;
+        let live: BTreeSet<String> = review
+            .sent_comments
+            .iter()
+            .map(|sent| sent.id.clone())
+            .collect();
+        if !live.contains(id) {
+            return Err(PortError::UnknownSentComment);
+        }
+        let path = self.answers_path(repo, workspace);
+        let mut answers = read_answers(&path)?;
+        answers.retain(|saved, _| live.contains(saved));
+        answers.insert(id.to_string(), answer.clone());
+        let json = serde_json::to_string_pretty(&answers)
+            .map_err(|error| PortError::InvalidData(format!("{}: {error}", path.display())))?;
+        write_atomic(&path, &json)
+    }
+}
+
+fn read_answers(path: &Path) -> Result<BTreeMap<String, FeedbackAnswer>, PortError> {
+    let content = match fs::read_to_string(path) {
+        Ok(content) => content,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(BTreeMap::new()),
+        Err(error) => {
+            return Err(PortError::InvalidData(format!(
+                "{}: {error}",
+                path.display()
+            )));
+        }
+    };
+    serde_json::from_str(&content)
+        .map_err(|error| PortError::InvalidData(format!("{}: {error}", path.display())))
+}
+
+fn lock_answers(workspace_dir: &Path) -> Result<File, PortError> {
+    fs::create_dir_all(workspace_dir)?;
+    let file = OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(workspace_dir.join("feedback-answers.lock"))?;
+    file.lock()?;
+    Ok(file)
 }
 
 impl GuideStore for FsStore {

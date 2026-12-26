@@ -349,6 +349,7 @@ fn refresh_recovery_workspace_never_reads_a_renamed_checkout() {
         id: "saved".into(),
         target: Target::File(RepoPath::new("a.rs")),
         body: "available after save".into(),
+        reply_to: None,
         made_at: CommitId::new("a-head"),
     });
     let mut next = vec![entry("renamed")];
@@ -377,6 +378,7 @@ fn reused_workspace_name_recovers_the_review_but_reads_the_new_checkout() {
         id: "saved".into(),
         target: Target::File(RepoPath::new("original.rs")),
         body: "keep me".into(),
+        reply_to: None,
         made_at: CommitId::new("first"),
     });
     let mut replacement = entry("a");
@@ -508,6 +510,7 @@ fn warm_cache_protects_drafts_and_recovery_from_memory_eviction() {
         id: "draft".into(),
         body: "keep".into(),
         target: Target::File(RepoPath::new("a.rs")),
+        reply_to: None,
         made_at: CommitId::new("a-head"),
     });
     let requests = stats_requests(&effects);

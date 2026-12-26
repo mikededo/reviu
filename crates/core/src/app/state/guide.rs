@@ -2011,6 +2011,7 @@ fn add_guide_line_draft(
         id,
         target,
         body,
+        reply_to: None,
         made_at,
     };
     let Some(entry) = state

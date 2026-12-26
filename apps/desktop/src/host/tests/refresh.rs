@@ -236,6 +236,7 @@ fn refresh_does_not_evict_a_workspace_with_a_failed_draft_write() {
             id: "local".into(),
             body: "before".into(),
             target: Target::File(RepoPath::new("a.rs")),
+            reply_to: None,
             made_at: CommitId::new("a-head"),
         }],
         ..Default::default()

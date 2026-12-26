@@ -14,6 +14,10 @@ A complete diff may reuse work only when the reused part matches what jj would p
 
 Visibility is a reading preference. Derive filtered views from the accepted diff so changing a filter cannot invalidate a draft or make a file look newly reviewed.
 
+## Keep one writer per review file
+
+The window writes a workspace's review file. The agent has its own file for answers to sent comments, `feedback-answers.json`, beside `guide-plan.json`, keyed by sent comment id. Only `reviu feedback reply` writes it, under a file lock and with an atomic replace, pruning answers whose comment left the review. The window reads it and never writes it, so neither side can overwrite the other's edits. An unreadable answers file keeps the answers already shown this session, if there were any, without turning the review unreadable. See [ADR 0014](adr/0014-agents-answer-through-their-own-file.md).
+
 ## Treat uncertainty as a separate outcome
 
 An unreadable review is not an empty review. Saving defaults over it could destroy feedback. A timeout after sending is not a rejection either: retrying could send the same message twice. Keep the draft and let the reader verify delivery.

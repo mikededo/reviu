@@ -1,6 +1,6 @@
 use std::ffi::{OsStr, OsString};
 use std::fs;
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -8,8 +8,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use reviu_core::app::guide_author::{self, BriefInput, ImageSource, PrepareContext, shell_quote};
 use reviu_core::app::state::{Ports, Tab};
 use reviu_core::domain::guide::GuideProblem;
+use reviu_core::domain::review::{Comment, FeedbackAnswer, Target};
 use reviu_core::domain::workspace::{Repo, Workspace};
-use reviu_core::ports::Snapshot;
+use reviu_core::ports::{PortError, Snapshot};
 
 const USAGE: &str = "\
 Usage:
@@ -18,7 +19,10 @@ Usage:
   reviu guide check <file> [--workspace <path>]
   reviu guide save <file> [--workspace <path>]
   reviu guide show [--workspace <path>]
-  reviu guide --help";
+  reviu guide --help
+  reviu feedback list [--workspace <path>]
+  reviu feedback reply <id> <text> [--workspace <path>]
+  reviu feedback --help";
 
 const OPEN_USAGE: &str = "\
 Usage:
@@ -99,6 +103,91 @@ enum ParseError {
     Usage,
 }
 
+enum FeedbackInvocation {
+    Help,
+    List {
+        workspace: Option<PathBuf>,
+    },
+    Reply {
+        id: String,
+        text: String,
+        workspace: Option<PathBuf>,
+    },
+}
+
+fn parse_feedback_args(rest: &[OsString]) -> Result<FeedbackInvocation, ParseError> {
+    let Some((command, args)) = rest.split_first() else {
+        return Err(ParseError::Usage);
+    };
+    let command = command.to_str().ok_or(ParseError::Usage)?;
+    if command == "--help" || command == "-h" {
+        return Ok(FeedbackInvocation::Help);
+    }
+    if command != "list" && command != "reply" {
+        return Err(ParseError::Usage);
+    }
+    let mut workspace = None;
+    let mut positional: Vec<OsString> = Vec::new();
+    let mut index = 0;
+    while index < args.len() {
+        let argument = &args[index];
+        if argument == "--workspace" {
+            index += 1;
+            let Some(value) = args.get(index) else {
+                return Err(ParseError::Usage);
+            };
+            if value.is_empty() || workspace.replace(PathBuf::from(value)).is_some() {
+                return Err(ParseError::Usage);
+            }
+        } else if let Some(value) = argument
+            .to_str()
+            .and_then(|text| text.strip_prefix("--workspace="))
+        {
+            if value.is_empty() || workspace.replace(PathBuf::from(value)).is_some() {
+                return Err(ParseError::Usage);
+            }
+        } else if positional.is_empty()
+            && argument
+                .to_str()
+                .is_some_and(|text| text == "--help" || text == "-h")
+        {
+            return Err(ParseError::Help);
+        } else if command == "reply" && positional.len() == 1 {
+            positional.push(argument.clone());
+        } else if argument.to_str().is_some_and(|text| text.starts_with('-')) && argument != "-" {
+            return Err(ParseError::Usage);
+        } else {
+            positional.push(argument.clone());
+        }
+        index += 1;
+    }
+    match command {
+        "list" => {
+            if !positional.is_empty() {
+                return Err(ParseError::Usage);
+            }
+            Ok(FeedbackInvocation::List { workspace })
+        }
+        "reply" => {
+            if positional.len() != 2 {
+                return Err(ParseError::Usage);
+            }
+            let id = positional[0]
+                .to_str()
+                .filter(|id| !id.is_empty())
+                .ok_or(ParseError::Usage)?
+                .to_string();
+            let text = positional[1].to_str().ok_or(ParseError::Usage)?.to_string();
+            Ok(FeedbackInvocation::Reply {
+                id,
+                text,
+                workspace,
+            })
+        }
+        _ => Err(ParseError::Usage),
+    }
+}
+
 struct FsImages;
 
 impl ImageSource for FsImages {
@@ -113,17 +202,21 @@ impl ImageSource for FsImages {
 }
 
 pub fn workspace_directory(args: &[OsString], cwd: &Path) -> PathBuf {
-    let workspace = if args.get(1) == Some(&OsString::from("guide")) {
-        match parse_guide_args(&args[2..]) {
+    let workspace = match args.get(1).and_then(|arg| arg.to_str()) {
+        Some("guide") => match parse_guide_args(&args[2..]) {
             Ok(Invocation::Brief { workspace })
             | Ok(Invocation::Plan { workspace, .. })
             | Ok(Invocation::Check { workspace, .. })
             | Ok(Invocation::Save { workspace, .. })
             | Ok(Invocation::Show { workspace }) => workspace,
             _ => None,
-        }
-    } else {
-        None
+        },
+        Some("feedback") => match parse_feedback_args(&args[2..]) {
+            Ok(FeedbackInvocation::List { workspace })
+            | Ok(FeedbackInvocation::Reply { workspace, .. }) => workspace,
+            _ => None,
+        },
+        _ => None,
     };
     match workspace {
         Some(path) => absolute(cwd, &path),
@@ -139,14 +232,35 @@ pub fn run(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> ExitCode {
+    let mut input = std::io::stdin();
+    run_with_input(args, ports, cwd, thread_id, &mut input, out, err)
+}
+
+pub fn run_with_input(
+    args: impl IntoIterator<Item = OsString>,
+    ports: &Ports,
+    cwd: &Path,
+    thread_id: Option<String>,
+    input: &mut dyn Read,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> ExitCode {
     let args: Vec<OsString> = args.into_iter().collect();
-    if args.len() < 2 || args[1] != OsStr::new("guide") {
+    if args.len() < 2 {
         return print_usage_to(err, 2);
     }
-    match parse_guide_args(&args[2..]) {
-        Ok(Invocation::Help) | Err(ParseError::Help) => print_usage_to(out, 0),
-        Err(ParseError::Usage) => print_usage_to(err, 2),
-        Ok(invocation) => execute(invocation, ports, cwd, thread_id, out, err),
+    match args[1].to_str() {
+        Some("guide") => match parse_guide_args(&args[2..]) {
+            Ok(Invocation::Help) | Err(ParseError::Help) => print_usage_to(out, 0),
+            Err(ParseError::Usage) => print_usage_to(err, 2),
+            Ok(invocation) => execute(invocation, ports, cwd, thread_id, out, err),
+        },
+        Some("feedback") => match parse_feedback_args(&args[2..]) {
+            Ok(FeedbackInvocation::Help) | Err(ParseError::Help) => print_usage_to(out, 0),
+            Err(ParseError::Usage) => print_usage_to(err, 2),
+            Ok(invocation) => execute_feedback(invocation, ports, cwd, input, out, err),
+        },
+        _ => print_usage_to(err, 2),
     }
 }
 
@@ -264,6 +378,146 @@ fn execute(
             out,
             err,
         ),
+    }
+}
+
+fn execute_feedback(
+    invocation: FeedbackInvocation,
+    ports: &Ports,
+    cwd: &Path,
+    input: &mut dyn Read,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> ExitCode {
+    match invocation {
+        FeedbackInvocation::Help => print_usage_to(out, 0),
+        FeedbackInvocation::List { workspace } => {
+            run_feedback_list(ports, cwd, workspace.as_deref(), out, err)
+        }
+        FeedbackInvocation::Reply {
+            id,
+            text,
+            workspace,
+        } => run_feedback_reply(
+            ports,
+            cwd,
+            &ReplyRequest {
+                workspace,
+                id,
+                text,
+            },
+            input,
+            out,
+            err,
+        ),
+    }
+}
+
+fn run_feedback_list(
+    ports: &Ports,
+    cwd: &Path,
+    workspace: Option<&Path>,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> ExitCode {
+    let (repo, workspace) = match resolve_workspace(ports, cwd, workspace) {
+        Ok(found) => found,
+        Err(message) => return fail(err, message),
+    };
+    let review = match ports.reviews.load(&repo, &workspace.name) {
+        Ok(review) => review,
+        Err(error) => return fail(err, error),
+    };
+    let answers = match ports.answers.load(&repo, &workspace.name) {
+        Ok(answers) => answers,
+        Err(error) => return fail(err, error),
+    };
+    if review.sent_comments.is_empty() {
+        let _ = writeln!(out, "No unresolved sent comments.");
+        return ExitCode::SUCCESS;
+    }
+    for sent in &review.sent_comments {
+        let _ = writeln!(out, "{} {}", sent.id, feedback_location(&sent.comment));
+        let _ = writeln!(out, "{}", sent.comment.body);
+        if let Some(answer) = answers.get(&sent.id) {
+            let _ = writeln!(out, "Answer: {}", answer.body);
+        }
+        let _ = writeln!(out);
+    }
+    ExitCode::SUCCESS
+}
+
+fn feedback_location(comment: &Comment) -> String {
+    match &comment.target {
+        Target::Lines(anchor) => {
+            if anchor.start == anchor.end {
+                format!("{}:L{}", anchor.path, anchor.start)
+            } else {
+                format!("{}:L{}-L{}", anchor.path, anchor.start, anchor.end)
+            }
+        }
+        Target::File(path) => path.to_string(),
+        Target::Guide { point, title } => {
+            if title.trim().is_empty() {
+                point.clone()
+            } else {
+                title.clone()
+            }
+        }
+    }
+}
+
+struct ReplyRequest {
+    workspace: Option<PathBuf>,
+    id: String,
+    text: String,
+}
+
+fn run_feedback_reply(
+    ports: &Ports,
+    cwd: &Path,
+    request: &ReplyRequest,
+    input: &mut dyn Read,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> ExitCode {
+    let text = if request.text == "-" {
+        let mut buffer = String::new();
+        if let Err(error) = input.read_to_string(&mut buffer) {
+            return fail(err, format!("cannot read the answer from stdin: {error}"));
+        }
+        buffer
+    } else {
+        request.text.clone()
+    };
+    let body = text.trim().to_string();
+    if body.is_empty() {
+        return fail(
+            err,
+            "empty answer. Run `reviu feedback list` to see the unresolved comments.",
+        );
+    }
+    let (repo, workspace) = match resolve_workspace(ports, cwd, request.workspace.as_deref()) {
+        Ok(found) => found,
+        Err(message) => return fail(err, message),
+    };
+    let id = request.id.as_str();
+    let answer = FeedbackAnswer {
+        body,
+        written_at: now_rfc3339(),
+    };
+    match ports.answers.reply(&repo, &workspace.name, id, &answer) {
+        Ok(()) => {
+            let _ = writeln!(out, "ok");
+            ExitCode::SUCCESS
+        }
+        Err(PortError::UnknownSentComment) => fail(
+            err,
+            format!(
+                "unknown or resolved comment {id}. Run `reviu feedback list` to see the unresolved comments."
+            ),
+        ),
+        Err(error) => fail(err, error),
     }
 }
 
@@ -619,10 +873,12 @@ mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicU64, Ordering};
 
+    use reviu_core::domain::fnv1a_64;
+    use reviu_core::domain::review::{Anchor, Comment, SentComment, Side, Target, WorkspaceReview};
     use reviu_core::domain::settings::Settings;
-    use reviu_core::domain::workspace::Repo;
+    use reviu_core::domain::workspace::{CommitId, Repo, RepoPath};
     use reviu_core::ports::{
-        GuideStore, PortError, ReviewStore, SettingsStore, ThreadInfo, Threads, Vcs,
+        AnswerStore, GuideStore, PortError, ReviewStore, SettingsStore, ThreadInfo, Threads, Vcs,
     };
     use reviu_git::GitCli;
     use reviu_jj::JjCli;
@@ -732,6 +988,7 @@ mod tests {
             vcs,
             reviews: store.clone() as Arc<dyn ReviewStore>,
             guides: store.clone() as Arc<dyn GuideStore>,
+            answers: store.clone() as Arc<dyn AnswerStore>,
             threads: Arc::new(NoThreads) as Arc<dyn Threads>,
             settings: store.clone() as Arc<dyn SettingsStore>,
             config: Arc::new(crate::project::MemoryConfig::default()),
@@ -1551,6 +1808,8 @@ mod tests {
             vec!["reviu", "guide", "--help"],
             vec!["reviu", "guide", "-h"],
             vec!["reviu", "guide", "save", "--help"],
+            vec!["reviu", "feedback", "--help"],
+            vec!["reviu", "feedback", "reply", "--help"],
         ] {
             let (code, out, err) = run_cli(&args, &ports, temp.path());
             assert_eq!(code, ExitCode::SUCCESS, "args: {args:?}");
@@ -1645,5 +1904,598 @@ mod tests {
             rfc3339(UNIX_EPOCH + std::time::Duration::from_secs(1_765_828_800)),
             "2025-12-15T20:00:00Z"
         );
+    }
+    fn sent(id: &str, target: Target, body: &str) -> SentComment {
+        SentComment {
+            id: id.to_string(),
+            comment: Comment {
+                id: id.to_string(),
+                target,
+                body: body.to_string(),
+                reply_to: None,
+                made_at: CommitId::new("head"),
+            },
+            head: CommitId::new("head"),
+            thread: "thread-1".to_string(),
+        }
+    }
+
+    fn answers_path(store: &FsStore, repo: &Repo) -> PathBuf {
+        store
+            .base()
+            .join("repos")
+            .join(format!(
+                "{}-{:016x}",
+                repo.name,
+                fnv1a_64(repo.root.to_string_lossy().as_bytes())
+            ))
+            .join(format!("default-{:016x}", fnv1a_64(b"default")))
+            .join("feedback-answers.json")
+    }
+
+    #[test]
+    fn feedback_reply_table_handles_open_resolved_unknown_and_prunes() {
+        if !git_available() {
+            return;
+        }
+        let line = Target::Lines(Anchor {
+            path: RepoPath::new("src/card.ts"),
+            side: Side::New,
+            start: 2,
+            end: 3,
+            excerpt: "const b = 3;".into(),
+            following_lines: vec!["const c = 4;".into()],
+            context_base: None,
+            old_path: None,
+        });
+        for (case, repeated) in [
+            ("open", false),
+            ("open", true),
+            ("resolved", false),
+            ("resolved", true),
+            ("unknown", false),
+            ("unknown", true),
+        ] {
+            let temp = TempDir::new();
+            let (root, store) = dirty_git_fixture(&temp);
+            let ports = git_ports(&store);
+            let repo = GitCli::new().repo(&root).expect("repo");
+            let root_text = root.to_str().expect("root");
+            let open = sent("open", line.clone(), "Revisa esto");
+            let gone = sent(
+                "gone",
+                Target::File(RepoPath::new("src/card.ts")),
+                "Antiguo",
+            );
+            ReviewStore::save(
+                store.as_ref(),
+                &repo,
+                "default",
+                &WorkspaceReview {
+                    sent_comments: vec![open.clone(), gone.clone()],
+                    ..WorkspaceReview::default()
+                },
+            )
+            .unwrap();
+            let (seed_code, _, seed_err) = run_cli(
+                &[
+                    "reviu",
+                    "feedback",
+                    "reply",
+                    "gone",
+                    "old",
+                    "--workspace",
+                    root_text,
+                ],
+                &ports,
+                temp.path(),
+            );
+            assert_eq!(seed_code, ExitCode::SUCCESS, "{seed_err}");
+            let open_only = WorkspaceReview {
+                sent_comments: vec![open],
+                ..WorkspaceReview::default()
+            };
+            ReviewStore::save(store.as_ref(), &repo, "default", &open_only).unwrap();
+            let id = match case {
+                "open" => "open",
+                "resolved" => "gone",
+                _ => "missing",
+            };
+            let before = AnswerStore::load(store.as_ref(), &repo, "default").unwrap();
+            let before_review = ReviewStore::load(store.as_ref(), &repo, "default").unwrap();
+            let texts: &[&str] = match (case, repeated) {
+                ("open", false) => &["first"],
+                ("open", true) => &["first", "second"],
+                (_, false) => &["late"],
+                (_, true) => &["late1", "late2"],
+            };
+            for text in texts {
+                let (code, _out, err) = run_cli(
+                    &[
+                        "reviu",
+                        "feedback",
+                        "reply",
+                        id,
+                        text,
+                        "--workspace",
+                        root_text,
+                    ],
+                    &ports,
+                    temp.path(),
+                );
+                if case == "open" {
+                    assert_eq!(code, ExitCode::SUCCESS, "{case} repeated={repeated}: {err}");
+                } else {
+                    assert_eq!(
+                        code,
+                        ExitCode::from(1),
+                        "{case} repeated={repeated} should fail"
+                    );
+                    assert!(
+                        err.contains(&format!("unknown or resolved comment {id}"))
+                            && err.contains("reviu feedback list"),
+                        "{err}"
+                    );
+                }
+            }
+            let after = AnswerStore::load(store.as_ref(), &repo, "default").unwrap();
+            if case == "open" {
+                let expected = texts.last().expect("at least one reply");
+                assert_eq!(after.get("open").unwrap().body, *expected);
+                assert!(
+                    !after.contains_key("gone"),
+                    "resolved answers are pruned on every write"
+                );
+            } else {
+                assert_eq!(after, before, "a failed reply writes nothing");
+            }
+            assert_eq!(
+                ReviewStore::load(store.as_ref(), &repo, "default").unwrap(),
+                before_review,
+                "the CLI never writes the review"
+            );
+        }
+    }
+
+    #[test]
+    fn feedback_reply_reads_a_dash_text_after_the_id_and_still_shows_help() {
+        fn parse(args: &[&str]) -> Result<FeedbackInvocation, ParseError> {
+            let args: Vec<OsString> = args.iter().map(OsString::from).collect();
+            parse_feedback_args(&args)
+        }
+        assert!(matches!(parse(&["--help"]), Ok(FeedbackInvocation::Help)));
+        assert!(matches!(parse(&["-h"]), Ok(FeedbackInvocation::Help)));
+        assert!(matches!(parse(&["reply", "--help"]), Err(ParseError::Help)));
+        assert!(matches!(
+            parse(&["reply", "--workspace", "/repo", "--help"]),
+            Err(ParseError::Help)
+        ));
+        for text in ["--help", "-h", "- Added coverage", "-"] {
+            let Ok(FeedbackInvocation::Reply { id, text: got, .. }) = parse(&["reply", "id", text])
+            else {
+                panic!("{text:?} was not accepted as the answer");
+            };
+            assert_eq!(id, "id");
+            assert_eq!(got, text);
+        }
+        let Ok(FeedbackInvocation::Reply {
+            id,
+            text,
+            workspace,
+        }) = parse(&["reply", "--workspace", "/repo", "id", "--help"])
+        else {
+            panic!("workspace options stay options");
+        };
+        assert_eq!(id, "id");
+        assert_eq!(text, "--help");
+        assert_eq!(workspace, Some(PathBuf::from("/repo")));
+        let Ok(FeedbackInvocation::Reply {
+            id,
+            text,
+            workspace,
+        }) = parse(&["reply", "id", "--workspace=/repo", "- Added coverage"])
+        else {
+            panic!("workspace options stay options after the id");
+        };
+        assert_eq!(id, "id");
+        assert_eq!(text, "- Added coverage");
+        assert_eq!(workspace, Some(PathBuf::from("/repo")));
+    }
+    #[test]
+    fn feedback_list_prints_comments_answers_and_reads_stdin() {
+        if !git_available() {
+            return;
+        }
+        let temp = TempDir::new();
+        let (root, store) = dirty_git_fixture(&temp);
+        let ports = git_ports(&store);
+        let repo = GitCli::new().repo(&root).expect("repo");
+        let root_text = root.to_str().expect("root");
+        let sent_comments = vec![
+            sent(
+                "line",
+                Target::Lines(Anchor {
+                    path: RepoPath::new("src/card.ts"),
+                    side: Side::New,
+                    start: 2,
+                    end: 3,
+                    excerpt: "const b = 3;".into(),
+                    following_lines: vec!["const c = 4;".into()],
+                    context_base: None,
+                    old_path: None,
+                }),
+                "Mira estas líneas",
+            ),
+            sent(
+                "file",
+                Target::File(RepoPath::new("src/card.ts")),
+                "Y este archivo",
+            ),
+            sent(
+                "guide",
+                Target::Guide {
+                    point: "fecha".into(),
+                    title: "La fecha".into(),
+                },
+                "Sobre la guía",
+            ),
+        ];
+        ReviewStore::save(
+            store.as_ref(),
+            &repo,
+            "default",
+            &WorkspaceReview {
+                sent_comments,
+                ..WorkspaceReview::default()
+            },
+        )
+        .unwrap();
+        let args = |id: &str, text: &str| -> Vec<OsString> {
+            vec![
+                "reviu".into(),
+                "feedback".into(),
+                "reply".into(),
+                id.into(),
+                text.into(),
+                "--workspace".into(),
+                root_text.into(),
+            ]
+        };
+        let mut input = std::io::Cursor::new(
+            b"Respuesta desde stdin
+",
+        );
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = run_with_input(
+            args("line", "-"),
+            &ports,
+            temp.path(),
+            None,
+            &mut input,
+            &mut out,
+            &mut err,
+        );
+        assert_eq!(code, ExitCode::SUCCESS, "{}", String::from_utf8_lossy(&err));
+        let stored = AnswerStore::load(store.as_ref(), &repo, "default").unwrap();
+        assert_eq!(stored["line"].body, "Respuesta desde stdin");
+
+        for literal in ["- Added coverage", "--help"] {
+            let (code, _, err) = run_cli(
+                &[
+                    "reviu",
+                    "feedback",
+                    "reply",
+                    "line",
+                    literal,
+                    "--workspace",
+                    root_text,
+                ],
+                &ports,
+                temp.path(),
+            );
+            assert_eq!(code, ExitCode::SUCCESS, "{literal}: {err}");
+            let stored = AnswerStore::load(store.as_ref(), &repo, "default").unwrap();
+            assert_eq!(stored["line"].body, literal);
+        }
+        let (code, _, err) = run_cli(
+            &[
+                "reviu",
+                "feedback",
+                "reply",
+                "line",
+                "Respuesta desde stdin",
+                "--workspace",
+                root_text,
+            ],
+            &ports,
+            temp.path(),
+        );
+        assert_eq!(code, ExitCode::SUCCESS, "{err}");
+
+        let (code, out, err) = run_cli(
+            &["reviu", "feedback", "list", "--workspace", root_text],
+            &ports,
+            temp.path(),
+        );
+        assert_eq!(code, ExitCode::SUCCESS, "{err}");
+        for wanted in [
+            "line src/card.ts:L2-L3",
+            "Mira estas líneas",
+            "Answer: Respuesta desde stdin",
+            "file src/card.ts",
+            "Y este archivo",
+            "guide La fecha",
+            "Sobre la guía",
+        ] {
+            assert!(
+                out.contains(wanted),
+                "missing {wanted:?} in:
+{out}"
+            );
+        }
+
+        let (code, _, err) = run_cli(
+            &[
+                "reviu",
+                "feedback",
+                "reply",
+                "line",
+                "   ",
+                "--workspace",
+                root_text,
+            ],
+            &ports,
+            temp.path(),
+        );
+        assert_eq!(code, ExitCode::from(1));
+        assert!(
+            err.contains("empty answer") && err.contains("reviu feedback list"),
+            "{err}"
+        );
+
+        fs::write(answers_path(&store, &repo), "{broken").unwrap();
+        let (code, out, err) = run_cli(
+            &["reviu", "feedback", "list", "--workspace", root_text],
+            &ports,
+            temp.path(),
+        );
+        assert_eq!(code, ExitCode::from(1));
+        assert!(out.is_empty());
+        assert!(err.contains("feedback-answers.json"), "{err}");
+        let review = ReviewStore::load(store.as_ref(), &repo, "default").unwrap();
+        assert_eq!(review.sent_comments.len(), 3);
+    }
+
+    #[test]
+    fn two_feedback_replies_at_once_keep_both_answers() {
+        if !git_available() {
+            return;
+        }
+        let temp = TempDir::new();
+        let (root, store) = dirty_git_fixture(&temp);
+        let ports = git_ports(&store);
+        let repo = GitCli::new().repo(&root).expect("repo");
+        let root_text = root.to_str().expect("root").to_string();
+        ReviewStore::save(
+            store.as_ref(),
+            &repo,
+            "default",
+            &WorkspaceReview {
+                sent_comments: vec![
+                    sent("one", Target::File(RepoPath::new("src/card.ts")), "Uno"),
+                    sent("two", Target::File(RepoPath::new("src/card.ts")), "Dos"),
+                ],
+                ..WorkspaceReview::default()
+            },
+        )
+        .unwrap();
+        let barrier = Arc::new(std::sync::Barrier::new(2));
+        let handles: Vec<_> = [("one", "Primera"), ("two", "Segunda")]
+            .into_iter()
+            .map(|(id, text)| {
+                let ports = ports.clone();
+                let cwd = temp.path().to_path_buf();
+                let root_text = root_text.clone();
+                let barrier = barrier.clone();
+                std::thread::spawn(move || {
+                    barrier.wait();
+                    let args: Vec<OsString> = [
+                        "reviu",
+                        "feedback",
+                        "reply",
+                        id,
+                        text,
+                        "--workspace",
+                        root_text.as_str(),
+                    ]
+                    .iter()
+                    .map(OsString::from)
+                    .collect();
+                    let mut input = std::io::empty();
+                    let mut out = Vec::new();
+                    let mut err = Vec::new();
+                    let code =
+                        run_with_input(args, &ports, &cwd, None, &mut input, &mut out, &mut err);
+                    (code, String::from_utf8_lossy(&err).into_owned())
+                })
+            })
+            .collect();
+        for handle in handles {
+            let (code, err) = handle.join().expect("join reply");
+            assert_eq!(code, ExitCode::SUCCESS, "{err}");
+        }
+        let answers = AnswerStore::load(store.as_ref(), &repo, "default").unwrap();
+        assert_eq!(answers["one"].body, "Primera");
+        assert_eq!(answers["two"].body, "Segunda");
+    }
+
+    struct BlockingReader {
+        started: Option<std::sync::mpsc::Sender<()>>,
+        release: std::sync::mpsc::Receiver<()>,
+        text: &'static str,
+        sent: bool,
+    }
+
+    impl Read for BlockingReader {
+        fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+            if let Some(started) = self.started.take() {
+                let _ = started.send(());
+                let _ = self.release.recv();
+            }
+            if self.sent {
+                return Ok(0);
+            }
+            self.sent = true;
+            let bytes = self.text.as_bytes();
+            let count = bytes.len().min(buf.len());
+            buf[..count].copy_from_slice(&bytes[..count]);
+            Ok(count)
+        }
+    }
+
+    #[test]
+    fn a_reply_waiting_for_stdin_reads_the_fresh_review_and_prunes_the_resolved_answer() {
+        if !git_available() {
+            return;
+        }
+        let temp = TempDir::new();
+        let (root, store) = dirty_git_fixture(&temp);
+        let peer = Arc::new(FsStore::new(store.base().to_path_buf()));
+        let ports = git_ports(&store);
+        let repo = GitCli::new().repo(&root).expect("repo");
+        let root_text = root.to_str().expect("root").to_string();
+        let kept = sent(
+            "kept",
+            Target::File(RepoPath::new("src/card.ts")),
+            "Sigue aquí",
+        );
+        let gone = sent(
+            "gone",
+            Target::File(RepoPath::new("src/card.ts")),
+            "Resuelto",
+        );
+        let initial = WorkspaceReview {
+            sent_comments: vec![kept.clone(), gone],
+            ..WorkspaceReview::default()
+        };
+        ReviewStore::save(store.as_ref(), &repo, "default", &initial).unwrap();
+        let old = FeedbackAnswer {
+            body: "Anterior".into(),
+            written_at: "2026-12-26T00:00:00Z".into(),
+        };
+        AnswerStore::reply(peer.as_ref(), &repo, "default", "kept", &old).unwrap();
+        AnswerStore::reply(peer.as_ref(), &repo, "default", "gone", &old).unwrap();
+
+        let (started_tx, started_rx) = std::sync::mpsc::channel();
+        let (release_tx, release_rx) = std::sync::mpsc::channel();
+        let waiting_ports = ports.clone();
+        let cwd = temp.path().to_path_buf();
+        let wait_root = root_text.clone();
+        let handle = std::thread::spawn(move || {
+            let mut input = BlockingReader {
+                started: Some(started_tx),
+                release: release_rx,
+                text: "Respuesta nueva",
+                sent: false,
+            };
+            let args: Vec<OsString> = [
+                "reviu",
+                "feedback",
+                "reply",
+                "kept",
+                "-",
+                "--workspace",
+                wait_root.as_str(),
+            ]
+            .iter()
+            .map(OsString::from)
+            .collect();
+            let mut out = Vec::new();
+            let mut err = Vec::new();
+            let code = run_with_input(
+                args,
+                &waiting_ports,
+                &cwd,
+                None,
+                &mut input,
+                &mut out,
+                &mut err,
+            );
+            (
+                code,
+                String::from_utf8(out).expect("stdout utf8"),
+                String::from_utf8(err).expect("stderr utf8"),
+            )
+        });
+        started_rx
+            .recv_timeout(std::time::Duration::from_secs(10))
+            .expect("the reply waits for stdin");
+
+        let added = sent("added", Target::File(RepoPath::new("src/card.ts")), "Nuevo");
+        let fresh = WorkspaceReview {
+            sent_comments: vec![kept, added],
+            ..WorkspaceReview::default()
+        };
+        ReviewStore::save(peer.as_ref(), &repo, "default", &fresh).unwrap();
+        release_tx.send(()).unwrap();
+        let (code, out, err) = handle.join().expect("join waiting reply");
+        assert_eq!(code, ExitCode::SUCCESS, "{err}");
+        assert_eq!(out.trim(), "ok");
+
+        let answers = AnswerStore::load(peer.as_ref(), &repo, "default").unwrap();
+        assert_eq!(answers["kept"].body, "Respuesta nueva");
+        assert!(
+            !answers.contains_key("gone"),
+            "the fresh review prunes the resolved answer"
+        );
+        assert_eq!(answers.len(), 1);
+        assert_eq!(
+            ReviewStore::load(peer.as_ref(), &repo, "default").unwrap(),
+            fresh,
+            "the CLI never writes the review"
+        );
+
+        let (code, _, err) = run_cli(
+            &[
+                "reviu",
+                "feedback",
+                "reply",
+                "gone",
+                "tarde",
+                "--workspace",
+                root_text.as_str(),
+            ],
+            &ports,
+            temp.path(),
+        );
+        assert_eq!(code, ExitCode::from(1));
+        assert!(
+            err.contains("unknown or resolved comment gone") && err.contains("reviu feedback list"),
+            "{err}"
+        );
+        assert_eq!(
+            AnswerStore::load(peer.as_ref(), &repo, "default").unwrap(),
+            answers,
+            "the rejected reply writes nothing"
+        );
+
+        let (code, _, err) = run_cli(
+            &[
+                "reviu",
+                "feedback",
+                "reply",
+                "added",
+                "Listo",
+                "--workspace",
+                root_text.as_str(),
+            ],
+            &ports,
+            temp.path(),
+        );
+        assert_eq!(code, ExitCode::SUCCESS, "{err}");
+        let answers = AnswerStore::load(peer.as_ref(), &repo, "default").unwrap();
+        assert_eq!(answers["kept"].body, "Respuesta nueva");
+        assert_eq!(answers["added"].body, "Listo");
     }
 }

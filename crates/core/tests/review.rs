@@ -252,6 +252,7 @@ fn review_types_round_trip_through_json() {
                 title: "La tarjeta decía una fecha equivocada".to_string(),
             },
             body: "check this".to_string(),
+            reply_to: None,
             made_at: commit("def"),
         }],
         ..WorkspaceReview::default()
@@ -311,6 +312,7 @@ fn legacy_review_json_with_guide_responses_loads_and_is_not_rewritten() {
     assert_eq!(review.read_stops, BTreeMap::new());
     assert_eq!(review.guide_request, None);
     assert_eq!(review.drafts.len(), 1);
+    assert_eq!(review.drafts[0].reply_to, None);
     let json = serde_json::to_string(&review).unwrap();
     assert!(!json.contains("guide_responses"));
     assert!(!json.contains("read_stops"));
@@ -370,6 +372,7 @@ fn sent_comments_round_trip_and_empty_fields_stay_out_of_json() {
                 id: "c1".into(),
                 target: Target::File(RepoPath::new("src/a.rs")),
                 body: "Revisa esto".into(),
+                reply_to: None,
                 made_at: commit("cccccccccccccccccccccccccccccccccccccccc"),
             },
             head: commit("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
@@ -517,6 +520,7 @@ fn resolving_sent_comments_removes_only_the_named_ids() {
                     id: id.into(),
                     target: Target::File(RepoPath::new("src/a.rs")),
                     body: id.into(),
+                    reply_to: None,
                     made_at: commit("head"),
                 },
                 head: commit("head"),
@@ -894,4 +898,26 @@ fn an_inserted_block_of_repeated_braces_is_new_since_seen() {
         changed.new_lines,
         vec![false, false, false, true, true, false]
     );
+}
+
+#[test]
+fn reply_to_round_trips_and_stays_out_of_json_when_absent() {
+    let mut review = WorkspaceReview {
+        drafts: vec![Comment {
+            id: "reply".into(),
+            target: Target::File(RepoPath::new("src/a.rs")),
+            body: "Respuesta".into(),
+            reply_to: None,
+            made_at: commit("head"),
+        }],
+        ..WorkspaceReview::default()
+    };
+    let plain = serde_json::to_string(&review).unwrap();
+    assert!(!plain.contains("reply_to"));
+
+    review.drafts[0].reply_to = Some("sent-1".into());
+    let json = serde_json::to_string(&review).unwrap();
+    assert!(json.contains("\"reply_to\":\"sent-1\""));
+    let parsed: WorkspaceReview = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed, review);
 }

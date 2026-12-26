@@ -392,6 +392,7 @@ fn a_mounted_sent_group_adds_renames_and_removes_its_guide_cards() {
                 title: "El cambio".into(),
             },
             body: "Sobre la guía".into(),
+            reply_to: None,
             made_at: head.clone(),
         }],
         sent_comments: vec![SentComment {
@@ -400,6 +401,7 @@ fn a_mounted_sent_group_adds_renames_and_removes_its_guide_cards() {
                 id: "file-draft".into(),
                 target: Target::File(RepoPath::new("src/a.rs")),
                 body: "Sobre el archivo".into(),
+                reply_to: None,
                 made_at: head.clone(),
             },
             head,

@@ -197,6 +197,13 @@ pub(super) fn undo_token(state: &AppState) -> Option<u64> {
     undo_target(state, deleted).map(|_| deleted.token)
 }
 
+pub(super) fn undo_holds(state: &AppState, id: &str) -> bool {
+    state
+        .deleted_draft
+        .as_ref()
+        .is_some_and(|deleted| deleted.comment.id == id)
+}
+
 fn undo_target(state: &AppState, deleted: &DeletedDraft) -> Option<usize> {
     if state.repo.ready()?.root != deleted.identity.root {
         return None;

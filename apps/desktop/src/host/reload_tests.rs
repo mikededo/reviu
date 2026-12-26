@@ -17,7 +17,7 @@ use reviu_core::ports::{
 use zgx_script::ScriptHost;
 use zgx_script::testing::TestApp;
 
-use super::{Desktop, NoThreads, install};
+use super::{Desktop, NoAnswers, NoThreads, install};
 
 const FIXTURE: &str = r#"
 local store = ui.shared("app.model", nil :: any)
@@ -244,6 +244,7 @@ fn optimistic_review_edit_during_blocked_repo_load_survives_stale_reply() {
             saved: Mutex::new(Some(saved_tx)),
         }),
         guides: Arc::new(FakeGuideStore),
+        answers: Arc::new(NoAnswers),
         threads: Arc::new(NoThreads) as Arc<dyn Threads>,
         settings: Arc::new(FakeSettingsStore),
         config: Arc::new(crate::project::MemoryConfig::default()),

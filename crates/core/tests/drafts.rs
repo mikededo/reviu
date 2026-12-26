@@ -193,6 +193,7 @@ fn add_draft_anchors_range_captures_excerpt_and_saves_review() {
             outdated: false,
             point: None,
             title: None,
+            reply_to: None,
         }]
     );
 }
@@ -651,6 +652,7 @@ fn an_unreadable_review_blocks_its_own_draft_mutations_only() {
         id: "a0".to_string(),
         target: Target::File(RepoPath::new("src/a.rs")),
         body: "keep".to_string(),
+        reply_to: None,
         made_at: CommitId::new("a-head"),
     };
     let unreadable = WorkspaceEntry {
@@ -717,6 +719,7 @@ fn reload_reconciles_draft_journal_and_rejects_duplicate_ids() {
         id: "existing".to_string(),
         target: Target::File(RepoPath::new("src/b.rs")),
         body: "old".to_string(),
+        reply_to: None,
         made_at: CommitId::new("a-head"),
     };
     let mut state = state_with_entries(vec![WorkspaceEntry {
@@ -810,6 +813,7 @@ fn reload_reconciles_draft_journal_and_rejects_duplicate_ids() {
             old_path: None,
         }),
         body: "keep".to_string(),
+        reply_to: None,
         made_at: CommitId::new("a-head"),
     };
     let loaded = WorkspaceEntry {
@@ -956,12 +960,14 @@ fn repo_loaded_saves_the_external_review_after_a_local_delete() {
         id: "x".to_string(),
         target: Target::File(RepoPath::new("src/a.rs")),
         body: "X".to_string(),
+        reply_to: None,
         made_at: CommitId::new("a-head"),
     };
     let draft_y = Comment {
         id: "y".to_string(),
         target: Target::File(RepoPath::new("src/b.rs")),
         body: "Y".to_string(),
+        reply_to: None,
         made_at: CommitId::new("a-head"),
     };
     let mut state = state_with_entries(vec![WorkspaceEntry {
@@ -1011,12 +1017,14 @@ fn repo_loaded_saves_merged_reviews_in_loaded_order_when_external_changes_interl
         id: "a".to_string(),
         target: Target::File(RepoPath::new("src/a.rs")),
         body: "A".to_string(),
+        reply_to: None,
         made_at: CommitId::new("a-head"),
     };
     let draft_b = Comment {
         id: "b".to_string(),
         target: Target::File(RepoPath::new("src/b.rs")),
         body: "B".to_string(),
+        reply_to: None,
         made_at: CommitId::new("a-head"),
     };
     let mut state = state_with_entries(vec![
@@ -1168,6 +1176,7 @@ fn repo_loaded_does_not_save_unreadable_or_missing_workspaces() {
         id: "a".to_string(),
         target: Target::File(RepoPath::new("src/a.rs")),
         body: "A".to_string(),
+        reply_to: None,
         made_at: CommitId::new("a-head"),
     };
     let mut state = state_with_entries(vec![WorkspaceEntry {
@@ -1341,6 +1350,7 @@ fn view_drafts_keeps_outdated_drafts_and_reports_optional_targets() {
             outdated: false,
             point: None,
             title: None,
+            reply_to: None,
         }]
     );
 
@@ -1375,6 +1385,7 @@ fn view_drafts_keeps_outdated_drafts_and_reports_optional_targets() {
         id: "file-note".to_string(),
         target: Target::File(RepoPath::new("src/b.rs")),
         body: "file body".to_string(),
+        reply_to: None,
         made_at: CommitId::new("a-head"),
     });
     let views = drafts(&state);
@@ -1394,6 +1405,7 @@ fn view_drafts_keeps_outdated_drafts_and_reports_optional_targets() {
         id: "b-note".to_string(),
         target: Target::File(RepoPath::new("src/b.rs")),
         body: "other".to_string(),
+        reply_to: None,
         made_at: CommitId::new("b-head"),
     });
     assert!(drafts(&state).iter().all(|draft| draft.id != "b-note"));
@@ -2263,6 +2275,7 @@ fn add_file_draft_anchors_file_target_without_side_and_saves_review() {
             outdated: false,
             point: None,
             title: None,
+            reply_to: None,
         }]
     );
 
@@ -2688,6 +2701,7 @@ fn view_drafts_marks_removed_file_target_outdated_and_keeps_it_filtered() {
             outdated: false,
             point: None,
             title: None,
+            reply_to: None,
         }]
     );
 
@@ -2716,6 +2730,7 @@ fn view_drafts_marks_removed_file_target_outdated_and_keeps_it_filtered() {
             outdated: true,
             point: None,
             title: None,
+            reply_to: None,
         }]
     );
     assert!(reviu_core::app::view::tree(&state).is_empty());
@@ -2745,6 +2760,7 @@ fn file_draft_persists_and_reconciles_pending_edits_on_repo_reload() {
         id: "external".to_string(),
         target: Target::File(RepoPath::new("src/b.rs")),
         body: "external".to_string(),
+        reply_to: None,
         made_at: CommitId::new("a-head"),
     };
     let loaded = WorkspaceEntry {
@@ -2909,6 +2925,7 @@ fn reveal_draft_uses_the_header_for_whole_files_and_stale_lines_and_ignores_miss
             id: id.into(),
             target,
             body: "Revisar".into(),
+            reply_to: None,
             made_at: CommitId::new("a-head"),
         });
     }
