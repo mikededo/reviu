@@ -372,6 +372,111 @@ fn comments_panel_headers_navigate_without_replacing_or_refocusing_an_inline_edi
 }
 
 #[test]
+fn a_mounted_sent_group_adds_renames_and_removes_its_guide_cards() {
+    use reviu_core::app::state::feedback::{FeedbackMsg, panel};
+    use reviu_core::domain::review::{Comment, SentComment, WorkspaceReview};
+
+    let mut fixture = harness(None);
+    let mut guide = sample_guide();
+    let guides = Arc::new(FakeGuides {
+        guide: Mutex::new(Some(guide.clone())),
+        ..FakeGuides::default()
+    });
+    fixture.guides = Some(guides.clone());
+    let head = guide.source.head.clone();
+    Arc::get_mut(&mut fixture.reviews).unwrap().load = Ok(WorkspaceReview {
+        drafts: vec![Comment {
+            id: "guide-draft".into(),
+            target: Target::Guide {
+                point: "cambio-uno".into(),
+                title: "El cambio".into(),
+            },
+            body: "Sobre la guía".into(),
+            made_at: head.clone(),
+        }],
+        sent_comments: vec![SentComment {
+            id: "sent-file".into(),
+            comment: Comment {
+                id: "file-draft".into(),
+                target: Target::File(RepoPath::new("src/a.rs")),
+                body: "Sobre el archivo".into(),
+                made_at: head.clone(),
+            },
+            head,
+            thread: "own".into(),
+        }],
+        ..WorkspaceReview::default()
+    });
+    let threads = Arc::new(FakeThreads {
+        candidates: vec![ThreadInfo {
+            id: "own".into(),
+            title: "Hilo".into(),
+            working: false,
+            awaiting_user: false,
+            url: "https://example.test/own".into(),
+            updated_at: String::new(),
+            here: true,
+        }],
+        ..FakeThreads::default()
+    });
+    fixture.threads = Some(threads.clone());
+    let (desktop, mut app) = super::mount_shell_at(&fixture, Some((1100., 720.)));
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    desktop.apply(Msg::OpenWorkspace("a".into()));
+    assert!(app.wait_until(|app| app.shown("code-ready")));
+    desktop.apply(Msg::SetTab(Tab::Guide));
+    assert!(app.wait_until(|app| app.shown("guide-rail-uno")));
+    desktop.apply(Msg::Feedback(FeedbackMsg::Open));
+    assert!(app.wait_until(|app| app.shown("sent-card-sent-file")
+        && panel(&desktop.state.borrow()).is_some_and(|p| p.can_send)));
+    let section = app.find("sent-section").unwrap();
+    let heading = r##"#sent-section >> "Guía""##;
+    assert!(app.find(heading).is_none());
+
+    let ticket = panel(&desktop.state.borrow()).unwrap().ticket;
+    desktop.apply(Msg::Feedback(FeedbackMsg::Send(ticket)));
+    let sent_id = || {
+        desktop.state.borrow().workspaces[0]
+            .review
+            .sent_comments
+            .iter()
+            .find(|sent| sent.comment.id == "guide-draft")
+            .map(|sent| sent.id.clone())
+    };
+    assert!(app.wait_until(|_| sent_id().is_some()));
+    let id = sent_id().unwrap();
+    let original = format!(r##"#sent-card-{id} >> "La primera parada""##);
+    assert!(
+        app.wait_until(|app| app.find(heading).is_some() && app.find(&original).is_some()),
+        "{}",
+        app.tree()
+    );
+
+    guide.guide.stops[0].title = "Parada renombrada".into();
+    guide.source.generated_at = "2026-01-02T00:00:00Z".into();
+    *guides.guide.lock().unwrap() = Some(guide);
+    desktop.apply(Msg::SetTab(Tab::Guide));
+    let renamed = format!(r##"#sent-card-{id} >> "Parada renombrada""##);
+    assert!(
+        app.wait_until(|app| app.find(&renamed).is_some() && app.find(&original).is_none()),
+        "{}",
+        app.tree()
+    );
+
+    desktop.apply(Msg::ResolveSentComment {
+        workspace: "a".into(),
+        id: id.clone(),
+    });
+    assert!(app.wait_until(
+        |app| app.find(heading).is_none() && app.find(&format!("sent-card-{id}")).is_none()
+    ));
+    assert_eq!(app.find("sent-section"), Some(section));
+    assert!(app.shown("sent-card-sent-file"));
+    assert_eq!(threads.sent.lock().unwrap().len(), 1);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn the_installed_interface_shows_the_images_of_the_guide() {
     let dir = super::visuals::temp_dir("guide-images");
     std::fs::write(dir.join("captura.png"), super::visuals::TINY_PNG).expect("png");

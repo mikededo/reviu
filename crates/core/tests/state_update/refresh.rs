@@ -29,8 +29,14 @@ fn a_live_base_stays_selected_and_two_fixed_endpoints_never_follow_edits() {
     let mut state = state_with_workspaces(&["a"]);
     open_diff(&mut state, "a", diff_of(&["a.rs"], "one"));
     let request = open(&state).request;
-    let base = CommitId::new("base");
-    let new_diff = diff_of(&["b.rs"], "two");
+    let base = CommitId::new("a".repeat(40));
+    let new_diff = Diff {
+        range: DiffRange {
+            base: base.clone(),
+            head: CommitId::new("two"),
+        },
+        ..diff_of(&["b.rs"], "two")
+    };
     let fixed = Comparison::Range {
         base: base.clone(),
         head: Some(CommitId::new("one")),
@@ -45,8 +51,14 @@ fn a_live_base_stays_selected_and_two_fixed_endpoints_never_follow_edits() {
         result: Ok(new_diff.clone()),
     };
     assert!(state.accept_background(change.clone()).is_none());
-    let live = Comparison::SinceReview { base: base.clone() };
+    let live = Comparison::SinceReview {
+        base: base.clone(),
+        mark: ReviewMark::Reviewed,
+    };
     state.open.as_mut().expect("workspace").comparison = live.clone();
+    state.workspaces[0]
+        .review
+        .mark_reviewed(&CommitId::new("b".repeat(40)));
     assert!(
         matches!(&state.background_reads(0)[0], Effect::LoadComparison { base:read_base,head:None,snapshot:Snapshot::Refresh,.. } if read_base == &base)
     );
@@ -55,6 +67,7 @@ fn a_live_base_stays_selected_and_two_fixed_endpoints_never_follow_edits() {
         .expect("working copy changed");
     assert_eq!(open(&state).comparison, live);
     assert_eq!(open(&state).diff.ready().expect("diff").as_ref(), &new_diff);
+    assert!(state.notice.is_none());
 }
 
 #[test]
@@ -225,6 +238,7 @@ fn background_previous_only_reuses_active_task_and_matching_cached_task_diff() {
     let open_b = state.open.as_mut().expect("open b");
     open_b.comparison = Comparison::SinceReview {
         base: CommitId::new("base"),
+        mark: ReviewMark::Reviewed,
     };
     open_b.diff = Load::Ready(Arc::new(historical));
     state.route = Route::Workspace {

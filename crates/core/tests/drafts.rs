@@ -167,7 +167,7 @@ fn add_draft_anchors_range_captures_excerpt_and_saves_review() {
             end: 2,
             excerpt: "removed".to_string(),
             following_lines: Vec::new(),
-            context_base: None,
+            context_base: Some(CommitId::new("base")),
             old_path: None,
         })
     );
@@ -240,7 +240,7 @@ fn add_draft_accepts_contiguous_ranges_on_both_sides() {
                 end,
                 excerpt: excerpt.to_string(),
                 following_lines: vec![following.into()],
-                context_base: None,
+                context_base: (side == Side::Old).then(|| CommitId::new("base")),
                 old_path: None,
             })
         );
@@ -2781,7 +2781,10 @@ fn a_new_base_invalidates_pending_context_even_when_the_patch_is_identical() {
     state.workspaces[0].review.reviewed_at = Some(base.clone());
     update(
         &mut state,
-        Msg::SelectComparison(Comparison::SinceReview { base: base.clone() }),
+        Msg::SelectComparison(Comparison::SinceReview {
+            base: base.clone(),
+            mark: reviu_core::domain::review::ReviewMark::Reviewed,
+        }),
     );
     let request = open(&state).request;
     let mut diff = context_diff("current");

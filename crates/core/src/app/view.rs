@@ -1,4 +1,5 @@
 mod connectors;
+mod sent_code;
 
 pub use connectors::{
     SidebarConnector, SidebarConnectorStart, SidebarConnectors, stack_connectors,
@@ -21,7 +22,7 @@ use crate::app::state::{
 use crate::domain::config::LaunchApp;
 use crate::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
 use crate::domain::review::{
-    AnchorState, Comment, FileLines, ReviewStatus, Side, Target, file_lines,
+    Anchor, AnchorState, Comment, FileLines, ReviewStatus, Side, Target, file_lines,
 };
 use crate::domain::theme::{
     Appearance, CustomTheme, ThemeId, ThemeNameError, TokenGroup, TokenKind, catalog,
@@ -30,6 +31,7 @@ use crate::domain::theme::{
 use crate::domain::workspace::{
     CommitId, DiffRange, Repo, RepoPath, WorkspaceBookmarks, WorkspaceParent,
 };
+use sent_code::{Evidence, SentDiff};
 
 pub fn notice_text(state: &AppState) -> Option<&str> {
     if state.draft_undo_token().is_some() {
@@ -906,6 +908,7 @@ pub struct ReviewPreview {
     pub editable: bool,
     pub files: Vec<ReviewFileGroup>,
     pub guide: Vec<ReviewGuideItemView>,
+    pub sent: SentReviewView,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
@@ -938,6 +941,47 @@ pub struct ReviewGuideItemView {
     pub revealable: bool,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SentCodeState {
+    Changed,
+    Unchanged,
+    Unknown,
+}
+
+impl SentCodeState {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Changed => "changed",
+            Self::Unchanged => "unchanged",
+            Self::Unknown => "unknown",
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SentReviewView {
+    pub files: Vec<SentFileGroup>,
+    pub guide: Vec<ReviewGuideItemView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SentFileGroup {
+    pub path: String,
+    pub dir: String,
+    pub name: String,
+    pub items: Vec<SentItemView>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct SentItemView {
+    pub id: String,
+    pub range: Option<String>,
+    pub body: String,
+    pub code: SentCodeState,
+    pub revealable: bool,
+}
+
 pub fn review_preview(state: &AppState) -> ReviewPreview {
     let Route::Workspace { name, .. } = &state.route else {
         return ReviewPreview::empty();
@@ -963,6 +1007,7 @@ pub fn review_preview(state: &AppState) -> ReviewPreview {
             _ => None,
         });
     let guide = guide_items(&drafts, resolved);
+    let sent = sent_review(state, name, entry, resolved);
     let diff = state
         .open
         .as_ref()
@@ -1017,6 +1062,7 @@ pub fn review_preview(state: &AppState) -> ReviewPreview {
         editable: entry.review_error.is_none() && state.repo.ready().is_some(),
         files,
         guide,
+        sent,
     }
 }
 
@@ -1029,7 +1075,91 @@ impl ReviewPreview {
             editable: false,
             files: Vec::new(),
             guide: Vec::new(),
+            sent: SentReviewView {
+                files: Vec::new(),
+                guide: Vec::new(),
+            },
         }
+    }
+}
+
+fn sent_review(
+    state: &AppState,
+    name: &str,
+    entry: &WorkspaceEntry,
+    resolved: Option<&ResolvedGuide>,
+) -> SentReviewView {
+    let mut files: BTreeMap<&str, Vec<SentItemView>> = BTreeMap::new();
+    let mut guide = Vec::new();
+    let mut diff = state
+        .open
+        .as_ref()
+        .filter(|open| open.name == name && !entry.review.sent_comments.is_empty())
+        .and_then(|open| SentDiff::new(open, &entry.workspace.head.commit));
+    for sent in &entry.review.sent_comments {
+        let comment = &sent.comment;
+        match &comment.target {
+            Target::Guide { point, title } => guide.push(ReviewGuideItemView {
+                id: sent.id.clone(),
+                point: point.clone(),
+                stop_title: resolved
+                    .and_then(|guide| stop_for_point(guide, point))
+                    .map_or_else(|| title.clone(), |stop| stop.title.clone()),
+                title: title.clone(),
+                body: comment.body.clone(),
+                revealable: reveals_point(resolved, point),
+            }),
+            Target::Lines(anchor) => {
+                files
+                    .entry(anchor.path.as_str())
+                    .or_default()
+                    .push(SentItemView {
+                        id: sent.id.clone(),
+                        range: range_label(Some(anchor.side), Some(anchor.start), Some(anchor.end)),
+                        body: comment.body.clone(),
+                        code: diff
+                            .as_mut()
+                            .map_or(SentCodeState::Unknown, |diff| diff.evidence(anchor).state()),
+                        revealable: diff.as_ref().is_some_and(|diff| diff.reveals(&anchor.path)),
+                    })
+            }
+            Target::File(path) => files.entry(path.as_str()).or_default().push(SentItemView {
+                id: sent.id.clone(),
+                range: None,
+                body: comment.body.clone(),
+                code: SentCodeState::Unknown,
+                revealable: diff.as_ref().is_some_and(|diff| diff.reveals(path)),
+            }),
+        }
+    }
+    let files = files
+        .into_iter()
+        .map(|(path, items)| {
+            let (dir, name) = path.split_at(path.rfind('/').map_or(0, |slash| slash + 1));
+            SentFileGroup {
+                path: path.to_owned(),
+                dir: dir.to_owned(),
+                name: name.to_owned(),
+                items,
+            }
+        })
+        .collect();
+    SentReviewView { files, guide }
+}
+
+pub(in crate::app) fn sent_line(
+    state: &AppState,
+    workspace: &str,
+    anchor: &Anchor,
+) -> Option<(Side, u32)> {
+    let open = state.open.as_ref().filter(|open| open.name == workspace)?;
+    let entry = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == workspace)?;
+    match SentDiff::new(open, &entry.workspace.head.commit)?.evidence(anchor) {
+        Evidence::Unchanged(line) => Some((anchor.side, line)),
+        _ => None,
     }
 }
 
@@ -1082,12 +1212,16 @@ fn grouped_files(drafts: &[DraftView], revealable: impl Fn(&str) -> bool) -> Vec
 }
 
 fn draft_range(draft: &DraftView) -> Option<String> {
-    let range = match (draft.start, draft.end) {
+    range_label(draft.side, draft.start, draft.end)
+}
+
+fn range_label(side: Option<Side>, start: Option<u32>, end: Option<u32>) -> Option<String> {
+    let range = match (start, end) {
         (Some(start), Some(end)) if end != start => format!("L{start}–L{end}"),
         (Some(start), _) => format!("L{start}"),
         _ => return None,
     };
-    if draft.side == Some(Side::Old) {
+    if side == Some(Side::Old) {
         Some(format!("{range} (anterior)"))
     } else {
         Some(range)

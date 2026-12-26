@@ -254,18 +254,20 @@ fn comparison_value(state: &AppState) -> Value {
     };
     let (kind, base, head) = match &open.comparison {
         Comparison::Task => ("task", None, None),
-        Comparison::SinceReview { base } => ("since_review", Some(base.as_str()), None),
+        Comparison::SinceReview { base, .. } => ("since_review", Some(base.as_str()), None),
         Comparison::Range { base, head } => (
             "range",
             Some(base.as_str()),
             head.as_ref().map(|id| id.as_str()),
         ),
     };
-    let reviewed = state
-        .workspaces
-        .iter()
-        .find(|entry| entry.workspace.name == open.name)
-        .and_then(|entry| entry.review.reviewed_at.as_ref());
+    let since = reviu_core::app::state::since_comparison(state, &open.name);
+    let since_label = since
+        .as_ref()
+        .map_or("Desde mi última revisión", |since| since.label);
+    let since_hint = since
+        .as_ref()
+        .map_or_else(|| "Aún sin revisar".to_owned(), |since| since.hint.clone());
     let history = match &open.revisions {
         Load::Idle => "idle",
         Load::Loading => "loading",
@@ -339,7 +341,17 @@ fn comparison_value(state: &AppState) -> Value {
         ("kind", Value::from(kind)),
         ("base", optional_text(base)),
         ("head", optional_text(head)),
-        ("reviewed_at", optional_text(reviewed.map(|id| id.as_str()))),
+        ("since_label", Value::from(since_label)),
+        ("since_hint", Value::from(since_hint.as_str())),
+        ("since_enabled", Value::Bool(since.is_some())),
+        (
+            "since_shown",
+            Value::Bool(since.is_some_and(|since| since.is_shown(open))),
+        ),
+        (
+            "shown_since_label",
+            optional_text(reviu_core::app::state::shown_since_label(state)),
+        ),
         ("loading", Value::Bool(open.pending_comparison.is_some())),
         ("stack", stack),
         ("checkout", optional_text(checkout.map(|id| id.as_str()))),
@@ -659,19 +671,34 @@ fn review_value(preview: &view::ReviewPreview) -> Value {
             ])
         })
         .collect();
-    let guide: Vec<Value> = preview
-        .guide
+    let guide: Vec<Value> = preview.guide.iter().map(guide_item_value).collect();
+    let sent_files: Vec<Value> = preview
+        .sent
+        .files
         .iter()
-        .map(|item| {
+        .map(|group| {
+            let items: Vec<Value> = group
+                .items
+                .iter()
+                .map(|item| {
+                    Value::record([
+                        ("id", Value::from(item.id.as_str())),
+                        ("range", optional_text(item.range.as_deref())),
+                        ("body", Value::from(item.body.as_str())),
+                        ("code", Value::from(item.code.as_str())),
+                        ("revealable", Value::Bool(item.revealable)),
+                    ])
+                })
+                .collect();
             Value::record([
-                ("id", Value::from(item.id.as_str())),
-                ("point", Value::from(item.point.as_str())),
-                ("stop_title", Value::from(item.stop_title.as_str())),
-                ("body", Value::from(item.body.as_str())),
-                ("revealable", Value::Bool(item.revealable)),
+                ("path", Value::from(group.path.as_str())),
+                ("dir", Value::from(group.dir.as_str())),
+                ("name", Value::from(group.name.as_str())),
+                ("items", Value::List(items.into())),
             ])
         })
         .collect();
+    let sent_guide: Vec<Value> = preview.sent.guide.iter().map(guide_item_value).collect();
     Value::record([
         ("revision", Value::from(preview.revision.as_str())),
         ("note", Value::from(preview.note.as_str())),
@@ -679,6 +706,23 @@ fn review_value(preview: &view::ReviewPreview) -> Value {
         ("editable", Value::Bool(preview.editable)),
         ("files", Value::List(files.into())),
         ("guide", Value::List(guide.into())),
+        (
+            "sent",
+            Value::record([
+                ("files", Value::List(sent_files.into())),
+                ("guide", Value::List(sent_guide.into())),
+            ]),
+        ),
+    ])
+}
+
+fn guide_item_value(item: &view::ReviewGuideItemView) -> Value {
+    Value::record([
+        ("id", Value::from(item.id.as_str())),
+        ("point", Value::from(item.point.as_str())),
+        ("stop_title", Value::from(item.stop_title.as_str())),
+        ("body", Value::from(item.body.as_str())),
+        ("revealable", Value::Bool(item.revealable)),
     ])
 }
 

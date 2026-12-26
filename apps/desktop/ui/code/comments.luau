@@ -291,7 +291,15 @@ local function review_of(snapshot: any): any
 	if type(snapshot) == "table" and type(snapshot.review) == "table" then
 		return snapshot.review
 	end
-	return { note = "", message = "", revision = "", editable = false, files = {}, guide = {} }
+	return {
+		note = "",
+		message = "",
+		revision = "",
+		editable = false,
+		files = {},
+		guide = {},
+		sent = { files = {}, guide = {} },
+	}
 end
 
 local function review_editable(snapshot: any): boolean
@@ -666,6 +674,48 @@ local function delete_draft(draft: any, read: () -> any, dispatch: Dispatch)
 		workspace = workspace,
 		workspace_key = workspace_key,
 		id = draft.id,
+	})
+end
+
+local function reveal_sent(item: any, read: () -> any, dispatch: Dispatch)
+	local snapshot = read()
+	local workspace = workspace_of(snapshot)
+	local workspace_key = snapshot_key(snapshot)
+	if workspace == "" or workspace_key == "" or type(item) ~= "table" or type(item.id) ~= "string" then
+		return
+	end
+	focus_reserved_for_reader = true
+	dispatch("reveal_sent_comment", {
+		workspace = workspace,
+		workspace_key = workspace_key,
+		id = item.id,
+	})
+end
+
+local function resolve_sent(item: any, read: () -> any, dispatch: Dispatch)
+	local snapshot = read()
+	local workspace = workspace_of(snapshot)
+	local workspace_key = snapshot_key(snapshot)
+	if workspace == "" or workspace_key == "" or type(item) ~= "table" or type(item.id) ~= "string" then
+		return
+	end
+	dispatch("resolve_sent_comment", {
+		workspace = workspace,
+		workspace_key = workspace_key,
+		id = item.id,
+	})
+end
+
+local function resolve_all_sent(read: () -> any, dispatch: Dispatch)
+	local snapshot = read()
+	local workspace = workspace_of(snapshot)
+	local workspace_key = snapshot_key(snapshot)
+	if workspace == "" or workspace_key == "" then
+		return
+	end
+	dispatch("resolve_all_sent", {
+		workspace = workspace,
+		workspace_key = workspace_key,
 	})
 end
 
@@ -1150,6 +1200,125 @@ local function file_group(group: any, read: () -> any, dispatch: Dispatch): Node
 	}
 end
 
+local function sent_key(item: any): string
+	return `{item.id}|{item.body or ""}|{item.range or ""}|{item.stop_title or ""}|{tostring(item.code)}|{tostring(item.revealable)}`
+end
+
+local function sent_card(item: any, path: string?, read: () -> any, dispatch: Dispatch): Node
+	local id = item.id
+	local anchor_label = if path then item.range or "Archivo" else item.stop_title
+	local destination = if path and item.range then `{item.range} en {path}` else path or anchor_label
+	local revealable = item.revealable == true
+	return ui.column {
+		id = `sent-card-{id}`,
+		role = "article",
+		label = destination,
+		w_full = true,
+		gap = 0,
+		overflow = "hidden",
+		Button {
+			id = `sent-reveal-{id}`,
+			label = if revealable then `Ir a {destination}` else destination,
+			w_full = true,
+			items = "center",
+			px = "$reviu.space.compact",
+			py = "$space.3",
+			gap = "$reviu.space.compact",
+			bg = "transparent",
+			border = 0,
+			rounded = 0,
+			cursor = if revealable then "pointer" else "default",
+			hover = if revealable then { bg = "$hover" } else nil,
+			active = if revealable then { bg = "$pressed" } else nil,
+			focus = PANEL_FOCUS,
+			disabled = not revealable,
+			on_click = function()
+				reveal_sent(item, read, dispatch)
+			end,
+			ui.text {
+				anchor_label,
+				literal = true,
+				min_w = 0,
+				shrink = if path then 0 else 1,
+				truncate = path == nil,
+				font = "$font.mono",
+				text_size = PANEL_TEXT,
+				color = "$text.secondary",
+			},
+		},
+		ui.text {
+			item.body,
+			literal = true,
+			wrap = true,
+			w_full = true,
+			px = "$reviu.space.compact",
+			pb = "$space.3",
+			text_size = "$font.size.md",
+			line_height = "$font.line.md",
+			color = "$text.secondary",
+		},
+		ui.row {
+			w_full = true,
+			items = "center",
+			gap = "$space.1",
+			pl = "$reviu.space.compact",
+			pr = "$space.2",
+			pb = "$space.2",
+			if item.code == "changed" then ui.row {
+				id = `sent-changed-{id}`,
+				px = "$space.2",
+				gap = "$space.2",
+				shrink = 0,
+				items = "center",
+				rounded = "$radius.md",
+				bg = "$reviu.warn.bg",
+				border = 1,
+				border_color = "$reviu.warn.line",
+				Icon.view("warning", 12, "$warning"),
+				ui.text { "El código ha cambiado", text_size = "$font.size.xs", color = "$warning" },
+			} else nil,
+			ui.div { grow = 1, min_w = 0 },
+			Action {
+				tone = "inline",
+				id = `sent-resolve-{id}`,
+				label = "Marcar comentario como resuelto",
+				text = "Resuelto",
+				disabled = function(): boolean
+					return not review_editable(read())
+				end,
+				on_click = function()
+					resolve_sent(item, read, dispatch)
+				end,
+			},
+		},
+	}
+end
+
+local function sent_file_group(group: any, read: () -> any, dispatch: Dispatch): Node
+	return ui.column {
+		w_full = true,
+		gap = "$space.3",
+		ui.row {
+			w_full = true,
+			items = "center",
+			tooltip = Tooltip.view(group.path),
+			tooltip_delay = Tooltip.delay,
+			ui.text {
+				group.dir, literal = true, truncate = true, min_w = 0,
+				font = "$font.mono", text_size = PANEL_TEXT, color = "$text.tertiary",
+			},
+			ui.text {
+				group.name, literal = true, shrink = 0,
+				font = "$font.mono", text_size = PANEL_TEXT, weight = "$font.weight.medium",
+				color = "$text.secondary",
+			},
+		},
+		ui.each(group.items, function(item: any): Node
+			return sent_card(item, group.path, read, dispatch)
+		end, { key = sent_key, gap = "$space.2" }),
+	}
+end
+
 local function panel_header(read: () -> any, review: () -> any, dispatch: Dispatch): Node
 	return ui.column {
 		id = "comments-header",
@@ -1230,6 +1399,7 @@ end
 local function panel_body(read: () -> any, dispatch: Dispatch, edge_color: () -> string): Node
 	local function feedback() return Feedback.read(read()) end
 	local function review() return review_of(read()) end
+	local function sent() return review().sent end
 	ui.effect(function()
 		local panel = feedback()
 		local open = panel ~= nil and panel.open
@@ -1288,6 +1458,66 @@ local function panel_body(read: () -> any, dispatch: Dispatch, edge_color: () ->
 						ui.each(ui.computed(function(): { any } return review().guide end), function(item: any): Node
 							return list_card(item, nil, read, dispatch)
 						end, { key = card_key, gap = "$space.4" }),
+					}
+				end),
+				ui.show(function(): boolean
+					local items = sent()
+					return #items.files > 0 or #items.guide > 0
+				end, function(): Node
+					return ui.column {
+						id = "sent-section",
+						w_full = true,
+						gap = "$space.4",
+						ui.row {
+							w_full = true,
+							items = "center",
+							gap = "$space.4",
+							ui.text {
+								"Enviados",
+								font = "$font.mono",
+								text_size = PANEL_TEXT,
+								weight = "$font.weight.medium",
+								color = "$text.secondary",
+							},
+							ui.div { grow = 1, min_w = 0 },
+							Action {
+								tone = "inline",
+								id = "sent-resolve-all",
+								label = "Resolver todos los comentarios enviados",
+								text = "Resolver todos",
+								disabled = function(): boolean
+									return not review_editable(read())
+								end,
+								on_click = function()
+									resolve_all_sent(read, dispatch)
+								end,
+							},
+						},
+						ui.each(ui.computed(function(): { any } return sent().files end), function(group: any): Node
+							return sent_file_group(group, read, dispatch)
+						end, { key = function(group: any): string
+							local keys = {}
+							for _, item in group.items do
+								table.insert(keys, sent_key(item))
+							end
+							return `{group.path}|{table.concat(keys, ";")}`
+						end, gap = "$space.7" }),
+						ui.show(function(): boolean return #sent().guide > 0 end, function(): Node
+							return ui.column {
+								w_full = true,
+								gap = "$space.3",
+								ui.text {
+									"Guía",
+									font = "$font.mono",
+									text_size = PANEL_TEXT,
+									weight = "$font.weight.medium",
+									color = "$text.tertiary",
+								},
+								ui.each(ui.computed(function(): { any } return sent().guide end), function(item: any): Node
+									return sent_card(item, nil, read, dispatch)
+								end, { key = sent_key, gap = "$space.2" }),
+							}
+						end),
 					}
 				end),
 				ui.show(function(): boolean

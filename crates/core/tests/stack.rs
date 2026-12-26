@@ -386,6 +386,7 @@ fn the_open_level_is_the_one_whose_range_is_shown() {
         Comparison::Task,
         Comparison::SinceReview {
             base: CommitId::new("a"),
+            mark: reviu_core::domain::review::ReviewMark::Reviewed,
         },
         spanning,
     ] {

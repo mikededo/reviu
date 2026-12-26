@@ -2,8 +2,8 @@ use std::collections::BTreeMap;
 
 use reviu_core::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
 use reviu_core::domain::review::{
-    Anchor, AnchorState, Comment, GuideRequest, ReviewStatus, Side, StopMark, Target,
-    WorkspaceReview,
+    Anchor, AnchorState, Comment, FeedbackThread, GuideRequest, ReviewMark, ReviewStatus,
+    SentComment, Side, StopMark, Target, WorkspaceReview,
 };
 use reviu_core::domain::workspace::{CommitId, DiffRange, RepoPath};
 
@@ -331,4 +331,203 @@ fn guide_request_and_read_stops_round_trip_when_set() {
     assert!(json.contains("guide_request"));
     let parsed: WorkspaceReview = serde_json::from_str(&json).unwrap();
     assert_eq!(parsed, review);
+}
+
+#[test]
+fn sent_comments_round_trip_and_empty_fields_stay_out_of_json() {
+    let empty = WorkspaceReview::default();
+    let json = serde_json::to_string(&empty).unwrap();
+    assert!(!json.contains("sent_comments"));
+    assert!(!json.contains("last_mark"));
+
+    let legacy: WorkspaceReview = serde_json::from_str(
+        r#"{"reviewed_at":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","hidden":true}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        legacy.reviewed_at,
+        Some(commit("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"))
+    );
+    assert!(legacy.sent_comments.is_empty());
+    assert_eq!(legacy.last_mark, None);
+    let json = serde_json::to_string(&legacy).unwrap();
+    assert!(!json.contains("sent_comments"));
+    assert!(!json.contains("last_mark"));
+
+    let review = WorkspaceReview {
+        reviewed_at: Some(commit("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")),
+        feedback_sent_at: Some(commit("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")),
+        last_mark: Some(ReviewMark::Feedback),
+        sent_comments: vec![SentComment {
+            id: "0123456789ab".into(),
+            comment: Comment {
+                id: "c1".into(),
+                target: Target::File(RepoPath::new("src/a.rs")),
+                body: "Revisa esto".into(),
+                made_at: commit("cccccccccccccccccccccccccccccccccccccccc"),
+            },
+            head: commit("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"),
+            thread: "thread-1".into(),
+        }],
+        ..WorkspaceReview::default()
+    };
+    let json = serde_json::to_string(&review).unwrap();
+    assert!(json.contains("sent_comments"));
+    assert!(json.contains("last_mark"));
+    let parsed: WorkspaceReview = serde_json::from_str(&json).unwrap();
+    assert_eq!(parsed, review);
+}
+
+#[test]
+fn since_base_uses_a_usable_mark_and_the_later_one_when_two_exist() {
+    let reviewed = commit("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa");
+    let feedback = commit("bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb");
+    let dirty = commit("worktree:abcdef0123456789abcdef0123456789abcdef01:1234567890abcdef");
+
+    let none = WorkspaceReview::default();
+    assert_eq!(none.since_base(), None);
+
+    let only_reviewed = WorkspaceReview {
+        reviewed_at: Some(reviewed.clone()),
+        ..WorkspaceReview::default()
+    };
+    assert_eq!(
+        only_reviewed.since_base(),
+        Some((reviewed.clone(), ReviewMark::Reviewed))
+    );
+
+    let only_feedback = WorkspaceReview {
+        feedback_sent_at: Some(feedback.clone()),
+        ..WorkspaceReview::default()
+    };
+    assert_eq!(
+        only_feedback.since_base(),
+        Some((feedback.clone(), ReviewMark::Feedback))
+    );
+
+    let old_both = WorkspaceReview {
+        reviewed_at: Some(reviewed.clone()),
+        feedback_sent_at: Some(feedback.clone()),
+        ..WorkspaceReview::default()
+    };
+    assert_eq!(
+        old_both.since_base(),
+        Some((reviewed.clone(), ReviewMark::Reviewed)),
+        "old files without an order prefer the review"
+    );
+
+    let mut reviewed_last = WorkspaceReview::default();
+    reviewed_last.mark_feedback_sent(
+        &feedback,
+        &FeedbackThread {
+            id: "thread".into(),
+            title: "Hilo".into(),
+            url: "https://example.test/thread".into(),
+            workspace_path: "/repo/a".into(),
+        },
+    );
+    reviewed_last.mark_reviewed(&reviewed);
+    assert_eq!(
+        reviewed_last.since_base(),
+        Some((reviewed.clone(), ReviewMark::Reviewed))
+    );
+
+    let mut feedback_last = WorkspaceReview::default();
+    feedback_last.mark_reviewed(&reviewed);
+    feedback_last.mark_feedback_sent(
+        &feedback,
+        &FeedbackThread {
+            id: "thread".into(),
+            title: "Hilo".into(),
+            url: "https://example.test/thread".into(),
+            workspace_path: "/repo/a".into(),
+        },
+    );
+    assert_eq!(
+        feedback_last.since_base(),
+        Some((feedback.clone(), ReviewMark::Feedback))
+    );
+
+    let dirty_review = WorkspaceReview {
+        reviewed_at: Some(dirty.clone()),
+        feedback_sent_at: Some(feedback.clone()),
+        last_mark: Some(ReviewMark::Reviewed),
+        ..WorkspaceReview::default()
+    };
+    assert_eq!(
+        dirty_review.since_base(),
+        Some((feedback.clone(), ReviewMark::Feedback)),
+        "a worktree head is not a commit"
+    );
+
+    let dirty_feedback = WorkspaceReview {
+        reviewed_at: Some(reviewed.clone()),
+        feedback_sent_at: Some(dirty.clone()),
+        last_mark: Some(ReviewMark::Feedback),
+        ..WorkspaceReview::default()
+    };
+    assert_eq!(
+        dirty_feedback.since_base(),
+        Some((reviewed.clone(), ReviewMark::Reviewed))
+    );
+
+    let both_dirty = WorkspaceReview {
+        reviewed_at: Some(dirty.clone()),
+        feedback_sent_at: Some(dirty),
+        ..WorkspaceReview::default()
+    };
+    assert_eq!(both_dirty.since_base(), None);
+}
+
+#[test]
+fn sent_identity_distinguishes_each_delivery_field() {
+    use reviu_core::domain::review::sent_comment_id;
+
+    let file = Target::File(RepoPath::new("src/a.rs"));
+    let other_file = Target::File(RepoPath::new("src/b.rs"));
+    let head = commit("one");
+    let other_head = commit("two");
+    let original = sent_comment_id("draft", &file, "Body", &head);
+    assert_eq!(sent_comment_id("draft", &file, "Body", &head), original);
+    for (id, target, body, sent_head) in [
+        ("other", &file, "Body", &head),
+        ("draft", &other_file, "Body", &head),
+        ("draft", &file, "Edit", &head),
+        ("draft", &file, "Body", &other_head),
+        ("draft", &file, "Bod", &commit("yone")),
+    ] {
+        assert_ne!(sent_comment_id(id, target, body, sent_head), original);
+    }
+}
+
+#[test]
+fn resolving_sent_comments_removes_only_the_named_ids() {
+    let mut review = WorkspaceReview {
+        sent_comments: ["a", "b", "c"]
+            .into_iter()
+            .map(|id| SentComment {
+                id: format!("sent-{id}"),
+                comment: Comment {
+                    id: id.into(),
+                    target: Target::File(RepoPath::new("src/a.rs")),
+                    body: id.into(),
+                    made_at: commit("head"),
+                },
+                head: commit("head"),
+                thread: "thread".into(),
+            })
+            .collect(),
+        ..WorkspaceReview::default()
+    };
+    review.resolve_sent_comments(&["sent-b".into()]);
+    assert_eq!(
+        review
+            .sent_comments
+            .iter()
+            .map(|sent| sent.id.as_str())
+            .collect::<Vec<_>>(),
+        ["sent-a", "sent-c"]
+    );
+    review.resolve_sent_comments(&["sent-a".into(), "sent-c".into()]);
+    assert!(review.sent_comments.is_empty());
 }

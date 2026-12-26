@@ -2729,6 +2729,7 @@ fn a_repaired_review_unlocks_and_only_merges_pending_drafts_and_marks() {
                     disk.seen.clear();
                     disk.read_stops.clear();
                     disk.reviewed_at = None;
+                    disk.last_mark = None;
                 }
                 std::fs::remove_file(&review_path).unwrap();
                 ReviewStore::save(&*store, &repo, "a", &disk).unwrap();
@@ -2751,6 +2752,7 @@ fn a_repaired_review_unlocks_and_only_merges_pending_drafts_and_marks() {
                     expected.seen = retained.seen;
                     expected.read_stops = retained.read_stops;
                     expected.reviewed_at = retained.reviewed_at;
+                    expected.last_mark = retained.last_mark;
                 }
                 assert_eq!(
                     state
@@ -5638,11 +5640,16 @@ fn returning_to_the_full_task_restores_the_reading_position_after_hiding_a_file(
     let before = app.bounds(marker).y;
     desktop.apply(Msg::SelectComparison(Comparison::SinceReview {
         base: base.clone(),
+        mark: reviu_core::domain::review::ReviewMark::Reviewed,
     }));
     assert!(app.wait_until(|_| {
         let state = desktop.state.borrow();
         state.open.as_ref().is_some_and(|open| {
-            open.comparison == Comparison::SinceReview { base: base.clone() }
+            open.comparison
+                == Comparison::SinceReview {
+                    base: base.clone(),
+                    mark: reviu_core::domain::review::ReviewMark::Reviewed,
+                }
                 && open.pending_comparison.is_none()
                 && open.diff.ready().is_some()
         })
@@ -5888,6 +5895,138 @@ fn the_picker_uses_the_saved_review_and_closes_when_home_shows() {
     assert!(app.wait_until(|app| app.shown("comparison-panel")));
     desktop.apply(Msg::GoHome);
     assert!(app.wait_until(|app| !app.shown("comparison-panel") && app.shown("home")));
+}
+
+#[test]
+fn the_since_picker_says_which_mark_it_uses() {
+    let reviewed = CommitId::new("e".repeat(40));
+    let feedback = CommitId::new("f".repeat(40));
+    for (review, expected_label, expected_hint) in [
+        (
+            WorkspaceReview {
+                reviewed_at: Some(reviewed.clone()),
+                ..WorkspaceReview::default()
+            },
+            "Desde mi última revisión",
+            "eeeeeeee",
+        ),
+        (
+            WorkspaceReview {
+                feedback_sent_at: Some(feedback.clone()),
+                ..WorkspaceReview::default()
+            },
+            "Desde el último feedback",
+            "ffffffff",
+        ),
+        (
+            WorkspaceReview {
+                reviewed_at: Some(reviewed.clone()),
+                feedback_sent_at: Some(feedback.clone()),
+                last_mark: Some(reviu_core::domain::review::ReviewMark::Feedback),
+                ..WorkspaceReview::default()
+            },
+            "Desde el último feedback",
+            "ffffffff",
+        ),
+    ] {
+        let mut harness = harness();
+        Arc::get_mut(&mut harness.reviews)
+            .expect("unique reviews")
+            .load = Ok(review);
+        let (_desktop, mut app) = mount_shell_at(&harness, Some((1100., 720.)));
+        app.ui.scene.borrow_mut().resize(1100., 720.);
+        assert!(app.wait_until(|app| app.shown("workspace-a")));
+        app.click("workspace-a");
+        assert!(app.wait_until(|app| app.shown("workspace-range")));
+        app.click("workspace-range");
+        assert!(app.wait_until(|app| app.shown("comparison-since")));
+        assert!(
+            app.texts().iter().any(|text| text == expected_label),
+            "missing {expected_label}: {:?}",
+            app.texts()
+        );
+        assert!(
+            app.texts().iter().any(|text| text == expected_hint),
+            "missing {expected_hint}: {:?}",
+            app.texts()
+        );
+    }
+}
+
+#[test]
+fn a_new_review_updates_the_since_preset_without_moving_the_open_diff() {
+    let mut harness = harness();
+    let base = CommitId::new("e".repeat(40));
+    let head = "b".repeat(40);
+    let vcs = Arc::get_mut(&mut harness.vcs).unwrap();
+    vcs.workspaces = Ok(vec![workspace("a", &head)]);
+    vcs.diff = Box::new(|ws, _| Ok(diff_of("a.rs", ws.head.commit.as_str())));
+    Arc::get_mut(&mut harness.reviews).unwrap().load = Ok(WorkspaceReview {
+        reviewed_at: Some(base.clone()),
+        ..WorkspaceReview::default()
+    });
+    let (desktop, mut app) = mount_shell_at(&harness, None);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    desktop.apply(Msg::OpenWorkspace("a".into()));
+    assert!(app.wait_until(|app| app.shown("workspace-range")));
+    let choose_since = || {
+        let msg = super::parse_dispatch(
+            &Value::record([
+                ("kind", Value::from("select_comparison")),
+                (
+                    "value",
+                    Value::record([("kind", Value::from("since_review"))]),
+                ),
+            ]),
+            &desktop.state.borrow(),
+        )
+        .unwrap();
+        desktop.apply(msg);
+    };
+    let actual_base = || {
+        desktop
+            .state
+            .borrow()
+            .open
+            .as_ref()
+            .and_then(|open| Some(open.diff.ready()?.range.base.clone()))
+    };
+    let comparison_field = |field: &str| {
+        desktop
+            .model
+            .with_untracked(|model| model.field("comparison")?.field(field).cloned())
+    };
+    choose_since();
+    assert!(app.wait_until(|_| actual_base() == Some(base.clone())));
+    assert_eq!(
+        comparison_field("shown_since_label"),
+        Some(Value::from("Desde mi última revisión"))
+    );
+    assert_eq!(comparison_field("since_shown"), Some(Value::Bool(true)));
+
+    desktop.apply(Msg::SetReviewed {
+        workspace: "a".into(),
+        reviewed: true,
+    });
+    assert_eq!(actual_base(), Some(base));
+    assert_eq!(
+        comparison_field("shown_since_label"),
+        Some(Value::from("Desde una revisión anterior"))
+    );
+    assert_eq!(comparison_field("since_shown"), Some(Value::Bool(false)));
+    assert_eq!(
+        comparison_field("since_hint"),
+        Some(Value::from("bbbbbbbb"))
+    );
+
+    choose_since();
+    assert!(app.wait_until(|_| actual_base() == Some(CommitId::new(&head))));
+    assert_eq!(
+        comparison_field("shown_since_label"),
+        Some(Value::from("Desde mi última revisión"))
+    );
+    assert_eq!(comparison_field("since_shown"), Some(Value::Bool(true)));
+    assert!(app.error().is_none(), "{:?}", app.error());
 }
 
 #[test]

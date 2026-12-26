@@ -625,6 +625,198 @@ fn delivery_outcome_survives_review_reads_and_only_a_saved_receipt_closes() {
 }
 
 #[test]
+fn sent_deliveries_survive_edits_deferral_and_repair() {
+    use reviu_core::app::state::feedback::{FeedbackMsg, panel};
+    use reviu_core::app::state::{Effect, Tab};
+    use reviu_core::domain::review::{ReviewMark, WorkspaceReview};
+    use reviu_core::ports::{GuideStore, ReviewStore};
+
+    for edited in [true, false] {
+        for deferred in [false, true] {
+            for repair in [None, Some("reload"), Some("refresh")] {
+                let case = format!("edited={edited}, deferred={deferred}, repair={repair:?}");
+                let dir = std::env::temp_dir().join(format!(
+                    "reviu-sent-{}-{edited}-{deferred}-{repair:?}",
+                    std::process::id()
+                ));
+                let _cleanup = super::RemoveDir(&dir);
+                let store = Arc::new(reviu_store::FsStore::new(dir.clone()));
+                let harness = harness();
+                let repo = harness.vcs.repo.as_ref().unwrap().clone();
+                let initial = WorkspaceReview {
+                    drafts: vec![Comment {
+                        id: "draft".into(),
+                        target: Target::File(RepoPath::new("a.rs")),
+                        body: "Original".into(),
+                        made_at: CommitId::new("bbbbbbbbbbbb2222"),
+                    }],
+                    ..WorkspaceReview::default()
+                };
+                ReviewStore::save(&*store, &repo, "a", &initial).unwrap();
+                let images = store.images_dir(&repo, "a");
+                let review_path = images
+                    .parent()
+                    .unwrap()
+                    .parent()
+                    .unwrap()
+                    .join("review.json");
+                let backup = std::fs::read(&review_path).unwrap();
+                let threads = Arc::new(ThreadsFake {
+                    listed: vec![candidate("own", true, false)],
+                    ..ThreadsFake::default()
+                });
+                let mut ports = harness.ports();
+                ports.threads = threads.clone();
+                ports.reviews = store.clone();
+                let (desktop, mut app) = mount_shell_with_ports(ports, None);
+                assert!(app.wait_until(|app| app.shown("workspace-a")), "{case}");
+                desktop.apply(Msg::OpenWorkspace("a".into()));
+                desktop.apply(Msg::SetTab(Tab::Code));
+                assert!(app.wait_until(|app| app.shown("code-ready")), "{case}");
+                desktop.apply(Msg::Feedback(FeedbackMsg::Open));
+                assert!(
+                    app.wait_until(|_| panel(&desktop.state.borrow()).is_some_and(|p| p.can_send)),
+                    "{case}"
+                );
+
+                let poll = || {
+                    let msg = super::super::run_effect(
+                        &desktop.ports.borrow(),
+                        Effect::PollRepo {
+                            cwd: repo.root.clone(),
+                        },
+                    );
+                    assert!(desktop.apply_background(msg), "{case}");
+                };
+                let bodies: &[_] = if edited {
+                    &["Original", "Edited"]
+                } else {
+                    &["Original"]
+                };
+                for (delivery, _) in bodies.iter().enumerate() {
+                    let (started, waiting) = mpsc::channel();
+                    let (unblock, release) = mpsc::channel();
+                    *threads.gate.lock().unwrap() = Some(Gate { started, release });
+                    let ticket = panel(&desktop.state.borrow()).unwrap().ticket;
+                    desktop.apply(Msg::Feedback(FeedbackMsg::Send(ticket)));
+                    waiting.recv_timeout(Duration::from_secs(5)).expect(&case);
+                    if delivery == 0 && edited {
+                        desktop.apply(Msg::EditDraft {
+                            workspace: "a".into(),
+                            id: "draft".into(),
+                            body: "Edited".into(),
+                        });
+                        desktop.save_barrier().unwrap().recv().unwrap();
+                    }
+                    let readable = desktop.state.borrow().workspaces.clone();
+                    if deferred || repair.is_some() {
+                        std::fs::write(&review_path, "unreadable").unwrap();
+                    }
+                    if deferred {
+                        poll();
+                        assert!(
+                            desktop.state.borrow().review_is_locked(&repo.root, "a"),
+                            "{case}"
+                        );
+                    }
+                    unblock.send(()).unwrap();
+                    assert!(
+                        app.wait_until(|_| desktop.deliveries.borrow().is_empty()),
+                        "{case}"
+                    );
+                    if deferred {
+                        assert!(desktop.state.borrow().has_deferred_deliveries(), "{case}");
+                        if repair.is_none() {
+                            std::fs::write(&review_path, &backup).unwrap();
+                        }
+                        // The file can become unreadable between an accepted read and its save.
+                        assert!(
+                            desktop.apply_background(Msg::RepoLoaded(Ok((repo.clone(), readable)))),
+                            "{case}"
+                        );
+                        assert!(!desktop.state.borrow().has_deferred_deliveries(), "{case}");
+                    }
+                    desktop.save_barrier().unwrap().recv().unwrap();
+                    assert_eq!(desktop.feedback_write_state().1, repair.is_some(), "{case}");
+                }
+                if let Some(repair) = repair {
+                    poll();
+                    assert!(
+                        desktop.state.borrow().review_is_locked(&repo.root, "a"),
+                        "{case}"
+                    );
+                    std::fs::write(&review_path, &backup).unwrap();
+                    if repair == "reload" {
+                        desktop.apply(Msg::GoHome);
+                        desktop.apply(Msg::Reload);
+                        assert!(
+                            app.wait_until(|_| !desktop.state.borrow().repo_reload_pending()),
+                            "{case}"
+                        );
+                    } else {
+                        poll();
+                    }
+                    desktop.save_barrier().unwrap().recv().unwrap();
+                }
+                assert_eq!(desktop.feedback_write_state(), (false, false), "{case}");
+                let review = ReviewStore::load(&*store, &repo, "a").unwrap();
+                assert_eq!(
+                    review
+                        .sent_comments
+                        .iter()
+                        .map(|sent| sent.comment.body.as_str())
+                        .collect::<Vec<_>>(),
+                    bodies,
+                    "{case}"
+                );
+                let ids: std::collections::BTreeSet<_> = review
+                    .sent_comments
+                    .iter()
+                    .map(|sent| sent.id.as_str())
+                    .collect();
+                assert_eq!(ids.len(), bodies.len(), "{case}");
+                assert!(
+                    ids.iter().all(|id| id.len() == 12
+                        && id
+                            .bytes()
+                            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))),
+                    "{case}"
+                );
+                assert!(review.drafts.is_empty(), "{case}");
+                assert_eq!(
+                    review.feedback_sent_at,
+                    Some(CommitId::new("bbbbbbbbbbbb2222")),
+                    "{case}"
+                );
+                assert_eq!(
+                    review
+                        .feedback_thread
+                        .as_ref()
+                        .map(|thread| thread.id.as_str()),
+                    Some("own"),
+                    "{case}"
+                );
+                assert_eq!(review.last_mark, Some(ReviewMark::Feedback), "{case}");
+                let state = desktop.state.borrow();
+                let memory = state
+                    .workspaces
+                    .iter()
+                    .find(|entry| entry.workspace.name == "a")
+                    .unwrap();
+                assert_eq!(memory.review, review, "{case}");
+                assert_eq!(
+                    threads.messages.lock().unwrap().len(),
+                    bodies.len(),
+                    "{case}"
+                );
+                drop(state);
+                desktop.shutdown();
+            }
+        }
+    }
+}
+
+#[test]
 fn shutting_down_during_delivery_persists_the_result_before_returning() {
     let harness = fixture();
     let (threads, started, unblock) = gated();

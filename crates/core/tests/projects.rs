@@ -9,7 +9,7 @@ use reviu_core::app::state::{
 use reviu_core::app::view::{ProjectState, SidebarProject, sidebar};
 use reviu_core::domain::config::{Config, LaunchApp};
 use reviu_core::domain::diff::{Diff, parse_git_patch};
-use reviu_core::domain::review::{ReviewStatus, WorkspaceReview};
+use reviu_core::domain::review::{ReviewMark, ReviewStatus, WorkspaceReview};
 use reviu_core::domain::workspace::{
     ChangeId, CommitId, DiffRange, Repo, Revision, Workspace, WorkspaceLayout, WorkspaceParent,
 };
@@ -1718,6 +1718,7 @@ fn overview_review_writes_target_their_repo_and_unreadable_reviews_are_not_overw
     };
     let reviewed = WorkspaceReview {
         reviewed_at: Some(CommitId::new("other-head")),
+        last_mark: Some(ReviewMark::Reviewed),
         ..WorkspaceReview::default()
     };
     assert_eq!(

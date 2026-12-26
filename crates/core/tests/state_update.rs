@@ -15,7 +15,9 @@ use reviu_core::app::state::{
 };
 use reviu_core::app::view::{all_collapsed, hidden_files};
 use reviu_core::domain::diff::{Diff, parse_git_patch};
-use reviu_core::domain::review::{Comment, ReviewStatus, Side, Target, WorkspaceReview};
+use reviu_core::domain::review::{
+    Comment, ReviewMark, ReviewStatus, Side, Target, WorkspaceReview,
+};
 use reviu_core::domain::settings::FileRules;
 use reviu_core::domain::workspace::{
     ChangeId, CommitId, DiffRange, HistoryCommit, Repo, RepoPath, Revision, Workspace,
@@ -2089,6 +2091,7 @@ fn another_comparison_of_the_same_workspace_keeps_an_unchanged_reveal() {
         &mut state,
         Msg::SelectComparison(Comparison::SinceReview {
             base: reviewed.clone(),
+            mark: ReviewMark::Reviewed,
         }),
     );
     deliver(&mut state, big(reviewed.as_str()));
@@ -2104,6 +2107,7 @@ fn another_comparison_of_the_same_workspace_keeps_an_unchanged_reveal() {
         &mut state,
         Msg::SelectComparison(Comparison::SinceReview {
             base: reviewed.clone(),
+            mark: ReviewMark::Reviewed,
         }),
     );
     deliver(&mut state, big(reviewed.as_str()));
@@ -2156,6 +2160,7 @@ fn a_cached_task_shown_while_it_reloads_keeps_a_reveal_the_fresh_task_matches() 
         &mut state,
         Msg::SelectComparison(Comparison::SinceReview {
             base: reviewed.clone(),
+            mark: ReviewMark::Reviewed,
         }),
     );
     deliver(&mut state, big(reviewed.as_str(), "new"));
@@ -4760,7 +4765,10 @@ fn recovery_suppresses_a_pending_comparison_and_clears_its_spinner() {
     open_diff(&mut state, "a", diff_of(&["one.rs"], "current"));
     let base = CommitId::new("a".repeat(40));
     state.workspaces[0].review.reviewed_at = Some(base.clone());
-    let choice = Comparison::SinceReview { base };
+    let choice = Comparison::SinceReview {
+        base,
+        mark: ReviewMark::Reviewed,
+    };
     update(&mut state, Msg::SelectComparison(choice.clone()));
     assert_eq!(open(&state).pending_comparison.as_ref(), Some(&choice));
     let mut entries = vec![entry("b")];
@@ -5042,6 +5050,7 @@ fn since_review_rejects_missing_or_synthetic_last_review() {
     open_diff(&mut state, "a", task.clone());
     let choice = Comparison::SinceReview {
         base: CommitId::new(&base),
+        mark: ReviewMark::Reviewed,
     };
     assert!(update(&mut state, Msg::SelectComparison(choice)).is_empty());
     assert_eq!(open(&state).comparison, Comparison::Task);
@@ -5064,6 +5073,7 @@ fn since_review_rejects_missing_or_synthetic_last_review() {
     open_diff(&mut state, "a", task.clone());
     let choice = Comparison::SinceReview {
         base: CommitId::new(synthetic),
+        mark: ReviewMark::Reviewed,
     };
     assert!(update(&mut state, Msg::SelectComparison(choice)).is_empty());
     assert_eq!(open(&state).comparison, Comparison::Task);
@@ -5244,7 +5254,10 @@ fn returning_to_task_restores_selection_by_path_after_a_range() {
     state.workspaces[0].review.reviewed_at = Some(base.clone());
     update(
         &mut state,
-        Msg::SelectComparison(Comparison::SinceReview { base: base.clone() }),
+        Msg::SelectComparison(Comparison::SinceReview {
+            base: base.clone(),
+            mark: ReviewMark::Reviewed,
+        }),
     );
     let request = open(&state).request;
     let mut diff = diff_of(&["one.rs"], "current");
@@ -5311,7 +5324,10 @@ fn home_reload_keeps_pending_comparison_paired_with_its_request() {
     update(&mut state, Msg::OpenWorkspace("a".into()));
     let base = CommitId::new("a".repeat(40));
     state.workspaces[0].review.reviewed_at = Some(base.clone());
-    let choice = Comparison::SinceReview { base: base.clone() };
+    let choice = Comparison::SinceReview {
+        base: base.clone(),
+        mark: ReviewMark::Reviewed,
+    };
     update(&mut state, Msg::SelectComparison(choice.clone()));
     let before = open(&state).request;
     let entries = state.workspaces.clone();
@@ -7314,4 +7330,128 @@ fn rebuild_keeps_the_reader_in_its_copy_of_a_renamed_test() {
         assert_eq!(restored.row, reader, "fold_first: {fold_first}");
         assert!(restored.keep_inset);
     }
+}
+
+#[test]
+fn since_review_picks_the_later_usable_review_or_feedback_base() {
+    use reviu_core::app::state::Comparison;
+    use reviu_core::domain::review::FeedbackThread;
+
+    let reviewed = CommitId::new("a".repeat(40));
+    let feedback = CommitId::new("b".repeat(40));
+    let dirty = CommitId::new("worktree:abcdef0123456789abcdef0123456789abcdef01:1234567890abcdef");
+    let receipt = FeedbackThread {
+        id: "thread".into(),
+        title: "Hilo".into(),
+        url: "https://example.test/thread".into(),
+        workspace_path: "/repo/a".into(),
+    };
+    let state_with = |review: WorkspaceReview| {
+        let mut state = state_with_entries(vec![WorkspaceEntry {
+            review,
+            ..entry("a")
+        }]);
+        open_diff(&mut state, "a", diff_of(&["one.rs"], "latest"));
+        state
+    };
+    let selected = |review: WorkspaceReview, base: &CommitId| {
+        let mut state = state_with(review);
+        let mark = if base == &feedback {
+            ReviewMark::Feedback
+        } else {
+            ReviewMark::Reviewed
+        };
+        let choice = Comparison::SinceReview {
+            base: base.clone(),
+            mark,
+        };
+        let effects = update(&mut state, Msg::SelectComparison(choice.clone()));
+        (
+            effects.iter().any(
+                |effect| matches!(effect, Effect::LoadComparison { base: id, .. } if id == base),
+            ),
+            state
+                .open
+                .as_ref()
+                .is_some_and(|open| open.pending_comparison == Some(choice)),
+        )
+    };
+
+    let mut feedback_only = WorkspaceReview::default();
+    feedback_only.mark_feedback_sent(&feedback, &receipt);
+    assert!(selected(feedback_only.clone(), &feedback).0);
+    let mut state = state_with(feedback_only);
+    let choice = Comparison::SinceReview {
+        base: feedback.clone(),
+        mark: ReviewMark::Feedback,
+    };
+    update(&mut state, Msg::SelectComparison(choice));
+    let request = open(&state).request;
+    state.workspaces[0]
+        .review
+        .mark_feedback_sent(&reviewed, &receipt);
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Err("missing base".into()),
+        },
+    );
+    assert!(
+        state
+            .notice
+            .as_ref()
+            .is_some_and(|notice| notice.error && notice.text.contains("el último feedback"))
+    );
+
+    let mut reviewed_only = WorkspaceReview::default();
+    reviewed_only.mark_reviewed(&reviewed);
+    assert!(selected(reviewed_only, &reviewed).0);
+
+    let old_both = WorkspaceReview {
+        reviewed_at: Some(reviewed.clone()),
+        feedback_sent_at: Some(feedback.clone()),
+        ..WorkspaceReview::default()
+    };
+    assert!(selected(old_both.clone(), &reviewed).0);
+    assert!(!selected(old_both, &feedback).0);
+
+    let mut feedback_last = WorkspaceReview::default();
+    feedback_last.mark_reviewed(&reviewed);
+    feedback_last.mark_feedback_sent(&feedback, &receipt);
+    assert!(selected(feedback_last.clone(), &feedback).0);
+    assert!(!selected(feedback_last, &reviewed).0);
+
+    let mut reviewed_last = WorkspaceReview::default();
+    reviewed_last.mark_feedback_sent(&feedback, &receipt);
+    reviewed_last.mark_reviewed(&reviewed);
+    assert!(selected(reviewed_last, &reviewed).0);
+
+    let mut dirty_review = WorkspaceReview::default();
+    dirty_review.mark_reviewed(&dirty);
+    dirty_review.mark_feedback_sent(&feedback, &receipt);
+    assert!(selected(dirty_review.clone(), &feedback).0);
+    assert!(!selected(dirty_review, &dirty).0);
+
+    let mut dirty_feedback = WorkspaceReview::default();
+    dirty_feedback.mark_reviewed(&reviewed);
+    dirty_feedback.mark_feedback_sent(&dirty, &receipt);
+    assert!(selected(dirty_feedback.clone(), &reviewed).0);
+    assert!(!selected(dirty_feedback, &dirty).0);
+
+    let mut both_dirty = WorkspaceReview::default();
+    both_dirty.mark_reviewed(&dirty);
+    both_dirty.mark_feedback_sent(&dirty, &receipt);
+    assert!(!selected(both_dirty.clone(), &dirty).0);
+    let mut state = state_with(both_dirty);
+    assert_eq!(
+        update(
+            &mut state,
+            Msg::SelectComparison(Comparison::SinceReview {
+                base: dirty,
+                mark: ReviewMark::Reviewed
+            })
+        ),
+        Vec::new()
+    );
 }

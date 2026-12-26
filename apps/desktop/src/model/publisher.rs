@@ -1087,7 +1087,8 @@ impl HeaderEntryInput {
 struct ComparisonInput {
     workspace_route: bool,
     open: Option<ComparisonOpenInput>,
-    reviewed_at: Option<CommitId>,
+    since: Option<(CommitId, reviu_core::domain::review::ReviewMark)>,
+    shown_since_label: Option<&'static str>,
 }
 
 impl ComparisonInput {
@@ -1095,7 +1096,7 @@ impl ComparisonInput {
         Self {
             workspace_route: matches!(state.route, Route::Workspace { .. }),
             open: state.open.as_ref().map(ComparisonOpenInput::capture),
-            reviewed_at: state
+            since: state
                 .open
                 .as_ref()
                 .and_then(|open| {
@@ -1104,7 +1105,8 @@ impl ComparisonInput {
                         .iter()
                         .find(|entry| entry.workspace.name == open.name)
                 })
-                .and_then(|entry| entry.review.reviewed_at.clone()),
+                .and_then(|entry| entry.review.since_base()),
+            shown_since_label: reviu_core::app::state::shown_since_label(state),
         }
     }
 
@@ -1124,7 +1126,7 @@ impl ComparisonInput {
         if !same_open {
             return false;
         }
-        let reviewed_at = state
+        let since = state
             .open
             .as_ref()
             .and_then(|open| {
@@ -1133,8 +1135,9 @@ impl ComparisonInput {
                     .iter()
                     .find(|entry| entry.workspace.name == open.name)
             })
-            .and_then(|entry| entry.review.reviewed_at.as_ref());
-        self.reviewed_at.as_ref() == reviewed_at
+            .and_then(|entry| entry.review.since_base());
+        self.since == since
+            && self.shown_since_label == reviu_core::app::state::shown_since_label(state)
     }
 }
 
@@ -1358,6 +1361,7 @@ impl OpenEntryInput {
     fn same_code_review(&self, review: &WorkspaceReview) -> bool {
         self.review.seen == review.seen
             && self.review.drafts == review.drafts
+            && self.review.sent_comments == review.sent_comments
             && self.review.read_stops == review.read_stops
             && self.review.guide_request == review.guide_request
             && self.review.note == review.note

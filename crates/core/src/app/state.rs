@@ -39,8 +39,8 @@ use crate::app::updates::{self, Changelog, UpdateCommits};
 use crate::domain::config::{Config, LaunchApp};
 use crate::domain::diff::{Diff, FileDiff, FileStatus, Hunk, Line, LineKind};
 use crate::domain::review::{
-    Anchor, Comment, GuideRequest, ReviewStatus, Side, StopMark, Target, WorkspaceReview,
-    file_lines,
+    Anchor, Comment, GuideRequest, ReviewMark, ReviewStatus, Side, StopMark, Target,
+    WorkspaceReview, file_lines,
 };
 use crate::domain::workspace::{
     CommitId, HistoryCommit, RefsVersion, Repo, RepoPath, Workspace, WorkspaceBookmarks,
@@ -155,6 +155,9 @@ enum ReviewEdit {
         fingerprint: Option<StopMark>,
     },
     FeedbackSent(Box<SentEdit>),
+    SentResolved {
+        ids: Vec<String>,
+    },
     GuideRequest(Option<GuideRequest>),
     StaleGuideIgnored(String),
 }
@@ -480,6 +483,7 @@ pub enum Comparison {
     Task,
     SinceReview {
         base: CommitId,
+        mark: ReviewMark,
     },
     Range {
         base: CommitId,
@@ -1073,10 +1077,27 @@ impl AppState {
                 continue;
             };
             let review = &mut entry.review;
-            for draft in &old.review.drafts {
-                if !review.drafts.iter().any(|saved| saved.id == draft.id) {
+            let held = &old.review;
+            let already_delivered =
+                |draft: &Comment| held.sent_comments.iter().any(|sent| &sent.comment == draft);
+            review.drafts.retain(|draft| !already_delivered(draft));
+            for draft in &held.drafts {
+                if !already_delivered(draft)
+                    && !review.drafts.iter().any(|saved| saved.id == draft.id)
+                {
                     review.drafts.push(draft.clone());
                 }
+            }
+            let sent_count = review.sent_comments.len();
+            for sent in &held.sent_comments {
+                if !review.sent_comments.iter().any(|saved| saved.id == sent.id) {
+                    review.sent_comments.push(sent.clone());
+                }
+            }
+            if review.sent_comments.len() != sent_count {
+                review.feedback_sent_at.clone_from(&held.feedback_sent_at);
+                review.feedback_thread.clone_from(&held.feedback_thread);
+                review.last_mark = held.last_mark;
             }
             for (path, fingerprint) in &old.review.seen {
                 review.seen.entry(path.clone()).or_insert(*fingerprint);
@@ -1084,8 +1105,9 @@ impl AppState {
             for (id, fingerprint) in &old.review.read_stops {
                 review.read_stops.entry(id.clone()).or_insert(*fingerprint);
             }
-            if review.reviewed_at.is_none() {
-                review.reviewed_at.clone_from(&old.review.reviewed_at);
+            if review.reviewed_at.is_none() && held.reviewed_at.is_some() {
+                review.reviewed_at.clone_from(&held.reviewed_at);
+                review.last_mark = held.last_mark;
             }
             repaired.insert(entry.workspace.name.clone());
         }
@@ -1408,6 +1430,17 @@ pub enum Msg {
         workspace: String,
         id: String,
     },
+    ResolveSentComment {
+        workspace: String,
+        id: String,
+    },
+    ResolveAllSent {
+        workspace: String,
+    },
+    RevealSent {
+        workspace: String,
+        id: String,
+    },
     ScrollToComposer {
         row: usize,
         session: u64,
@@ -1502,6 +1535,7 @@ pub enum Msg {
     ToggleLayout,
 }
 
+#[allow(clippy::large_enum_variant)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Effect {
     InstallUpdate,
@@ -2481,7 +2515,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                         tab: Tab::Code,
                     } = state.route.clone()
                 {
-                    return reveal_draft(state, &name, &id);
+                    return reveal_any(state, &name, &id);
                 }
             }
             Vec::new()
@@ -2652,6 +2686,9 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             Vec::new()
         }
         Msg::RevealDraft { workspace, id } => reveal_draft(state, &workspace, &id),
+        Msg::ResolveSentComment { workspace, id } => resolve_sent(state, &workspace, vec![id]),
+        Msg::ResolveAllSent { workspace } => resolve_all_sent(state, &workspace),
+        Msg::RevealSent { workspace, id } => reveal_sent(state, &workspace, &id),
         Msg::ScrollToComposer {
             row,
             session,
@@ -2826,7 +2863,7 @@ fn apply_review_edits(root: &Path, workspaces: &mut [WorkspaceEntry], edits: &[P
             continue;
         }
         match &pending.edit {
-            ReviewEdit::Reviewed(value) => entry.review.reviewed_at = value.clone(),
+            ReviewEdit::Reviewed(value) => entry.review.marked_reviewed_at(value.clone()),
             ReviewEdit::Hidden(hidden) => entry.review.hidden = *hidden,
             ReviewEdit::Seen { path, fingerprint } => match fingerprint {
                 Some(fingerprint) => {
@@ -2869,6 +2906,7 @@ fn apply_review_edits(root: &Path, workspaces: &mut [WorkspaceEntry], edits: &[P
             }
             ReviewEdit::Note(note) => entry.review.note = note.clone(),
             ReviewEdit::FeedbackSent(edit) => edit.apply(&mut entry.review),
+            ReviewEdit::SentResolved { ids } => entry.review.resolve_sent_comments(ids),
             ReviewEdit::ReadStop { id, fingerprint } => match fingerprint {
                 Some(fingerprint) => entry.review.mark_stop_read(id, *fingerprint),
                 None => entry.review.unmark_stop_read(id),
@@ -3936,7 +3974,7 @@ fn select_comparison(state: &mut AppState, comparison: Comparison) -> Vec<Effect
     if !comparison_available(state, &name, &comparison) {
         let text = match &comparison {
             Comparison::Task => "No se pudo cargar la comparación",
-            Comparison::SinceReview { .. } => "La última revisión no está disponible para comparar",
+            Comparison::SinceReview { mark, .. } => since_unavailable(*mark),
             Comparison::Range { .. } => "El intervalo seleccionado no está disponible",
         };
         state.set_notice(NoticeKind::Comparison, text);
@@ -3978,13 +4016,8 @@ fn select_shown_comparison(
 fn comparison_available(state: &AppState, name: &str, comparison: &Comparison) -> bool {
     match comparison {
         Comparison::Task => true,
-        Comparison::SinceReview { base } => {
-            is_full_object_id(base)
-                && state
-                    .workspaces
-                    .iter()
-                    .find(|entry| entry.workspace.name == name)
-                    .is_some_and(|entry| entry.review.reviewed_at.as_ref() == Some(base))
+        Comparison::SinceReview { .. } => {
+            since_comparison(state, name).is_some_and(|since| since.choice() == *comparison)
         }
         Comparison::Range { base, head } => {
             let Some(open) = state.open.as_ref().filter(|open| open.name == name) else {
@@ -4009,8 +4042,92 @@ fn comparison_available(state: &AppState, name: &str, comparison: &Comparison) -
     }
 }
 
-fn is_full_object_id(id: &CommitId) -> bool {
-    matches!(id.as_str().len(), 40 | 64) && id.as_str().bytes().all(|byte| byte.is_ascii_hexdigit())
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SinceComparison {
+    base: CommitId,
+    mark: ReviewMark,
+    pub label: &'static str,
+    pub hint: String,
+}
+
+impl SinceComparison {
+    pub fn choice(&self) -> Comparison {
+        Comparison::SinceReview {
+            base: self.base.clone(),
+            mark: self.mark,
+        }
+    }
+
+    pub fn is_shown(&self, open: &OpenWorkspace) -> bool {
+        matches!(open.comparison, Comparison::SinceReview { .. })
+            && open
+                .diff
+                .ready()
+                .is_some_and(|diff| diff.range.base == self.base)
+    }
+}
+
+pub fn since_comparison(state: &AppState, name: &str) -> Option<SinceComparison> {
+    let (base, mark) = workspace_review(state, name)?.since_base()?;
+    let hint = base.as_str().chars().take(8).collect();
+    Some(SinceComparison {
+        base,
+        mark,
+        label: since_label(mark),
+        hint,
+    })
+}
+
+pub fn shown_since_label(state: &AppState) -> Option<&'static str> {
+    let open = state.open.as_ref()?;
+    if !matches!(open.comparison, Comparison::SinceReview { .. }) {
+        return None;
+    }
+    let base = &open.diff.ready()?.range.base;
+    let review = workspace_review(state, &open.name)?;
+    let mark = match (
+        review.reviewed_at.as_ref() == Some(base),
+        review.feedback_sent_at.as_ref() == Some(base),
+    ) {
+        (true, true) => review.last_mark.or(Some(ReviewMark::Reviewed)),
+        (true, false) => Some(ReviewMark::Reviewed),
+        (false, true) => Some(ReviewMark::Feedback),
+        (false, false) => None,
+    };
+    Some(mark.map_or("Desde una revisión anterior", since_label))
+}
+
+fn workspace_review<'a>(state: &'a AppState, name: &str) -> Option<&'a WorkspaceReview> {
+    state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == name)
+        .map(|entry| &entry.review)
+}
+
+fn since_label(mark: ReviewMark) -> &'static str {
+    match mark {
+        ReviewMark::Reviewed => "Desde mi última revisión",
+        ReviewMark::Feedback => "Desde el último feedback",
+    }
+}
+
+fn since_unavailable(mark: ReviewMark) -> &'static str {
+    match mark {
+        ReviewMark::Reviewed => "La última revisión no está disponible para comparar",
+        ReviewMark::Feedback => "El último feedback no está disponible para comparar",
+    }
+}
+
+fn since_load_failed(mark: ReviewMark) -> &'static str {
+    match mark {
+        ReviewMark::Reviewed => {
+            "No se pudo comparar con la última revisión. Comprueba que la base siga disponible."
+        }
+        ReviewMark::Feedback => {
+            "No se pudo comparar con el último feedback. Comprueba que la base siga disponible."
+        }
+    }
 }
 
 fn comparison_effect(
@@ -4026,7 +4143,7 @@ fn comparison_effect(
             workspace,
             snapshot: Snapshot::Refresh,
         },
-        Comparison::SinceReview { base } => Effect::LoadComparison {
+        Comparison::SinceReview { base, .. } => Effect::LoadComparison {
             request,
             repo,
             workspace,
@@ -4246,10 +4363,9 @@ fn diff_loaded(state: &mut AppState, request: u64, result: Result<Diff, String>)
                 {
                     open.diff = Load::Failed(text);
                 }
-                let message = if matches!(pending, Some(Comparison::SinceReview { .. })) {
-                    "No se pudo comparar con la última revisión. Comprueba que la base siga disponible."
-                } else {
-                    "No se pudo cargar la comparación"
+                let message = match pending {
+                    Some(Comparison::SinceReview { mark, .. }) => since_load_failed(mark),
+                    _ => "No se pudo cargar la comparación",
                 };
                 state.set_notice(NoticeKind::Comparison, message);
             } else {
@@ -5090,31 +5206,107 @@ fn reveal_draft(state: &mut AppState, workspace: &str, id: &str) -> Vec<Effect> 
     else {
         return Vec::new();
     };
+    let point = draft.point;
+    let line = draft.side.zip(draft.start).filter(|_| !draft.outdated);
+    let path = (point.is_none()).then_some(draft.path.as_str());
+    reveal_at(
+        state,
+        workspace,
+        point,
+        path,
+        line,
+        draft.side.is_some(),
+        id,
+    )
+}
+
+fn reveal_sent(state: &mut AppState, workspace: &str, id: &str) -> Vec<Effect> {
+    if !matches!(&state.route, Route::Workspace { name, .. } if name == workspace) {
+        return Vec::new();
+    }
+    let Some(sent) = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == workspace)
+        .and_then(|entry| entry.review.sent_comments.iter().find(|sent| sent.id == id))
+        .cloned()
+    else {
+        return Vec::new();
+    };
+    let target = &sent.comment.target;
+    let point = match target {
+        Target::Guide { point, .. } => Some(point.clone()),
+        _ => None,
+    };
+    let path = match target {
+        Target::Lines(anchor) => Some(anchor.path.as_str()),
+        Target::File(path) => Some(path.as_str()),
+        Target::Guide { .. } => None,
+    };
+    let line = match target {
+        Target::Lines(anchor) => crate::app::view::sent_line(state, workspace, anchor),
+        _ => None,
+    };
+    reveal_at(
+        state,
+        workspace,
+        point,
+        path,
+        line,
+        matches!(target, Target::Lines(_)),
+        id,
+    )
+}
+
+fn reveal_any(state: &mut AppState, workspace: &str, id: &str) -> Vec<Effect> {
+    let has_draft = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == workspace)
+        .is_some_and(|entry| entry.review.drafts.iter().any(|draft| draft.id == id));
+    if has_draft {
+        reveal_draft(state, workspace, id)
+    } else {
+        reveal_sent(state, workspace, id)
+    }
+}
+
+fn reveal_at(
+    state: &mut AppState,
+    workspace: &str,
+    point: Option<String>,
+    path: Option<&str>,
+    line: Option<(Side, u32)>,
+    waiting_side: bool,
+    id: &str,
+) -> Vec<Effect> {
     if let Some(open) = &mut state.open {
         open.outlines.pending_reveal = None;
     }
-    if let Some(point) = draft.point {
+    if let Some(point) = point {
         return guide::reveal_point(state, point);
     }
-    let Some(file) = crate::app::view::reveal_file(state, workspace, &draft.path) else {
+    let Some(path) = path else {
+        return Vec::new();
+    };
+    let Some(file) = crate::app::view::reveal_file(state, workspace, path) else {
         return Vec::new();
     };
     let Some(open) = state.open.as_mut() else {
         return Vec::new();
     };
-    let line = draft.side.zip(draft.start).filter(|_| !draft.outdated);
     if let Some((side, number)) = line {
-        open.collapsed.remove(&RepoPath::new(&draft.path));
-        // A draft on a line asks for that line, whatever the file's size. Only
-        // a held file is shown: one on screen keeps following the limit.
-        if let Some((path, fingerprint)) = open
+        open.collapsed.remove(&RepoPath::new(path));
+        // A comment on a line asks for that line, whatever the file's size.
+        // Only a held file is shown: one on screen keeps following the limit.
+        if let Some((held, fingerprint)) = open
             .diff
             .ready()
             .and_then(|diff| diff.files.get(file))
             .filter(|target| held_back(target, state.settings.large_diff_lines, &open.shown_large))
             .map(|target| (target.path.clone(), target.fingerprint))
         {
-            open.shown_large.insert(path, fingerprint);
+            open.shown_large.insert(held, fingerprint);
         }
         if state.settings.simplified_tests
             && let Some(Some(outline)) = open.outlines.loaded.get(&file)
@@ -5129,7 +5321,7 @@ fn reveal_draft(state: &mut AppState, workspace: &str, id: &str) -> Vec<Effect> 
             state.tests.open.insert(
                 (
                     WorkspaceKey::from(&entry.workspace),
-                    RepoPath::new(&draft.path),
+                    RepoPath::new(path),
                     key,
                 ),
                 true,
@@ -5146,7 +5338,7 @@ fn reveal_draft(state: &mut AppState, workspace: &str, id: &str) -> Vec<Effect> 
                     workspace,
                     base: None,
                     head: None,
-                    path: &draft.path,
+                    path,
                     side,
                     line,
                     outdated: false,
@@ -5158,11 +5350,64 @@ fn reveal_draft(state: &mut AppState, workspace: &str, id: &str) -> Vec<Effect> 
     set_scroll(state, row);
     if let Some(open) = &mut state.open
         && open.rows.waiting_for(file)
-        && draft.side.is_some()
+        && waiting_side
     {
         open.outlines.pending_reveal = Some((file, id.to_owned(), state.next_scroll));
     }
     effects
+}
+
+fn resolve_sent(state: &mut AppState, workspace: &str, ids: Vec<String>) -> Vec<Effect> {
+    let Some(repo) = state.repo.ready().cloned() else {
+        return Vec::new();
+    };
+    let review = {
+        let Some(entry) = state
+            .workspaces
+            .iter_mut()
+            .find(|entry| entry.workspace.name == workspace)
+        else {
+            return Vec::new();
+        };
+        if entry.review_error.is_some() {
+            return Vec::new();
+        }
+        let before = entry.review.sent_comments.len();
+        entry.review.resolve_sent_comments(&ids);
+        if entry.review.sent_comments.len() == before {
+            return Vec::new();
+        }
+        entry.review.clone()
+    };
+    record_review_edit(state, workspace, ReviewEdit::SentResolved { ids });
+    vec![Effect::SaveReview {
+        repo,
+        workspace: workspace.to_owned(),
+        review,
+    }]
+}
+
+fn resolve_all_sent(state: &mut AppState, workspace: &str) -> Vec<Effect> {
+    let Some(entry) = state
+        .workspaces
+        .iter()
+        .find(|entry| entry.workspace.name == workspace)
+    else {
+        return Vec::new();
+    };
+    if entry.review_error.is_some() {
+        return Vec::new();
+    }
+    let ids: Vec<String> = entry
+        .review
+        .sent_comments
+        .iter()
+        .map(|sent| sent.id.clone())
+        .collect();
+    if ids.is_empty() {
+        return Vec::new();
+    }
+    resolve_sent(state, workspace, ids)
 }
 
 fn scroll_to_draft(state: &mut AppState, workspace: &str, id: &str) {
@@ -5544,7 +5789,10 @@ fn add_draft(state: &mut AppState, draft: DraftInput) -> Vec<Effect> {
                     return Err(stale_target);
                 };
                 let patch = &diff.files[index];
-                if !std::ptr::eq(patch, file) && file_lines(Some(patch)).state(&anchor).is_none() {
+                if side == Side::Old
+                    || (!std::ptr::eq(patch, file)
+                        && file_lines(Some(patch)).state(&anchor).is_none())
+                {
                     anchor.context_base = Some(base);
                 }
                 Ok((Target::Lines(anchor), head))

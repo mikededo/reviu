@@ -48,6 +48,36 @@ pub struct Comment {
     pub made_at: CommitId,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SentComment {
+    pub id: String,
+    pub comment: Comment,
+    pub head: CommitId,
+    pub thread: String,
+}
+
+pub fn sent_comment_id(draft_id: &str, target: &Target, body: &str, head: &CommitId) -> String {
+    let target = serde_json::to_string(target).expect("a comment target is valid JSON");
+    let fields = [draft_id, target.as_str(), body, head.as_str()];
+    let mut bytes = Vec::new();
+    for field in fields {
+        bytes.extend_from_slice(&(field.len() as u64).to_be_bytes());
+        bytes.extend_from_slice(field.as_bytes());
+    }
+    format!(
+        "{:012x}",
+        crate::domain::fnv1a_64(&bytes) & 0xffff_ffff_ffff
+    )
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewMark {
+    Reviewed,
+    Feedback,
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ReviewStatus {
@@ -95,9 +125,13 @@ pub struct WorkspaceReview {
     pub reviewed_at: Option<CommitId>,
     pub feedback_sent_at: Option<CommitId>,
     pub feedback_thread: Option<FeedbackThread>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub last_mark: Option<ReviewMark>,
     pub hidden: bool,
     pub seen: BTreeMap<RepoPath, u64>,
     pub drafts: Vec<Comment>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub sent_comments: Vec<SentComment>,
     #[serde(skip_serializing_if = "BTreeMap::is_empty")]
     pub read_stops: BTreeMap<String, StopMark>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -114,9 +148,11 @@ struct WorkspaceReviewJson {
     reviewed_at: Option<CommitId>,
     feedback_sent_at: Option<CommitId>,
     feedback_thread: Option<FeedbackThread>,
+    last_mark: Option<ReviewMark>,
     hidden: bool,
     seen: BTreeMap<RepoPath, u64>,
     drafts: Vec<Comment>,
+    sent_comments: Vec<SentComment>,
     #[serde(rename = "guide_responses")]
     _guide_responses: Option<IgnoredAny>,
     read_stops: BTreeMap<String, StopMark>,
@@ -135,9 +171,11 @@ impl<'de> Deserialize<'de> for WorkspaceReview {
             reviewed_at: json.reviewed_at,
             feedback_sent_at: json.feedback_sent_at,
             feedback_thread: json.feedback_thread,
+            last_mark: json.last_mark,
             hidden: json.hidden,
             seen: json.seen,
             drafts: json.drafts,
+            sent_comments: json.sent_comments,
             read_stops: json.read_stops,
             guide_request: json.guide_request,
             ignored_stale_guide: json.ignored_stale_guide,
@@ -194,12 +232,59 @@ impl WorkspaceReview {
         self.read_stops.remove(id);
     }
 
+    pub fn marked_reviewed_at(&mut self, head: Option<CommitId>) {
+        if let Some(head) = head {
+            self.mark_reviewed(&head);
+        } else {
+            self.unmark_reviewed();
+        }
+    }
+
     pub fn mark_reviewed(&mut self, head: &CommitId) {
         self.reviewed_at = Some(head.clone());
+        self.last_mark = Some(ReviewMark::Reviewed);
     }
 
     pub fn unmark_reviewed(&mut self) {
         self.reviewed_at = None;
+        if self.last_mark == Some(ReviewMark::Reviewed) {
+            self.last_mark = None;
+        }
+    }
+
+    pub fn mark_feedback_sent(&mut self, head: &CommitId, thread: &FeedbackThread) {
+        self.feedback_sent_at = Some(head.clone());
+        self.feedback_thread = Some(thread.clone());
+        self.last_mark = Some(ReviewMark::Feedback);
+    }
+
+    pub fn resolve_sent_comments(&mut self, ids: &[String]) {
+        self.sent_comments
+            .retain(|sent| !ids.iter().any(|id| id == &sent.id));
+    }
+
+    pub fn since_base(&self) -> Option<(CommitId, ReviewMark)> {
+        let reviewed = self
+            .reviewed_at
+            .as_ref()
+            .filter(|id| id.is_full_object_id());
+        let feedback = self
+            .feedback_sent_at
+            .as_ref()
+            .filter(|id| id.is_full_object_id());
+        match (reviewed, feedback) {
+            (Some(reviewed), None) => Some((reviewed.clone(), ReviewMark::Reviewed)),
+            (None, Some(feedback)) => Some((feedback.clone(), ReviewMark::Feedback)),
+            (Some(reviewed), Some(feedback)) => {
+                if self.last_mark == Some(ReviewMark::Feedback) {
+                    Some((feedback.clone(), ReviewMark::Feedback))
+                } else {
+                    // Reviews written before last_mark existed have no order: prefer the review.
+                    Some((reviewed.clone(), ReviewMark::Reviewed))
+                }
+            }
+            (None, None) => None,
+        }
     }
 }
 
@@ -238,15 +323,19 @@ pub(crate) fn file_lines(file: Option<&FileDiff>) -> FileLines<'_> {
     lines
 }
 
-impl FileLines<'_> {
+impl<'a> FileLines<'a> {
+    pub(crate) fn on(&self, side: Side) -> &BTreeMap<u32, &'a str> {
+        match side {
+            Side::Old => &self.old,
+            Side::New => &self.new,
+        }
+    }
+
     pub(crate) fn state(&self, anchor: &Anchor) -> Option<AnchorState> {
         if anchor.start == 0 || anchor.start > anchor.end {
             return Some(AnchorState::Outdated);
         }
-        let lines = match anchor.side {
-            Side::Old => &self.old,
-            Side::New => &self.new,
-        };
+        let lines = self.on(anchor.side);
         let following = anchor.end - anchor.start;
         if !anchor.following_lines.is_empty() && anchor.following_lines.len() != following as usize
         {

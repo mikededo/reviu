@@ -50,6 +50,10 @@ impl CommitId {
         }
     }
 
+    pub fn is_full_object_id(&self) -> bool {
+        matches!(self.0.len(), 40 | 64) && self.0.bytes().all(|byte| byte.is_ascii_hexdigit())
+    }
+
     pub fn short(&self) -> String {
         if self.0.starts_with(WORKTREE_PREFIX) {
             let head = self.checkout_id();

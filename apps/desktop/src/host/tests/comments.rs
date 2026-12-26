@@ -4,7 +4,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 use reviu_core::app::state::Msg;
 use reviu_core::domain::diff::{Diff, parse_git_patch};
-use reviu_core::domain::review::{Anchor, Comment, Side, Target, WorkspaceReview};
+use reviu_core::domain::review::{Anchor, Comment, SentComment, Side, Target, WorkspaceReview};
 use reviu_core::domain::settings::Settings;
 use reviu_core::domain::workspace::{CommitId, DiffRange, RepoPath, Workspace};
 use reviu_core::ports::Snapshot;
@@ -4449,5 +4449,187 @@ fn inline_edit_near_the_viewport_bottom_scrolls_with_the_editor_instead_of_jumpi
             && composer.y + composer.height > bottom - 20.,
         "the editor {composer:?} was not revealed just enough above {bottom}"
     );
+    assert_eq!(app.error(), None);
+}
+
+fn sent_comment(id: &str, target: Target, body: &str) -> SentComment {
+    SentComment {
+        id: id.to_string(),
+        comment: Comment {
+            id: id.to_string(),
+            target,
+            body: body.to_string(),
+            made_at: CommitId::new("bbbbbbbbbbbb2222"),
+        },
+        head: CommitId::new("bbbbbbbbbbbb2222"),
+        thread: "thread-1".to_string(),
+    }
+}
+
+fn line_target(path: &str, start: u32, end: u32, excerpt: &str) -> Target {
+    Target::Lines(Anchor {
+        path: RepoPath::new(path),
+        side: Side::New,
+        start,
+        end,
+        excerpt: excerpt.to_string(),
+        following_lines: Vec::new(),
+        context_base: None,
+        old_path: None,
+    })
+}
+
+#[test]
+fn sent_comments_group_under_drafts_with_changed_notice_and_without_counting() {
+    let mut harness = code_harness(Settings::default());
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(WorkspaceReview {
+        drafts: vec![line_draft("draft-loaded", 2, 3, "new", "Borrador inicial")],
+        sent_comments: vec![
+            sent_comment("same", line_target("src/a.rs", 2, 2, "new"), "Sigue igual"),
+            sent_comment("changed", line_target("src/a.rs", 2, 2, "viejo"), "Cambió"),
+            sent_comment(
+                "unknown",
+                line_target("src/a.rs", 40, 40, "lejos"),
+                "No se sabe",
+            ),
+            sent_comment(
+                "guide",
+                Target::Guide {
+                    point: "fecha".into(),
+                    title: "La fecha".into(),
+                },
+                "Sobre la guía",
+            ),
+        ],
+        ..WorkspaceReview::default()
+    });
+    let (_desktop, mut app) = open_shell(&harness);
+    app.click("comments-toggle");
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none()
+                && app.shown("comments-panel")
+                && app.shown("sent-card-same")
+                && app.shown("sent-card-changed")
+                && app.shown("sent-card-unknown")
+                && app.shown("sent-card-guide")
+        }),
+        "sent group did not render: {}",
+        app.tree()
+    );
+    assert_eq!(app.text("comments-toggle-count"), "1");
+    assert_eq!(app.text("comments-count"), "1");
+    assert!(app.texts().iter().any(|text| text == "Enviados"));
+    assert!(app.find(r##"#sent-card-same >> "Sigue igual""##).is_some());
+    assert!(app.find(r##"#sent-card-changed >> "Cambió""##).is_some());
+    assert!(
+        app.find(r##"#sent-card-guide >> "Sobre la guía""##)
+            .is_some()
+    );
+    assert!(
+        app.find("sent-changed-changed").is_some(),
+        "changed code did not say so: {}",
+        app.tree()
+    );
+    assert!(
+        app.find(r##"#sent-changed-changed >> "El código ha cambiado""##)
+            .is_some()
+    );
+    assert!(app.find("sent-changed-same").is_none());
+    assert!(app.find("sent-changed-unknown").is_none());
+    assert!(app.find("sent-changed-guide").is_none());
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn sent_comments_resolve_one_and_all_from_the_panel() {
+    let mut harness = code_harness(Settings::default());
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(WorkspaceReview {
+        drafts: vec![line_draft("draft-loaded", 2, 3, "new", "Borrador inicial")],
+        sent_comments: vec![
+            sent_comment("one", line_target("src/a.rs", 2, 2, "new"), "Primero"),
+            sent_comment("two", line_target("src/a.rs", 2, 2, "new"), "Segundo"),
+        ],
+        ..WorkspaceReview::default()
+    });
+    let (_desktop, mut app) = open_shell(&harness);
+    app.click("comments-toggle");
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.shown("sent-card-one")),
+        "sent cards missing: {}",
+        app.tree()
+    );
+    settle_motion(&mut app);
+    app.click("sent-resolve-one");
+    wait_saved(&harness, &mut app, |review| {
+        review
+            .sent_comments
+            .iter()
+            .map(|sent| sent.comment.id.as_str())
+            .collect::<Vec<_>>()
+            == ["two"]
+            && review.drafts.len() == 1
+    });
+    assert!(
+        app.wait_until(|app| app.shown("sent-card-two") && !app.shown("sent-card-one")),
+        "resolved sent comment stayed: {}",
+        app.tree()
+    );
+    app.click("sent-resolve-all");
+    wait_saved(&harness, &mut app, |review| {
+        review.sent_comments.is_empty() && review.drafts.len() == 1
+    });
+    assert!(
+        app.wait_until(|app| {
+            !app.shown("sent-section")
+                && app.shown("comment-list-card-draft-loaded")
+                && app.text("comments-toggle-count") == "1"
+        }),
+        "resolving all left the sent group or dropped drafts: {}",
+        app.tree()
+    );
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn a_sent_comment_reveals_its_place_from_the_panel() {
+    let mut harness = code_harness(Settings::default());
+    Arc::get_mut(&mut harness.reviews)
+        .expect("unique reviews")
+        .load = Ok(WorkspaceReview {
+        sent_comments: vec![sent_comment(
+            "one",
+            line_target("src/a.rs", 2, 2, "new"),
+            "Ve a la línea",
+        )],
+        ..WorkspaceReview::default()
+    });
+    let (desktop, mut app) = open_shell(&harness);
+    app.click("comments-toggle");
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.shown("sent-card-one")),
+        "sent card missing: {}",
+        app.tree()
+    );
+    settle_motion(&mut app);
+    let before = desktop.state.borrow().next_scroll;
+    app.click("sent-reveal-one");
+    assert!(
+        app.wait_until(|app| {
+            app.error().is_none() && desktop.state.borrow().next_scroll > before
+        }),
+        "sent comment did not reveal its line"
+    );
+    assert!(matches!(
+        &desktop.state.borrow().route,
+        reviu_core::app::state::Route::Workspace {
+            tab: reviu_core::app::state::Tab::Code,
+            ..
+        }
+    ));
     assert_eq!(app.error(), None);
 }

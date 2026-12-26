@@ -338,6 +338,25 @@ pub(super) fn parse_reveal_draft(state: &AppState, value: &Value) -> Option<Msg>
     Some(Msg::RevealDraft { workspace, id })
 }
 
+pub(super) fn parse_resolve_sent_comment(state: &AppState, value: &Value) -> Option<Msg> {
+    let (workspace, id) = draft_navigation_target(state, value)?;
+    Some(Msg::ResolveSentComment { workspace, id })
+}
+
+pub(super) fn parse_reveal_sent(state: &AppState, value: &Value) -> Option<Msg> {
+    let (workspace, id) = draft_navigation_target(state, value)?;
+    Some(Msg::RevealSent { workspace, id })
+}
+
+pub(super) fn parse_resolve_all_sent(state: &AppState, value: &Value) -> Option<Msg> {
+    let workspace = field_text(value, "workspace")?.to_string();
+    let workspace_key = field_text(value, "workspace_key")?;
+    if !matches_active_workspace(state, &workspace, workspace_key) {
+        return None;
+    }
+    Some(Msg::ResolveAllSent { workspace })
+}
+
 fn draft_navigation_target(state: &AppState, value: &Value) -> Option<(String, String)> {
     let workspace = field_text(value, "workspace")?.to_string();
     let workspace_key = field_text(value, "workspace_key")?;

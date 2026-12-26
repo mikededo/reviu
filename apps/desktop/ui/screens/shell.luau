@@ -16,6 +16,7 @@ local RequestStatus = require("../guide/request_status")
 local Pane = require("../code/pane")
 local FilesPane = require("../files/pane")
 local Comments = require("../code/comments")
+local Tooltip = require("../ds/tooltip")
 
 -- 28 holds the header's controls and centres the 22 px revision box; fixed
 -- so loading or error labels never change the header height.
@@ -74,7 +75,7 @@ export type HeaderModel = {
 }
 
 export type Model = {
-	comparison: { loading: boolean, stack: Stack.Model? }?,
+	comparison: { loading: boolean, stack: Stack.Model?, shown_since_label: string? }?,
 	theme: "dark" | "light",
 	route: "home" | "workspace",
 	tab: string?,
@@ -492,12 +493,16 @@ local function header_view(
 		comments_toggle,
 	}
 
+	local function comparison_label(): string
+		local choice = read().comparison
+		return if choice and choice.shown_since_label then choice.shown_since_label else "Comparar revisiones"
+	end
 	local range = ui.show(function(): boolean
 		return loaded(read)
 	end, Button {
 		id = "workspace-range",
-		tooltip = "Comparar revisiones",
-		label = "Comparar revisiones",
+		tooltip = Tooltip.view(comparison_label),
+		label = comparison_label,
 		on_click = function()
 			dispatch("list_revisions")
 		end,

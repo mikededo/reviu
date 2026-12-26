@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use crate::app::view::review_preview;
-use crate::domain::review::{Comment, FeedbackThread, WorkspaceReview};
+use crate::domain::review::{
+    Comment, FeedbackThread, SentComment, WorkspaceReview, sent_comment_id,
+};
 use crate::domain::workspace::{CommitId, Repo, Workspace, WorkspaceKind};
 use crate::ports::{PortError, Snapshot, ThreadCandidates, ThreadInfo};
 
@@ -210,30 +212,45 @@ struct Delivery {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct SubmittedReview {
-    drafts: BTreeMap<String, Comment>,
+    drafts: Vec<Comment>,
     note: Option<String>,
 }
 
 impl SubmittedReview {
     fn capture(review: &WorkspaceReview) -> Self {
         Self {
-            drafts: review
-                .drafts
-                .iter()
-                .map(|draft| (draft.id.clone(), draft.clone()))
-                .collect(),
+            drafts: review.drafts.clone(),
             note: (!review.note.trim().is_empty()).then(|| review.note.clone()),
         }
     }
 
     fn contains_draft(&self, draft: &Comment) -> bool {
-        self.drafts.get(&draft.id) == Some(draft)
+        self.drafts.iter().any(|sent| sent == draft)
     }
 
     fn clear_delivered(&self, review: &mut WorkspaceReview) {
         review.drafts.retain(|draft| !self.contains_draft(draft));
         if self.note.as_ref() == Some(&review.note) {
             review.note.clear();
+        }
+    }
+
+    fn move_delivered(&self, review: &mut WorkspaceReview, head: &CommitId, thread: &str) {
+        for comment in &self.drafts {
+            let id = sent_comment_id(&comment.id, &comment.target, &comment.body, head);
+            if review
+                .sent_comments
+                .iter()
+                .any(|existing| existing.id == id)
+            {
+                continue;
+            }
+            review.sent_comments.push(SentComment {
+                id,
+                comment: comment.clone(),
+                head: head.clone(),
+                thread: thread.to_owned(),
+            });
         }
     }
 }
@@ -253,8 +270,9 @@ impl SentEdit {
 
     pub(super) fn apply(&self, review: &mut WorkspaceReview) {
         self.review.clear_delivered(review);
-        review.feedback_sent_at = Some(self.head.clone());
-        review.feedback_thread = Some(self.thread.clone());
+        self.review
+            .move_delivered(review, &self.head, &self.thread.id);
+        review.mark_feedback_sent(&self.head, &self.thread);
     }
 }
 
@@ -795,7 +813,7 @@ fn delivered(
             .review
             .drafts
             .iter()
-            .filter(|draft| review.drafts.get(&draft.id) == Some(*draft))
+            .filter(|draft| review.contains_draft(draft))
             .map(|draft| (draft.id.clone(), draft.clone())),
     );
     let edit = SentEdit {
@@ -813,7 +831,7 @@ fn delivered(
     super::rebuild_draft_rows(
         state,
         &checkout.name,
-        edit.review.drafts.values().map(|d| &d.target),
+        edit.review.drafts.iter().map(|d| &d.target),
     );
     record_review_edit(
         state,
@@ -992,6 +1010,7 @@ pub fn panel(state: &AppState) -> Option<FeedbackPanel> {
         });
     let review = &entry.review;
     let count = review.drafts.len();
+    let has_sent_comments = !review.sent_comments.is_empty();
     let can_copy = count > 0 || !review.note.trim().is_empty();
     let sent = session
         .sent
@@ -1040,7 +1059,7 @@ pub fn panel(state: &AppState) -> Option<FeedbackPanel> {
         choices,
         load_error: session.lookup_error.clone(),
         notice,
-        show_empty: count == 0 && sent.is_none(),
+        show_empty: count == 0 && sent.is_none() && !has_sent_comments,
         sent,
         count,
         send_label,

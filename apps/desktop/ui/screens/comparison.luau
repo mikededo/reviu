@@ -90,11 +90,12 @@ local function view(model: any, dispatch: Dispatch, open: State<boolean>, preset
 	local function preset_row(props: {
 		id: string,
 		kind: string,
-		title: string,
+		title: string | (() -> string),
 		hint: (() -> string)?,
 		disabled: (() -> boolean)?,
+		current: (() -> boolean)?,
 	}): Node
-		local function current(): boolean
+		local current = props.current or function(): boolean
 			local data = comparison()
 			return data ~= nil and data.kind == props.kind
 		end
@@ -434,14 +435,21 @@ local function view(model: any, dispatch: Dispatch, open: State<boolean>, preset
 				preset_row {
 					id = "comparison-since",
 					kind = "since_review",
-					title = "Desde la última revisión",
+					current = function(): boolean
+						local data = comparison()
+						return data ~= nil and data.since_shown
+					end,
+					title = function(): string
+						local data = comparison()
+						return if data then data.since_label else "Desde mi última revisión"
+					end,
 					hint = function(): string
 						local data = comparison()
-						return if data and data.reviewed_at then short_id(data.reviewed_at) else "Aún sin revisar"
+						return if data then data.since_hint else "Aún sin revisar"
 					end,
 					disabled = function(): boolean
 						local data = comparison()
-						return not data or data.reviewed_at == nil
+						return not data or not data.since_enabled
 					end,
 				},
 			},

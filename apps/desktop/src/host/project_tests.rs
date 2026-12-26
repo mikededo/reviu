@@ -2105,6 +2105,10 @@ fn blocked_reload_resumes_its_repository_request_after_opening_a_workspace() {
         note: "Keep me".into(),
     });
     wait_event_count(&events, "review.save.failed:a", 1);
+    assert!(
+        app.wait_until(|_| desktop.feedback_write_state().1),
+        "the failed review write was not recorded before the reload"
+    );
 
     let reload_vcs = Arc::new(RecordingVcs::new(
         "reload",

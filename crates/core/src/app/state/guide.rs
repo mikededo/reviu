@@ -1986,7 +1986,7 @@ fn add_guide_line_draft(
                 end: number,
                 excerpt: text.clone(),
                 following_lines: Vec::new(),
-                context_base: None,
+                context_base: (side == Side::Old).then(|| diff.range.base.clone()),
                 old_path: if side == Side::Old
                     && file.status == crate::domain::diff::FileStatus::Renamed
                 {

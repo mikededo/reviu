@@ -1,9 +1,11 @@
 use std::collections::VecDeque;
 
 use reviu_core::app::state::feedback::{Choice, FeedbackEffect, FeedbackMsg, FeedbackPanel, panel};
-use reviu_core::app::state::{AppState, Route, update};
-use reviu_core::app::view::review_preview;
-use reviu_core::domain::review::{Comment, FeedbackThread, Target};
+use reviu_core::app::state::{AppState, Msg, Route, refresh_workspaces, update};
+use reviu_core::app::view::{SentCodeState, review_preview};
+use reviu_core::domain::review::{
+    Anchor, Comment, FeedbackThread, ReviewMark, SentComment, Side, Target,
+};
 use reviu_core::domain::workspace::{RepoPath, WorkspaceKind};
 use reviu_core::ports::ThreadCandidates;
 
@@ -1115,4 +1117,507 @@ fn mismatched_repository_or_checkout_cannot_receive_an_old_send_result() {
         assert!(update(&mut state, run_effect(&ports, effect)).is_empty());
         assert_eq!(state.workspaces[0].review, next_review);
     }
+}
+
+fn sent_comment(id: &str, body: &str, thread: &str) -> SentComment {
+    SentComment {
+        id: id.into(),
+        comment: draft(id, body),
+        head: CommitId::new("head"),
+        thread: thread.into(),
+    }
+}
+
+fn sent_target(id: &str, target: Target, body: &str) -> SentComment {
+    SentComment {
+        id: id.into(),
+        comment: Comment {
+            id: id.into(),
+            target,
+            body: body.into(),
+            made_at: CommitId::new("head"),
+        },
+        head: CommitId::new("head"),
+        thread: "own".into(),
+    }
+}
+
+#[test]
+fn delivery_moves_the_sent_drafts_and_keeps_one_edited_while_sending() {
+    let initial = WorkspaceReview {
+        drafts: vec![
+            draft("one", "First"),
+            draft("two", "Second"),
+            draft("edited", "Original"),
+        ],
+        note: "General note".into(),
+        ..WorkspaceReview::default()
+    };
+    let (mut state, ports, _) = fixture(vec![here("own")], initial);
+    open(&mut state, &ports);
+    let message = review_preview(&state).message;
+    assert!(message.contains("First") && message.contains("Original"));
+    let effect = only(send(&mut state));
+    update(
+        &mut state,
+        Msg::EditDraft {
+            workspace: "a".into(),
+            id: "edited".into(),
+            body: "Cambiado".into(),
+        },
+    );
+    let saved = update(&mut state, run_effect(&ports, effect));
+    let Effect::SaveReview { review, .. } = only(saved) else {
+        panic!("expected a review save");
+    };
+    assert_eq!(review.drafts, [draft("edited", "Cambiado")]);
+    assert_eq!(
+        review
+            .sent_comments
+            .iter()
+            .map(|sent| sent.comment.id.as_str())
+            .collect::<Vec<_>>(),
+        ["one", "two", "edited"]
+    );
+    let edited_sent = review
+        .sent_comments
+        .iter()
+        .find(|sent| sent.comment.id == "edited")
+        .unwrap();
+    assert_eq!(edited_sent.comment.body, "Original");
+    assert_eq!(edited_sent.head, CommitId::new("head"));
+    assert_eq!(edited_sent.thread, "own");
+    assert!(review.note.is_empty());
+    assert_eq!(review.feedback_sent_at, Some(CommitId::new("head")));
+    assert_eq!(review.last_mark, Some(ReviewMark::Feedback));
+
+    let mut reloaded = AppState::new();
+    update(
+        &mut reloaded,
+        Msg::RepoLoaded(Ok((repo(), vec![entry("a", review.clone())]))),
+    );
+    assert_eq!(reloaded.workspaces[0].review, review);
+    assert_eq!(reloaded.workspaces[0].review.sent_comments.len(), 3);
+}
+
+#[test]
+fn deferred_delivery_moves_sent_drafts_once_and_repairing_does_not_repeat() {
+    let initial = WorkspaceReview {
+        drafts: vec![draft("one", "First")],
+        note: "General note".into(),
+        ..WorkspaceReview::default()
+    };
+    let (mut state, ports, _) = fixture(vec![here("own")], initial.clone());
+    open(&mut state, &ports);
+    let effect = only(send(&mut state));
+    let mut unreadable = entry("a", WorkspaceReview::default());
+    unreadable.review_error = Some("unreadable".into());
+    refresh_workspaces(&mut state, &repo(), vec![unreadable]).unwrap();
+    assert!(state.workspaces[0].review_error.is_some());
+    let delivered = run_effect(&ports, effect);
+    assert!(update(&mut state, delivered).is_empty());
+    assert!(state.has_deferred_deliveries());
+
+    let effects =
+        refresh_workspaces(&mut state, &repo(), vec![entry("a", initial.clone())]).unwrap();
+    assert!(!state.has_deferred_deliveries());
+    let review = &state.workspaces[0].review;
+    assert!(review.drafts.is_empty());
+    assert_eq!(
+        review
+            .sent_comments
+            .iter()
+            .map(|sent| sent.comment.id.as_str())
+            .collect::<Vec<_>>(),
+        ["one"]
+    );
+    assert!(
+        effects
+            .iter()
+            .any(|effect| matches!(effect, Effect::SaveReview { review, .. } if review.sent_comments.len() == 1))
+    );
+
+    let _ = refresh_workspaces(&mut state, &repo(), vec![entry("a", initial)]);
+    let review = &state.workspaces[0].review;
+    assert!(review.drafts.is_empty());
+    assert_eq!(review.sent_comments.len(), 1);
+}
+
+#[test]
+fn resolving_sent_comments_removes_one_or_all_and_survives_a_stale_reload() {
+    let mut second = sent_comment("two", "Second", "own");
+    second.comment.id = "one".into();
+    let initial = WorkspaceReview {
+        drafts: vec![draft("one", "Keep")],
+        sent_comments: vec![sent_comment("one", "First", "own"), second],
+        ..WorkspaceReview::default()
+    };
+    let (mut state, _ports, _) = fixture(vec![here("own")], initial.clone());
+    let effects = update(
+        &mut state,
+        Msg::ResolveSentComment {
+            workspace: "a".into(),
+            id: "one".into(),
+        },
+    );
+    let Effect::SaveReview { review, .. } = only(effects) else {
+        panic!("expected a save");
+    };
+    assert_eq!(
+        review
+            .sent_comments
+            .iter()
+            .map(|sent| sent.id.as_str())
+            .collect::<Vec<_>>(),
+        ["two"]
+    );
+    assert_eq!(review.drafts, [draft("one", "Keep")]);
+    let effects = update(
+        &mut state,
+        Msg::ResolveAllSent {
+            workspace: "a".into(),
+        },
+    );
+    let Effect::SaveReview { review, .. } = only(effects) else {
+        panic!("expected a save");
+    };
+    assert!(review.sent_comments.is_empty());
+    assert_eq!(review.drafts, [draft("one", "Keep")]);
+
+    for (resolve_all, expected) in [(false, &["two"][..]), (true, &[][..])] {
+        let (mut state, _ports, _) = fixture(vec![here("own")], initial.clone());
+        update(&mut state, Msg::GoHome);
+        assert!(matches!(
+            update(&mut state, Msg::Reload).as_slice(),
+            [Effect::LoadRepo { .. }]
+        ));
+        let effects = if resolve_all {
+            update(
+                &mut state,
+                Msg::ResolveAllSent {
+                    workspace: "a".into(),
+                },
+            )
+        } else {
+            update(
+                &mut state,
+                Msg::ResolveSentComment {
+                    workspace: "a".into(),
+                    id: "one".into(),
+                },
+            )
+        };
+        assert!(matches!(effects.as_slice(), [Effect::SaveReview { .. }]));
+        update(&mut state, Msg::Saved(Err("disk full".into())));
+        update(
+            &mut state,
+            Msg::RepoLoaded(Ok((repo(), vec![entry("a", initial.clone())]))),
+        );
+        let review = &state.workspaces[0].review;
+        assert_eq!(
+            review
+                .sent_comments
+                .iter()
+                .map(|sent| sent.id.as_str())
+                .collect::<Vec<_>>(),
+            expected
+        );
+        assert_eq!(review.drafts, [draft("one", "Keep")]);
+    }
+}
+
+#[test]
+fn sent_comments_are_not_drafts_or_sent_again_and_state_their_code_change() {
+    let mut review = WorkspaceReview {
+        drafts: vec![draft("active", "Nuevo")],
+        sent_comments: vec![
+            sent_target(
+                "same",
+                Target::Lines(Anchor {
+                    path: RepoPath::new("a.rs"),
+                    side: Side::New,
+                    start: 1,
+                    end: 1,
+                    excerpt: "x".into(),
+                    following_lines: Vec::new(),
+                    context_base: None,
+                    old_path: None,
+                }),
+                "Sin cambios",
+            ),
+            sent_target(
+                "changed",
+                Target::Lines(Anchor {
+                    path: RepoPath::new("a.rs"),
+                    side: Side::New,
+                    start: 1,
+                    end: 1,
+                    excerpt: "old".into(),
+                    following_lines: Vec::new(),
+                    context_base: None,
+                    old_path: None,
+                }),
+                "Ha cambiado",
+            ),
+            sent_target(
+                "unknown",
+                Target::Lines(Anchor {
+                    path: RepoPath::new("a.rs"),
+                    side: Side::New,
+                    start: 9,
+                    end: 9,
+                    excerpt: "gone".into(),
+                    following_lines: Vec::new(),
+                    context_base: None,
+                    old_path: None,
+                }),
+                "No está en el diff",
+            ),
+            sent_target(
+                "guide",
+                Target::Guide {
+                    point: "intro".into(),
+                    title: "Introducción".into(),
+                },
+                "Sobre la guía",
+            ),
+        ],
+        ..WorkspaceReview::default()
+    };
+    review
+        .sent_comments
+        .push(sent_comment("file", "Solo enviado", "own"));
+    let (mut state, ports, _) = fixture(vec![here("own")], review);
+    let panel = open(&mut state, &ports);
+    assert_eq!(panel.count, 1);
+    assert!(!panel.show_empty);
+
+    let preview = review_preview(&state);
+    assert!(preview.message.contains("Nuevo"));
+    for sent in [
+        "Sin cambios",
+        "Ha cambiado",
+        "No está en el diff",
+        "Sobre la guía",
+        "Solo enviado",
+    ] {
+        assert!(
+            !preview.message.contains(sent),
+            "{sent} leaked into the message"
+        );
+    }
+    let items: Vec<_> = preview
+        .sent
+        .files
+        .iter()
+        .flat_map(|group| &group.items)
+        .map(|item| (item.id.as_str(), item.code))
+        .collect();
+    assert!(items.contains(&("same", SentCodeState::Unchanged)));
+    assert!(items.contains(&("changed", SentCodeState::Changed)));
+    assert!(items.contains(&("unknown", SentCodeState::Unknown)));
+    assert!(items.contains(&("file", SentCodeState::Unknown)));
+    assert_eq!(preview.sent.guide.len(), 1);
+    assert_eq!(preview.sent.guide[0].body, "Sobre la guía");
+
+    state.open.as_mut().unwrap().diff = Load::Loading;
+    let loading = review_preview(&state);
+    assert!(
+        loading
+            .sent
+            .files
+            .iter()
+            .flat_map(|group| &group.items)
+            .all(|item| item.code == SentCodeState::Unknown)
+    );
+}
+
+#[test]
+fn sent_line_badges_need_checkout_evidence_and_reveals_follow_the_nearest_match() {
+    use reviu_core::app::state::Comparison;
+    use reviu_core::app::view::{ComposerAnchor, composer_row};
+
+    let line = |side, start, end, excerpt: &str, following: &[&str]| {
+        Target::Lines(Anchor {
+            path: RepoPath::new("a.rs"),
+            side,
+            start,
+            end,
+            excerpt: excerpt.into(),
+            following_lines: following.iter().map(|text| (*text).into()).collect(),
+            context_base: (side == Side::Old).then(|| CommitId::new("base")),
+            old_path: None,
+        })
+    };
+    let mut moved = sent_target("moved", line(Side::New, 6, 7, "match", &["tail"]), "Moved");
+    moved.comment.id = "draft".into();
+    let initial = WorkspaceReview {
+        drafts: vec![Comment {
+            target: line(Side::New, 6, 6, "draft", &[]),
+            ..draft("draft", "Draft")
+        }],
+        sent_comments: vec![
+            moved,
+            sent_target("changed", line(Side::New, 2, 3, "x", &["tail"]), "Changed"),
+            sent_target(
+                "gap",
+                line(Side::New, 8, 9, "edge", &["tail"]),
+                "Not contiguous",
+            ),
+            sent_target(
+                "partial",
+                line(Side::New, 9, 10, "gone", &["gone"]),
+                "Only partly loaded",
+            ),
+            sent_target(
+                "invalid",
+                line(Side::New, 6, 7, "match", &[]),
+                "Missing text",
+            ),
+            sent_target("old", line(Side::Old, 2, 2, "replaced", &[]), "Old side"),
+            sent_target(
+                "absent",
+                Target::Lines(Anchor {
+                    path: RepoPath::new("absent.rs"),
+                    side: Side::New,
+                    start: 1,
+                    end: 1,
+                    excerpt: "gone".into(),
+                    following_lines: Vec::new(),
+                    context_base: None,
+                    old_path: None,
+                }),
+                "Absent file",
+            ),
+        ],
+        ..WorkspaceReview::default()
+    };
+    let (mut state, _, _) = fixture(vec![], initial);
+    let mut diff = Diff {
+        range: DiffRange { base: CommitId::new("base"), head: CommitId::new("head") },
+        files: parse_git_patch(concat!(
+            "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n",
+            "@@ -1,2 +1,9 @@\n prior\n-replaced\n+x\n+other\n+match\n+tail\n+draft\n+match\n+tail\n+edge\n",
+            "@@ -14,1 +15,2 @@\n-edge\n+tail\n+else\n",
+        )).unwrap(),
+    };
+    let request = state.open.as_ref().unwrap().request;
+    update(
+        &mut state,
+        Msg::DiffLoaded {
+            request,
+            result: Ok(diff.clone()),
+        },
+    );
+    let cards = |state: &AppState| {
+        review_preview(state)
+            .sent
+            .files
+            .into_iter()
+            .flat_map(|group| group.items)
+    };
+    let status = |state: &AppState, id: &str| cards(state).find(|card| card.id == id).unwrap().code;
+    for (id, expected) in [
+        ("moved", SentCodeState::Unchanged),
+        ("changed", SentCodeState::Changed),
+        ("gap", SentCodeState::Changed),
+        ("partial", SentCodeState::Unknown),
+        ("invalid", SentCodeState::Unknown),
+        ("old", SentCodeState::Unchanged),
+        ("absent", SentCodeState::Unknown),
+    ] {
+        assert_eq!(status(&state, id), expected, "{id}");
+    }
+    assert_eq!(
+        cards(&state)
+            .find(|card| card.id == "moved")
+            .unwrap()
+            .range
+            .as_deref(),
+        Some("L6–L7")
+    );
+    for (message, line) in [
+        (
+            Msg::RevealSent {
+                workspace: "a".into(),
+                id: "moved".into(),
+            },
+            7,
+        ),
+        (
+            Msg::RevealDraft {
+                workspace: "a".into(),
+                id: "draft".into(),
+            },
+            6,
+        ),
+    ] {
+        update(&mut state, message);
+        let expected = composer_row(
+            &state,
+            ComposerAnchor {
+                workspace: "a",
+                base: None,
+                head: None,
+                path: "a.rs",
+                side: Side::New,
+                line,
+                outdated: false,
+                draft_id: None,
+            },
+        )
+        .unwrap();
+        assert_eq!(
+            state.open.as_ref().unwrap().scroll_to.unwrap().row,
+            expected
+        );
+    }
+
+    diff.range.base = CommitId::new("other-base");
+    state.open.as_mut().unwrap().diff = Load::Ready(Arc::new(diff.clone()));
+    assert_eq!(status(&state, "old"), SentCodeState::Unknown);
+    state.open.as_mut().unwrap().comparison = Comparison::Range {
+        base: diff.range.base.clone(),
+        head: None,
+    };
+    diff.range.base = CommitId::new("base");
+    state.open.as_mut().unwrap().diff = Load::Ready(Arc::new(diff.clone()));
+    assert_eq!(status(&state, "old"), SentCodeState::Unknown);
+    assert_eq!(status(&state, "moved"), SentCodeState::Unchanged);
+    diff.range.head = CommitId::new("historical");
+    state.open.as_mut().unwrap().diff = Load::Ready(Arc::new(diff));
+    assert!(cards(&state).all(|card| card.code == SentCodeState::Unknown));
+}
+
+#[test]
+fn a_replayed_sent_edit_does_not_duplicate_the_sent_comment() {
+    let initial = WorkspaceReview {
+        drafts: vec![draft("one", "First")],
+        ..WorkspaceReview::default()
+    };
+    let (mut state, ports, _) = fixture(vec![here("own")], initial);
+    open(&mut state, &ports);
+    let effect = only(send(&mut state));
+    update(&mut state, Msg::GoHome);
+    assert!(matches!(
+        update(&mut state, Msg::Reload).as_slice(),
+        [Effect::LoadRepo { .. }]
+    ));
+    let delivered = run_effect(&ports, effect);
+    update(&mut state, delivered);
+    let after = state.workspaces[0].review.clone();
+    assert!(after.drafts.is_empty());
+    assert_eq!(after.sent_comments.len(), 1);
+
+    let mut loaded = after;
+    loaded.sent_comments[0].thread = "first-thread".into();
+    loaded.drafts = vec![draft("one", "First")];
+    update(
+        &mut state,
+        Msg::RepoLoaded(Ok((repo(), vec![entry("a", loaded)]))),
+    );
+    let review = &state.workspaces[0].review;
+    assert!(review.drafts.is_empty());
+    assert_eq!(review.sent_comments.len(), 1);
+    assert_eq!(review.sent_comments[0].thread, "first-thread");
 }

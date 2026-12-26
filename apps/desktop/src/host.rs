@@ -1371,7 +1371,7 @@ impl Desktop {
             }
             match &open.comparison {
                 Comparison::Task => 0u8.hash(&mut hash),
-                Comparison::SinceReview { base } => {
+                Comparison::SinceReview { base, .. } => {
                     1u8.hash(&mut hash);
                     base.hash(&mut hash);
                 }
@@ -2714,13 +2714,7 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
                 "task" => Comparison::Task,
                 "since_review" => {
                     let name = &state.open.as_ref()?.name;
-                    let entry = state
-                        .workspaces
-                        .iter()
-                        .find(|entry| &entry.workspace.name == name)?;
-                    Comparison::SinceReview {
-                        base: entry.review.reviewed_at.clone()?,
-                    }
+                    reviu_core::app::state::since_comparison(state, name)?.choice()
                 }
                 "range" => Comparison::Range {
                     base: CommitId::new(as_text(value.field("base")?)?),
@@ -2898,6 +2892,9 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "edit_draft" => drafts::parse_edit_draft(state, value?),
         "scroll_to_draft" => drafts::parse_scroll_to_draft(state, value?),
         "reveal_draft" => drafts::parse_reveal_draft(state, value?),
+        "resolve_sent_comment" => drafts::parse_resolve_sent_comment(state, value?),
+        "resolve_all_sent" => drafts::parse_resolve_all_sent(state, value?),
+        "reveal_sent_comment" => drafts::parse_reveal_sent(state, value?),
         "scroll_to_composer" => drafts::parse_scroll_to_composer(state, value?),
         "set_line_composer_session" => drafts::parse_line_composer_session(state, value?),
         "set_composer_session" => {
