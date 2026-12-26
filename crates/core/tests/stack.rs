@@ -1,5 +1,6 @@
 use reviu_core::app::stack::{Stack, comparison_commits};
 use reviu_core::app::state::Comparison;
+use reviu_core::app::view::stack_connectors;
 use reviu_core::domain::workspace::{CommitId, HistoryCommit, StackGraph, StackNode};
 
 fn node(id: &str, parent: &str, label: &str) -> StackNode {
@@ -128,22 +129,20 @@ fn fork_seen_from_its_base_lists_every_child_as_a_branch() {
 
 #[test]
 fn fork_seen_from_each_child_keeps_the_base_and_its_siblings() {
-    for (head, current, active_index) in [("contact", 2, 2), ("first", 3, 3), ("product", 4, 4)] {
+    for (head, siblings) in [
+        ("contact", ["first", "product"]),
+        ("first", ["contact", "product"]),
+        ("product", ["contact", "first"]),
+    ] {
         let stack = Stack::from_graph(fork(head)).expect("fork stack");
-        assert_eq!(stack.current, current);
+        assert_eq!(stack.current, 4);
         assert_eq!(
             stack
                 .levels
                 .iter()
-                .map(|l| l.label.as_str())
+                .map(|level| level.commit.as_str())
                 .collect::<Vec<_>>(),
-            [
-                "main",
-                "contact-import-layers",
-                "contact-dialog-layers",
-                "first-details-layers",
-                "product-dialog-layers",
-            ]
+            ["0", "layers", siblings[0], siblings[1], head]
         );
         assert_eq!(
             stack
@@ -151,24 +150,68 @@ fn fork_seen_from_each_child_keeps_the_base_and_its_siblings() {
                 .iter()
                 .map(|level| level.branch)
                 .collect::<Vec<_>>(),
-            [
-                false,
-                false,
-                active_index != 2,
-                active_index != 3,
-                active_index != 4
-            ]
+            [false, false, true, true, false]
         );
         let selected = |i| {
             let (base, head) = stack.suggested_range(i);
             (base.as_str(), head.map(CommitId::as_str))
         };
         assert_eq!(selected(1), ("0", Some("layers")));
-        for (index, commit) in [(2, "contact"), (3, "first"), (4, "product")] {
-            let head = (index != current).then_some(commit);
-            assert_eq!(selected(index), ("layers", head));
-        }
+        assert_eq!(selected(2), ("layers", Some(siblings[0])));
+        assert_eq!(selected(3), ("layers", Some(siblings[1])));
+        assert_eq!(selected(4), ("layers", None));
     }
+}
+
+#[test]
+fn a_side_branch_sits_between_its_fork_and_the_rest_of_the_checkout_line() {
+    let graph = StackGraph {
+        base: CommitId::new("0"),
+        base_name: "main".into(),
+        head: CommitId::new("tip"),
+        nodes: vec![
+            node("tip", "middle", "banner-dismissal"),
+            node("middle", "fork", "account-api"),
+            node("fork", "0", "banner"),
+            node("side", "fork", "releases"),
+            node("side-child", "side", "blog"),
+        ],
+    };
+    let stack = Stack::from_graph(graph).expect("forked stack");
+    assert_eq!(
+        stack
+            .levels
+            .iter()
+            .map(|l| l.label.as_str())
+            .collect::<Vec<_>>(),
+        [
+            "main",
+            "banner",
+            "releases",
+            "blog",
+            "account-api",
+            "banner-dismissal",
+        ]
+    );
+    assert_eq!(
+        shapes(&stack),
+        [
+            (None, false),
+            (Some(0), false),
+            (Some(1), true),
+            (Some(2), true),
+            (Some(1), false),
+            (Some(4), false),
+        ]
+    );
+    assert_eq!(stack.current, 5);
+    let connectors = stack_connectors(&stack);
+    let elbows: Vec<_> = connectors.iter().map(|row| row.elbow).collect();
+    assert_eq!(elbows, [false, false, true, false, false, false]);
+    assert!(
+        connectors.iter().all(|row| row.spine.is_some()),
+        "the spine runs past the side branch up to the checkout"
+    );
 }
 
 #[test]

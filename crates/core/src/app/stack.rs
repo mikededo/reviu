@@ -223,7 +223,13 @@ impl Stack {
             children_list.entry(*parent).or_default().push(*commit);
         }
         let mut ordered_levels = Vec::new();
-        push_subtree(None, &children_list, &labels, &mut ordered_levels);
+        push_subtree(
+            None,
+            &children_list,
+            &mainline,
+            &labels,
+            &mut ordered_levels,
+        );
 
         let mut result = vec![StackLevel {
             commit: graph.base.clone(),
@@ -330,9 +336,13 @@ fn resolve_parents<'a>(
     valid
 }
 
+/// Side branches come right after the level they fork from, before the main line
+/// goes on: their connector meets the line there, so after it they would hang
+/// from the main line's last level.
 fn push_subtree<'a>(
     parent: Option<&'a CommitId>,
     children: &BTreeMap<Option<&'a CommitId>, Vec<&'a CommitId>>,
+    mainline: &BTreeSet<&'a CommitId>,
     labels: &BTreeMap<&'a CommitId, String>,
     out: &mut Vec<&'a CommitId>,
 ) {
@@ -343,14 +353,16 @@ fn push_subtree<'a>(
     sorted.sort_by(|a, b| {
         let left = labels.get(*a).map(String::as_str).unwrap_or_default();
         let right = labels.get(*b).map(String::as_str).unwrap_or_default();
-        left.to_lowercase()
-            .cmp(&right.to_lowercase())
+        mainline
+            .contains(*a)
+            .cmp(&mainline.contains(*b))
+            .then_with(|| left.to_lowercase().cmp(&right.to_lowercase()))
             .then_with(|| left.cmp(right))
             .then_with(|| a.as_str().cmp(b.as_str()))
     });
     for kid in sorted {
         out.push(kid);
-        push_subtree(Some(kid), children, labels, out);
+        push_subtree(Some(kid), children, mainline, labels, out);
     }
 }
 

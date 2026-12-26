@@ -2097,9 +2097,27 @@ fn stack_graph_includes_fork_siblings_from_the_base_and_a_child() {
     let base_ws = find_workspace(&workspaces, &root);
     let child_ws = find_workspace(&workspaces, &child_path);
 
-    for (workspace, head, current) in [
-        (base_ws, layers_sha.as_str(), 1),
-        (child_ws, children[0].1.as_str(), 2),
+    for (workspace, head, current, children_order) in [
+        (
+            base_ws,
+            layers_sha.as_str(),
+            1,
+            [
+                "contact-dialog-layers",
+                "first-details-layers",
+                "product-dialog-layers",
+            ],
+        ),
+        (
+            child_ws,
+            children[0].1.as_str(),
+            4,
+            [
+                "first-details-layers",
+                "product-dialog-layers",
+                "contact-dialog-layers",
+            ],
+        ),
     ] {
         let graph = cli
             .stack_graph(workspace)
@@ -2131,13 +2149,7 @@ fn stack_graph_includes_fork_siblings_from_the_base_and_a_child() {
             .collect();
         assert_eq!(
             labels,
-            [
-                "main",
-                "contact-import-layers",
-                "contact-dialog-layers",
-                "first-details-layers",
-                "product-dialog-layers",
-            ]
+            [&["main", "contact-import-layers"], &children_order[..]].concat()
         );
         assert_eq!(stack.levels[1].parent, Some(0));
         for level in &stack.levels[2..] {
