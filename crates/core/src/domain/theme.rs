@@ -3,6 +3,8 @@ use std::fmt;
 
 use serde::{Deserialize, Serialize};
 
+use super::settings::PaneWidths;
+
 mod included;
 
 pub use included::{IncludedTheme, included_themes};
@@ -173,10 +175,10 @@ const WEIGHT_MIN: f32 = 100.0;
 const WEIGHT_MAX: f32 = 900.0;
 const SPACE_MIN: f32 = 0.0;
 const SPACE_MAX: f32 = 64.0;
-const SIDEBAR_MIN: f32 = 180.0;
-const SIDEBAR_MAX: f32 = 480.0;
-const FILES_MIN: f32 = 180.0;
-const FILES_MAX: f32 = 560.0;
+const SIDEBAR_MIN: f32 = PaneWidths::SIDEBAR.min as f32;
+const SIDEBAR_MAX: f32 = PaneWidths::SIDEBAR.max as f32;
+const FILES_MIN: f32 = PaneWidths::FILES.min as f32;
+const FILES_MAX: f32 = PaneWidths::FILES.max as f32;
 const PANEL_MIN: f32 = 320.0;
 const PANEL_MAX: f32 = 720.0;
 const GUTTER_MIN: f32 = 24.0;

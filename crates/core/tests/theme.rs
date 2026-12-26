@@ -155,8 +155,8 @@ fn parse_numbers_respects_limits_and_shortest_form() {
     for (name, min, max, step) in [
         ("reviu.size.sidebar", 180.0, 480.0, 1.0),
         ("reviu.size.sidebarCompact", 180.0, 480.0, 1.0),
-        ("reviu.size.files", 180.0, 560.0, 1.0),
-        ("reviu.size.filesCompact", 180.0, 560.0, 1.0),
+        ("reviu.size.files", 212.0, 560.0, 1.0),
+        ("reviu.size.filesCompact", 212.0, 560.0, 1.0),
         ("reviu.size.panel", 320.0, 720.0, 1.0),
         ("reviu.size.gutter", 24.0, 72.0, 1.0),
         ("reviu.size.sign", 8.0, 32.0, 1.0),

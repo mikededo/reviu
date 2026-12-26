@@ -12,6 +12,7 @@ local FileIcon = require("./file_icon")
 local Diff = require("./diff")
 local Shortcuts = require("../shortcuts")
 local Tooltip = require("../ds/tooltip")
+local Resize = require("../ds/resize")
 
 local CHEVRON: number = 10
 local ICON: number = 14
@@ -436,6 +437,7 @@ local Tree = ui.component(function(props: {
 	local current_file = props.current
 	local cursor = ui.use_state("")
 	local focused_path = ui.use_state(nil :: string?)
+	local hovered = ui.use_state(false)
 	local list_ref = ui.ref()
 	local filter_ref = ui.ref()
 	local row_refs: { [string]: any } = {}
@@ -1094,6 +1096,8 @@ local Tree = ui.component(function(props: {
 	}
 
 	return ui.column {
+		id = "code-tree",
+		relative = true,
 		w = Width.files,
 		shrink = 0,
 		h_full = true,
@@ -1102,7 +1106,9 @@ local Tree = ui.component(function(props: {
 		color = "$text.primary",
 		font = "$font.sans",
 		border_sides = { 0, 1, 0, 0 },
-		border_color = "$border",
+		border_color = function(): string
+			return if hovered:get() or Width.files_resizing() then "$border.strong" else "$border"
+		end,
 		role = "tree",
 		label = function(): string
 			local name: any = get_model().workspace
@@ -1167,6 +1173,25 @@ local Tree = ui.component(function(props: {
 			}),
 		},
 		footer,
+		Resize {
+			id = "changes-resize",
+			label = "Ancho del árbol de cambios",
+			side = "right",
+			width = Width.files,
+			min = Width.files_min,
+			max = Width.files_max,
+			focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2 },
+			on_hover = function(inside: boolean)
+				hovered:set(inside)
+			end,
+			on_live = Width.set_files_live,
+			on_commit = function(width: number)
+				dispatch("set_files_width", Width.commit_files(width))
+			end,
+			on_reset = function()
+				dispatch("set_files_width", Width.reset_files())
+			end,
+		},
 	}
 end)
 

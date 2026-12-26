@@ -87,6 +87,8 @@ fn recent_choices_are_stored_only_when_they_differ_from_the_default() {
     let chosen = Settings {
         guide_rail_open: true,
         comments_panel_width: Some(544),
+        sidebar_width: Some(312),
+        files_width: Some(376),
         wrap_code: false,
         ..Settings::default()
     };
@@ -94,7 +96,19 @@ fn recent_choices_are_stored_only_when_they_differ_from_the_default() {
     assert_eq!(serde_json::from_str::<Settings>(&json).unwrap(), chosen);
     let default = serde_json::to_string(&Settings::default()).unwrap();
     assert!(!default.contains("guide_rail_open") && !default.contains("wrap_code"));
-    assert!(!default.contains("comments_panel_width"));
+    assert!(
+        !default.contains("comments_panel_width")
+            && !default.contains("sidebar_width")
+            && !default.contains("files_width")
+    );
+}
+
+#[test]
+fn stored_pane_widths_are_clamped_to_the_valid_range() {
+    let settings: Settings =
+        serde_json::from_str(r#"{"sidebar_width":0,"files_width":999}"#).unwrap();
+    assert_eq!(settings.sidebar_width, Some(180));
+    assert_eq!(settings.files_width, Some(560));
 }
 
 #[test]

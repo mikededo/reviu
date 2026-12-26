@@ -9,6 +9,7 @@ local Action = require("../ds/action")
 local IconAction = require("../ds/icon_action")
 local Empty = require("../ds/empty")
 local Button = require("../ds/button")
+local Resize = require("../ds/resize")
 local Tooltip = require("../ds/tooltip")
 local Feedback = require("./feedback")
 local Shortcuts = require("../shortcuts")
@@ -1732,21 +1733,9 @@ end
 
 function M.panel(read: () -> any, dispatch: Dispatch, top: () -> number): Node
 	local hovered = ui.use_state(false)
-	local drag: { x: number, width: number }? = nil
 	local function save_width(width: number)
 		dispatch("set_comments_panel_width", if width <= panel_min_width() then 0 else math.floor(width))
 	end
-	local function cancel_resize()
-		drag = nil
-		drag_width:set(nil)
-		hovered:set(false)
-	end
-	ui.effect(function()
-		if not ui.window.active:get() or not list_open:get() then
-			cancel_resize()
-		end
-	end)
-	ui.on_cleanup(cancel_resize)
 
 	return ui.column {
 		id = "comments-panel-slot",
@@ -1769,48 +1758,21 @@ function M.panel(read: () -> any, dispatch: Dispatch, top: () -> number): Node
 		panel_body(read, dispatch, function(): string
 			return if hovered:get() or drag_width:get() ~= nil then "$border.strong" else "$border"
 		end),
-		ui.div {
+		Resize {
 			id = "comments-resize",
-			absolute = true,
-			top = 0,
-			bottom = 0,
-			left = function(): number return -(ui.theme.get("space.3") :: number) / 2 end,
-			w = "$space.3",
-			hidden = function(): boolean return not list_open:get() or panel_progress:get() < 1 end,
-			cursor = "col_resize",
-			focusable = true,
-			role = "group",
 			label = "Ancho del panel",
+			side = "left",
+			width = function(): number return panel_width(read()) end,
+			min = panel_min_width,
+			max = function(): number
+				return math.max(panel_min_width(), ui.window.size:get().width * 0.4)
+			end,
+			hidden = function(): boolean return not list_open:get() or panel_progress:get() < 1 end,
 			focus = PANEL_FOCUS,
 			on_hover = function(inside: boolean) hovered:set(inside) end,
-			on_press = function(e: PointerEvent)
-				if e.clicks == 2 then return end
-				local width = panel_width(read())
-				drag = { x = e.x, width = width }
-				drag_width:set(width)
-			end,
-			on_pointer_move = function(e: PointerEvent)
-				local start = drag
-				if start then drag_width:set(clamp_panel_width(start.width + start.x - e.x)) end
-			end,
-			on_release = function(e: PointerEvent)
-				local start = drag
-				drag = nil
-				drag_width:set(nil)
-				if start then
-					local width = clamp_panel_width(start.width + start.x - e.x)
-					if width ~= start.width then save_width(width) end
-				end
-			end,
-			on_double_click = function() save_width(panel_min_width()) end,
-			on_key = function(e: KeyEvent): boolean
-				if e.key ~= "ArrowLeft" and e.key ~= "ArrowRight" then return false end
-				local width = panel_width(read())
-				local step = ui.theme.get("space.6") :: number
-				local next_width = clamp_panel_width(width + (if e.key == "ArrowLeft" then step else -step))
-				if next_width ~= width then save_width(next_width) end
-				return true
-			end,
+			on_live = function(width: number?) drag_width:set(width) end,
+			on_commit = save_width,
+			on_reset = function() save_width(panel_min_width()) end,
 		},
 	}
 end

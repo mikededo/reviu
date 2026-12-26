@@ -105,6 +105,24 @@ pub(crate) fn install_selection(host: &ScriptHost, ui: &zgx::widgets::Ui) {
     });
 }
 
+fn install_pane_widths(host: &ScriptHost) {
+    host.function("pane.widths", |_| {
+        use reviu_core::domain::settings::PaneWidths;
+        let limits = |width: PaneWidths| {
+            Value::record([
+                ("min", Value::Num(f64::from(width.min))),
+                ("max", Value::Num(f64::from(width.max))),
+                ("compact", Value::Num(f64::from(width.compact))),
+                ("regular", Value::Num(f64::from(width.regular))),
+            ])
+        };
+        Value::record([
+            ("sidebar", limits(PaneWidths::SIDEBAR)),
+            ("files", limits(PaneWidths::FILES)),
+        ])
+    });
+}
+
 pub(crate) fn install(
     host: &ScriptHost,
     runtime: &Runtime,
@@ -236,6 +254,7 @@ pub(crate) fn install(
     host.action(DISPATCH_ACTION, move |arg| {
         dispatch(arg);
     });
+    install_pane_widths(host);
     host.function("diff.row", call(Desktop::row));
     host.function("names.pointer", call(Desktop::name_pointer));
     host.function("names.clear_pointer", call(Desktop::name_clear_pointer));
@@ -2937,6 +2956,14 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "set_comments_panel_width" => {
             let width = u32::try_from(as_index(value?)?).ok()?;
             Some(Msg::SetCommentsPanelWidth((width > 0).then_some(width)))
+        }
+        "set_sidebar_width" => {
+            let width = u32::try_from(as_index(value?)?).ok()?;
+            Some(Msg::SetSidebarWidth((width > 0).then_some(width)))
+        }
+        "set_files_width" => {
+            let width = u32::try_from(as_index(value?)?).ok()?;
+            Some(Msg::SetFilesWidth((width > 0).then_some(width)))
         }
         "set_apart" => Some(Msg::SetApart(as_bool(value?)?)),
         "set_simplified_tests" => Some(Msg::SetSimplifiedTests(as_bool(value?)?)),

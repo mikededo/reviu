@@ -6,6 +6,7 @@ local Width = require("../ds/width")
 local Hover = require("../ds/hover")
 local Action = require("../ds/action")
 local Empty = require("../ds/empty")
+local Resize = require("../ds/resize")
 local CodeTree = require("../code/tree")
 local CodePane = require("../code/pane")
 local Shortcuts = require("../shortcuts")
@@ -228,6 +229,7 @@ local Tree = ui.component(function(props: { read: () -> any, dispatch: Dispatch,
 	local focused_path = ui.use_state(nil :: string?)
 	local cursor = ui.use_state("")
 	local search_index = ui.use_state(1)
+	local hovered = ui.use_state(false)
 	local loading_shown = ui.use_state(false)
 
 	local rows = ui.computed(function(): { any }
@@ -633,6 +635,7 @@ local Tree = ui.component(function(props: { read: () -> any, dispatch: Dispatch,
 
 	return ui.column {
 		id = "files-tree",
+		relative = true,
 		w = Width.files,
 		shrink = 0,
 		h_full = true,
@@ -641,7 +644,9 @@ local Tree = ui.component(function(props: { read: () -> any, dispatch: Dispatch,
 		color = "$text.primary",
 		font = "$font.sans",
 		border_sides = { 0, 1, 0, 0 },
-		border_color = "$border",
+		border_color = function(): string
+			return if hovered:get() or Width.files_resizing() then "$border.strong" else "$border"
+		end,
 		role = "tree",
 		label = function(): string
 			local key: any = snapshot_of(read).key
@@ -742,6 +747,25 @@ local Tree = ui.component(function(props: { read: () -> any, dispatch: Dispatch,
 				}
 			end,
 		}),
+		Resize {
+			id = "files-resize",
+			label = "Ancho de archivos",
+			side = "right",
+			width = Width.files,
+			min = Width.files_min,
+			max = Width.files_max,
+			focus = { outline = 2, outline_color = "$focus.ring", outline_offset = -2 },
+			on_hover = function(inside: boolean)
+				hovered:set(inside)
+			end,
+			on_live = Width.set_files_live,
+			on_commit = function(width: number)
+				dispatch("set_files_width", Width.commit_files(width))
+			end,
+			on_reset = function()
+				dispatch("set_files_width", Width.reset_files())
+			end,
+		},
 	}
 end)
 

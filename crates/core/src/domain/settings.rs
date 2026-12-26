@@ -4,6 +4,32 @@ use crate::domain::markdown::MarkdownView;
 use crate::domain::theme::{CustomTheme, ThemeId};
 use crate::domain::workspace::Repo;
 
+pub struct PaneWidths {
+    pub min: u32,
+    pub max: u32,
+    pub compact: u32,
+    pub regular: u32,
+}
+
+impl PaneWidths {
+    pub const SIDEBAR: Self = Self {
+        min: 180,
+        max: 480,
+        compact: 232,
+        regular: 288,
+    };
+    pub const FILES: Self = Self {
+        min: 212,
+        max: 560,
+        compact: 264,
+        regular: 320,
+    };
+
+    pub fn preference(&self, width: Option<u32>) -> Option<u32> {
+        width.map(|width| width.clamp(self.min, self.max))
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum DiffLayout {
@@ -157,6 +183,10 @@ pub struct Settings {
     pub guide_rail_open: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub comments_panel_width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub sidebar_width: Option<u32>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub files_width: Option<u32>,
     #[serde(skip_serializing_if = "is_true")]
     pub wrap_code: bool,
     #[serde(skip_serializing_if = "MarkdownView::is_default")]
@@ -198,6 +228,8 @@ impl Default for Settings {
             guide_days: 14,
             guide_rail_open: false,
             comments_panel_width: None,
+            sidebar_width: None,
+            files_width: None,
             wrap_code: true,
             markdown_view: MarkdownView::default(),
             large_diff_lines: DEFAULT_LARGE_DIFF_LINES,
@@ -227,6 +259,8 @@ struct SettingsJson {
     guide_days: u32,
     guide_rail_open: bool,
     comments_panel_width: Option<u32>,
+    sidebar_width: Option<u32>,
+    files_width: Option<u32>,
     wrap_code: bool,
     markdown_view: MarkdownView,
     large_diff_lines: u32,
@@ -255,6 +289,8 @@ impl Default for SettingsJson {
             guide_days: defaults.guide_days,
             guide_rail_open: defaults.guide_rail_open,
             comments_panel_width: defaults.comments_panel_width,
+            sidebar_width: defaults.sidebar_width,
+            files_width: defaults.files_width,
             wrap_code: defaults.wrap_code,
             markdown_view: defaults.markdown_view,
             large_diff_lines: defaults.large_diff_lines,
@@ -286,6 +322,8 @@ impl<'de> Deserialize<'de> for Settings {
             guide_days: json.guide_days.min(365),
             guide_rail_open: json.guide_rail_open,
             comments_panel_width: json.comments_panel_width,
+            sidebar_width: PaneWidths::SIDEBAR.preference(json.sidebar_width),
+            files_width: PaneWidths::FILES.preference(json.files_width),
             wrap_code: json.wrap_code,
             markdown_view: json.markdown_view,
             large_diff_lines: json.large_diff_lines,

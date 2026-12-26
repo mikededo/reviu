@@ -1384,6 +1384,8 @@ pub enum Msg {
     SetCompactHeaders(bool),
     SetGuideRailOpen(bool),
     SetCommentsPanelWidth(Option<u32>),
+    SetSidebarWidth(Option<u32>),
+    SetFilesWidth(Option<u32>),
     SetWrapCode(bool),
     SetMarkdownView(MarkdownView),
     OpenMarkdownFormatted(RepoPath),
@@ -2658,6 +2660,22 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                 return Vec::new();
             }
             state.settings.comments_panel_width = width;
+            save_settings_if_loaded(state)
+        }
+        Msg::SetSidebarWidth(width) => {
+            let width = crate::domain::settings::PaneWidths::SIDEBAR.preference(width);
+            if state.settings.sidebar_width == width {
+                return Vec::new();
+            }
+            state.settings.sidebar_width = width;
+            save_settings_if_loaded(state)
+        }
+        Msg::SetFilesWidth(width) => {
+            let width = crate::domain::settings::PaneWidths::FILES.preference(width);
+            if state.settings.files_width == width {
+                return Vec::new();
+            }
+            state.settings.files_width = width;
             save_settings_if_loaded(state)
         }
         Msg::SetFileHidden { kind, hidden } => {

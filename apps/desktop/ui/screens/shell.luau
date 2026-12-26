@@ -91,6 +91,8 @@ export type Model = {
 	sidebar: { SidebarItem },
 	home: HomeModel,
 	header: HeaderModel?,
+	sidebar_width: number?,
+	files_width: number?,
 	code: any?,
 	review_footer: Pane.Footer?,
 	projects: { { root: string, active: boolean } }?,
@@ -772,11 +774,17 @@ local Shell = ui.component(function(props: ShellProps): Node
 		end
 		props.dispatch(kind, value)
 	end
+	ui.effect(function()
+		local snapshot = read()
+		Width.set_preferences(snapshot.sidebar_width, snapshot.files_width)
+		Width.set_tree_shown(snapshot.route == "workspace")
+	end)
 	local collapsed = ui.use_state(false)
 	local collapse = ui.use_state(0)
 	progress(collapse, function(): boolean
 		return collapsed:get()
 	end)
+	ui.effect(function() Width.set_sidebar_fold(collapse:get()) end)
 
 	local failed = function(): boolean
 		return read().repo_state == "failed"

@@ -5,6 +5,7 @@ local Elbow = require("../ds/elbow")
 local Icon = require("../ds/icon")
 local IconAction = require("../ds/icon_action")
 local Menu = require("../ds/menu")
+local Resize = require("../ds/resize")
 local StatusCircle = require("../ds/status_circle")
 local UpdateDetails = require("./update_details")
 
@@ -1568,6 +1569,25 @@ local function view(model: any, dispatch: (kind: string, value: any?) -> (), opt
 		ui.show(function(): boolean
 			return opts.collapse:get() > 0
 		end, rail),
+		ui.show(function(): boolean
+			return not is_collapsed() and opts.collapse:get() <= 0
+		end, Resize {
+			id = "sidebar-resize",
+			label = "Ancho de la barra lateral",
+			side = "right",
+			inset = true,
+			width = Width.sidebar,
+			min = Width.sidebar_min,
+			max = Width.sidebar_max,
+			focus = RING,
+			on_live = Width.set_sidebar_live,
+			on_commit = function(width: number)
+				dispatch("set_sidebar_width", Width.commit_sidebar(width))
+			end,
+			on_reset = function()
+				dispatch("set_sidebar_width", Width.reset_sidebar())
+			end,
+		}),
 	}
 end
 

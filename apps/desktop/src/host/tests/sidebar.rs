@@ -311,6 +311,7 @@ fn mount_with(snapshot: &str, mode: &str, desktop: bool, collapse: u8) -> TestAp
     let ui_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
     let host = move |runtime: &zgx::reactive::Runtime| {
         let host = ScriptHost::new(runtime, path.clone()).package("ui", ui_dir);
+        crate::host::install_pane_widths(&host);
         host.window_size(runtime.signal((1100., 720.)));
         host
     };

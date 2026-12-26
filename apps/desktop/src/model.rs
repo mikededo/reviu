@@ -166,6 +166,14 @@ pub(crate) fn full_value_with_images(
             Value::Bool(state.settings.guide_rail_open),
         ),
         (
+            "sidebar_width",
+            state.settings.sidebar_width.map_or(Value::Nil, number),
+        ),
+        (
+            "files_width",
+            state.settings.files_width.map_or(Value::Nil, number),
+        ),
+        (
             "guide_rules",
             Value::from(state.guide_rules.general.as_str()),
         ),

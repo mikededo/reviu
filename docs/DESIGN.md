@@ -23,7 +23,7 @@ Use *ocultar* to leave files or workspaces out of view, *filtrar* to narrow a vi
 
 ## Layout
 
-Align controls on a shared baseline. Reserve space for late data and hover actions so a target never moves under the pointer. Keep rows out of a list until they can appear in their final position. Label only the secondary group, and only when it has rows.
+Align controls on a shared baseline. Reserve space for late data and hover actions so a target never moves under the pointer. Resize the sidebar, trees and comments panel by one shared edge with a pointer, the arrow keys and a double-click reset; the diff keeps a usable width. Keep rows out of a list until they can appear in their final position. Label only the secondary group, and only when it has rows.
 
 The diff reserves a narrow lane flush with its right edge for the map: solid green and red for changes, a separate blue column for comments, a dim band for seen files, and a translucent thumb for the visible rows. The lane stays empty when the diff fits and is not reserved below 320 pt. Assistive technology skips it.
 

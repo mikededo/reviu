@@ -557,6 +557,18 @@ impl CachedModel {
                 Value::Num(input.large_diff_lines as f64),
             ),
             ("guide_rail_open", Value::Bool(input.guide_rail_open)),
+            (
+                "sidebar_width",
+                input
+                    .sidebar_width
+                    .map_or(Value::Nil, |width| Value::Num(f64::from(width))),
+            ),
+            (
+                "files_width",
+                input
+                    .files_width
+                    .map_or(Value::Nil, |width| Value::Num(f64::from(width))),
+            ),
             ("guide_rules", Value::from(input.guide_rules.as_str())),
             (
                 "repo_guide_rules",
@@ -602,6 +614,8 @@ struct ScalarInput {
     guide_days: u32,
     large_diff_lines: u32,
     guide_rail_open: bool,
+    sidebar_width: Option<u32>,
+    files_width: Option<u32>,
     guide_rules: String,
     repo_guide_rules: Option<reviu_core::app::state::RepoGuideRulesView>,
     launch: (bool, bool),
@@ -630,6 +644,8 @@ impl ScalarInput {
             guide_days: state.settings.guide_days,
             large_diff_lines: state.settings.large_diff_lines,
             guide_rail_open: state.settings.guide_rail_open,
+            sidebar_width: state.settings.sidebar_width,
+            files_width: state.settings.files_width,
             guide_rules: state.guide_rules.general.clone(),
             repo_guide_rules: reviu_core::app::state::repo_guide_rules_view(state),
             launch: launch_apps(state),
@@ -657,6 +673,8 @@ impl ScalarInput {
             && self.guide_days == state.settings.guide_days
             && self.large_diff_lines == state.settings.large_diff_lines
             && self.guide_rail_open == state.settings.guide_rail_open
+            && self.sidebar_width == state.settings.sidebar_width
+            && self.files_width == state.settings.files_width
             && self.guide_rules == state.guide_rules.general
             && self.repo_guide_rules == reviu_core::app::state::repo_guide_rules_view(state)
             && self.launch == launch_apps(state)

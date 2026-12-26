@@ -833,6 +833,117 @@ fn open_path(desktop: &Desktop, app: &mut TestApp, path: &str) {
     );
 }
 
+fn drag_resize_edge(app: &mut TestApp, id: &str, dx: f32) {
+    let bounds = app.bounds(id);
+    let (x, y) = (bounds.x + bounds.width / 2., bounds.y + bounds.height / 2.);
+    let button = PointerButton::Primary;
+    app.ui.dispatch(InputEvent::PointerMove { x, y });
+    app.ui.dispatch(InputEvent::PointerDown { x, y, button });
+    app.ui.dispatch(InputEvent::PointerMove { x: x + dx, y });
+    app.ui.dispatch(InputEvent::PointerUp {
+        x: x + dx,
+        y,
+        button,
+    });
+    app.settle();
+    app.frames(2);
+}
+
+#[test]
+fn sidebar_and_files_dividers_resize_persist_and_reset() {
+    let mut fixture = harness();
+    set_files(&mut fixture, &[("a.rs", "a\n")]);
+    let (desktop, mut app) = mount(&fixture, 1600., 900.);
+    app.click("workspace-a");
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.shown("code-ready")),
+        "workspace did not open: {:?}",
+        app.error()
+    );
+    let default_sidebar = app.bounds("sidebar").width;
+    assert!(default_sidebar > 250., "{default_sidebar}");
+    drag_resize_edge(&mut app, "sidebar-resize", 80.);
+    assert!(
+        app.wait_until(|_| desktop.state.borrow().settings.sidebar_width.is_some()),
+        "sidebar width was not saved: {:?}",
+        app.error()
+    );
+    let saved_sidebar = desktop.state.borrow().settings.sidebar_width.unwrap();
+    assert!(saved_sidebar > 300, "{saved_sidebar}");
+    assert!(
+        app.wait_until(|app| (app.bounds("sidebar").width - saved_sidebar as f32).abs() < 1.5),
+        "sidebar {} saved {saved_sidebar}",
+        app.bounds("sidebar").width
+    );
+    let handle = app.find("sidebar-resize").unwrap();
+    app.ui.input.focus(&app.ui.scene, Some(handle));
+    app.keys("ArrowLeft");
+    assert!(
+        app.wait_until(|_| {
+            desktop.state.borrow().settings.sidebar_width != Some(saved_sidebar)
+        })
+    );
+    let shrunk = desktop.state.borrow().settings.sidebar_width.unwrap();
+    assert!(shrunk < saved_sidebar);
+    app.double_click("sidebar-resize");
+    assert!(app.wait_until(|_| desktop.state.borrow().settings.sidebar_width.is_none()));
+    assert!((app.bounds("sidebar").width - default_sidebar).abs() < 0.5);
+
+    open_files_tab(&desktop, &mut app);
+    let default_files = app.bounds("files-tree").width;
+    assert!((default_files - 320.).abs() < 0.5, "{default_files}");
+    drag_resize_edge(&mut app, "files-resize", 60.);
+    assert!(
+        app.wait_until(|_| desktop.state.borrow().settings.files_width.is_some()),
+        "files width was not saved: {:?}",
+        app.error()
+    );
+    let saved_files = desktop.state.borrow().settings.files_width.unwrap();
+    assert!(saved_files > 350, "{saved_files}");
+    assert!(app.bounds("files-tree").width > default_files + 50.);
+    app.click("tab-code");
+    assert!(
+        app.wait_until(|app| app.error().is_none() && app.find("changes-tree").is_some()),
+        "code tree did not return: {:?}",
+        app.error()
+    );
+    assert!(
+        (app.bounds("code-tree").width - f32::from(saved_files as u16)).abs() < 1.5,
+        "both trees share the width: code {} files {saved_files}",
+        app.bounds("code-tree").width
+    );
+    app.click("tab-files");
+    assert!(app.wait_until(|app| app.find("files-resize").is_some()));
+    app.double_click("files-resize");
+    assert!(app.wait_until(|_| desktop.state.borrow().settings.files_width.is_none()));
+    assert!((app.bounds("files-tree").width - default_files).abs() < 0.5);
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn shrinking_the_window_under_a_stationary_resize_handle_keeps_the_saved_width() {
+    let fixture = harness();
+    let (desktop, mut app) = mount(&fixture, 1600., 900.);
+    let viewport = app.ui.runtime.signal((1600., 900.));
+    app.host.window_size(viewport.clone());
+    desktop.apply(Msg::SetSidebarWidth(Some(400)));
+    assert!(app.wait_until(|app| app.bounds("sidebar").width == 400.));
+    let edge = app.bounds("sidebar-resize");
+    let (x, y) = (edge.x + edge.width / 2., edge.y + edge.height / 2.);
+    let button = PointerButton::Primary;
+    app.ui.dispatch(InputEvent::PointerMove { x, y });
+    app.ui.dispatch(InputEvent::PointerDown { x, y, button });
+    viewport.set((640., 900.));
+    app.ui.scene.borrow_mut().resize(640., 900.);
+    assert!(app.wait_until(|app| app.bounds("sidebar").width < 400.));
+    app.ui.dispatch(InputEvent::PointerUp { x, y, button });
+    app.frames(2);
+    assert_eq!(desktop.state.borrow().settings.sidebar_width, Some(400));
+    viewport.set((1600., 900.));
+    app.ui.scene.borrow_mut().resize(1600., 900.);
+    assert!(app.wait_until(|app| app.bounds("sidebar").width == 400.));
+}
+
 #[test]
 fn no_file_open_shows_the_empty_state_with_the_palette_hint() {
     let mut fixture = harness();

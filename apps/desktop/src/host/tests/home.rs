@@ -68,6 +68,7 @@ fn mount(height: f32) -> TestApp {
     let ui_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");
     let app = TestApp::new(move |runtime| {
         let host = ScriptHost::new(runtime, script.clone()).package("ui", ui_dir);
+        crate::host::install_pane_widths(&host);
         host.window_size(runtime.signal((900., height)));
         host
     });
