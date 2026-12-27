@@ -1907,7 +1907,7 @@ impl Desktop {
             };
             let had_names = state.name_reading().is_some();
             let mut effects = self.reduce_at_reading_row(&mut state, msg, reading_row, update);
-            self.names.reconcile_trees(&state);
+            self.names.searches.reconcile_trees(&state);
             if had_names && state.name_reading().is_none() {
                 self.names.dirty.set(true);
             }
@@ -2097,7 +2097,8 @@ impl Desktop {
         let mut stats_tickets = HashMap::new();
         for effect in effects {
             if let Effect::Names(work) = effect {
-                self.spawn_name_work(*work);
+                let vcs = self.ports.borrow().vcs.clone();
+                self.names.searches.submit(*work, vcs, self.results.clone());
                 continue;
             }
             if let Effect::FindMatches {
@@ -2739,8 +2740,8 @@ impl Desktop {
         }
         self.drain_deliveries();
         self.shutting_down.set(true);
-        self.names.stop();
-        self.names.clear_trees();
+        self.names.searches.stop();
+        self.names.searches.clear_trees();
         self.delivery_waiters.borrow_mut().clear();
         self.stats_fanout.borrow_mut().pending.clear();
         self.saver.borrow_mut().take()
