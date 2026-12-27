@@ -2735,6 +2735,80 @@ fn same_root_picker_rereads_when_feedback_is_saved_while_loading() {
 }
 
 #[test]
+fn a_listing_that_crosses_a_save_does_not_unlock_a_review_with_older_text() {
+    use reviu_core::app::state::Msg;
+
+    let events = Arc::new(Mutex::new(Vec::new()));
+    let (started_tx, started_rx) = mpsc::channel();
+    let (save_tx, save_rx) = mpsc::channel();
+    let reviews = Arc::new(FakeReviews::new(
+        WorkspaceReview {
+            note: "old".into(),
+            ..WorkspaceReview::default()
+        },
+        events.clone(),
+        Some(SaveGate {
+            started: Mutex::new(started_tx),
+            release: Mutex::new(save_rx),
+        }),
+    ));
+    let root = PathBuf::from("/work/repo");
+    let vcs = Arc::new(RecordingVcs::new(
+        "old",
+        Repo {
+            root: root.clone(),
+            name: "old".into(),
+        },
+        vec![workspace("a", "a-head")],
+        events,
+    ));
+    let (desktop, mut app) = mount(vcs, reviews.clone(), Arc::default(), &root);
+    wait_text(&mut app, "repo_state", "ready");
+    let refresh = |app: &TestApp| {
+        let done = Rc::new(std::cell::Cell::new(false));
+        let (worker, finished) = (desktop.clone(), done.clone());
+        app.executor.borrow_mut().spawn(async move {
+            worker.refresh_once(0).await;
+            finished.set(true);
+        });
+        done
+    };
+    let review = || {
+        let state = desktop.state.borrow();
+        let entry = &state.workspaces[0];
+        (entry.review.note.clone(), entry.review_error.is_some())
+    };
+
+    desktop.apply(Msg::SetReviewNote {
+        workspace: "a".into(),
+        note: "new".into(),
+    });
+    started_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("the save starts");
+    reviews.fail_load.store(true, Ordering::SeqCst);
+    let done = refresh(&app);
+    assert!(app.wait_until(|_| done.get()));
+    assert_eq!(review(), ("new".into(), true));
+
+    reviews.fail_load.store(false, Ordering::SeqCst);
+    let (entered_tx, entered_rx) = mpsc::channel();
+    let (release_tx, release_rx) = mpsc::channel();
+    reviews.gate_next_load(entered_tx, release_rx);
+    let done = refresh(&app);
+    assert!(app.wait_until(|_| entered_rx.try_recv().is_ok()));
+    save_tx.send(()).expect("release the save");
+    assert!(app.wait_until(|_| !desktop.feedback_write_state().0));
+    release_tx.send(()).expect("release the listing");
+    assert!(app.wait_until(|_| done.get()));
+    assert_eq!(review(), ("new".into(), true));
+
+    let done = refresh(&app);
+    assert!(app.wait_until(|_| done.get()));
+    assert_eq!(review(), ("new".into(), false));
+}
+
+#[test]
 fn picker_reply_waits_while_a_feedback_save_is_pending() {
     use reviu_core::app::state::Msg;
 

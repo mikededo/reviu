@@ -276,10 +276,6 @@ pub(crate) fn install(
     });
     host.function("draft.buffer", call(drafts::buffer));
     host.function(
-        "draft.has_diff_buffers",
-        call(|desktop, _| Value::Bool(desktop.state.borrow().comment_buffers.has_diff_buffers())),
-    );
-    host.function(
         "shortcut.current",
         call(|desktop, value| {
             let state = desktop.state.borrow();
@@ -1015,6 +1011,7 @@ impl Desktop {
             Some("names_ask") => return self.ask_name(&arg),
             Some("install_update") => return self.apply(Msg::UpdateRequested),
             Some("update_details") => return self.open_update_details(),
+            Some("keep_editing") => return self.keep_editing(),
             Some("close_anyway") => return self.close_anyway(),
             Some("open_update_log") => return self.open_update_log(),
             Some("restart_for_update") => {
@@ -2534,7 +2531,7 @@ impl Desktop {
 
     fn has_unsaved_feedback(&self) -> bool {
         let (pending, failed) = self.feedback_write_state();
-        pending || failed
+        pending || failed || self.state.borrow().has_deferred_deliveries()
     }
 
     fn retry_failed_feedback(&self) {
@@ -3019,7 +3016,6 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         }
         "show_hidden" => Some(Msg::ShowHidden(as_bool(value?)?)),
         "dismiss_notice" => Some(Msg::DismissNotice),
-        "keep_editing" => Some(Msg::KeepEditing),
         "project_action_started" => Some(Msg::ProjectActionStarted),
         "project_action_failed" => Some(Msg::ProjectActionFailed(as_text(value?)?.to_owned())),
         "undo_draft_delete" => Some(Msg::UndoDraftDelete(as_u64(value?)?)),

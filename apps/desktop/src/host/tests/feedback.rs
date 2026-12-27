@@ -569,7 +569,11 @@ fn choosing_to_lose_text_lasts_until_that_close_ends() {
         desktop.close_anyway();
         assert_eq!(requests.get(), 1);
         assert!(!desktop.close_requested(), "the delivery is not over");
-        assert!(!desktop.state.borrow().asks_before_closing());
+        assert!(app.wait_until(|app| app.shown("close-question-notice")));
+        assert_eq!(
+            app.text("close-question-notice"),
+            "Enviando feedback… Reviu se cerrará al terminar."
+        );
 
         unblock.send(()).unwrap();
         assert!(app.wait_until(|_| desktop.deliveries.borrow().is_empty()));
@@ -577,6 +581,10 @@ fn choosing_to_lose_text_lasts_until_that_close_ends() {
             assert!(app.wait_until(|_| requests.get() == 2));
             assert!(desktop.close_requested());
         } else {
+            assert!(
+                app.wait_until(|_| !desktop.state.borrow().asks_before_closing()),
+                "the question hides why the delivery failed"
+            );
             assert!(!desktop.close_requested());
             assert!(desktop.state.borrow().asks_before_closing());
             assert_eq!(requests.get(), 1);
@@ -687,6 +695,10 @@ fn delivery_outcome_survives_review_reads_and_only_a_saved_receipt_closes() {
                 }
                 assert_eq!(threads.messages.lock().unwrap().len(), 1, "{case}");
                 if sent && unreadable && !repaired {
+                    assert!(
+                        desktop.has_unsaved_feedback(),
+                        "{case}: another project would leave the receipt behind"
+                    );
                     assert!(!desktop.close_requested(), "{case}");
                     let notice = desktop
                         .state

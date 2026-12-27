@@ -3939,6 +3939,61 @@ fn comments_panel_keeps_the_note_in_the_header_and_withdraws_a_guide_draft() {
     assert_eq!(app.error(), None);
 }
 
+fn type_a_note(app: &mut TestApp) {
+    app.click("comments-toggle");
+    assert!(app.wait_until(|app| app.shown("review-note")));
+    settle_motion(app);
+    app.fill("review-note", "Mirar el borde");
+}
+
+#[test]
+fn a_note_still_being_typed_is_saved_when_the_reader_leaves_or_the_workspace_moves() {
+    for moved in [false, true] {
+        let harness = harness_with_drafts(vec![]);
+        let (desktop, mut app) = open_shell(&harness);
+        type_a_note(&mut app);
+        assert_eq!(desktop.state.borrow().workspaces[0].review.note, "");
+        if moved {
+            app.frames(1);
+            let (repo, mut listed) = {
+                let state = desktop.state.borrow();
+                let repo = state.repo.ready().unwrap().clone();
+                (repo, state.workspaces.clone())
+            };
+            listed[0].workspace.path = "/repo/moved".into();
+            let msg = desktop.guard_reload_listing(Msg::RepoLoaded(Ok((repo, listed))));
+            desktop.apply(msg);
+        } else {
+            desktop.apply(Msg::GoHome);
+        }
+        wait_saved(&harness, &mut app, |review| review.note == "Mirar el borde");
+        desktop.shutdown();
+    }
+}
+
+#[test]
+fn a_note_held_by_an_unreadable_review_asks_before_closing_and_blocks_nothing_else() {
+    let harness = harness_with_drafts(vec![]);
+    let (desktop, mut app) = open_shell(&harness);
+    let closed = Rc::new(std::cell::Cell::new(None));
+    let (weak, seen) = (Rc::downgrade(&desktop), closed.clone());
+    desktop.on_request_close(move || seen.set(weak.upgrade().map(|d| d.close_requested())));
+    type_a_note(&mut app);
+    desktop.state.borrow_mut().workspaces[0].review_error = Some("unreadable".into());
+    desktop.apply(Msg::GoHome);
+    assert!(app.wait_until(|_| !desktop.unsaved_text()));
+    assert_eq!(
+        desktop.state.borrow().workspaces[0].review.note,
+        "Mirar el borde"
+    );
+    assert!(!desktop.has_unsaved_feedback(), "projects can change");
+    assert!(!desktop.close_requested());
+    assert!(desktop.state.borrow().asks_before_closing());
+    desktop.close_anyway();
+    assert_eq!(closed.get(), Some(true));
+    desktop.shutdown();
+}
+
 #[test]
 fn editing_a_draft_below_viewport_content_reveals_the_composer_bottom() {
     let body = "Borrador muy largo ".repeat(300);
@@ -5334,6 +5389,7 @@ fn a_parked_reply_on_resolve_one_saves_one_follow_up_and_clears_the_buffer() {
         !desktop.state.borrow().comment_buffers.has_diff_buffers(),
         "resolving left the parked reply buffer behind"
     );
+    assert!(desktop.close_requested(), "nothing is left to save");
     assert_eq!(
         desktop.state.borrow().workspaces[0]
             .review

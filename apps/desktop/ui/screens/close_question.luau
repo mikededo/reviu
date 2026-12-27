@@ -12,6 +12,11 @@ return ui.component(function(props: Props): Node
 	local function keep()
 		props.dispatch("keep_editing")
 	end
+	-- Why it is still open once the reader has answered: a delivery or a failed save.
+	local function notice(): string
+		local snapshot = props.model:get()
+		return if snapshot ~= nil and type(snapshot.notice) == "string" then snapshot.notice else ""
+	end
 	return Dialog {
 		id = "close-question",
 		label = "¿Cerrar Reviu?",
@@ -48,6 +53,16 @@ return ui.component(function(props: Props): Node
 					text_size = "$reviu.font.size.12",
 					color = "$text.secondary",
 				},
+				ui.show(function(): boolean
+					return notice() ~= ""
+				end, ui.text {
+					id = "close-question-notice",
+					notice,
+					literal = true,
+					wrap = true,
+					text_size = "$reviu.font.size.12",
+					color = "$text.primary",
+				}),
 				ui.row {
 					w_full = true,
 					pt = "$space.2",

@@ -785,8 +785,9 @@ fn delivered(
         });
     }
     state.feedback.changed();
-    if result.is_err() {
-        state.cancel_close_after_feedback();
+    // The panel says why it failed, so the answered question makes way for it.
+    if result.is_err() && state.cancel_close_after_feedback() {
+        state.asks_before_closing = false;
     }
     let repo = state
         .repo

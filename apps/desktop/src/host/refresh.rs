@@ -260,6 +260,11 @@ impl Desktop {
         if active && self.composer_open() {
             return RefreshRead::Incomplete;
         }
+        // A listing read while a review was being saved can hold it as it was before.
+        // Only an unreadable review takes what a listing says.
+        let write_seq = self.feedback_seq.load(std::sync::atomic::Ordering::SeqCst);
+        let crosses_write =
+            matches!(effect, Effect::PollRepo { .. }).then(|| self.feedback_write_state().0);
         let previous = active
             .then(|| {
                 self.state
@@ -310,6 +315,12 @@ impl Desktop {
         let Some(msg) = msg else {
             return RefreshRead::Complete;
         };
+        if let Some(writing) = crosses_write
+            && self.state.borrow().any_review_locked()
+            && (writing || write_seq != self.feedback_seq.load(std::sync::atomic::Ordering::SeqCst))
+        {
+            return RefreshRead::Incomplete;
+        }
         let incomplete = matches!(
             &msg,
             Msg::DiffLoaded { result: Err(_), .. } | Msg::StatsLoaded { result: Err(_), .. }

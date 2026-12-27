@@ -197,14 +197,13 @@ end
 
 function M.has_unsaved_text(): boolean
 	return note_pending:get() or edited(target_state:get(), body_state:get())
-		or ui.call_sync("draft.has_diff_buffers") == true
 end
--- Keep a removed workspace reachable until its editor closes.
+-- Keep a moved or removed workspace reachable until its text is saved.
 local composing = ui.shared("comments.composing", {} :: { [string]: boolean })
 ui.effect(function()
 	local key = scope_key:get()
 	if key ~= "" then
-		composing:set_key(key, target_state:get() ~= nil or parked:get() ~= nil)
+		composing:set_key(key, target_state:get() ~= nil or parked:get() ~= nil or note_pending:get())
 	end
 end)
 
@@ -781,20 +780,6 @@ end
 
 local NOTE_SAVE_DELAY = 600
 
-local function set_review_note(read: () -> any, dispatch: Dispatch, text: string)
-	local snapshot = read()
-	local workspace = workspace_of(snapshot)
-	local workspace_key = snapshot_key(snapshot)
-	if workspace == "" or workspace_key == "" or not review_editable(snapshot) then
-		return
-	end
-	dispatch("set_review_note", {
-		workspace = workspace,
-		workspace_key = workspace_key,
-		note = text,
-	})
-end
-
 local NOTE_PAD_X = 10
 local NOTE_PAD_Y = 8
 local NOTE_BORDER = 1
@@ -808,6 +793,9 @@ local NoteField = ui.component(function(props: {
 }): Node
 	local draft = ui.use_state(nil :: string?)
 	local waiting: (() -> ())? = nil
+	-- Where the text was typed: by the last save the reader may be elsewhere.
+	local workspace = ""
+	local workspace_key = ""
 	local ref = ui.ref()
 	local function line_height(): number
 		return (ui.theme.get("font.line.md") :: number?) or 18.2
@@ -857,7 +845,11 @@ local NoteField = ui.component(function(props: {
 		if text == nil then
 			return
 		end
-		set_review_note(props.read, props.dispatch, text)
+		props.dispatch("set_review_note", {
+			workspace = workspace,
+			workspace_key = workspace_key,
+			note = text,
+		})
 	end
 	ui.effect(function()
 		if draft:get() == props.review().note then
@@ -874,9 +866,12 @@ local NoteField = ui.component(function(props: {
 		ref = ref,
 		value = value,
 		on_change = function(note: string)
-			if not review_editable(props.read()) then
+			local snapshot = props.read()
+			if not review_editable(snapshot) then
 				return
 			end
+			workspace = workspace_of(snapshot)
+			workspace_key = snapshot_key(snapshot)
 			draft:set(note)
 			cancel()
 			waiting = ui.after(NOTE_SAVE_DELAY, function()

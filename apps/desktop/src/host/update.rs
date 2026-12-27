@@ -107,8 +107,13 @@ impl Desktop {
         self.request_close.replace(Some(Box::new(request_close)));
     }
 
+    pub(super) fn keep_editing(&self) {
+        self.guide_rules_close_waiting.set(None);
+        self.apply(Msg::KeepEditing);
+    }
+
+    /// The question stays up while a save delays the close, so no newer text is discarded.
     pub(super) fn close_anyway(&self) {
-        self.apply(Msg::CloseAnyway);
         self.request_window_close(true);
     }
 
@@ -130,7 +135,10 @@ impl Desktop {
         self.guide_rules_close_waiting.set(None);
         let unsaved = state.has_unsaved_repo_guide_rules();
         drop(state);
-        if !unsaved {
+        if unsaved {
+            self.state.borrow_mut().ask_before_closing(true);
+            self.publish();
+        } else {
             self.request_window_close(discard_text);
         }
     }
@@ -201,7 +209,7 @@ impl Desktop {
         updates::reopen_after_restart(&self.state.borrow())
     }
 
-    fn unsaved_text(&self) -> bool {
+    pub(super) fn unsaved_text(&self) -> bool {
         self.unsaved_text.get() == Value::Bool(true)
     }
 
@@ -227,16 +235,15 @@ impl Desktop {
         }
         if !self.restarting() {
             self.apply(Msg::SaveGuideRules);
+            // Rules that already failed to save go with the text the reader gave up.
+            if discard_text && self.state.borrow().repo_guide_rules_save_failed() {
+                return self.prepare_to_close();
+            }
             self.apply(Msg::SaveRepoGuideRules);
-            let state = self.state.borrow();
-            if state.repo_guide_rules_saving() {
+            if self.state.borrow().repo_guide_rules_saving() {
                 self.guide_rules_close_waiting.set(Some(discard_text));
                 return false;
             }
-            if state.has_unsaved_repo_guide_rules() {
-                return false;
-            }
-            drop(state);
             return self.prepare_to_close();
         }
         self.check_update_restart(false);

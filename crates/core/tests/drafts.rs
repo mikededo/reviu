@@ -3342,13 +3342,15 @@ fn review_note_and_guide_drafts_survive_navigation_reload_and_a_failed_save() {
     );
 
     state.workspaces[0].review_error = Some("no se pudo leer".to_string());
-    update(
+    // Typed before the lock: held until the file reads again.
+    let held = update(
         &mut state,
         Msg::SetReviewNote {
             workspace: "a".to_string(),
-            note: "bloqueada".to_string(),
+            note: "retenida".to_string(),
         },
     );
+    assert!(held.is_empty());
     update(
         &mut state,
         Msg::DeleteDraft {
@@ -3366,7 +3368,7 @@ fn review_note_and_guide_drafts_survive_navigation_reload_and_a_failed_save() {
             body: "No debe entrar".to_string(),
         },
     );
-    assert_eq!(state.workspaces[0].review.note, "conservar");
+    assert_eq!(state.workspaces[0].review.note, "retenida");
     assert!(
         state.workspaces[0]
             .review

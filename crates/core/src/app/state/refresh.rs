@@ -31,10 +31,12 @@ impl AppState {
             let name = &entry.workspace.name;
             let protected = protected(&entry.workspace)
                 || self.repo_root.as_deref().is_some_and(|root| {
+                    let identity = WorkspaceIdentity::new(root, &entry.workspace);
                     self.protects_feedback(root, name)
+                        || self.deferred_deliveries.contains_key(&identity)
                         || self
-                            .deferred_deliveries
-                            .contains_key(&WorkspaceIdentity::new(root, &entry.workspace))
+                            .held_notes
+                            .contains_key(&(root.to_path_buf(), name.clone()))
                 });
             if let Some(current) = listed.iter_mut().find(|e| e.workspace.name == *name) {
                 if super::same_checkout(&current.workspace, &entry.workspace) {

@@ -26,11 +26,13 @@ What is still unchecked and what Reviu knowingly does not do. How a check was do
 - Stack discovery uses local Git branches and worktree tips, or local jj bookmarks and workspaces. It stops at forks and hides the indicator on a merge in the active ancestry or when the graph query exceeds 4096 commits. Only the active workspace includes uncommitted edits.
 - T3 can take a message as an answer if the thread starts waiting between Reviu's check and the send. Reviu reports it and keeps the drafts.
 - Logging out, restarting or shutting down the Mac closes Reviu without asking about unsaved text: zgx never holds the end of a session.
+- If a workspace is removed while its review is unreadable and a sent comment waits to be recorded, Reviu cannot record it, and warns before closing or changing project.
 - Until the first context expansion reads the base file, the tail control may show without a count.
 - A comment range stays on one side of a single hunk.
 - In the light theme tertiary text reaches 4.5:1 on resting surfaces only. Over a hover or pressed fill it falls to between 3.9:1 and 4.4:1; secondary text stays above 4.9:1 on every fill.
 - The contrast of the included themes other than Zeron Dark and GitHub Light has not been measured.
 - A hand-edited settings file can give two cards of the theme picker the same key: two custom themes under one id, or a custom theme whose id is `base-dark` or `base-light`. What the picker does then is untested.
+- A note typed in the last 600 ms before another project finishes loading is lost.
 - Inactive jj workspaces show only recorded changes; opening one snapshots it.
 - A refresh waits up to 30 s for another jj command to release the working copy, then reports it and tries again on the next refresh. jj-lib's own lock has no deadline, so a command that takes the lock between Reviu's wait and jj-lib's is waited for without limit.
 - The refresh watcher reads ignore rules inside the checkout only. A path ignored only by a linked worktree's `info/exclude` or Git's global excludes file still wakes the watcher; the minimum pause limits how often that triggers a refresh.

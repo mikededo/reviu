@@ -1410,6 +1410,39 @@ fn repairing_an_older_file_keeps_the_text_held_and_revives_nothing_sent_or_delet
 }
 
 #[test]
+fn a_note_that_arrives_once_the_review_is_unreadable_is_saved_when_it_reads() {
+    let initial = WorkspaceReview {
+        note: "Older note".into(),
+        ..WorkspaceReview::default()
+    };
+    let (mut state, _, _) = fixture(vec![here("own")], initial.clone());
+    let mut unreadable = entry("a", WorkspaceReview::default());
+    unreadable.review_error = Some("unreadable".into());
+    refresh_workspaces(&mut state, &repo(), vec![unreadable]).unwrap();
+    let note = Msg::SetReviewNote {
+        workspace: "a".into(),
+        note: "Newer note".into(),
+    };
+    assert!(update(&mut state, note).is_empty());
+    assert_eq!(state.workspaces[0].review.note, "Newer note");
+    assert!(state.ask_before_closing(false));
+    assert!(!state.has_deferred_deliveries(), "nothing was sent");
+
+    // Moved while another project was open: the review file is the same one.
+    let mut other = repo();
+    other.root = "/other".into();
+    update(&mut state, Msg::RepoLoaded(Ok((other, Vec::new()))));
+    assert!(state.ask_before_closing(false));
+    let mut moved = entry("a", initial);
+    moved.workspace.path = "/moved/a".into();
+    let effects = update(&mut state, Msg::RepoLoaded(Ok((repo(), vec![moved]))));
+    assert!(!state.ask_before_closing(false));
+    assert!(effects.iter().any(
+        |effect| matches!(effect, Effect::SaveReview { review, .. } if review.note == "Newer note")
+    ));
+}
+
+#[test]
 fn resolving_sent_comments_removes_one_or_all_and_survives_a_stale_reload() {
     let mut second = sent_comment("two", "Second", "own");
     second.comment.id = "one".into();

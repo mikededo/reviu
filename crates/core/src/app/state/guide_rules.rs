@@ -14,7 +14,7 @@ pub struct GuideRulesState {
     pub repo_saved: String,
     pub repo_load: Load<()>,
     pub(super) repo_pending: Option<(u64, String)>,
-    repo_save_failed: bool,
+    pub(super) repo_save_failed: bool,
 }
 
 impl Default for GuideRulesState {

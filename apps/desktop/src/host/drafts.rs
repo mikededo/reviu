@@ -337,7 +337,8 @@ pub(super) fn parse_edit_draft(state: &AppState, value: &Value) -> Option<Msg> {
 pub(super) fn parse_set_review_note(state: &AppState, value: &Value) -> Option<Msg> {
     let workspace = field_text(value, "workspace")?.to_string();
     let workspace_key = field_text(value, "workspace_key")?;
-    if !matches_active_workspace(state, &workspace, workspace_key) {
+    // The field can save its last words after the reader has left the workspace.
+    if state.workspace_scope(&workspace)? != workspace_key {
         return None;
     }
     Some(Msg::SetReviewNote {

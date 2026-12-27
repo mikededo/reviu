@@ -1910,6 +1910,55 @@ fn an_update_cannot_restart_after_a_guide_rules_write_fails() {
     desktop.shutdown();
 }
 
+#[test]
+fn rules_that_cannot_be_saved_ask_and_never_trap_the_window() {
+    let dir = std::env::temp_dir().join(format!("reviu-stuck-rules-{}", std::process::id()));
+    let _cleanup = RemoveDir(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = Arc::new(reviu_store::FsStore::new(dir.clone()));
+    let mut ports = harness().ports();
+    ports.settings = store.clone();
+    let (desktop, mut app) = mount_shell_with_ports(ports, None);
+    assert!(app.wait_until(|_| {
+        desktop
+            .state
+            .borrow()
+            .guide_rules
+            .repo_load
+            .ready()
+            .is_some()
+    }));
+    std::fs::write(dir.join("repos"), "Not a directory").unwrap();
+    let closed = Rc::new(std::cell::Cell::new(None));
+    let (weak, seen) = (Rc::downgrade(&desktop), closed.clone());
+    desktop.on_request_close(move || seen.set(weak.upgrade().map(|d| d.close_requested())));
+    let saved = |app: &mut TestApp| {
+        assert!(app.wait_until(|_| !desktop.state.borrow().repo_guide_rules_saving()));
+    };
+    let asks = || desktop.state.borrow().asks_before_closing();
+    desktop.apply(Msg::SetRepoGuideRules("Conservar estas reglas".into()));
+
+    // Going back to the text gives up the close that waits for the rules.
+    desktop.unsaved_text.set(true.into());
+    assert!(!desktop.close_requested());
+    desktop.close_anyway();
+    assert_eq!(closed.get(), Some(false), "the rules are being saved");
+    assert!(!desktop.close_requested());
+    assert!(asks(), "nothing can be typed while the close waits");
+    desktop.keep_editing();
+    saved(&mut app);
+    assert!(!asks());
+    desktop.unsaved_text.set(false.into());
+
+    assert!(!desktop.close_requested());
+    assert!(!asks(), "they may still be saved");
+    saved(&mut app);
+    assert!(app.wait_until(|_| asks()));
+    desktop.close_anyway();
+    assert_eq!(closed.get(), Some(true));
+    desktop.shutdown();
+}
+
 /// crates.io's winit lets ⌘Q leave without asking the window.
 #[test]
 fn quitting_asks_the_window_because_winit_is_the_one_in_zgx() {

@@ -813,6 +813,9 @@ pub struct AppState {
     next_review_edit: u64,
     review_edits: Vec<PendingReviewEdit>,
     deferred_deliveries: BTreeMap<WorkspaceIdentity, Vec<DeferredDelivery>>,
+    /// Notes typed just before their review stopped reading, by repository root and
+    /// workspace name like the review file, which a moved checkout keeps.
+    held_notes: BTreeMap<(PathBuf, String), String>,
     review_load_mark: Option<u64>,
     feedback: Feedback,
     answers: BTreeMap<WorkspaceIdentity, BTreeMap<String, FeedbackAnswer>>,
@@ -899,6 +902,7 @@ impl AppState {
             next_review_edit: 0,
             review_edits: Vec::new(),
             deferred_deliveries: BTreeMap::new(),
+            held_notes: BTreeMap::new(),
             review_load_mark: None,
             feedback: Feedback::default(),
             answers: BTreeMap::new(),
@@ -1080,16 +1084,24 @@ impl AppState {
         self.guide_rules.repo_pending.is_some()
     }
 
+    pub fn repo_guide_rules_save_failed(&self) -> bool {
+        self.guide_rules.repo_save_failed
+    }
+
     pub fn has_unsaved_repo_guide_rules(&self) -> bool {
         self.repo_guide_rules_saving() || self.guide_rules.repo_text != self.guide_rules.repo_saved
     }
 
     /// Whether the window has to stay open until the reader decides about unsaved work.
     pub fn ask_before_closing(&mut self, unsaved_editor: bool) -> bool {
-        self.asks_before_closing = unsaved_editor
-            || self.comment_buffers.has_diff_buffers()
+        self.asks_before_closing = self.has_unsaved_editor(unsaved_editor)
             || self.theme_draft.as_ref().is_some_and(ThemeDraft::dirty);
         self.asks_before_closing
+    }
+
+    /// Text in the editors on screen, which only the views know, or already out of them.
+    fn has_unsaved_editor(&self, on_screen: bool) -> bool {
+        on_screen || self.comment_buffers.has_diff_buffers() || !self.held_notes.is_empty()
     }
 
     pub fn asks_before_closing(&self) -> bool {
@@ -1119,6 +1131,12 @@ impl AppState {
                 .as_slice()
         };
         entries.iter().find(|entry| entry.workspace.name == name)
+    }
+
+    pub fn any_review_locked(&self) -> bool {
+        self.workspaces
+            .iter()
+            .any(|entry| entry.review_error.is_some())
     }
 
     pub fn review_is_locked(&self, root: &Path, workspace: &str) -> bool {
@@ -1668,7 +1686,6 @@ pub enum Msg {
     Saved(Result<(), String>),
     DismissNotice,
     KeepEditing,
-    CloseAnyway,
     ProjectActionStarted,
     ProjectActionFailed(String),
     UndoDraftDelete(u64),
@@ -2351,6 +2368,7 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             unsaved_settings,
             discard_unsaved,
         } => {
+            let unsaved_editor = state.has_unsaved_editor(unsaved_editor);
             if let Some(notice) = &mut state.installed_update {
                 notice.discard_unsaved |= discard_unsaved;
                 let rules = &state.guide_rules;
@@ -3134,10 +3152,6 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             state.cancel_close_after_feedback();
             Vec::new()
         }
-        Msg::CloseAnyway => {
-            state.asks_before_closing = false;
-            Vec::new()
-        }
         Msg::DismissNotice => {
             state.notice = None;
             state.notice_parts.clear();
@@ -3356,13 +3370,18 @@ fn reconcile_deliveries(state: &mut AppState, repo: &Repo) -> Vec<Effect> {
         if entry.review_error.is_some() {
             continue;
         }
-        let Some(edits) = state
-            .deferred_deliveries
-            .remove(&WorkspaceIdentity::new(&repo.root, &entry.workspace))
-        else {
+        let identity = WorkspaceIdentity::new(&repo.root, &entry.workspace);
+        let edits = state.deferred_deliveries.remove(&identity);
+        let note = state
+            .held_notes
+            .remove(&(repo.root.clone(), entry.workspace.name.clone()));
+        if edits.is_none() && note.is_none() {
             continue;
-        };
-        for edit in edits {
+        }
+        if let Some(note) = note {
+            entry.review.note = note;
+        }
+        for edit in edits.into_iter().flatten() {
             match edit {
                 DeferredDelivery::Feedback(edit) => edit.apply(&mut entry.review),
                 DeferredDelivery::Guide(request) => entry.review.guide_request = request,
@@ -7173,10 +7192,16 @@ fn set_review_note(state: &mut AppState, workspace: String, note: String) -> Vec
         else {
             return Vec::new();
         };
-        if entry.review_error.is_some() || entry.review.note == note {
+        if entry.review.note == note {
             return Vec::new();
         }
         entry.review.note = note.clone();
+        let file = (repo.root.clone(), workspace.clone());
+        if entry.review_error.is_some() {
+            state.held_notes.insert(file, note);
+            return Vec::new();
+        }
+        state.held_notes.remove(&file);
         entry.review.clone()
     };
     record_review_edit(state, &workspace, ReviewEdit::Note(note));
