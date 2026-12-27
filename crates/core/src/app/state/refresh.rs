@@ -6,8 +6,9 @@ use crate::domain::workspace::Workspace;
 use crate::ports::{PortError, Snapshot};
 
 use super::{
-    AppState, Comparison, DiffStats, Effect, Msg, NoticeKind, Route, accept_comparison_diff,
-    accept_task_diff, active_request, comparison_effect, refresh_workspaces, stats_loaded,
+    AppState, Comparison, DiffStats, Effect, Msg, NoticeKind, Route, WorkspaceIdentity,
+    accept_comparison_diff, accept_task_diff, active_request, comparison_effect,
+    refresh_workspaces, stats_loaded,
 };
 use super::{Ports, Stack, WorkspaceEntry, run_effect, update};
 
@@ -29,10 +30,12 @@ impl AppState {
         for entry in &self.workspaces {
             let name = &entry.workspace.name;
             let protected = protected(&entry.workspace)
-                || self
-                    .repo_root
-                    .as_deref()
-                    .is_some_and(|root| self.protects_feedback(root, name));
+                || self.repo_root.as_deref().is_some_and(|root| {
+                    self.protects_feedback(root, name)
+                        || self
+                            .deferred_deliveries
+                            .contains_key(&WorkspaceIdentity::new(root, &entry.workspace))
+                });
             if let Some(current) = listed.iter_mut().find(|e| e.workspace.name == *name) {
                 if super::same_checkout(&current.workspace, &entry.workspace) {
                     continue;
@@ -45,7 +48,14 @@ impl AppState {
                     }
                     continue;
                 }
+                // The review file belongs to the name, so the new path can already read it.
+                let repaired = (entry.review_error.is_some() && current.review_error.is_none())
+                    .then(|| std::mem::take(&mut current.review));
                 current.clone_from(entry);
+                if let Some(review) = repaired {
+                    current.review = review;
+                    current.review_error = None;
+                }
                 missing.insert(name.clone());
                 continue;
             }

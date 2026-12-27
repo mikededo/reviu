@@ -1302,6 +1302,54 @@ fn deferred_delivery_moves_sent_drafts_once_and_repairing_does_not_repeat() {
 }
 
 #[test]
+fn a_deferred_delivery_is_saved_before_its_workspace_shows_at_a_new_path() {
+    let initial = WorkspaceReview {
+        drafts: vec![draft("one", "First")],
+        note: "General note".into(),
+        ..WorkspaceReview::default()
+    };
+    let (mut state, ports, _) = fixture(vec![here("own")], initial.clone());
+    open(&mut state, &ports);
+    let effect = only(send(&mut state));
+    let poll = |state: &mut AppState, path: &str, readable: bool| {
+        let mut listed = entry("a", initial.clone());
+        listed.workspace.path = path.into();
+        if !readable {
+            listed.review = WorkspaceReview::default();
+            listed.review_error = Some("unreadable".into());
+        }
+        let mut listed = vec![listed];
+        state.retain_compositions(&mut listed, |_| false);
+        refresh_workspaces(state, &repo(), listed).unwrap_or_default()
+    };
+    poll(&mut state, "/repo/a", false);
+    assert!(update(&mut state, run_effect(&ports, effect)).is_empty());
+    assert!(state.has_deferred_deliveries());
+
+    poll(&mut state, "/repo/moved", false);
+    assert!(state.has_deferred_deliveries());
+    assert!(state.review_is_locked(&repo().root, "a"));
+
+    let effects = poll(&mut state, "/repo/moved", true);
+    assert!(!state.has_deferred_deliveries());
+    let saved = effects
+        .iter()
+        .find_map(|effect| match effect {
+            Effect::SaveReview { review, .. } => Some(review.clone()),
+            _ => None,
+        })
+        .expect("the receipt is saved");
+    assert!(saved.drafts.is_empty());
+    assert!(saved.note.is_empty());
+    assert_eq!(saved.sent_comments.len(), 1);
+
+    poll(&mut state, "/repo/moved", true);
+    let moved = &state.workspaces[0];
+    assert_eq!(moved.workspace.path, PathBuf::from("/repo/moved"));
+    assert_eq!(moved.review, saved);
+}
+
+#[test]
 fn resolving_sent_comments_removes_one_or_all_and_survives_a_stale_reload() {
     let mut second = sent_comment("two", "Second", "own");
     second.comment.id = "one".into();
