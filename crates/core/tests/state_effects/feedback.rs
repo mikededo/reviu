@@ -1350,6 +1350,66 @@ fn a_deferred_delivery_is_saved_before_its_workspace_shows_at_a_new_path() {
 }
 
 #[test]
+fn repairing_an_older_file_keeps_the_text_held_and_revives_nothing_sent_or_deleted() {
+    let on_disk = WorkspaceReview {
+        drafts: vec![
+            draft("sent", "Older sent"),
+            draft("edited", "Older"),
+            draft("deleted", "Deleted"),
+            draft("resolved", "Older resolved"),
+            draft("only on disk", "Kept"),
+        ],
+        note: "Older note".into(),
+        ..WorkspaceReview::default()
+    };
+    let mut resolved = sent_comment("receipt", "Resolved", "own");
+    resolved.comment.id = "resolved".into();
+    let mut sent = sent_comment("other receipt", "Newer sent", "own");
+    sent.comment.id = "sent".into();
+    let (mut state, _, _) = fixture(
+        vec![here("own")],
+        WorkspaceReview {
+            drafts: vec![draft("edited", "Older"), draft("deleted", "Deleted")],
+            sent_comments: vec![resolved, sent],
+            ..WorkspaceReview::default()
+        },
+    );
+    let workspace = || "a".to_owned();
+    for edit in [
+        Msg::EditDraft {
+            workspace: workspace(),
+            id: "edited".into(),
+            body: "Newer".into(),
+        },
+        Msg::DeleteDraft {
+            workspace: workspace(),
+            id: "deleted".into(),
+        },
+        Msg::ResolveSentComment {
+            workspace: workspace(),
+            id: "receipt".into(),
+        },
+        Msg::SetReviewNote {
+            workspace: workspace(),
+            note: "Newer note".into(),
+        },
+    ] {
+        update(&mut state, edit);
+    }
+    state.workspaces[0].review_error = Some("unreadable".into());
+
+    let mut listed = vec![entry("a", on_disk)];
+    state.merge_repaired_reviews(&repo(), &mut listed, |_| true);
+    let review = &listed[0].review;
+    assert_eq!(
+        review.drafts,
+        [draft("edited", "Newer"), draft("only on disk", "Kept")]
+    );
+    assert_eq!(review.note, "Newer note");
+    assert_eq!(review.sent_comments.len(), 1);
+}
+
+#[test]
 fn resolving_sent_comments_removes_one_or_all_and_survives_a_stale_reload() {
     let mut second = sent_comment("two", "Second", "own");
     second.comment.id = "one".into();

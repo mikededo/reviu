@@ -22,6 +22,6 @@ The window writes a workspace's review file. The agent has its own file for answ
 
 An unreadable review is not an empty review. Saving defaults over it could destroy feedback. A timeout after sending is not a rejection either: retrying could send the same message twice. Keep the draft and let the reader verify delivery.
 
-A delivery confirmed while its review is unreadable keeps the workspace at its old path until the receipt is saved, even if the checkout moved.
+When an unreadable review can be read again while a save is still pending, what is in memory wins: the file predates that save, so its text is older and may already have been sent, deleted or resolved. A delivery confirmed in the meantime keeps its workspace at the old path until the receipt is saved, even if the checkout moved.
 
 Read-only protects the reader’s files and history. A jj snapshot on refresh is intentional: without it, the review could omit uncommitted edits. See [ADR 0004](adr/0004-snapshot-on-open.md).

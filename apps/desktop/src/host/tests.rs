@@ -2975,6 +2975,8 @@ fn a_repaired_review_unlocks_and_only_merges_pending_drafts_and_marks() {
                 if pending && repair != "equal" {
                     if repair == "missing draft" {
                         expected.drafts.push(retained.drafts[0].clone());
+                    } else {
+                        expected.drafts[0].clone_from(&retained.drafts[0]);
                     }
                     expected.seen = retained.seen;
                     expected.read_stops = retained.read_stops;

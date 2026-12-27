@@ -818,6 +818,7 @@ pub struct AppState {
     answer_requests: BTreeMap<WorkspaceIdentity, u64>,
     next_answer_request: u64,
     resolved_sent_comments: BTreeMap<WorkspaceIdentity, BTreeMap<String, SentComment>>,
+    deleted_draft_ids: BTreeMap<WorkspaceIdentity, BTreeSet<String>>,
     pub guide_command: String,
     pub guide_rules: GuideRulesState,
     guide_sends: BTreeMap<u64, guide::GuideSend>,
@@ -902,6 +903,7 @@ impl AppState {
             answer_requests: BTreeMap::new(),
             next_answer_request: 0,
             resolved_sent_comments: BTreeMap::new(),
+            deleted_draft_ids: BTreeMap::new(),
             guide_command: "reviu guide".to_string(),
             guide_rules: GuideRulesState::default(),
             guide_sends: BTreeMap::new(),
@@ -1131,21 +1133,28 @@ impl AppState {
             };
             let review = &mut entry.review;
             let held = &old.review;
-            let already_delivered =
-                |draft: &Comment| held.sent_comments.iter().any(|sent| &sent.comment == draft);
-            review.drafts.retain(|draft| !already_delivered(draft));
+            let identity = WorkspaceIdentity::new(&repo.root, &entry.workspace);
+            let resolved = self.resolved_sent_comments.get(&identity);
+            let deleted = self.deleted_draft_ids.get(&identity);
+            // The file on disk predates the save that failed: what it says of a draft
+            // or the note is older than what is held.
+            review.drafts.retain(|draft| {
+                held.drafts.iter().any(|kept| kept.id == draft.id)
+                    || !(held
+                        .sent_comments
+                        .iter()
+                        .chain(resolved.into_iter().flat_map(BTreeMap::values))
+                        .any(|sent| sent.comment.id == draft.id)
+                        || deleted.is_some_and(|ids| ids.contains(&draft.id)))
+            });
             for draft in &held.drafts {
-                if !already_delivered(draft)
-                    && !review.drafts.iter().any(|saved| saved.id == draft.id)
-                {
-                    review.drafts.push(draft.clone());
+                match review.drafts.iter_mut().find(|saved| saved.id == draft.id) {
+                    Some(saved) => saved.clone_from(draft),
+                    None => review.drafts.push(draft.clone()),
                 }
             }
-            // The file on disk may predate a «Resuelto» whose save failed.
-            if let Some(resolved) = self
-                .resolved_sent_comments
-                .get(&WorkspaceIdentity::new(&repo.root, &entry.workspace))
-            {
+            review.note.clone_from(&held.note);
+            if let Some(resolved) = resolved {
                 review
                     .sent_comments
                     .retain(|sent| !resolved.contains_key(&sent.id));
@@ -7185,6 +7194,11 @@ fn delete_draft(state: &mut AppState, workspace: String, id: String) -> Vec<Effe
         )
     };
     rebuild_draft_rows(state, &workspace, [&removed.target]);
+    state
+        .deleted_draft_ids
+        .entry(identity.clone())
+        .or_default()
+        .insert(id.clone());
     record_review_edit(state, &workspace, ReviewEdit::DraftDeleted { id });
     let expire = comment_editors::offer_undo(state, identity, removed, index);
     vec![
