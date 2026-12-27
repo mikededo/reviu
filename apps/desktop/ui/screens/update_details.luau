@@ -219,7 +219,7 @@ return function(opts: {
 					ui.show(is_stage("updating"), spinner),
 					ui.show(function(): boolean return intent() ~= "" end, function(): Node
 						return Action {
-							id = "update-action", text = action, rounded = "$radius.md",
+							id = "update-action", text = action, tone = "link", rounded = "$radius.md",
 							on_click = function() opts.dispatch(intent()) end,
 						}
 					end),
@@ -303,7 +303,7 @@ return function(opts: {
 								items = "end",
 								ui.text { refusal, w_full = true, wrap = true, color = "$text.secondary", text_size = SMALL },
 								Action {
-									id = "update-restart-anyway", text = "Reiniciar igualmente", rounded = "$radius.md",
+									id = "update-restart-anyway", text = "Reiniciar igualmente", tone = "link", rounded = "$radius.md",
 									label = "Reiniciar igualmente y perder lo que no se ha guardado",
 									on_click = function() opts.dispatch("restart_for_update", true) end,
 								},

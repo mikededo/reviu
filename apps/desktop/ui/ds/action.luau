@@ -1,10 +1,11 @@
 --!strict
 -- Text actions over ds/button: raised and ghost for standalone commands, inline and
--- primary for inline actions, and note for saving the reader's feedback.
+-- primary for inline actions, link for bare underlined text, and note
+-- for saving the reader's feedback.
 
 local Button = require("./button")
 
-export type Tone = "raised" | "ghost" | "inline" | "primary" | "note"
+export type Tone = "raised" | "ghost" | "inline" | "primary" | "link" | "note"
 
 export type Props = {
 	id: string?,
@@ -31,10 +32,11 @@ return function(props: Props): Node
 	local raised = tone == "raised"
 	local primary = tone == "primary"
 	local note = tone == "note"
+	local link = tone == "link"
 	local inline = tone == "inline" or primary or note
 	local color = if primary then "$reviu.primary.text"
 		elseif note then "$reviu.mine.text"
-		elseif raised then "$text.primary"
+		elseif raised or link then "$text.primary"
 		else props.color or "$text.secondary"
 	local hover: Styles = { bg = "$hover" }
 	local active: Styles = { bg = "$pressed" }
@@ -45,6 +47,11 @@ return function(props: Props): Node
 		hover.bg = "$reviu.primary.hover"
 		active.bg = "$reviu.primary.hover"
 		active.scale = 0.97
+	elseif link then
+		hover.bg = nil
+		hover.opacity = 0.7
+		active.bg = nil
+		active.opacity = 0.5
 	elseif note then
 		hover.bg = "$reviu.mine.line"
 		hover.border_color = "$reviu.mine"
@@ -57,13 +64,13 @@ return function(props: Props): Node
 		label = props.label,
 		rounded = props.rounded,
 		h = "$control.height",
-		px = "$reviu.space.compact",
+		px = if link then 0 else "$reviu.space.compact",
 		py = 0,
 		gap = if inline then 0 else "$space.3",
 		shrink = 0,
 		items = "center",
 		justify = "center",
-		border = 1,
+		border = if link then 0 else 1,
 		border_color = if raised then "$border.strong" elseif note then "$reviu.mine.line" else "transparent",
 		bg = if raised then "$surface.raised"
 			elseif primary then "$reviu.primary.bg"
@@ -83,6 +90,8 @@ return function(props: Props): Node
 			text_size = if inline then "$font.size.sm" else "$reviu.font.size.12",
 			weight = "$font.weight.medium",
 			color = color,
+			underline = link,
+			underline_offset = if link then 2 else nil,
 		},
 	}
 	return if props.on_click then Button(control) else ui.row(control)
