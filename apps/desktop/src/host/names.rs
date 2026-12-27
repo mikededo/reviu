@@ -71,6 +71,17 @@ impl Desktop {
         }
     }
 
+    /// Where the answer sits in the diff, and whether the diff has its selected site.
+    pub(super) fn name_place(&self, _: Value) -> Value {
+        let state = self.state.borrow();
+        state.name_row().map_or(Value::Nil, |row| {
+            Value::record([
+                ("row", Value::Num((row + 1) as f64)),
+                ("in_change", Value::Bool(state.name_site_in_change())),
+            ])
+        })
+    }
+
     pub(super) fn name_site(&self, arg: Value) -> Value {
         let Some(index) = one_based_index(&arg) else {
             return Value::Nil;

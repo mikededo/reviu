@@ -36,18 +36,18 @@ pub(super) fn site_value(reading: &Reading, index: usize) -> Value {
 }
 
 pub(super) fn reading_value(reading: &Reading) -> Value {
-    let ask = reading
-        .heading
-        .map_or(reading.query.ask, |heading| heading.ask);
     Value::record([
         ("request", Value::Num(reading.request as f64)),
+        ("opened", Value::Num(reading.opened as f64)),
         ("name", Value::from(reading.query.name.as_str())),
-        ("uses", Value::Bool(ask == NameAsk::Uses)),
+        ("uses", Value::Bool(reading.ask() == NameAsk::Uses)),
+        ("at_definition", Value::Bool(reading.at_definition)),
         ("count", Value::Num(reading.sites.len() as f64)),
+        ("definitions", Value::Num(reading.definitions as f64)),
         ("selected", Value::Num((reading.selected + 1) as f64)),
         ("searching", Value::Bool(reading.searching)),
         ("capped", Value::Bool(reading.capped)),
-        ("panel", Value::Bool(reading.panel)),
+        ("expanded", Value::Bool(reading.expanded)),
         ("notice", reading.notice.map_or(Value::Nil, Value::from)),
         (
             "warning",

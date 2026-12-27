@@ -1,5 +1,6 @@
 --!strict
 local Names = require("./names")
+local NamePeek = require("./name_peek")
 
 type Dispatch = (string, any) -> ()
 type Box = { x: number, y: number, w: number, h: number }
@@ -58,11 +59,26 @@ local function attach(
 	row_at: (number) -> number?,
 	row_box: (number, string?) -> Box?,
 	geometry: () -> (),
-	current_row: () -> number?
+	current_row: () -> number?,
+	reveal: (any) -> ()
 )
 	local hover = ui.use_state(nil :: Target?)
 	local cursor = ui.use_state(nil :: Target?)
 	local pressed: Press? = nil
+
+	local function leave()
+		dispatch("names_escape")
+		local element = root:peek()
+		-- Closing the whole file leaves its box, which takes the focus back.
+		if element and not Names.answer:peek() then element:focus({ scroll = false }) end
+	end
+	local peek = NamePeek.attach {
+		dispatch = dispatch,
+		version = function(): number return read().version end,
+		wrap = function(): boolean return read().wrap ~= false end,
+		reveal = reveal,
+		leave = leave,
+	}
 
 	local function clear()
 		pressed = nil
@@ -73,8 +89,7 @@ local function attach(
 	end
 
 	local function at(e: PointerEvent): Target?
-		local answer = Names.answer:peek()
-		if answer and (answer.panel or answer.file) then return nil end
+		if (Names.answer:peek() or {}).expanded then return nil end
 		local index = row_at(e.y)
 		local element = list:peek()
 		local before = root:peek()
@@ -116,7 +131,7 @@ local function attach(
 	local function on_key(e: KeyEvent): boolean
 		if e.editing or e.cmd or e.ctrl or e.meta or e.alt then return false end
 		if e.key == "Escape" and Names.answer:peek() then
-			dispatch("names_escape")
+			leave()
 			return true
 		end
 		local target = cursor:peek()
@@ -196,7 +211,7 @@ local function attach(
 				return ui.div {
 					absolute = true, left = 0, right = 0, top = 0, bottom = 0, z = 7, pointer_events = "none",
 					ui.presence(ink, function(boxes: { Box }): Node return view_target(boxes, root, "name-keyboard-cursor") end),
-					ui.text {
+					ui.show(function(): boolean return Names.answer:get() == nil end, ui.text {
 						`{target.name}  ·  ← → nombres  ↑ ↓ líneas  ↵ definición  ⇧↵ usos  Esc salir`,
 						id = "name-keyboard-hint",
 						literal = true,
@@ -211,14 +226,14 @@ local function attach(
 						py = "$space.3",
 						text_size = "$font.size.xs",
 						color = "$text.secondary",
-					},
+					}),
 				}
 			end),
-			table.unpack(Names.layers(dispatch, root, function(): boolean return read().wrap ~= false end)),
+			Names.layer(function(): boolean return read().wrap ~= false end, leave),
 		}
 	end
 
-	return { clear = clear, start = start, on_key = on_key, on_move = on_move, on_press = on_press, on_release = on_release, layers = layers }
+	return { clear = clear, start = start, on_key = on_key, on_move = on_move, on_press = on_press, on_release = on_release, layers = layers, peek = peek }
 end
 
 return { attach = attach }

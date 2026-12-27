@@ -912,6 +912,11 @@ pub(crate) enum PendingReveal {
         line: u32,
         destination: (RepoPath, Side, u32),
     },
+    Line {
+        path: RepoPath,
+        side: Side,
+        line: u32,
+    },
 }
 
 #[derive(Default, Debug, Clone, PartialEq, Eq)]

@@ -1275,6 +1275,8 @@ impl Default for AppState {
 #[derive(Debug, Clone, PartialEq)]
 pub enum Msg {
     Names(Box<names::Message>),
+    /// Shows the answer's selected site where the diff has it.
+    GoToNameSite,
     UpdateChecked {
         current: CommitId,
         remote: CommitId,
@@ -2300,6 +2302,7 @@ fn list_repo(ports: &Ports, cwd: &Path) -> Result<(Repo, Vec<WorkspaceEntry>), P
 fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     match msg {
         Msg::Names(msg) => names::update(state, *msg),
+        Msg::GoToNameSite => names::go_to_site(state),
         Msg::UpdateChecked { current, remote } => {
             if state.installed_update.is_none() {
                 state.update_notice = match state.update_notice {
@@ -2864,6 +2867,9 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
                             line,
                             destination,
                         } => reveal_move(state, &name, path, side, line, destination),
+                        PendingReveal::Line { path, side, line } => {
+                            reveal_line(state, path, side, line)
+                        }
                     });
                 }
             }
@@ -6188,6 +6194,21 @@ fn reveal_move(
             line,
             destination,
         },
+    )
+}
+
+fn reveal_line(state: &mut AppState, path: RepoPath, side: Side, line: u32) -> Vec<Effect> {
+    let Some(workspace) = state.open.as_ref().map(|open| open.name.clone()) else {
+        return Vec::new();
+    };
+    reveal_at(
+        state,
+        &workspace,
+        None,
+        Some(path.clone().as_str()),
+        Some((side, line)),
+        true,
+        PendingReveal::Line { path, side, line },
     )
 }
 

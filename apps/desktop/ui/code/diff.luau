@@ -624,7 +624,18 @@ local function view(
 	local name_pointing = NamePointing.attach(read, dispatch, diff_ref, list_ref, name_row_at, name_row_box, function()
 		local _ = scroll_offset:get()
 		local _ = layout_pass:get()
-	end, current_row)
+	end, current_row, function(element: any)
+		local list = list_ref:peek()
+		if not list or not list.y or not list.height or not element.y or not element.height then
+			return
+		end
+		local below = element.y + element.height - (list.y + list.height)
+		local above = element.y - (list.y + header_height())
+		local delta = math.min(below, above)
+		if delta > 0 then
+			scroll_offset:set(scroll_offset:peek() + delta)
+		end
+	end)
 	ui.on_cleanup(name_pointing.clear)
 
 	local anchor: string? = nil
@@ -1036,6 +1047,7 @@ local function view(
 						w_full = true,
 						gap = 0,
 						node,
+						name_pointing.peek(row_now, indent),
 						inline,
 						composer,
 					}

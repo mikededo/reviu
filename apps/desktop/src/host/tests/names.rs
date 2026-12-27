@@ -3,6 +3,7 @@ use std::sync::Weak;
 use reviu_core::app::diff_rows::Row;
 use reviu_core::app::state::names::Message;
 use reviu_core::app::state::{Comparison, DiffLayout};
+use reviu_core::domain::diff::{Line, LineKind};
 use reviu_core::domain::names::{
     Certainty, MAX_NAME_SITES, NameAsk, NameEnd, NameEvent, NameHeading, NameQuery, NameSite,
 };
@@ -238,15 +239,29 @@ fn press_name(app: &mut TestApp, (x, y): (f32, f32)) {
 }
 
 fn ask_in_diff(desktop: &Desktop, ask: NameAsk, name: &str) -> u64 {
-    let range = desktop.state.borrow().name_range().expect("range").clone();
+    let (range, path, line) = {
+        let state = desktop.state.borrow();
+        let diff = state.open.as_ref().and_then(|open| open.displayed_diff());
+        let diff = diff.expect("diff");
+        let added = |line: &&Line| line.kind == LineKind::Added;
+        let (path, line) = diff
+            .files
+            .iter()
+            .find_map(|file| {
+                let line = file.hunks.iter().flat_map(|hunk| &hunk.lines).find(added)?;
+                Some((file.path.clone(), line.new_no?))
+            })
+            .expect("added line");
+        (diff.range.clone(), path, line)
+    };
     desktop.apply(Msg::Names(Box::new(Message::Ask {
         range,
         query: NameQuery {
             name: name.into(),
             ask,
             side: Side::New,
-            path: RepoPath::new("a.rs"),
-            line: 2,
+            path,
+            line,
             column: 2,
         },
     })));
@@ -325,9 +340,15 @@ fn command_click_opens(layout: DiffLayout, name: &str, filler: &str) {
     assert!(!app.shown("name-hover"), "{:?}", app.error());
     press_name(&mut app, point);
     assert!(
-        app.wait_until(|app| app.shown("name-file-line-4")),
+        app.wait_until(|app| app.shown("name-peek-line-4")),
         "{:?}",
         app.error()
+    );
+    app.frames(20);
+    let row = app.bounds("names-peek");
+    assert!(
+        point.1 < row.y && row.y - point.1 < 80.,
+        "the answer is not under its line: {point:?} {row:?}"
     );
     let state = desktop.state.borrow();
     let reading = state.name_reading().expect("opened definition");
@@ -367,6 +388,8 @@ fn command_click_uses_the_left_split_side() {
 fn keyboard_can_read_uses_open_a_site_and_leave_diff_untouched() {
     let source = format!("fn call() {{\n\t\t{TARGET}();\n}}\nfn {TARGET}() {{}}\n");
     let (_, desktop, mut app) = reading_patch_with(&changed_calls(""), sourced(&source, ""));
+    app.ui.scene.borrow_mut().resize(WINDOW.0, WINDOW.1);
+    app.frames(6);
     wait_syntax(&desktop, &mut app);
     let surface = app.find("diff-surface").expect("diff surface");
     assert!(app.ui.input.focus_in_place(&app.ui.scene, Some(surface)));
@@ -384,11 +407,15 @@ fn keyboard_can_read_uses_open_a_site_and_leave_diff_untouched() {
     );
     app.keys("shift+Enter");
     assert!(
-        app.wait_until(|app| app.shown("names-panel") && app.shown("name-site-2")),
+        app.wait_until(|app| app.shown("names-peek") && app.shown("name-site-2")),
         "{:?}",
         app.error()
     );
+    assert!(app.wait_until(|app| app.shown("name-peek-line-2")));
+    let boxed = app.find("names-body");
+    assert!(app.wait_until(|app| app.ui.input.focused() == boxed));
     app.key(Key::ArrowDown);
+    assert!(app.wait_until(|app| app.text("names-path") == "a.rs:4"));
     app.key(Key::Enter);
     assert!(
         app.wait_until(|app| app.shown("name-file-line-4")),
@@ -412,10 +439,11 @@ fn keyboard_can_read_uses_open_a_site_and_leave_diff_untouched() {
         );
     }
     app.key(Key::Escape);
-    assert!(app.shown("names-panel"));
+    assert!(app.shown("names-peek"));
     assert!(!app.shown("names-file"));
+    assert_eq!(app.ui.input.focused(), boxed);
     app.key(Key::Escape);
-    assert!(!app.shown("names-panel"));
+    assert!(app.wait_until(|app| !app.shown("names-peek")));
     assert_eq!(app.find("diff-list"), Some(list));
     assert_eq!(app.ui.scroll_report(list), offset);
     assert_eq!(desktop.reading_rows.get(), top);
@@ -423,14 +451,259 @@ fn keyboard_can_read_uses_open_a_site_and_leave_diff_untouched() {
 }
 
 #[test]
-fn results_are_virtual_and_appending_keeps_visible_sites_mounted() {
+fn the_box_changes_lists_and_goes_to_a_site_the_diff_shows() {
+    let source = format!("fn call() {{\n\t\t{TARGET}();\n}}\nfn {TARGET}() {{}}\n");
+    let (_, desktop, mut app) = reading_patch_with(&changed_calls(""), sourced(&source, ""));
+    app.ui.scene.borrow_mut().resize(WINDOW.0, WINDOW.1);
+    app.frames(6);
+    wait_syntax(&desktop, &mut app);
+    let point = point_on(&app, TARGET);
+    press_name(&mut app, point);
+    assert!(app.wait_until(|app| app.shown("name-peek-line-4")));
+    super::comments::settle_motion(&mut app);
+    assert!(!app.shown("names-sites"));
+    assert!(!app.shown("names-go"));
+
+    app.click("names-tab-uses");
+    assert!(
+        app.wait_until(|app| app.shown("name-site-2") && app.shown("name-peek-line-2")),
+        "{:?}",
+        app.error()
+    );
+    assert_eq!(app.text("names-count"), "1 uso");
+    app.click("names-go");
+    assert!(app.wait_until(|app| !app.shown("names-peek")));
+    assert!(desktop.state.borrow().name_reading().is_none());
+    assert_eq!(app.ui.input.focused(), app.find("diff-surface"));
+}
+
+fn added_file(path: &str, lines: u32) -> String {
+    let added: String = (1..=lines)
+        .map(|line| format!("+call({line});\n"))
+        .collect();
+    format!(
+        "diff --git a/{path} b/{path}\n--- a/{path}\n+++ b/{path}\n@@ -0,0 +1,{lines} @@\n{added}"
+    )
+}
+
+#[test]
+fn going_to_a_site_scrolls_the_diff_there() {
+    let patch = added_file("a.rs", 40) + &added_file("b.rs", 40);
+    let (_, desktop, mut app) = reading_patch_with(&patch, harness());
+    app.ui.scene.borrow_mut().resize(WINDOW.0, WINDOW.1);
+    app.frames(6);
+    let request = ask_in_diff(&desktop, NameAsk::Uses, "call");
+    let far = NameSite {
+        path: RepoPath::new("b.rs"),
+        line: 30,
+        text: Arc::from("call(30);"),
+        name: 0..4,
+        defines: false,
+    };
+    finish(
+        &desktop,
+        request,
+        vec![
+            heading(NameAsk::Uses, Certainty::Exact),
+            NameEvent::Sites(vec![far]),
+        ],
+        Ok(NameEnd::Complete),
+    );
+    assert!(app.wait_until(|app| app.shown("names-go")));
+    super::comments::settle_motion(&mut app);
+    let list = app.find("diff-list").expect("diff list");
+    let before = app.ui.scroll_report(list).expect("scroll").0;
+    app.click("names-go");
+    assert!(
+        app.wait_until(|app| app.ui.scroll_report(list).expect("scroll").0 > before + 500.),
+        "{:?}",
+        app.error()
+    );
+}
+
+#[test]
+fn a_narrow_box_keeps_the_code_under_the_list_and_its_buttons_answer_to_enter() {
+    let source = format!("fn call() {{\n\t\t{TARGET}();\n}}\nfn {TARGET}() {{}}\n");
+    let (_, desktop, mut app) = reading_patch_with(&changed_calls(""), sourced(&source, ""));
+    app.ui.scene.borrow_mut().resize(780., WINDOW.1);
+    app.frames(6);
+    let request = ask_in_diff(&desktop, NameAsk::Uses, TARGET);
+    finish(
+        &desktop,
+        request,
+        vec![
+            heading(NameAsk::Uses, Certainty::Exact),
+            NameEvent::Sites(vec![
+                NameSite {
+                    path: RepoPath::new("a.rs"),
+                    line: 2,
+                    text: Arc::from(format!("\t\t{TARGET}();")),
+                    name: 2..13,
+                    defines: false,
+                },
+                NameSite {
+                    path: RepoPath::new("a.rs"),
+                    line: 4,
+                    text: Arc::from(format!("fn {TARGET}() {{}}")),
+                    name: 3..14,
+                    defines: true,
+                },
+            ]),
+        ],
+        Ok(NameEnd::Complete),
+    );
+    assert!(
+        app.wait_until(|app| app.shown("name-site-2") && app.shown("name-peek-line-2")),
+        "{:?}",
+        app.error()
+    );
+    super::comments::settle_motion(&mut app);
+    let list = app.bounds("names-sites");
+    let code = app.bounds("name-peek-list");
+    assert!(app.bounds("names-peek").width < 420.);
+    assert_eq!(app.text("names-warning"), "1 uso");
+    assert!(code.y >= list.y + list.height && code.height > 100.);
+    let boxed = app.bounds("names-peek");
+    let close = app.bounds("names-close");
+    assert!(
+        close.x + close.width <= boxed.x + boxed.width,
+        "{close:?} outside {boxed:?}"
+    );
+
+    let expand = app.find("names-expand");
+    assert!(app.ui.input.focus_in_place(&app.ui.scene, expand));
+    app.key(Key::Enter);
+    assert!(app.wait_until(|app| app.shown("names-file")));
+    app.key(Key::Tab);
+    assert_eq!(app.ui.input.focused(), app.find("name-file-back"));
+    app.key(Key::Tab);
+    assert_eq!(app.ui.input.focused(), app.find("name-file-back"));
+    app.key(Key::Escape);
+    let close = app.find("names-close");
+    assert!(app.ui.input.focus_in_place(&app.ui.scene, close));
+    app.key(Key::Enter);
+    assert!(app.wait_until(|app| !app.shown("names-peek")));
+    assert!(!app.shown("names-file"));
+}
+
+#[test]
+fn an_uncertain_answer_says_so_and_an_empty_one_takes_little_room() {
+    let (_, desktop, mut app) = reading_patch_with(&changed_calls(""), harness());
+    app.ui.scene.borrow_mut().resize(WINDOW.0, WINDOW.1);
+    app.frames(6);
+    let request = ask_in_diff(&desktop, NameAsk::Uses, TARGET);
+    finish(
+        &desktop,
+        request,
+        vec![
+            heading(NameAsk::Uses, Certainty::ByName),
+            NameEvent::Sites(vec![site(1), site(2)]),
+        ],
+        Ok(NameEnd::Complete),
+    );
+    assert!(app.wait_until(|app| app.shown("name-site-2")));
+    super::comments::settle_motion(&mut app);
+    assert_eq!(
+        app.text("names-warning"),
+        "Por nombre: puede incluir otros con el mismo nombre"
+    );
+    let full = app.bounds("names-peek").height;
+
+    let request = ask_in_diff(&desktop, NameAsk::Definition, "missing");
+    finish(
+        &desktop,
+        request,
+        vec![heading(NameAsk::Definition, Certainty::ByName)],
+        Ok(NameEnd::Complete),
+    );
+    assert!(app.wait_until(|app| app.shown("names-notice")));
+    super::comments::settle_motion(&mut app);
+    assert_eq!(app.text("names-notice"), "No se encontró la definición");
+    assert_eq!(app.text("names-warning"), "");
+    assert!(app.bounds("names-peek").height < full / 2.);
+}
+
+#[test]
+fn a_box_opened_at_the_bottom_scrolls_into_view() {
+    box_at_the_bottom_shows_whole(WINDOW.0);
+}
+
+#[test]
+fn a_narrow_box_at_the_bottom_shows_whole_as_its_uses_arrive() {
+    box_at_the_bottom_shows_whole(780.);
+}
+
+/// A repository whose own search waits, so a test can send the answer in parts.
+fn held_search() -> (Harness, Arc<Gate>) {
     let mut fixture = harness();
     let gate = Arc::new(Gate::default());
     Arc::get_mut(&mut fixture.vcs)
         .expect("owned fake repository")
         .source_trees
         .gate = Some(gate.clone());
+    (fixture, gate)
+}
+
+fn box_at_the_bottom_shows_whole(width: f32) {
+    let (fixture, gate) = held_search();
+    let (_, desktop, mut app) = reading_patch_with(&added_file("a.rs", 80), fixture);
+    app.ui.scene.borrow_mut().resize(width, WINDOW.1);
+    app.frames(6);
+    let range = {
+        let state = desktop.state.borrow();
+        let diff = state.open.as_ref().and_then(|open| open.displayed_diff());
+        diff.expect("diff").range.clone()
+    };
+    desktop.apply(Msg::Names(Box::new(Message::Ask {
+        range,
+        query: NameQuery {
+            name: "call".into(),
+            ask: NameAsk::Uses,
+            side: Side::New,
+            path: RepoPath::new("a.rs"),
+            line: 30,
+            column: 0,
+        },
+    })));
+    let request = desktop
+        .state
+        .borrow()
+        .name_reading()
+        .expect("question")
+        .request;
+    desktop.apply(Msg::Names(Box::new(Message::Answer {
+        request,
+        events: vec![
+            heading(NameAsk::Uses, Certainty::Exact),
+            NameEvent::Sites(vec![site(1)]),
+        ],
+        end: None,
+    })));
+    assert!(app.wait_until(|app| app.shown("names-peek")));
+    super::comments::settle_motion(&mut app);
+    finish(
+        &desktop,
+        request,
+        vec![NameEvent::Sites((2..=12).map(site).collect())],
+        Ok(NameEnd::Complete),
+    );
+    gate.release();
+    assert!(app.wait_until(|app| app.shown("name-site-2")));
+    app.frames(6);
+    let list = app.bounds("diff-list");
+    let row = app.bounds("names-peek");
+    assert!(
+        row.y > list.y && row.y + row.height <= list.y + list.height,
+        "{row:?} outside {list:?}"
+    );
+}
+
+#[test]
+fn results_are_virtual_and_appending_keeps_visible_sites_mounted() {
+    let (fixture, gate) = held_search();
     let (_, desktop, mut app) = reading_patch_with(&changed_calls(""), fixture);
+    app.ui.scene.borrow_mut().resize(WINDOW.0, WINDOW.1);
+    app.frames(6);
     let request = ask_in_diff(&desktop, NameAsk::Uses, TARGET);
     desktop.apply(Msg::Names(Box::new(Message::Answer {
         request,
@@ -460,7 +733,7 @@ fn results_are_virtual_and_appending_keeps_visible_sites_mounted() {
     assert!(
         app.wait_until(|app| app
             .text("names-count")
-            .contains("Se muestran los primeros 10.000")),
+            .contains("Primeros 10.000 resultados")),
         "{:?}",
         app.error()
     );

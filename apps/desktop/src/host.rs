@@ -23,6 +23,7 @@ use reviu_core::domain::config::LaunchApp;
 use reviu_core::domain::diff::{Diff, LineKind};
 use reviu_core::domain::files::{FileContent, relative_time};
 use reviu_core::domain::markdown::MarkdownView;
+use reviu_core::domain::names::NameAsk;
 use reviu_core::domain::review::Side;
 use reviu_core::domain::settings::{FileKind, TestBody};
 use reviu_core::domain::theme::{Appearance, ThemeId};
@@ -262,6 +263,7 @@ pub(crate) fn install(
     host.function("names.clear_pointer", call(Desktop::name_clear_pointer));
     host.function("names.cursor", call(Desktop::name_cursor));
     host.function("names.paint", call(Desktop::name_paint));
+    host.function("names.place", call(Desktop::name_place));
     host.function("names.site", call(Desktop::name_site));
     host.function("names.line", call(Desktop::name_line));
     host.function("diff.find", call(Desktop::find_marks));
@@ -3032,9 +3034,20 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "names_move" => Some(Msg::Names(Box::new(
             reviu_core::app::state::names::Message::Move(as_i32(value?)?),
         ))),
-        "names_open" => Some(Msg::Names(Box::new(
-            reviu_core::app::state::names::Message::Open(one_based_index(value?)?),
+        "names_select" => Some(Msg::Names(Box::new(
+            reviu_core::app::state::names::Message::Select(one_based_index(value?)?),
         ))),
+        "names_show" => Some(Msg::Names(Box::new(
+            reviu_core::app::state::names::Message::Show(match as_text(value?)? {
+                "definition" => NameAsk::Definition,
+                "uses" => NameAsk::Uses,
+                _ => return None,
+            }),
+        ))),
+        "names_expand" => Some(Msg::Names(Box::new(
+            reviu_core::app::state::names::Message::Expand,
+        ))),
+        "names_go" => Some(Msg::GoToNameSite),
         "names_escape" => Some(Msg::Names(Box::new(
             reviu_core::app::state::names::Message::Escape,
         ))),

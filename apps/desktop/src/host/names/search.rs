@@ -2,7 +2,7 @@ use std::cell::RefCell;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 
-use reviu_core::app::state::names::{Message, Work, has_site};
+use reviu_core::app::state::names::{Message, Work};
 use reviu_core::domain::files::{FileContent, FileText};
 use reviu_core::domain::names::{Language, NameEnd, NameEvent, NameQuery, NameSite};
 use reviu_core::domain::review::Side;
@@ -67,11 +67,14 @@ impl Searches {
                 workspace,
                 range,
                 side,
-                site,
+                path,
             } => {
                 let trees = self.versions(workspace, range);
                 std::thread::spawn(move || {
-                    let result = trees.read_site(side, &site, vcs.as_ref());
+                    let result = trees
+                        .text(side, &path, vcs.as_ref())
+                        .map(|text| Arc::new(FileContent::Text(FileText::new(text))))
+                        .ok_or_else(|| "No se pudo leer esta versión del archivo".to_owned());
                     replies.push(Reply::Msg(Msg::Names(Box::new(Message::File {
                         request,
                         result,
@@ -211,28 +214,5 @@ impl SourceVersions {
         let mut reader = tree.reader().ok()?;
         let bytes = reader.read(index).ok()??;
         String::from_utf8(bytes.to_vec()).ok()
-    }
-
-    fn read_site(
-        &self,
-        side: Side,
-        site: &NameSite,
-        vcs: &dyn Vcs,
-    ) -> Result<Arc<FileContent>, String> {
-        self.text(side, &site.path, vcs)
-            .ok_or_else(|| "No se pudo leer esta versión del archivo".to_owned())
-            .and_then(|text| {
-                let text = FileText::new(text);
-                if site
-                    .line
-                    .checked_sub(1)
-                    .and_then(|line| text.line(line as usize))
-                    .is_some_and(|line| has_site(line, site))
-                {
-                    Ok(Arc::new(FileContent::Text(text)))
-                } else {
-                    Err("El nombre ya no está en esta línea".to_owned())
-                }
-            })
     }
 }

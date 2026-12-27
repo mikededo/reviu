@@ -1251,7 +1251,7 @@ fn v_on_last_file_after_a_hidden_lockfile_marks_that_raw_path_seen() {
 
 const PANEL_WIDTH: f32 = 448.;
 
-fn settle_motion(app: &mut TestApp) {
+pub(super) fn settle_motion(app: &mut TestApp) {
     for _ in 0..40 {
         if !app.clock.wants_frame() {
             return;
