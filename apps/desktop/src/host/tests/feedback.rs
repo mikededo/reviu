@@ -545,6 +545,47 @@ fn requesting_close_keeps_the_window_responsive_until_delivery_and_saves_once() 
 }
 
 #[test]
+fn choosing_to_lose_text_lasts_until_that_close_ends() {
+    for delivered in [true, false] {
+        let harness = fixture();
+        let (threads, started, unblock) = gated();
+        if !delivered {
+            threads
+                .results
+                .lock()
+                .unwrap()
+                .push_back(Err(PortError::InvalidData("offline".into())));
+        }
+        let (desktop, mut app) = open(&harness, threads, (1100., 720.));
+        let requests = std::rc::Rc::new(std::cell::Cell::new(0));
+        let requested = requests.clone();
+        desktop.on_request_close(move || requested.set(requested.get() + 1));
+        app.click("feedback-send");
+        assert!(app.wait_until(|_| started.try_recv().is_ok()));
+        desktop.unsaved_text.set(true.into());
+
+        assert!(!desktop.close_requested());
+        assert!(desktop.state.borrow().asks_before_closing());
+        desktop.close_anyway();
+        assert_eq!(requests.get(), 1);
+        assert!(!desktop.close_requested(), "the delivery is not over");
+        assert!(!desktop.state.borrow().asks_before_closing());
+
+        unblock.send(()).unwrap();
+        assert!(app.wait_until(|_| desktop.deliveries.borrow().is_empty()));
+        if delivered {
+            assert!(app.wait_until(|_| requests.get() == 2));
+            assert!(desktop.close_requested());
+        } else {
+            assert!(!desktop.close_requested());
+            assert!(desktop.state.borrow().asks_before_closing());
+            assert_eq!(requests.get(), 1);
+        }
+        desktop.shutdown();
+    }
+}
+
+#[test]
 fn delivery_outcome_survives_review_reads_and_only_a_saved_receipt_closes() {
     use reviu_core::app::state::feedback::{FeedbackMsg, panel};
 

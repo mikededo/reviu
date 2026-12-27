@@ -186,6 +186,69 @@ fn an_added_file_drops_the_empty_old_number_column_in_unified() {
 }
 
 #[test]
+fn closing_over_unsaved_text_asks_and_only_the_answer_closes() {
+    let harness = code_harness(Settings::default());
+    let (desktop, mut app) = open_mounted(super::mount_shell_with_ports(
+        harness.ports(),
+        Some((1100., 720.)),
+    ));
+    let closed = Rc::new(std::cell::Cell::new(None));
+    let (weak, seen) = (Rc::downgrade(&desktop), closed.clone());
+    desktop.on_request_close(move || seen.set(weak.upgrade().map(|d| d.close_requested())));
+    assert!(app.wait_until(|app| app.shown("line-gutter-new-5")));
+    app.click("line-gutter-new-5");
+    wait_composer(&mut app, "Nuevo comentario · src/a.rs · L2");
+    app.fill("comment-composer-input", "Conservar este comentario");
+    let text = |app: &mut TestApp| {
+        let input = app.find("comment-composer-input").unwrap();
+        first_value(&app.ui, input)
+    };
+
+    assert!(!desktop.close_requested());
+    assert!(!desktop.close_requested(), "asking twice is no answer");
+    assert!(app.wait_until(|app| app.shown("close-question-card")));
+    app.frames(16);
+    app.click("close-keep-editing");
+    assert!(app.wait_until(|app| !app.shown("close-question-card")));
+    assert_eq!(text(&mut app).as_deref(), Some("Conservar este comentario"));
+    assert_eq!(closed.get(), None);
+
+    // Settings is a dialog too, and the text is behind it.
+    app.keys("cmd+,");
+    assert!(app.wait_until(|app| app.shown("settings-close")));
+    app.frames(16);
+    assert!(!desktop.close_requested());
+    assert!(app.wait_until(|app| app.shown("close-question-card")));
+    app.frames(16);
+    app.keys("Escape");
+    assert!(app.wait_until(|app| !app.shown("close-question-card")));
+    assert!(app.shown("settings-close"));
+    assert!(!desktop.close_requested());
+    assert!(app.wait_until(|app| app.shown("close-question-card")));
+    app.frames(16);
+    app.keys("Enter");
+    assert!(app.wait_until(|app| !app.shown("close-question-card")));
+    assert_eq!(closed.get(), None, "Return keeps the text every time");
+    assert!(!desktop.close_requested());
+    assert!(app.wait_until(|app| app.shown("close-question-card")));
+    app.frames(16);
+    app.click("close-anyway");
+    assert_eq!(closed.get(), Some(true));
+
+    // The answer was for that close only.
+    assert!(!desktop.close_requested());
+    desktop.apply(Msg::KeepEditing);
+    assert!(app.wait_until(|app| !app.shown("close-question-card")));
+    app.frames(16);
+    app.click("settings-close");
+    assert!(app.wait_until(|app| !app.shown("settings-close")));
+    app.click("comment-composer-save");
+    wait_draft_count(&desktop, &mut app, 1);
+    assert!(desktop.close_requested());
+    desktop.shutdown();
+}
+
+#[test]
 fn an_update_cannot_restart_over_unsaved_comment_text_and_close_flushes_the_saved_draft() {
     let harness = code_harness(Settings::default());
     let (desktop, mut app) = open_shell(&harness);

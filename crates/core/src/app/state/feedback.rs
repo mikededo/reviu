@@ -166,7 +166,8 @@ pub(super) struct Feedback {
     open: Option<WorkspaceIdentity>,
     sessions: BTreeMap<WorkspaceIdentity, Session>,
     deliveries: BTreeMap<u64, Delivery>,
-    close_after_delivery: bool,
+    /// The window closes once nothing is being sent; whether unsaved text goes with it.
+    close_after_delivery: Option<bool>,
 }
 
 #[derive(Debug, Default, Clone, PartialEq, Eq)]
@@ -320,29 +321,32 @@ impl AppState {
         self.feedback.version
     }
 
-    pub fn defer_close_for_feedback(&mut self) -> bool {
+    pub fn defer_close_for_feedback(&mut self, discard_text: bool) -> bool {
         let sending = !self.feedback.deliveries.is_empty();
-        if sending && !self.feedback.close_after_delivery {
-            self.feedback.close_after_delivery = true;
+        if sending && self.feedback.close_after_delivery != Some(discard_text) {
+            self.feedback.close_after_delivery = Some(discard_text);
             self.feedback.changed();
         }
         sending
     }
 
     pub fn ready_to_close_after_feedback(&self) -> bool {
-        self.feedback.close_after_delivery
+        self.feedback.close_after_delivery.is_some()
             && self.feedback.deliveries.is_empty()
             && !self.has_deferred_deliveries()
     }
 
-    pub fn cancel_close_after_feedback(&mut self) {
-        if std::mem::take(&mut self.feedback.close_after_delivery) {
-            self.feedback.changed();
-        }
+    /// Returns whether the close was going to discard unsaved text.
+    pub fn cancel_close_after_feedback(&mut self) -> bool {
+        let Some(discard_text) = self.feedback.close_after_delivery.take() else {
+            return false;
+        };
+        self.feedback.changed();
+        discard_text
     }
 
     pub(in crate::app) fn feedback_close_notice(&self) -> Option<&'static str> {
-        (self.feedback.close_after_delivery && !self.feedback.deliveries.is_empty())
+        (self.feedback.close_after_delivery.is_some() && !self.feedback.deliveries.is_empty())
             .then_some("Enviando feedback… Reviu se cerrará al terminar.")
     }
 
@@ -685,7 +689,7 @@ fn send_blocker(
     if state.feedback.sending(checkout) {
         return Some("Enviando…");
     }
-    if state.feedback.close_after_delivery {
+    if state.feedback.close_after_delivery.is_some() {
         return Some("La ventana se está cerrando");
     }
     if head.is_none() {

@@ -80,12 +80,12 @@ impl Desktop {
             self.await_feedback_close();
             return;
         }
-        self.state.borrow_mut().cancel_close_after_feedback();
+        let discard_text = self.state.borrow_mut().cancel_close_after_feedback();
         if failed {
             self.cancel_reload_for_failed_feedback();
         } else {
             self.publish();
-            self.request_window_close();
+            self.request_window_close(discard_text);
         }
     }
 

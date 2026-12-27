@@ -137,6 +137,10 @@ pub(crate) fn full_value_with_images(
         ("error", optional_text(error)),
         ("notice", optional_text(notice)),
         (
+            "asks_before_closing",
+            Value::Bool(state.asks_before_closing()),
+        ),
+        (
             "draft_undo",
             state
                 .draft_undo_token()

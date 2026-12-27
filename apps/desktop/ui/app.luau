@@ -2,6 +2,7 @@
 local shell = require("./screens/shell")
 local palette = require("./screens/palette")
 local comparison = require("./screens/comparison")
+local CloseQuestion = require("./screens/close_question")
 local settings = require("./screens/settings.luau")
 local Theme = require("./ds/theme")
 local FileTree = require("./files/tree")
@@ -58,13 +59,14 @@ ui.effect(function()
 	end
 end)
 local settings_open = ui.state("settings.open", false)
-local unsaved = ui.shared("app.update.unsaved", false)
+local settings_shown = ui.shared("app.settings_open", false)
 ui.effect(function()
-	local snapshot = model:get()
-	local notice = if snapshot then snapshot.update else nil
+	settings_shown:set(settings_open:get())
+end)
+local unsaved_text = ui.shared("app.unsaved_text", false)
+ui.effect(function()
 	local guide_dirty = GuideComments.has_unsaved_text(function() return model:get() end)
-	unsaved:set(notice ~= nil and notice.stage == "ready"
-		and (settings_open:get() or Comments.has_unsaved_text() or guide_dirty))
+	unsaved_text:set(Comments.has_unsaved_text() or guide_dirty)
 end)
 
 local project_opening = ui.state("project.opening", false)
@@ -510,4 +512,5 @@ return ui.overlay {
 		local snapshot = model:get()
 		return settings_open:get() or (snapshot ~= nil and snapshot.palette ~= nil)
 	end),
+	CloseQuestion { model = model, dispatch = host_dispatch },
 }

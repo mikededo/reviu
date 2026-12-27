@@ -788,6 +788,7 @@ pub struct AppState {
     verify_legacy_seed: bool,
     deferred_project_adds: Vec<PathBuf>,
     pub theme_draft: Option<ThemeDraft>,
+    asks_before_closing: bool,
     pub palette: Option<PaletteState>,
     pub palette_shortcut: Option<super::shortcuts::Request>,
     pub palette_diff_row: usize,
@@ -875,6 +876,7 @@ impl AppState {
             verify_legacy_seed: false,
             deferred_project_adds: Vec::new(),
             theme_draft: None,
+            asks_before_closing: false,
             palette: None,
             palette_shortcut: None,
             palette_diff_row: 0,
@@ -1080,6 +1082,18 @@ impl AppState {
 
     pub fn has_unsaved_repo_guide_rules(&self) -> bool {
         self.repo_guide_rules_saving() || self.guide_rules.repo_text != self.guide_rules.repo_saved
+    }
+
+    /// Whether the window has to stay open until the reader decides about unsaved work.
+    pub fn ask_before_closing(&mut self, unsaved_editor: bool) -> bool {
+        self.asks_before_closing = unsaved_editor
+            || self.comment_buffers.has_diff_buffers()
+            || self.theme_draft.as_ref().is_some_and(ThemeDraft::dirty);
+        self.asks_before_closing
+    }
+
+    pub fn asks_before_closing(&self) -> bool {
+        self.asks_before_closing
     }
 
     pub fn has_deferred_deliveries(&self) -> bool {
@@ -1653,6 +1667,8 @@ pub enum Msg {
     },
     Saved(Result<(), String>),
     DismissNotice,
+    KeepEditing,
+    CloseAnyway,
     ProjectActionStarted,
     ProjectActionFailed(String),
     UndoDraftDelete(u64),
@@ -3111,6 +3127,15 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
         Msg::Saved(Ok(())) => Vec::new(),
         Msg::Saved(Err(_)) => {
             state.set_notice(NoticeKind::SaveFailure, "No se pudo guardar");
+            Vec::new()
+        }
+        Msg::KeepEditing => {
+            state.asks_before_closing = false;
+            state.cancel_close_after_feedback();
+            Vec::new()
+        }
+        Msg::CloseAnyway => {
+            state.asks_before_closing = false;
             Vec::new()
         }
         Msg::DismissNotice => {

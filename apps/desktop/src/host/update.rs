@@ -107,7 +107,13 @@ impl Desktop {
         self.request_close.replace(Some(Box::new(request_close)));
     }
 
-    pub(super) fn request_window_close(&self) {
+    pub(super) fn close_anyway(&self) {
+        self.apply(Msg::CloseAnyway);
+        self.request_window_close(true);
+    }
+
+    pub(super) fn request_window_close(&self, discard_text: bool) {
+        self.close_discards_text.set(discard_text);
         if let Some(request_close) = self.request_close.borrow().as_ref() {
             request_close();
         }
@@ -115,14 +121,17 @@ impl Desktop {
 
     pub(super) fn close_after_guide_rules_save(&self) {
         let state = self.state.borrow();
-        if !self.guide_rules_close_waiting.get() || state.repo_guide_rules_saving() {
+        let Some(discard_text) = self.guide_rules_close_waiting.get() else {
+            return;
+        };
+        if state.repo_guide_rules_saving() {
             return;
         }
-        self.guide_rules_close_waiting.set(false);
+        self.guide_rules_close_waiting.set(None);
         let unsaved = state.has_unsaved_repo_guide_rules();
         drop(state);
         if !unsaved {
-            self.request_window_close();
+            self.request_window_close(discard_text);
         }
     }
 
@@ -160,7 +169,7 @@ impl Desktop {
             .values()
             .any(|(_, status)| *lock(status) != WriteStatus::Saved);
         self.apply(Msg::RestartForUpdate {
-            unsaved_editor: matches!(self.unsaved_editors.get(), Value::Bool(true)),
+            unsaved_editor: self.unsaved_text() || self.settings_open.get() == Value::Bool(true),
             unsaved_settings,
             discard_unsaved,
         });
@@ -192,16 +201,36 @@ impl Desktop {
         updates::reopen_after_restart(&self.state.borrow())
     }
 
+    fn unsaved_text(&self) -> bool {
+        self.unsaved_text.get() == Value::Bool(true)
+    }
+
     pub(crate) fn close_requested(&self) -> bool {
-        if self.state.borrow_mut().defer_close_for_feedback() {
+        let discard_text = self.close_discards_text.take();
+        if !self.restarting() && !discard_text {
+            let asks = self
+                .state
+                .borrow_mut()
+                .ask_before_closing(self.unsaved_text());
+            if asks {
+                self.publish();
+                return false;
+            }
+        }
+        if self
+            .state
+            .borrow_mut()
+            .defer_close_for_feedback(discard_text)
+        {
             self.publish();
             return false;
         }
         if !self.restarting() {
+            self.apply(Msg::SaveGuideRules);
             self.apply(Msg::SaveRepoGuideRules);
             let state = self.state.borrow();
             if state.repo_guide_rules_saving() {
-                self.guide_rules_close_waiting.set(true);
+                self.guide_rules_close_waiting.set(Some(discard_text));
                 return false;
             }
             if state.has_unsaved_repo_guide_rules() {

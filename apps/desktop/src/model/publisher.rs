@@ -539,6 +539,10 @@ impl CachedModel {
             ("error", optional_text(input.error.as_deref())),
             ("notice", optional_text(input.notice.as_deref())),
             (
+                "asks_before_closing",
+                Value::Bool(input.asks_before_closing),
+            ),
+            (
                 "draft_undo",
                 input
                     .draft_undo
@@ -603,6 +607,7 @@ struct ScalarInput {
     needs_project: bool,
     error: Option<String>,
     notice: Option<String>,
+    asks_before_closing: bool,
     draft_undo: Option<u64>,
     palette_shortcut: Option<reviu_core::app::shortcuts::Request>,
     show_hidden: bool,
@@ -633,6 +638,7 @@ impl ScalarInput {
             needs_project,
             error: error.map(str::to_string),
             notice: view::notice_text(state).map(str::to_owned),
+            asks_before_closing: state.asks_before_closing(),
             draft_undo: state.draft_undo_token(),
             palette_shortcut: state.palette_shortcut.clone(),
             show_hidden: state.show_hidden,
@@ -662,6 +668,7 @@ impl ScalarInput {
             && self.needs_project == needs_project
             && self.error.as_deref() == error
             && self.notice.as_deref() == view::notice_text(state)
+            && self.asks_before_closing == state.asks_before_closing()
             && self.draft_undo == state.draft_undo_token()
             && self.palette_shortcut == state.palette_shortcut
             && self.show_hidden == state.show_hidden
