@@ -318,6 +318,7 @@ fn mount_with(snapshot: &str, mode: &str, desktop: bool, collapse: u8) -> TestAp
         NEXT.fetch_add(1, Ordering::Relaxed)
     ));
     std::fs::create_dir_all(&dir).expect("temp dir");
+    let _cleanup = super::RemoveDir(&dir);
     let path = dir.join("main.luau");
     std::fs::write(&path, script).expect("fixture script");
     let ui_dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("ui");

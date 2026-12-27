@@ -335,6 +335,7 @@ fn every_included_theme_registers_through_the_theme_module() {
     let dir = std::env::temp_dir().join(format!("reviu-included-themes-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("ds")).expect("temp dir");
+    let _cleanup = super::RemoveDir(&dir);
     std::fs::copy(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("ui/ds/theme.luau"),
         dir.join("ds/theme.luau"),
