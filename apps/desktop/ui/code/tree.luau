@@ -958,6 +958,10 @@ local Tree = ui.component(function(props: {
 		end)
 	end)
 
+	local FOOTER_ACTION = 22
+	local FEEDBACK_LINE = 13
+	local FOOTER_STACK_WIDTH = 240
+
 	local function footer_button(key: string): Node
 		local footer = footer_state:peek()
 		if not footer or not footer.button then
@@ -972,7 +976,7 @@ local Tree = ui.component(function(props: {
 				local now = footer_state:get()
 				return if now and now.button then now.button else ""
 			end,
-			h = ui.raw(22, "small action centered on the footer text"),
+			h = ui.raw(FOOTER_ACTION, "small action centered on the footer text"),
 			max_w = if target then "72%" else nil,
 			min_w = 0,
 			px = "$space.3",
@@ -1044,22 +1048,35 @@ local Tree = ui.component(function(props: {
 		return if footer_state:get() == nil then "count" else action_key:get()
 	end)
 
+	-- Beside the button there is no room to read the label in a narrow tree.
+	local function stacked(): boolean
+		return feedback_label() and Width.files() < FOOTER_STACK_WIDTH
+	end
+
 	local footer = ui.column {
 		id = "tree-footer",
 		w_full = true,
 		shrink = 0,
 		h = function(): number
-			return (ui.theme.get("font.line.sm") :: number) + Metrics.group() * 3 + 3
+			local line = ui.theme.get("font.line.sm") :: number
+			local extra = if stacked() then 2 * FEEDBACK_LINE - line + (ui.theme.get("space.3") :: number) + FOOTER_ACTION else 0
+			return line + extra + Metrics.group() * 3 + 3
 		end,
 		px = "$reviu.size.contentInset",
 		py = "$space.4",
 		ui.row {
 			w_full = true,
-			h = "$font.line.sm",
+			h = function(): number
+				return if stacked()
+					then 2 * FEEDBACK_LINE + (ui.theme.get("space.3") :: number) + FOOTER_ACTION
+					else ui.theme.get("font.line.sm") :: number
+			end,
+			flex_wrap = stacked,
 			items = "center",
 			gap = "$space.3",
 			ui.text {
 				id = "tree-footer-label",
+				basis = function(): string return if stacked() then "100%" else "auto" end,
 				footer_label,
 				literal = true,
 				live = "polite",
@@ -1069,7 +1086,7 @@ local Tree = ui.component(function(props: {
 				text_size = "$font.size.sm",
 				color = "$text.tertiary",
 				line_height = function(): number
-					return if feedback_label() then 13 else ui.theme.get("font.line.sm") :: number
+					return if feedback_label() then FEEDBACK_LINE else ui.theme.get("font.line.sm") :: number
 				end,
 			},
 			ui.presence(footer_trailing, function(key: string): Node

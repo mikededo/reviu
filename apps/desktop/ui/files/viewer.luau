@@ -70,16 +70,21 @@ end
 
 type BlameNote = { text: string, left: number, offset: number }
 
-local function blame_note(text: string, line: string, offset: number, list_width: number): BlameNote?
-	local width = ui.measure_text(RowView.expand_tabs(line), {
+local function blame_note(text: string, line: string, offset: number, list_width: number, wrap: boolean): BlameNote?
+	local font: MeasureTextStyle = {
 		size = theme_number("reviu.font.size.12", 12),
 		font = (ui.theme.get("font.mono") :: string?) or "monospace",
 		weight = theme_number("font.weight.light", 300),
-	}).w
+	}
 	local gutter = theme_number("reviu.size.gutter", 36)
 	local pl = theme_number("space.5", 12)
 	local pr = theme_number("space.6", 16)
 	local gap = theme_number("space.8", 24)
+	-- As the line is drawn: wrapped code caps its indentation (code/rows.luau).
+	local _, code, columns = RowView.code_parts(line, wrap)
+	local char = ui.measure_text("0", font).w
+	local cap = math.max(0, math.floor((list_width - gutter - pl - pr) / (2 * char)))
+	local width = ui.measure_text(code, font).w + math.min(columns, cap) * char
 	local left = gutter + pl + width + gap - offset
 	if (offset == 0 and width > list_width - gutter - pl - pr) or left < gutter or left >= list_width then
 		return nil
@@ -146,7 +151,7 @@ local FileText = ui.component(function(props: {
 		local entry = nil
 		if text ~= nil then
 			local raw = fetch_line(path, index)
-			entry = blame_note(text, tostring(raw.text or ""), if wrap then 0 else across_offset:peek(), list_ref.width or 0)
+			entry = blame_note(text, tostring(raw.text or ""), if wrap then 0 else across_offset:peek(), list_ref.width or 0, wrap)
 		end
 		local old = state:peek()
 		if entry == nil then

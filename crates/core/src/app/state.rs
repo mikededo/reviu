@@ -5619,12 +5619,6 @@ fn expand_context(state: &mut AppState, row: usize) -> Vec<Effect> {
             previous,
         }];
     }
-    if let Some((path, key)) = open.rows.seen_gap_key(diff, row) {
-        let path = path.clone();
-        open.seen_revealed.entry(path).or_default().insert(key);
-        rebuild_rows(state);
-        return Vec::new();
-    }
     let (file, gap) = match open.rows.rows.get(row) {
         Some(Row::HunkHeader { file, hunk }) => {
             let Some(displayed) = open.rows.file(diff, file) else {

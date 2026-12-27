@@ -117,8 +117,17 @@ local ACROSS_SLACK = 32
 
 local char_w = Metrics.code_char
 
+-- How much of a cell a moved line's note may cover while code scrolls sideways.
+local NOTE_SHARE = 0.4
+
+-- What the notes of a file's moved lines cover: its lines scroll that much
+-- further, so the end of the longest one can be read and landed on.
+local function note_room(scope: string, path: string): State<number>
+	return ui.state(`diff.across.note|{scope}|{path}`, 0)
+end
+
 -- Every line gets the same width, or the short ones would hold back the long ones.
-local function scrolled(code: Node, across: Across, id: string?): Node
+local function scrolled(code: Node, across: Across, id: string?, room: State<number>?): Node
 	return ui.scroll_x {
 		id = id,
 		grow = 1,
@@ -129,7 +138,7 @@ local function scrolled(code: Node, across: Across, id: string?): Node
 		offset = across.offset,
 		ui.row {
 			min_w = function(): number
-				return math.ceil(across.columns * char_w:get()) + ACROSS_SLACK
+				return math.ceil(across.columns * char_w:get()) + ACROSS_SLACK + (if room then room:get() else 0)
 			end,
 			shrink = 0,
 			items = "start",
@@ -638,7 +647,12 @@ local function row_code(
 		if across == nil then
 			return code
 		end
-		return scrolled(code, { offset = file_offset(env.scope, across.path), columns = across.columns }, if target then `find-across-{target}` else nil)
+		return scrolled(
+			code,
+			{ offset = file_offset(env.scope, across.path), columns = across.columns },
+			if target then `find-across-{target}` else nil,
+			note_room(env.scope, across.path)
+		)
 	end
 	local find = env.find
 	if not find then
@@ -896,6 +910,7 @@ local function hunk(row: HunkHeader | rv.Tail | rv.SeenGap | rv.Fold, env: Env):
 		ranges,
 		hidden = compact,
 		literal = true,
+		selectable = false,
 		min_w = 0,
 		shrink = 1,
 		truncate = true,
@@ -909,6 +924,7 @@ local function hunk(row: HunkHeader | rv.Tail | rv.SeenGap | rv.Fold, env: Env):
 			heading,
 			hidden = compact,
 			literal = true,
+			selectable = false,
 			shrink = 1,
 			min_w = 0,
 			truncate = true,
