@@ -163,7 +163,7 @@ pub fn details(state: &AppState) -> Option<UpdateDetails> {
     let (stage, title, action) = match (state.installed_update.is_some(), state.update_notice) {
         (true, _) => (
             UpdateStage::Ready,
-            "Actualización lista",
+            "Versión lista",
             Some(("Reiniciar", UpdateIntent::Restart)),
         ),
         (false, Some(UpdateNotice::Available)) => (
@@ -370,7 +370,7 @@ mod tests {
             .is_empty()
         );
         let view = details(&state).unwrap();
-        assert_eq!(view.title, "Actualización lista");
+        assert_eq!(view.title, "Versión lista");
         assert!(view.notes.is_none());
         assert_eq!(
             open(&mut state),

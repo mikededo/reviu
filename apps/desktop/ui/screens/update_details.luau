@@ -219,7 +219,7 @@ return function(opts: {
 					ui.show(is_stage("updating"), spinner),
 					ui.show(function(): boolean return intent() ~= "" end, function(): Node
 						return Action {
-							id = "update-action", text = action, tone = "primary", rounded = "$radius.md",
+							id = "update-action", text = action, rounded = "$radius.md",
 							on_click = function() opts.dispatch(intent()) end,
 						}
 					end),
