@@ -5,6 +5,7 @@ local IconAction = require("../ds/icon_action")
 local Menu = require("../ds/menu")
 local Metrics = require("../ds/metrics")
 local Tooltip = require("../ds/tooltip")
+local Width = require("../ds/width")
 
 type Section = { heading: string, items: { string } }
 export type Details = {
@@ -12,7 +13,6 @@ export type Details = {
 	target: string?,
 	label: string,
 	title: string,
-	hint: string,
 	version: string?,
 	message: string?,
 	action: string?,
@@ -27,8 +27,8 @@ export type Details = {
 local SMALL = "$font.size.sm"
 local STAGE_ICON = 16
 local TURN_MS = 1100
-local AROUND_LIST = 290
-local PANEL_WIDTH = 348
+local AROUND_LIST = 270
+local PANEL_MIN = 216
 
 -- Turns only while its panel is open: a build takes minutes, and a spinner
 -- left in the sidebar would keep the window painting all along.
@@ -50,20 +50,13 @@ local function spinner(): Node
 	}
 end
 
-local function change(text: string): Node
-	return ui.row {
-		w_full = true,
-		items = "start",
-		gap = "$space.4",
-		ui.div {
-			size = 4,
-			mt = ui.raw(7, "centres the dot on the first 18 pt line"),
-			shrink = 0,
-			rounded = "$radius.full",
-			bg = "$border.strong",
-		},
-		ui.text { text, literal = true, wrap = true, grow = 1, basis = 0, min_w = 0 },
-	}
+local function sidebar_column(): number
+	return Width.sidebar() - 2 * Metrics.sidebar_inset()
+end
+
+-- The panel fills the sidebar's column, unless that is too narrow to read.
+local function panel_width(): number
+	return math.max(sidebar_column(), PANEL_MIN)
 end
 
 return function(opts: {
@@ -73,7 +66,6 @@ return function(opts: {
 }): Node
 	local open = ui.use_state(false)
 	local read = opts.read
-	local inset = if opts.rail then 0 else Metrics.sidebar_inset()
 	local function field(select: (Details) -> string?): () -> string
 		return function(): string
 			local value = read()
@@ -107,44 +99,57 @@ return function(opts: {
 		return ui.div { absolute = true, right = 0, bottom = 0, aria_hidden = true, child }
 	end
 
-	return ui.popover {
-		open = open,
-		anchor = IconAction {
-			id = if opts.rail then "rail-update-button" else "update-button",
-			label = label,
-			tooltip = ui.show(function(): boolean return not open:get() end, function(): Node
-				return Tooltip.view(label)
-			end),
-			expanded = open,
-			size = "$reviu.size.sidebarRow",
-			on_click = ui.toggle(open),
-			icon = ui.row {
-				size = 22,
-				relative = true,
-				items = "center",
-				justify = "center",
-				ui.div {
-					opacity = function(): number return if stage() == "updating" then 0.55 else 1 end,
-					Icon.view("refresh", 14),
-				},
-				ui.switch(stage, {
-					available = function(): Node return badge(ui.div { size = 6, rounded = "$radius.full", bg = "$accent" }) end,
-					ready = function(): Node return badge(Icon.view("check", 10, "$success")) end,
-					failed = function(): Node return badge(Icon.view("warning", 10, "$danger")) end,
-				}),
+	local trigger = IconAction {
+		id = if opts.rail then "rail-update-button" else "update-button",
+		label = label,
+		tooltip = ui.show(function(): boolean return not open:get() end, function(): Node
+			return Tooltip.view(label)
+		end),
+		expanded = open,
+		size = "$reviu.size.sidebarRow",
+		on_click = ui.toggle(open),
+		icon = ui.row {
+			size = 22,
+			relative = true,
+			items = "center",
+			justify = "center",
+			ui.div {
+				opacity = function(): number return if stage() == "updating" then 0.55 else 1 end,
+				Icon.view("refresh", 14),
 			},
+			ui.switch(stage, {
+				available = function(): Node return badge(ui.div { size = 6, rounded = "$radius.full", bg = "$accent" }) end,
+				ready = function(): Node return badge(Icon.view("check", 10, "$success")) end,
+				failed = function(): Node return badge(Icon.view("warning", 10, "$danger")) end,
+			}),
 		},
+	}
+
+	-- zgx backs a popover whose own panel is not opaque with AppKit's light
+	-- material, so no clear wrapper can move it. The anchor reaches instead to
+	-- where the panel ends; it paints nothing, so presses go to what it covers.
+	local function reach(): number
+		if opts.rail then
+			return Metrics.sidebar_row()
+		end
+		local beside = 2 * Metrics.sidebar_row() + Metrics.icon_gap()
+		return beside + panel_width() - sidebar_column()
+	end
+
+	local popover = ui.popover {
+		id = "update-details-panel",
+		label = label,
+		open = open,
+		anchor = ui.row { w = reach, shrink = 0, trigger },
 		placement = { side = if opts.rail then "right" else "top", align = "end", offset = 6 },
-		-- Wider than the sidebar, it is held at the window's edge, where zgx
-		-- leaves no margin: the panel sits inside, on the sidebar's own inset.
-		w = PANEL_WIDTH + inset,
-		max_w = "100%",
+		w = panel_width,
 		max_h = "100%",
-		p = 0,
-		pl = inset,
-		bg = "transparent",
-		border = 0,
-		shadow = false,
+		p = "$space.5",
+		bg = Menu.STYLE.bg,
+		border = Menu.STYLE.border,
+		border_color = Menu.STYLE.border_color,
+		rounded = Menu.STYLE.rounded,
+		shadow = Menu.STYLE.shadow,
 		build = function(): Node
 			local refusal = field(function(value) return value.refusal end)
 			local action = field(function(value) return value.action end)
@@ -155,61 +160,69 @@ return function(opts: {
 			end)
 			local expand = field(function(value) return value.expand end)
 			local expanded = ui.use_state(false)
+			local whole = ui.computed(function(): boolean return expanded:get() or expand() == "" end)
+			local function changes(items: { string }, wrap: boolean): Node
+				return ui.each(items, function(text: string): Node
+					return ui.text {
+						text,
+						literal = true,
+						w_full = true,
+						wrap = wrap,
+						truncate = not wrap,
+						text_size = "$reviu.font.size.12",
+					}
+				end, {
+					w_full = true,
+					gap = "$space.3",
+					key = function(_: string, index: number): number return index end,
+				})
+			end
 			local function section_view(section: Section): Node
-				local items = ui.computed(function(): { string }
-					local value = read()
-					if expanded:get() or not value then
-						return section.items
-					end
-					return table.move(section.items, 1, math.min(#section.items, value.highlights), 1, {})
-				end)
 				return ui.column {
 					w_full = true,
 					gap = "$space.3",
 					ui.row {
 						gap = "$space.3",
-						ui.text { section.heading, literal = true, color = "$text.secondary", text_size = SMALL, weight = "$font.weight.medium" },
+						ui.text { section.heading, literal = true, color = "$text.tertiary", text_size = SMALL, weight = "$font.weight.medium" },
 						ui.text { tostring(#section.items), literal = true, color = "$text.tertiary", text_size = SMALL, tabular = true },
 					},
-					ui.each(items, change, {
-						w_full = true,
-						gap = "$space.2",
-						key = function(_: string, index: number): number return index end,
-					}),
+					-- A highlight keeps to one line while the reader can ask for the rest.
+					ui.show(whole, function(): Node
+						return changes(section.items, true)
+					end, function(): Node
+						local value = read()
+						local shown = math.min(#section.items, if value then value.highlights else 0)
+						return changes(table.move(section.items, 1, shown, 1, {}), false)
+					end),
 				}
 			end
+			-- The quiet actions line up by their labels; their fills reach past them.
+			local label_inset = Metrics.compact() + Metrics.hairline()
 			return ui.column {
-				id = "update-details-panel",
 				w_full = true,
 				gap = "$space.5",
-				p = "$space.6",
-				bg = Menu.STYLE.bg,
-				border = Menu.STYLE.border,
-				border_color = Menu.STYLE.border_color,
-				rounded = Menu.STYLE.rounded,
-				shadow = Menu.STYLE.shadow,
 				ui.row {
-					items = "start",
+					w_full = true,
+					min_h = "$control.height",
+					items = "center",
 					gap = "$space.4",
-					ui.column {
+					ui.text {
+						field(function(value) return value.title end),
+						id = "update-details-title",
+						literal = true,
+						wrap = true,
 						grow = 1,
 						basis = 0,
 						min_w = 0,
-						gap = "$space.1",
-						ui.text { field(function(value) return value.title end), id = "update-details-title", literal = true, weight = "$font.weight.semibold" },
-						caption(function(value) return value.hint end),
+						weight = "$font.weight.semibold",
 					},
-					ui.div {
-						size = ui.raw(18, "the title's line"),
-						shrink = 0,
-						items = "center",
-						justify = "center",
-						ui.switch(stage, {
-							updating = spinner,
-							ready = function(): Node return Icon.view("checkCircle", STAGE_ICON, "$success") end,
-							failed = function(): Node return Icon.view("warning", STAGE_ICON, "$danger") end,
-						}),
-					},
+					ui.show(is_stage("updating"), spinner),
+					ui.show(function(): boolean return intent() ~= "" end, function(): Node
+						return Action {
+							id = "update-action", text = action, tone = "primary", rounded = "$radius.md",
+							on_click = function() opts.dispatch(intent()) end,
+						}
+					end),
 				},
 				ui.scroll {
 					id = "update-details-list",
@@ -224,41 +237,69 @@ return function(opts: {
 						ui.show(function(): boolean return #sections:get() > 0 end, function(): Node
 							return ui.each(sections, section_view, { gap = "$space.5", w_full = true })
 						end),
-						ui.show(function(): boolean
-							return expanded:get() or expand() == ""
-						end, function(): Node
+						ui.show(function(): boolean return whole:get() end, function(): Node
 							return caption(function(value) return value.internal end)
 						end),
 					},
 				},
-				ui.show(function(): boolean return expand() ~= "" end, function(): Node
-					-- Its label starts on the changes' edge; the fill reaches past it.
-					return ui.row {
-						ml = -Metrics.compact(),
-						Action {
-							id = "update-expand",
-							tone = "inline",
-							rounded = "$radius.md",
-							text = function(): string
-								return if expanded:get() then "Ver menos" else expand()
-							end,
-							on_click = function()
-								expanded:set(not expanded:peek())
-							end,
-						},
-					}
-				end),
 				ui.column {
 					w_full = true,
 					gap = 0,
+					ui.row {
+						w_full = true,
+						items = "center",
+						gap = "$space.3",
+						ui.show(function(): boolean return expand() ~= "" end, function(): Node
+							return ui.row {
+								ml = -label_inset,
+								shrink = 0,
+								Action {
+									id = "update-expand",
+									tone = "inline",
+									rounded = "$radius.md",
+									text = function(): string
+										return if expanded:get() then "Ver menos" else expand()
+									end,
+									on_click = function()
+										expanded:set(not expanded:peek())
+									end,
+								},
+							}
+						end),
+						ui.text {
+							-- A failure gives its place to the log.
+							field(function(value) return if value.stage == "failed" then nil else value.version end),
+							literal = true,
+							grow = 1,
+							basis = 0,
+							min_w = 0,
+							truncate = true,
+							align = "right",
+							color = "$text.tertiary",
+							text_size = SMALL,
+						},
+						ui.show(is_stage("failed"), function(): Node
+							return ui.row {
+								mr = -label_inset,
+								shrink = 0,
+								Action {
+									id = "update-log", text = "Ver registro", tone = "inline", rounded = "$radius.md",
+									on_click = function() opts.dispatch("open_update_log") end,
+								},
+							}
+						end),
+					},
+					-- Last, so its button never lands where the refused one was pressed.
 					ui.column {
 						id = "update-status",
 						role = "status",
 						live = "polite",
+						w_full = true,
 						ui.show(function(): boolean return refusal() ~= "" end, function(): Node
 							return ui.column {
+								w_full = true,
 								gap = "$space.3",
-								pb = "$space.5",
+								pt = "$space.5",
 								items = "end",
 								ui.text { refusal, w_full = true, wrap = true, color = "$text.secondary", text_size = SMALL },
 								Action {
@@ -269,34 +310,9 @@ return function(opts: {
 							}
 						end),
 					},
-					ui.row {
-						items = "center",
-						gap = "$space.3",
-						ui.text {
-							field(function(value) return value.version end),
-							literal = true,
-							grow = 1,
-							basis = 0,
-							min_w = 0,
-							truncate = true,
-							color = "$text.tertiary",
-							text_size = SMALL,
-						},
-						ui.show(is_stage("failed"), function(): Node
-							return Action {
-								id = "update-log", text = "Ver registro", rounded = "$radius.md",
-								on_click = function() opts.dispatch("open_update_log") end,
-							}
-						end),
-						ui.show(function(): boolean return intent() ~= "" end, function(): Node
-							return Action {
-								id = "update-action", text = action, tone = "primary", rounded = "$radius.md",
-								on_click = function() opts.dispatch(intent()) end,
-							}
-						end),
-					},
 				},
 			}
 		end,
 	}
+	return ui.div { w = Metrics.sidebar_row(), h = Metrics.sidebar_row(), shrink = 0, popover }
 end

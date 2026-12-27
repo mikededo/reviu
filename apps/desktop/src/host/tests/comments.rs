@@ -224,16 +224,15 @@ fn an_update_cannot_restart_over_unsaved_comment_text_and_close_flushes_the_save
         app.error(),
     );
     assert!(app.shown(refusal));
-    assert_eq!(app.bounds("update-action"), rail_restart);
     let override_button = app.bounds("update-restart-anyway");
-    assert!(override_button.y + override_button.height <= rail_restart.y);
+    assert!(override_button.y >= rail_restart.y + rail_restart.height);
     desktop.apply(Msg::UpdateBuildFinished { succeeded: false });
     assert_eq!(
         reviu_core::app::view::update_notice(&desktop.state.borrow()),
         Some(reviu_core::app::state::UpdateNotice::Failed)
     );
     app.frames(2);
-    assert_eq!(app.bounds("update-action"), rail_restart);
+    assert_eq!(app.bounds("update-restart-anyway"), override_button);
     app.click("sidebar-reopen");
     assert!(app.wait_until(|app| app.shown("update-button") && !app.shown("rail-update-button")));
     desktop.apply(Msg::UpdateRestartCancelled);
@@ -246,13 +245,11 @@ fn an_update_cannot_restart_over_unsaved_comment_text_and_close_flushes_the_save
         first_value(&app.ui, input).as_deref(),
         Some("Conservar este comentario")
     );
-    // Refused, the reason grows the notice upwards: «Reiniciar» stays put.
+    // A second press where «Reiniciar» was must not discard the text.
     app.click("update-action");
     assert!(app.wait_until(|app| app.shown(refusal)));
-    assert_eq!(app.bounds("update-action"), restart);
     let override_button = app.bounds("update-restart-anyway");
-    assert!(override_button.y + override_button.height <= restart.y);
-    // The reason is announced from the status before the button.
+    assert!(override_button.y >= restart.y + restart.height);
     let status = app.find("update-status").unwrap();
     assert!(
         app.ui

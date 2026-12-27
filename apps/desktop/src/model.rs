@@ -60,7 +60,6 @@ fn update_details_value(details: Option<&UpdateDetails>) -> Value {
             optional_text(details.target.as_ref().map(|id| id.as_str())),
         ),
         ("title", Value::from(details.title)),
-        ("hint", Value::from(details.hint)),
         ("version", optional_text(details.version.as_deref())),
         ("message", optional_text(details.message.as_deref())),
         (

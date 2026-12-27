@@ -57,7 +57,7 @@ impl From<UpdateCommits> for ReleaseNotes {
         let expand = sections
             .iter()
             .any(|section| section.items.len() > HIGHLIGHTS_PER_SECTION)
-            .then(|| format!("Ver los {visible} cambios"));
+            .then(|| format!("Ver los {visible}"));
         let internal = match (sections.is_empty(), count) {
             (false, 0) => None,
             (false, 1) => Some("y 1 cambio interno más".into()),
@@ -154,43 +154,35 @@ pub struct UpdateDetails {
     pub refusal: Option<&'static str>,
     pub target: Option<CommitId>,
     pub title: &'static str,
-    /// What happens next, or what the reader can do meanwhile.
-    pub hint: &'static str,
     pub version: Option<String>,
     pub message: Option<String>,
     pub notes: Option<Arc<ReleaseNotes>>,
 }
 
 pub fn details(state: &AppState) -> Option<UpdateDetails> {
-    let (stage, title, hint, action) = match (state.installed_update.is_some(), state.update_notice)
-    {
+    let (stage, title, action) = match (state.installed_update.is_some(), state.update_notice) {
         (true, _) => (
             UpdateStage::Ready,
             "Actualización lista",
-            "Reinicia Reviu para usarla",
             Some(("Reiniciar", UpdateIntent::Restart)),
         ),
         (false, Some(UpdateNotice::Available)) => (
             UpdateStage::Available,
-            "Nueva versión disponible",
-            "Puedes seguir trabajando mientras se instala",
+            "Nueva versión",
             Some(("Actualizar", UpdateIntent::Install)),
         ),
-        (false, Some(UpdateNotice::Updating)) => (
-            UpdateStage::Updating,
-            "Actualizando Reviu",
-            "Puedes seguir trabajando",
-            None,
-        ),
+        (false, Some(UpdateNotice::Updating)) => {
+            (UpdateStage::Updating, "Actualizando Reviu", None)
+        }
         (false, Some(UpdateNotice::Failed)) => (
             UpdateStage::Failed,
             "No se pudo actualizar",
-            "Sigues en la versión anterior",
             Some(("Reintentar", UpdateIntent::Install)),
         ),
         (false, None) => return None,
     };
     let label = match stage {
+        UpdateStage::Available => "Nueva versión disponible",
         UpdateStage::Ready => "Reviu actualizado: reinicia para usarlo",
         _ => title,
     };
@@ -227,7 +219,6 @@ pub fn details(state: &AppState) -> Option<UpdateDetails> {
         refusal,
         target: target.cloned(),
         title,
-        hint,
         version,
         message,
         notes,
@@ -317,7 +308,7 @@ mod tests {
         subjects.push("feat: add");
         let notes = ReleaseNotes::from(commits(&subjects));
         assert_eq!(notes.sections[1].items.len(), 5);
-        assert_eq!(notes.expand.as_deref(), Some("Ver los 6 cambios"));
+        assert_eq!(notes.expand.as_deref(), Some("Ver los 6"));
         let short = ReleaseNotes::from(commits(&["fix: a", "fix: b", "fix: c", "feat: d"]));
         assert_eq!(short.expand, None);
     }
@@ -336,7 +327,8 @@ mod tests {
             )
             .is_empty()
         );
-        assert_eq!(details(&state).unwrap().title, "Nueva versión disponible");
+        assert_eq!(details(&state).unwrap().title, "Nueva versión");
+        assert_eq!(details(&state).unwrap().label, "Nueva versión disponible");
         let open = |state: &mut AppState| update(state, Msg::UpdateDetailsRequested(3600));
         assert_eq!(
             open(&mut state),

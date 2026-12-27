@@ -8,7 +8,7 @@ use zgx_script::testing::TestApp;
 
 #[test]
 fn short_update_notes_still_count_the_internal_changes() {
-    use super::{harness, mount_shell_at};
+    use super::{harness, mount_shell_at, quad_style};
     use reviu_core::app::{state::Msg, updates::UpdateCommits};
     use reviu_core::domain::workspace::CommitId;
 
@@ -44,6 +44,18 @@ fn short_update_notes_still_count_the_internal_changes() {
         app.bounds("update-details-panel").x,
         app.bounds("sidebar-search").x,
         "the panel starts where the sidebar's rows do"
+    );
+    let settings = app.bounds("settings-btn");
+    let panel = app.bounds("update-details-panel");
+    assert_eq!(
+        panel.x + panel.width,
+        settings.x + settings.width,
+        "the panel ends where the sidebar's rows do"
+    );
+    assert_eq!(
+        quad_style(&mut app, "update-details-panel").map(|quad| quad.fill.3),
+        Some(255),
+        "macOS shows its own light material behind a popover that is not opaque"
     );
     assert_eq!(app.error(), None);
 }
@@ -99,7 +111,7 @@ fn update_details_stay_anchored_and_keep_restart_clickable() {
             "Keep drafts",
             "Rendimiento",
             "Speed up step 2",
-            "Ver los 51 cambios",
+            "Ver los 51",
         ]
         .iter()
         .all(|text| texts.iter().any(|shown| shown == text))
