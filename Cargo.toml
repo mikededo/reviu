@@ -24,3 +24,5 @@ lto = "thin"
 
 [patch.crates-io]
 wgpu-hal = { git = "https://github.com/zeronsh/zgx", rev = "c968d019a086c375b345ebcec71b0d2d85b5cc93" }
+# Without it ⌘Q leaves without asking the window (`on_close_requested`).
+winit = { git = "https://github.com/zeronsh/zgx", rev = "c968d019a086c375b345ebcec71b0d2d85b5cc93" }

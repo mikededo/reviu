@@ -25,6 +25,7 @@ What is still unchecked and what Reviu knowingly does not do. How a check was do
 
 - Stack discovery uses local Git branches and worktree tips, or local jj bookmarks and workspaces. It stops at forks and hides the indicator on a merge in the active ancestry or when the graph query exceeds 4096 commits. Only the active workspace includes uncommitted edits.
 - T3 can take a message as an answer if the thread starts waiting between Reviu's check and the send. Reviu reports it and keeps the drafts.
+- Logging out, restarting or shutting down the Mac closes Reviu without asking about unsaved text: zgx never holds the end of a session.
 - Until the first context expansion reads the base file, the tail control may show without a count.
 - A comment range stays on one side of a single hunk.
 - In the light theme tertiary text reaches 4.5:1 on resting surfaces only. Over a hover or pressed fill it falls to between 3.9:1 and 4.4:1; secondary text stays above 4.9:1 on every fill.

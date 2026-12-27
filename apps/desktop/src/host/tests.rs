@@ -1910,6 +1910,20 @@ fn an_update_cannot_restart_after_a_guide_rules_write_fails() {
     desktop.shutdown();
 }
 
+/// crates.io's winit lets ⌘Q leave without asking the window.
+#[test]
+fn quitting_asks_the_window_because_winit_is_the_one_in_zgx() {
+    let lock = include_str!("../../../../Cargo.lock");
+    let winit = lock
+        .split("[[package]]")
+        .find(|p| p.contains("name = \"winit\"\n"));
+    assert!(
+        winit
+            .unwrap()
+            .contains("source = \"git+https://github.com/zeronsh/zgx?")
+    );
+}
+
 #[test]
 fn close_flushes_guide_rules_and_waits_for_a_successful_acknowledgment() {
     let dir = std::env::temp_dir().join(format!("reviu-close-rules-{}", std::process::id()));
