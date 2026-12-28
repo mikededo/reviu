@@ -18,6 +18,6 @@ coarser instead of failing (`.refs/zgx/crates/zgx-gpu/src/lib.rs:3303-3307,9253-
 ## Source trace
 
 - `apps/desktop/ui/screens/home.luau`: `BACKDROP`, `draw_diff`, `home-backdrop`.
-- zgx `c968d019`, `crates/zgx-gpu/src/lib.rs`: a canvas of solid shapes is
+- zgx `09144063`, `crates/zgx-gpu/src/lib.rs`: a canvas of solid shapes is
   drawn as quads (`canvas_quads`, `13515-13560,24401-24590`); a layer is
   painted with `paint_layer` (`10809`).

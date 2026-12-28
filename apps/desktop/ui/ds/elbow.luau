@@ -4,9 +4,7 @@ local Metrics = require("./metrics")
 -- Where a connector turns, the corner is a quarter circle in the same opaque
 -- stroke. It is a box with one border width and one radius all round, clipped
 -- so only its left side, one horizontal side and the corner between them
--- show: zgx c968d019 gives a box corners of its own for a per-corner radius or
--- for a rounded box with borders per side, and once any box has them, every
--- later `ui.svg` draws at its intrinsic size.
+-- show.
 --
 -- `from = "above"` turns a line coming down into one going right (╰): `top` is
 -- where the arc starts, two radii above the horizontal line's bottom edge.
