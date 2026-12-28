@@ -206,9 +206,11 @@ fn point_on(app: &TestApp, name: &str) -> (f32, f32) {
     panic!("{name} is not painted");
 }
 
+/// The key `cmd` answers to: ⌘ on macOS, Control on Linux, where CI runs.
 fn command() -> Modifiers {
     Modifiers {
-        meta: true,
+        meta: cfg!(target_os = "macos"),
+        control: !cfg!(target_os = "macos"),
         ..Modifiers::default()
     }
 }
