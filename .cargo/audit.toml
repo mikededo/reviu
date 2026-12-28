@@ -1,2 +1,6 @@
 [advisories]
 informational_warnings = []
+# zbus cuts a program off from D-Bus. Only accesskit's Linux adapter, through
+# zgx, brings it, and Reviu ships for macOS, where it is not compiled. The fix is
+# in zbus 6.9.0, which no accesskit_unix accepts yet: remove this once one does.
+ignore = ["RUSTSEC-2026-0724"]
