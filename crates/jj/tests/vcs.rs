@@ -1599,6 +1599,46 @@ fn a_cached_patch_reads_back_as_the_rendered_diff_after_a_restart_and_follows_ed
 }
 
 #[test]
+fn a_diff_of_many_files_keeps_each_patch_with_its_file() {
+    if !jj_available() {
+        return;
+    }
+    let fixture = setup();
+    let root = &fixture.root;
+    let base = commit_all(root, "base");
+    let names: Vec<String> = (0..150)
+        .map(|index| format!("file-{index:03}.txt"))
+        .collect();
+    for name in &names {
+        fs::write(root.join(name), format!("text of {name}\n")).expect("write file");
+    }
+    let head = commit_all(root, "many files");
+
+    let cli = JjCli::new();
+    let repo = cli.repo(root).expect("repo");
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let diff = cli
+        .compare(
+            &repo,
+            find_workspace(&workspaces, "default"),
+            &base,
+            Some(&head),
+            Snapshot::Skip,
+        )
+        .expect("compare");
+
+    assert_eq!(paths(&diff), names);
+    for file in &diff.files {
+        assert!(
+            file.source_patch()
+                .is_some_and(|patch| patch.contains(&format!("+text of {}\n", file.path))),
+            "{}",
+            file.path
+        );
+    }
+}
+
+#[test]
 fn a_seen_file_stays_seen_after_rebasing_over_main_that_edited_the_same_file() {
     if !jj_available() {
         return;

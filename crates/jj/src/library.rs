@@ -106,6 +106,8 @@ const PREVIEW_MAX_BYTES: u64 = 8 * 1024 * 1024;
 // gix's delta cache keeps up to 64 bases, so reading only smaller files keeps
 // little.
 const OWN_STORE_FILE_BYTES: u64 = 1024 * 1024;
+const RENDER_THREADS: usize = 4;
+const RENDER_ENTRIES_PER_THREAD: usize = 32;
 
 type DiffKey = (JjCommitId, JjCommitId);
 
@@ -1380,7 +1382,7 @@ fn cached_git_diff(
         .collect();
     let expected = missing.len();
     let store = render_store(repo, store_path, &missing)?;
-    let rendered = git_diff_entries(&store, before, after, missing)?;
+    let rendered = git_diff_in_parallel(&store, before, after, missing)?;
     let fresh = split_sections(&rendered);
     if fresh.len() != expected {
         return Err(invalid(format!(
@@ -1406,6 +1408,53 @@ fn cached_git_diff(
         fingerprints.push(fingerprint);
     }
     Ok((patch, fingerprints))
+}
+
+/// jj renders each path on its own, so the parts join into the same text.
+fn git_diff_in_parallel(
+    store: &Arc<Store>,
+    before: &MergedTree,
+    after: &MergedTree,
+    mut entries: Vec<CopiesTreeDiffEntry>,
+) -> Result<String, PortError> {
+    let threads = std::thread::available_parallelism()
+        .map_or(1, usize::from)
+        .min(RENDER_THREADS);
+    let size = entries
+        .len()
+        .div_ceil(threads)
+        .max(RENDER_ENTRIES_PER_THREAD);
+    let mut parts = Vec::with_capacity(threads);
+    while entries.len() > size {
+        let rest = entries.split_off(size);
+        parts.push(std::mem::replace(&mut entries, rest));
+    }
+    if parts.is_empty() {
+        return git_diff_entries(store, before, after, entries);
+    }
+    std::thread::scope(|scope| {
+        let others: Vec<_> = parts
+            .into_iter()
+            .map(|part| {
+                std::thread::Builder::new()
+                    .spawn_scoped(scope, || git_diff_entries(store, before, after, part))
+            })
+            .collect();
+        let last = git_diff_entries(store, before, after, entries);
+        // Join them all before reporting an error: the scope panics if a thread
+        // nobody joined did.
+        let mut rendered: Vec<_> = others
+            .into_iter()
+            .map(|thread| {
+                thread
+                    .map_err(|error| invalid(error.to_string()))?
+                    .join()
+                    .map_err(|_| invalid("a diff thread stopped".into()))?
+            })
+            .collect();
+        rendered.push(last);
+        rendered.into_iter().collect()
+    })
 }
 
 fn git_diff_entries(
