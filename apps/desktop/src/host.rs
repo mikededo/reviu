@@ -42,6 +42,7 @@ pub(crate) const UNSAVED_FEEDBACK: &str = "unsaved feedback";
 pub(crate) const UNSAVED_GUIDE_RULES: &str = "unsaved guide rules";
 const DISPATCH_ACTION: &str = "app.dispatch";
 const FILE_SYNTAX_WORKERS: usize = 2;
+mod browser;
 mod drafts;
 mod feedback;
 mod find;
@@ -57,6 +58,9 @@ pub(crate) struct NoAnswers;
 
 #[cfg(test)]
 impl reviu_core::ports::AnswerStore for NoAnswers {}
+
+#[cfg(test)]
+pub(crate) use reviu_core::ports::NoPullRequests;
 
 #[cfg(test)]
 pub(crate) struct NoThreads;
@@ -272,6 +276,18 @@ pub(crate) fn install(
     host.function("files.line", call(Desktop::files_line));
     host.function("files.blame", call(Desktop::files_blame));
     markdown::register(host, &desktop, &call);
+    let weak = Rc::downgrade(&desktop);
+    host.async_action("pull_request.open", move |arg| {
+        let url = weak
+            .upgrade()
+            .and_then(|desktop| desktop.pull_request_link(&arg));
+        async move {
+            if let Some(url) = url {
+                browser::open(url).await;
+            }
+            Ok(Value::Nil)
+        }
+    });
     host.function("guide.syntax", |arg| guide_syntax(&arg));
     host.function("draft.trim", |body| {
         Value::from(as_text(&body).unwrap_or_default().trim())
@@ -1007,12 +1023,30 @@ impl Desktop {
         }
     }
 
+    fn pull_request_link(&self, arg: &Value) -> Option<String> {
+        let view = reviu_core::app::pull_request::dialog(&self.state.borrow())?;
+        let index = || usize::try_from(arg.field("index").and_then(as_u64)?).ok();
+        match as_text(arg.field("kind")?)? {
+            "pull_request" => view.url,
+            "check" => {
+                let (index, checks) = (index()?, view.checks?);
+                let mut rows = checks.open.into_iter().chain(checks.passed);
+                rows.find(|row| row.index == index)?.url
+            }
+            "issue" => view.issues?.rows.into_iter().nth(index()?)?.url,
+            _ => None,
+        }
+    }
+
     fn dispatch(&self, arg: Value) {
         match arg.field("kind").and_then(as_text) {
             Some("palette_click") => return self.click_palette_item(&arg),
             Some("names_ask") => return self.ask_name(&arg),
             Some("install_update") => return self.apply(Msg::UpdateRequested),
             Some("update_details") => return self.open_update_details(),
+            Some("open_pull_request") => {
+                return self.apply(Msg::OpenPullRequest(unix_now()));
+            }
             Some("keep_editing") => return self.keep_editing(),
             Some("close_anyway") => return self.close_anyway(),
             Some("open_update_log") => return self.open_update_log(),
@@ -1175,12 +1209,7 @@ impl Desktop {
         }
         let when = line
             .time
-            .map(|time| {
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |elapsed| elapsed.as_secs() as i64);
-                relative_time(time, now)
-            })
+            .map(|time| relative_time(time, unix_now()))
             .unwrap_or_default();
         Value::record([
             ("author", Value::from(line.author.as_str())),
@@ -2131,6 +2160,15 @@ impl Desktop {
                 });
                 continue;
             }
+            if let Effect::RefreshPullRequest { request, delay } = effect {
+                let results = self.results.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(delay);
+                    let now = unix_now();
+                    results.push(Reply::Msg(Msg::PullRequestDue { request, now }));
+                });
+                continue;
+            }
             if let Effect::Feedback(FeedbackEffect::Send { request, .. }) = &effect {
                 self.deliver_feedback(*request, effect);
                 continue;
@@ -2919,6 +2957,7 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
     let value = arg.field("value");
     match kind {
         "list_revisions" => Some(Msg::ListRevisions),
+        "close_pull_request" => Some(Msg::ClosePullRequest),
         "select_comparison" => {
             let value = value?;
             let comparison = match as_text(value.field("kind")?)? {
@@ -3452,6 +3491,12 @@ fn as_i32(value: &Value) -> Option<i32> {
         }
         _ => None,
     }
+}
+
+fn unix_now() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_secs() as i64)
 }
 
 fn as_u64(value: &Value) -> Option<u64> {

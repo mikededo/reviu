@@ -193,6 +193,7 @@ pub(crate) fn full_value_with_images(
         ("home", home_value(state)),
         ("header", header_value(state)),
         ("comparison", comparison_value(state)),
+        ("pull_request", pull_request_value(state)),
         (
             "code",
             code_value(state, code_version, rows_version, progress),
@@ -380,6 +381,121 @@ fn comparison_value(state: &AppState) -> Value {
         ("checkout", optional_text(checkout.map(|id| id.as_str()))),
         ("revisions_state", Value::from(history)),
         ("revisions", Value::List(revisions.into())),
+    ])
+}
+
+pub(crate) fn pull_request_value(state: &AppState) -> Value {
+    use reviu_core::app::pull_request::{ButtonView, CheckView, DialogView};
+    fn check_row(row: &CheckView) -> Value {
+        Value::record([
+            ("index", count(row.index)),
+            ("name", Value::from(row.name.as_str())),
+            ("note", Value::from(row.note.as_str())),
+            ("accessible", Value::from(row.accessible.as_str())),
+            ("state", Value::from(row.state)),
+            ("url", optional_text(row.url.as_deref())),
+        ])
+    }
+    fn button_value(button: &ButtonView) -> Value {
+        Value::record([
+            ("label", Value::from(button.label.as_str())),
+            ("accessible", Value::from(button.accessible.as_str())),
+            ("merged", Value::Bool(button.merged)),
+        ])
+    }
+    fn dialog_value(view: &DialogView) -> Value {
+        let checks = view.checks.as_ref().map_or(Value::Nil, |checks| {
+            Value::record([
+                ("title", Value::from(checks.title)),
+                ("count", Value::from(checks.count.as_str())),
+                (
+                    "open",
+                    Value::List(checks.open.iter().map(check_row).collect()),
+                ),
+                (
+                    "passed",
+                    Value::List(checks.passed.iter().map(check_row).collect()),
+                ),
+                (
+                    "passed_label",
+                    optional_text(checks.passed_label.as_deref()),
+                ),
+            ])
+        });
+        let reviews = view.reviews.as_ref().map_or(Value::Nil, |reviews| {
+            Value::record([
+                ("title", Value::from(reviews.title)),
+                (
+                    "rows",
+                    Value::List(
+                        reviews
+                            .rows
+                            .iter()
+                            .map(|row| {
+                                Value::record([
+                                    ("who", Value::from(row.who.as_str())),
+                                    ("verdict", Value::from(row.verdict)),
+                                    ("pending", Value::Bool(row.pending)),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+            ])
+        });
+        let issues = view.issues.as_ref().map_or(Value::Nil, |issues| {
+            Value::record([
+                ("title", Value::from(issues.title)),
+                (
+                    "rows",
+                    Value::List(
+                        issues
+                            .rows
+                            .iter()
+                            .map(|row| {
+                                Value::record([
+                                    ("index", count(row.index)),
+                                    ("number", Value::from(row.number.as_str())),
+                                    ("url", optional_text(row.url.as_deref())),
+                                ])
+                            })
+                            .collect(),
+                    ),
+                ),
+            ])
+        });
+        Value::record([
+            ("title", Value::from(view.title.as_str())),
+            ("number", Value::from(view.number.as_str())),
+            ("state_label", Value::from(view.state_label)),
+            ("merged", Value::Bool(view.merged)),
+            ("byline", Value::from(view.byline.as_str())),
+            ("additions", Value::Num(view.additions as f64)),
+            ("deletions", Value::Num(view.deletions as f64)),
+            ("distance", optional_text(view.distance.as_deref())),
+            ("not_updated", optional_text(view.not_updated)),
+            ("url", optional_text(view.url.as_deref())),
+            ("open_label", Value::from(view.open_label)),
+            (
+                "body",
+                Value::record([
+                    ("text", Value::from(view.body.text.as_str())),
+                    ("formatted", Value::Bool(view.body.formatted)),
+                    ("blank", Value::Bool(view.body.blank)),
+                ]),
+            ),
+            ("checks", checks),
+            ("reviews", reviews),
+            ("issues", issues),
+            ("destination_title", Value::from(view.destination_title)),
+            ("destination", Value::from(view.destination.as_str())),
+        ])
+    }
+    let button = reviu_core::app::pull_request::button(state);
+    let dialog = reviu_core::app::pull_request::dialog(state);
+    Value::record([
+        ("button", button.as_ref().map_or(Value::Nil, button_value)),
+        ("dialog", dialog.as_ref().map_or(Value::Nil, dialog_value)),
     ])
 }
 

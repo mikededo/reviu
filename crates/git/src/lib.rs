@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 use reviu_core::domain::diff::{Diff, fnv1a_64, parse_git_patch};
 use reviu_core::domain::files::{BlameLine, FileBlame, FileContent, MAX_FILE_BYTES};
+use reviu_core::domain::pull_request::Distance;
 use reviu_core::domain::workspace::{
     ChangeId, CommitId, DiffRange, HistoryCommit, RefsVersion, Repo, RepoPath, Revision,
     StackGraph, StackNode, Workspace, WorkspaceLayout, workspace_layout,
@@ -1452,6 +1453,49 @@ impl Vcs for GitCli {
         ];
         let stdout = self.run(&ws.path, &args)?;
         parse_revision_log(&stdout)
+    }
+
+    fn branches(&self, ws: &Workspace) -> Result<Vec<String>, PortError> {
+        let args = ["symbolic-ref", "-q", "--short", "HEAD"];
+        let output = self.output(&ws.path, &args)?;
+        if !output.status.success() {
+            return Ok(Vec::new());
+        }
+        let branch = self.decode(&ws.path, &args, output)?.trim().to_string();
+        let work = tempfile::tempdir()?;
+        if let Some(trunk) = self.resolved_history(&ws.path, work.path())?.trunk_ref
+            && self.trunk_name(&ws.path, trunk)? == branch
+        {
+            return Ok(Vec::new());
+        }
+        Ok(vec![branch])
+    }
+
+    fn distance(&self, ws: &Workspace, published: &CommitId) -> Result<Distance, PortError> {
+        let published = validated_oid(published, "published")?;
+        let Some(head) = self.head_commit(&ws.path)? else {
+            return Ok(Distance::Different);
+        };
+        let args = ["merge-base", "--is-ancestor", published, &head];
+        if !self.output(&ws.path, &args)?.status.success() {
+            return Ok(Distance::Different);
+        }
+        let range = format!("{published}..{head}");
+        let count = self.run(&ws.path, &["rev-list", "--count", &range, "--"])?;
+        let ahead = count
+            .trim()
+            .parse()
+            .map_err(|_| PortError::InvalidData(format!("git counted `{}`", count.trim())))?;
+        if ahead > 0 {
+            return Ok(Distance::Ahead(ahead));
+        }
+        let context = self.worktree_context(&ws.path)?;
+        let current = self.worktree_head(&ws.path, &context)?;
+        Ok(if current.as_str() == head {
+            Distance::Same
+        } else {
+            Distance::LocalChanges
+        })
     }
 
     fn compare(

@@ -5501,6 +5501,7 @@ dependencies = [
  "pulldown-cmark",
  "reviu-core",
  "reviu-git",
+ "reviu-github",
  "reviu-jj",
  "reviu-names",
  "reviu-store",
@@ -5520,6 +5521,18 @@ dependencies = [
  "gix",
  "reviu-core",
  "rustix 1.1.7",
+ "tempfile",
+]
+
+[[package]]
+name = "reviu-github"
+version = "0.1.0"
+dependencies = [
+ "jiff",
+ "reviu-core",
+ "reviu-process",
+ "serde",
+ "serde_json",
  "tempfile",
 ]
 
@@ -5553,6 +5566,14 @@ dependencies = [
 ]
 
 [[package]]
+name = "reviu-process"
+version = "0.1.0"
+dependencies = [
+ "rustix 1.1.7",
+ "tempfile",
+]
+
+[[package]]
 name = "reviu-store"
 version = "0.1.0"
 dependencies = [
@@ -5568,7 +5589,7 @@ name = "reviu-t3"
 version = "0.1.0"
 dependencies = [
  "reviu-core",
- "rustix 1.1.7",
+ "reviu-process",
  "serde",
  "serde_json",
  "tempfile",

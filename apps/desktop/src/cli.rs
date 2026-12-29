@@ -990,6 +990,7 @@ mod tests {
             guides: store.clone() as Arc<dyn GuideStore>,
             answers: store.clone() as Arc<dyn AnswerStore>,
             threads: Arc::new(NoThreads) as Arc<dyn Threads>,
+            pull_requests: Arc::new(reviu_core::ports::NoPullRequests),
             settings: store.clone() as Arc<dyn SettingsStore>,
             config: Arc::new(crate::project::MemoryConfig::default()),
             launcher: Arc::new(crate::project::MacLauncher),

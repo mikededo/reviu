@@ -18,7 +18,7 @@ use reviu_core::ports::{
 use zgx_script::ScriptHost;
 use zgx_script::testing::TestApp;
 
-use super::{Desktop, NoAnswers, NoThreads, install};
+use super::{Desktop, NoAnswers, NoPullRequests, NoThreads, install};
 
 const FIXTURE: &str = r#"
 local store = ui.shared("app.model", nil :: any)
@@ -454,6 +454,7 @@ fn mount_with_config(
         guides: Arc::new(FakeGuides) as Arc<dyn GuideStore>,
         answers: Arc::new(NoAnswers),
         threads: Arc::new(NoThreads) as Arc<dyn Threads>,
+        pull_requests: Arc::new(NoPullRequests),
         settings: settings as Arc<dyn SettingsStore>,
         config,
         launcher: Arc::new(crate::project::MacLauncher),

@@ -25,7 +25,7 @@ use zgx::scene::{Insets, NodeKind, Rect};
 use zgx_script::testing::TestApp;
 use zgx_script::{ScriptHost, Value};
 
-use super::{Desktop, NoAnswers, NoThreads, install};
+use super::{Desktop, NoAnswers, NoPullRequests, NoThreads, install};
 
 const FIXTURE: &str = r#"
 local store = ui.shared("app.model", nil :: any)
@@ -850,6 +850,7 @@ struct Harness {
     guides: Option<Arc<dyn GuideStore>>,
     answers: Option<Arc<FakeAnswers>>,
     threads: Option<Arc<dyn Threads>>,
+    pull_requests: Option<Arc<dyn reviu_core::ports::PullRequests>>,
     log: Log,
 }
 
@@ -870,6 +871,9 @@ impl Harness {
                 .threads
                 .clone()
                 .unwrap_or_else(|| Arc::new(NoThreads) as Arc<dyn Threads>),
+            pull_requests: self.pull_requests.clone().unwrap_or_else(|| {
+                Arc::new(NoPullRequests) as Arc<dyn reviu_core::ports::PullRequests>
+            }),
             settings: self.settings.clone(),
             config: Arc::new(crate::project::MemoryConfig::default()),
             launcher: Arc::new(crate::project::MacLauncher),
@@ -1030,6 +1034,7 @@ fn harness() -> Harness {
         guides: None,
         answers: None,
         threads: None,
+        pull_requests: None,
         log,
     }
 }
@@ -5982,6 +5987,8 @@ mod home;
 #[path = "tests/model.rs"]
 mod model;
 mod names;
+#[path = "tests/pull_request.rs"]
+mod pull_request;
 #[path = "tests/seen.rs"]
 mod seen;
 #[path = "tests/settings.rs"]

@@ -13,6 +13,7 @@ use std::sync::{Arc, Mutex};
 
 use reviu_core::domain::diff::Diff;
 use reviu_core::domain::files::{FileBlame, FileContent, MAX_FILE_BYTES};
+use reviu_core::domain::pull_request::Distance;
 use reviu_core::domain::workspace::{
     CommitId, HistoryCommit, RefsVersion, Repo, RepoPath, StackGraph, Workspace, WorkspaceLayout,
 };
@@ -201,6 +202,14 @@ impl Vcs for JjCli {
             preview(diff);
         }
         prepared.full()
+    }
+
+    fn branches(&self, ws: &Workspace) -> Result<Vec<String>, PortError> {
+        self.library.branches(ws)
+    }
+
+    fn distance(&self, ws: &Workspace, published: &CommitId) -> Result<Distance, PortError> {
+        self.library.distance(ws, published)
     }
 
     fn list_revisions(&self, ws: &Workspace) -> Result<Vec<HistoryCommit>, PortError> {

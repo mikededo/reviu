@@ -28,7 +28,7 @@ fn workspace_dependencies_point_inward() {
             let name = dependency["name"].as_str().unwrap();
             let internal = packages.iter().any(|other| other["name"] == name);
             assert!(
-                !internal || name == "reviu-core",
+                !internal || matches!(name, "reviu-core" | "reviu-process"),
                 "{owner} cannot depend on {name}"
             );
             assert!(

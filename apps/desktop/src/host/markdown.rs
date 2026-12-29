@@ -108,7 +108,7 @@ pub(super) fn register<F: Fn(Value) -> Value + 'static>(
         });
         async move {
             if let Some(url) = url {
-                let _ = zgx_desktop::open_url(url).await;
+                super::browser::open(url).await;
             }
             Ok(Value::Nil)
         }

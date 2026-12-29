@@ -6,6 +6,7 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, SystemTime};
 
 use reviu_core::domain::diff::{Diff, FileStatus, LineKind, fnv1a_64};
+use reviu_core::domain::pull_request::Distance;
 use reviu_core::domain::workspace::{BookmarkLevel, CommitId, Workspace, WorkspaceBookmarks};
 use reviu_core::ports::{PortError, Snapshot, Vcs};
 use reviu_git::GitCli;
@@ -2350,4 +2351,55 @@ fn the_refs_version_moves_with_a_branch_and_not_with_a_read() {
     assert_ne!(moved, created, "a moved branch");
     run_git(&root, &["branch", "-D", "level"]);
     assert_eq!(version(), first, "deleting it restores the old refs");
+}
+
+#[test]
+fn branches_and_distance_follow_the_checked_out_branch() {
+    if !git_available() {
+        return;
+    }
+    let temp = tempfile::tempdir().expect("temp dir");
+    let root = init_repo(&temp, "repo", "main");
+    let cli = GitCli::new();
+    let repo = cli.repo(&root).expect("repo");
+    let commit = |text: &str| {
+        write_file(&root, "file.txt", text);
+        CommitId::new(commit_all(&root, text))
+    };
+    commit("base");
+    let read = |published: &CommitId| {
+        let workspaces = cli.workspaces(&repo).expect("workspaces");
+        let ws = find_workspace(&workspaces, &root);
+        (
+            cli.branches(ws).expect("branches"),
+            cli.distance(ws, published).expect("distance"),
+        )
+    };
+    let unknown = CommitId::new("1".repeat(40));
+    assert_eq!(
+        read(&unknown),
+        (vec![], Distance::Different),
+        "on the trunk"
+    );
+
+    run_git(&root, &["checkout", "-q", "-b", "feature"]);
+    let published = commit("published");
+    run_git(&root, &["branch", "archive"]);
+    let feature = vec!["feature".to_string()];
+    assert_eq!(read(&published), (feature.clone(), Distance::Same));
+    write_file(&root, "file.txt", "local");
+    assert_eq!(read(&published), (feature.clone(), Distance::LocalChanges));
+    let rewritten = commit("second");
+    assert_eq!(read(&published), (feature.clone(), Distance::Ahead(1)));
+
+    run_git(&root, &["checkout", "-q", "main"]);
+    write_file(&root, "other.txt", "other");
+    commit_all(&root, "on main");
+    run_git(&root, &["checkout", "-q", "feature"]);
+    run_git(&root, &["merge", "-q", "--no-edit", "main"]);
+    assert_eq!(read(&published), (feature.clone(), Distance::Ahead(3)));
+    run_git(&root, &["reset", "-q", "--hard", published.as_str()]);
+    assert_eq!(read(&rewritten), (feature, Distance::Different));
+    run_git(&root, &["checkout", "-q", "--detach"]);
+    assert_eq!(read(&published), (vec![], Distance::Same));
 }

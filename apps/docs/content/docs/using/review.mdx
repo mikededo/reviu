@@ -39,6 +39,14 @@ The answer opens in a box under that line, so the diff stays where it was, and u
 
 **Código** shows the full repository at the workspace's revision, for the times a diff is not enough. A `.md` or `.markdown` file opens with its format, and the switch in its header changes between **Formato** and **Texto**; the choice is remembered like the other view preferences. Documents over 256 KiB, 5,120 lines, or 20,000 characters on one line open as text, without a switch, and so do tables with more than 64 columns or about 32,000 cells. Formatting keeps prose to a reading measure, lets tables and code scroll sideways, and highlights code blocks of up to 64 KiB in known languages. YAML front matter with a closing delimiter appears as a quiet code block. Up to eight local images (4 MiB each) can be shown; remote images show their alternative text. Links to files in the checkout open in **Código**. Only `http` and `https` links open outside Reviu. In **Cambios**, **Ver con formato** appears when **Código** reads the comparison's right side. That action and asking for blame (which switches to text) affect only the open tab, not your saved preference.
 
+## Read its pull request
+
+When the workspace's branch has a pull request on GitHub, the header shows its number, such as **#214**. Click it to read the description beside the checks, the reviews, the issue it closes and its target branch. Failed and running checks come first, and the ones that passed are folded. A check, an issue or **Abrir en GitHub** opens in the browser.
+
+While the pull request is open or a draft, the line under the title warns you when what you are reading is not what is on GitHub: **2 commits sin subir**, **Cambios sin subir**, or **No coincide con el workspace** when history was rewritten or somebody else pushed.
+
+Reviu reads the pull request with GitHub's `gh` command and never changes it. It reads again when you open the dialog and, while the pull request is open, every 30 seconds or so until you close it. If a reading fails, the last one stays with **No se pudo actualizar**. There is no button when `gh` is missing or signed out, or when the pull request comes from a fork.
+
 ## Mark what you have read
 
 Reviu keeps two marks apart on purpose.

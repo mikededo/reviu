@@ -79,6 +79,7 @@ export type HeaderModel = {
 
 export type Model = {
 	comparison: { loading: boolean, stack: Stack.Model?, shown_since_label: string? }?,
+	pull_request: { button: { label: string, accessible: string, merged: boolean }? }?,
 	theme: "dark" | "light",
 	route: "home" | "workspace",
 	tab: string?,
@@ -596,6 +597,54 @@ local function header_view(
 			local data = read().comparison
 			return if data then data.stack else nil
 		end, dispatch),
+		ui.show(function(): boolean
+			local p = read().pull_request
+			return p ~= nil and p.button ~= nil
+		end, Button {
+			id = "workspace-pr",
+			label = function(): string
+				local p = read().pull_request
+				return if p ~= nil and p.button ~= nil then p.button.accessible else ""
+			end,
+			on_click = function()
+				dispatch("open_pull_request")
+			end,
+			h = 22,
+			cursor = "pointer",
+			hover = { bg = "$hover" },
+			active = { bg = "$pressed" },
+			focus = { outline = 2, outline_color = "$focus.ring", outline_offset = 1 },
+			shrink = 0,
+			px = "$space.4",
+			py = 0,
+			gap = "$space.2",
+			items = "center",
+			justify = "center",
+			bg = "$background",
+			border = 1,
+			border_color = "$border",
+			ui.show(function(): boolean
+				local p = read().pull_request
+				return p ~= nil and p.button ~= nil and p.button.merged
+			end, function(): Node
+				return Icon.view("git-merge", 12, "$success")
+			end, function(): Node
+				return Icon.view("git-pull-request", 12, "$text.secondary")
+			end),
+			ui.text {
+				function(): string
+					local p = read().pull_request
+					return if p ~= nil and p.button ~= nil then p.button.label else ""
+				end,
+				literal = true,
+				shrink = 0,
+				font = "$font.mono",
+				weight = "$font.weight.light",
+				text_size = "$font.size.xs",
+				line_height = 14,
+				color = "$text.secondary",
+			},
+		}),
 		ui.div { grow = 1, min_w = 0 },
 		layout_control(read, dispatch),
 		actions,

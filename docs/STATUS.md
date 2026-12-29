@@ -19,7 +19,8 @@ What is still unchecked and what Reviu knowingly does not do. How a check was do
 
 - Reach set-apart files without changing settings, as Geld's «N archivos ocultos · Mostrar» row does.
 - Custom themes as files in `~/.reviu/themes/`, next to the config.
-- Thread state in the header: whether the agent is working, links to the issue and the pull request.
+- The pull request’s conversation in its dialog, with each comment linked to its line in the diff.
+- Thread state in the header: whether the agent is working, with a link to the thread.
 
 ## Known limits
 
@@ -42,6 +43,10 @@ What is still unchecked and what Reviu knowingly does not do. How a check was do
 - The check ignores one vulnerability, RUSTSEC-2026-0724 in `zbus`: only accesskit's Linux adapter uses it, and macOS builds do not compile it. Remove the exception from `.cargo/audit.toml` when zgx moves to an accesskit that accepts `zbus` 6.9.0.
 - A definition is certain only when the code proves it: a local, a relative import, or a declaration of the same file. Members, package imports, path aliases, and Rust, Swift and Luau across files match by name and say so.
 - In a Git checkout, a question about names reads files with local changes as they are on disk then. If they changed after the diff loaded, a line can be off until the refresh. Files stored in another encoding are not searched.
+
+- The pull request button follows the branch the workspace is on, not the stack level being compared. Pull requests from forks, and jj repositories without a colocated Git one, show no button ([ADR 0016](adr/0016-read-pull-requests-through-gh.md)).
+- A pull request opened while its workspace is on screen shows after leaving the workspace and coming back.
+- Images in a pull request’s description show only their alternative text. A pull request with more than 100 checks counts the first 100, which is what `gh` gives. A branch name shared with 30 newer pull requests from forks hides the repository’s own, the same limit as `gh pr view`.
 
 ## Installed builds
 

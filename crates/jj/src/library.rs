@@ -80,6 +80,7 @@ use reviu_core::domain::diff::Diff as ReviewDiff;
 use reviu_core::domain::diff::{fnv1a_64, parse_git_patch_with_fingerprints};
 use reviu_core::domain::files::BlameLine;
 use reviu_core::domain::files::{FileBlame, FileContent, MAX_FILE_BYTES};
+use reviu_core::domain::pull_request::Distance;
 use reviu_core::domain::workspace::ChangeId;
 use reviu_core::domain::workspace::CommitId;
 use reviu_core::domain::workspace::DiffRange;
@@ -405,6 +406,22 @@ impl Library {
     ) -> Result<Vec<HistoryCommit>, PortError> {
         self.with_repo(&workspace.path, Snapshot::Skip, |session| {
             session.revisions(Head::from(workspace))
+        })
+    }
+
+    pub(super) fn branches(&self, workspace: &ReviewWorkspace) -> Result<Vec<String>, PortError> {
+        self.with_repo(&workspace.path, Snapshot::Skip, |session| {
+            session.branches(Head::from(workspace))
+        })
+    }
+
+    pub(super) fn distance(
+        &self,
+        workspace: &ReviewWorkspace,
+        published: &CommitId,
+    ) -> Result<Distance, PortError> {
+        self.with_repo(&workspace.path, Snapshot::Skip, |session| {
+            session.distance(Head::from(workspace), published)
         })
     }
 
@@ -890,6 +907,49 @@ impl Session {
                 })
             })
             .collect()
+    }
+
+    fn branches(&self, head: Head<'_>) -> Result<Vec<String>, PortError> {
+        let head = head.expression();
+        let nearest = self.commits(&format!("heads((trunk()..{head}) & bookmarks())"))?;
+        let mut names = Vec::new();
+        for commit in nearest {
+            names.extend(local_bookmarks(&self.repo, commit.id())?);
+        }
+        Ok(names)
+    }
+
+    fn distance(&self, head: Head<'_>, published: &CommitId) -> Result<Distance, PortError> {
+        let checkout = matches!(head, Head::WorkingCopy);
+        let head = head.expression();
+        // Not `exactly`, which fails when the commit was never fetched.
+        let published = super::validated_oid(published, "published")?;
+        let published = format!("commit_id(\"{published}\")");
+        if self
+            .commits(&format!("present({published}) & ::{head}"))?
+            .is_empty()
+        {
+            return Ok(Distance::Different);
+        }
+        let tip = self.single(&head)?;
+        // An empty working copy without a description is only where the next change goes.
+        let unwritten = checkout
+            && tip.description().is_empty()
+            && tip.parent_ids().len() == 1
+            && tip
+                .is_empty(self.repo.index())
+                .block_on()
+                .map_err(repo_error)?;
+        let ahead = self
+            .commits(&format!("{published}..{head}"))?
+            .iter()
+            .filter(|commit| !(unwritten && commit.id() == tip.id()))
+            .count();
+        Ok(if ahead > 0 {
+            Distance::Ahead(ahead)
+        } else {
+            Distance::Same
+        })
     }
 
     fn layout(&mut self) -> Result<WorkspaceLayout, PortError> {

@@ -2,6 +2,7 @@ use super::*;
 use reviu_core::app::file_tree::TreeRow;
 use reviu_core::app::palette::PaletteState;
 use reviu_core::app::projects::{ProjectOverview, ProjectSlot};
+use reviu_core::app::pull_request::{self, ButtonView, DialogView};
 use reviu_core::app::stack::Stack;
 use reviu_core::app::state::OpenWorkspace;
 use reviu_core::app::state::guide::{GuideLoad, ResolvedGuide};
@@ -29,6 +30,7 @@ pub(crate) enum Section {
     Home,
     Header,
     Comparison,
+    PullRequest,
     Code,
     ReviewFooter,
     Guide,
@@ -91,6 +93,7 @@ struct CachedModel {
     home: Cached<HomeInput>,
     header: Cached<HeaderInput>,
     comparison: Cached<ComparisonInput>,
+    pull_request: Cached<PullRequestInput>,
     code: Cached<CodeInput>,
     progress: view::TreeProgress,
     review_footer: Cached<Option<view::TreeFooter>>,
@@ -350,6 +353,10 @@ impl Publisher {
                 home: Cached::new(HomeInput::capture(state), home_value(state)),
                 header: Cached::new(HeaderInput::capture(state), header_value(state)),
                 comparison: Cached::new(ComparisonInput::capture(state), comparison_value(state)),
+                pull_request: Cached::new(
+                    PullRequestInput::capture(state),
+                    super::pull_request_value(state),
+                ),
                 code: Cached::new(
                     CodeInput::capture(state, code_version, rows_version),
                     code_value(state, code_version, rows_version, progress),
@@ -422,6 +429,12 @@ impl Publisher {
                 .replace(ComparisonInput::capture(state), comparison_value(state));
             changed = true;
         }
+        let pull_request = PullRequestInput::capture(state);
+        if model.pull_request.input != pull_request {
+            let value = super::pull_request_value(state);
+            model.pull_request.replace(pull_request, value);
+            changed = true;
+        }
         if !model.code.input.matches(state, code_version, rows_version) {
             model.code.input.update(state, code_version, rows_version);
             model.progress = view::tree_progress(state);
@@ -482,6 +495,7 @@ impl Publisher {
             ("home", &mut model.home.value),
             ("header", &mut model.header.value),
             ("comparison", &mut model.comparison.value),
+            ("pull_request", &mut model.pull_request.value),
             ("code", &mut model.code.value),
             ("review_footer", &mut model.review_footer.value),
             ("files", &mut model.files.value),
@@ -512,6 +526,7 @@ impl Publisher {
             Section::Home => model.home.builds,
             Section::Header => model.header.builds,
             Section::Comparison => model.comparison.builds,
+            Section::PullRequest => model.pull_request.builds,
             Section::Code => model.code.builds,
             Section::ReviewFooter => model.review_footer.builds,
             Section::Guide => model.guide.builds,
@@ -592,6 +607,7 @@ impl CachedModel {
             ("home", self.home.value.clone()),
             ("header", self.header.value.clone()),
             ("comparison", self.comparison.value.clone()),
+            ("pull_request", self.pull_request.value.clone()),
             ("code", self.code.value.clone()),
             ("review_footer", self.review_footer.value.clone()),
             ("files", self.files.value.clone()),
@@ -1180,6 +1196,21 @@ impl HeaderEntryInput {
             && self.drafts == entry.review.drafts.len()
             && self.working == threads_working(&entry.threads)
             && self.review_error == entry.review_error
+    }
+}
+
+#[derive(PartialEq, Eq)]
+struct PullRequestInput {
+    button: Option<ButtonView>,
+    dialog: Option<DialogView>,
+}
+
+impl PullRequestInput {
+    fn capture(state: &AppState) -> Self {
+        Self {
+            button: pull_request::button(state),
+            dialog: pull_request::dialog(state),
+        }
     }
 }
 

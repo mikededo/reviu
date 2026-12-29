@@ -408,6 +408,7 @@ impl Harness {
             config: Arc::new(NoConfig),
             launcher: Arc::new(NoLauncher),
             vcs_for: Arc::new(SameVcs(self.vcs.clone())),
+            pull_requests: Arc::new(reviu_core::ports::NoPullRequests),
         }
     }
 

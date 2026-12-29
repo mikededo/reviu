@@ -16,7 +16,7 @@ use reviu_core::domain::review::WorkspaceReview;
 use reviu_core::domain::workspace::{
     ChangeId, CommitId, DiffRange, Repo, RepoPath, Revision, Workspace, WorkspaceKind,
 };
-use reviu_core::ports::{AnswerStore, Snapshot};
+use reviu_core::ports::{AnswerStore, NoPullRequests, Snapshot};
 
 fn repo() -> Repo {
     Repo {
@@ -1614,6 +1614,7 @@ fn run_effect_lists_files_and_reads_content() {
         config: Arc::new(NoConfig),
         launcher: Arc::new(NoLauncher),
         vcs_for: Arc::new(SameVcs(vcs.clone())),
+        pull_requests: Arc::new(NoPullRequests),
     };
     let workspace = ws("a", "/repo/a");
     let message = run_effect(

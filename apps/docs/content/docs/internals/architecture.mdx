@@ -13,9 +13,9 @@ Reviu is written in Rust, with the interface in Luau on top of [zgx](https://git
         crates/core
   every decision, no files, no processes
              │  ports
-   ┌─────────┼─────────┬─────────┐
-   ▼         ▼         ▼         ▼
-crates/jj crates/git crates/store crates/t3
+   ┌─────────┬──────────┼───────────┬───────────┐
+   ▼         ▼          ▼           ▼           ▼
+crates/jj crates/git crates/store crates/t3 crates/github
 ```
 
 ## The core decides
@@ -44,5 +44,7 @@ They are written in Luau because that is how zgx is meant to be used, and becaus
 | `crates/git` | Git repositories, through the `git` command |
 | `crates/store` | Reviews, guides and settings on disk |
 | `crates/t3` | T3 Code threads, through the `t3` command |
+| `crates/github` | Pull requests, through the `gh` command |
+| `crates/process` | Runs `t3` and `gh` with a time limit |
 
 The core knows them only as ports. That is why jj and Git behave the same on screen, and why the tests can put a fake in the place of T3 Code.

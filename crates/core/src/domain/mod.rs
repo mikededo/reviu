@@ -6,6 +6,7 @@ pub mod guide;
 pub mod markdown;
 pub use diff::fnv1a_64;
 pub mod names;
+pub mod pull_request;
 pub mod review;
 pub mod settings;
 pub mod theme;

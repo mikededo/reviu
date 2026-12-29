@@ -133,6 +133,11 @@ impl ParentReads {
         (request, effect)
     }
 
+    /// Whether the open project's branches have been read since it opened.
+    pub(super) fn live_refs_known(&self) -> bool {
+        self.live.refs.is_some()
+    }
+
     fn request_overview(&mut self, repo: &Repo) -> Effect {
         let (request, effect) = self.new_request(repo);
         self.overview_in_flight.insert(repo.root.clone(), request);

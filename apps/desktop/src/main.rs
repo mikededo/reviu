@@ -8,7 +8,10 @@ use std::time::Duration;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use reviu_core::app::state::{Msg, Ports};
-use reviu_core::ports::{AnswerStore, GuideStore, ReviewStore, SettingsStore, Threads};
+use reviu_core::ports::{
+    AnswerStore, GuideStore, PullRequests, ReviewStore, SettingsStore, Threads,
+};
+use reviu_github::GitHubPullRequests;
 use reviu_store::{FileConfigStore, FsStore};
 use reviu_t3::T3Threads;
 use zgx::theme::Appearance;
@@ -84,6 +87,7 @@ fn main() -> Result<ExitCode, Box<dyn std::error::Error>> {
         config: Arc::new(config),
         launcher: Arc::new(project::MacLauncher),
         vcs_for: Arc::new(repository::PathVcs::with_patch_cache(patch_cache)),
+        pull_requests: Arc::new(GitHubPullRequests::new()) as Arc<dyn PullRequests>,
     };
 
     let thread = reviu_t3::current_thread();

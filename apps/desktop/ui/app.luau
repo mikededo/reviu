@@ -2,6 +2,7 @@
 local shell = require("./screens/shell")
 local palette = require("./screens/palette")
 local comparison = require("./screens/comparison")
+local pull_request = require("./screens/pull_request")
 local CloseQuestion = require("./screens/close_question")
 local settings = require("./screens/settings.luau")
 local Theme = require("./ds/theme")
@@ -95,6 +96,7 @@ end
 
 local function open_settings()
 	comparison_open:set(false)
+	host_dispatch("close_pull_request")
 	local snapshot = model:peek()
 	if snapshot ~= nil and snapshot.palette ~= nil then
 		host_dispatch("palette_close")
@@ -116,10 +118,14 @@ local function dispatch(kind: string, value: any?)
 		if not snapshot or not snapshot.code or snapshot.route ~= "workspace" then
 			return
 		end
+		host_dispatch("close_pull_request")
 		comparison_workspace = snapshot.code.workspace_key
 		comparison_preset = value
 		comparison_open:set(true)
+	elseif kind == "open_pull_request" then
+		comparison_open:set(false)
 	elseif kind == "palette_open" or kind == "go_home" or kind == "open_workspace" then
+		host_dispatch("close_pull_request")
 		comparison_open:set(false)
 	end
 	if kind == "open_settings" then
@@ -152,8 +158,15 @@ local function toggle_palette()
 	end
 end
 
+local function pull_request_open(): boolean
+	local snapshot = model:peek()
+	return snapshot ~= nil
+		and type(snapshot.pull_request) == "table"
+		and snapshot.pull_request.dialog ~= nil
+end
+
 local function dialog_open(): boolean
-	if comparison_open:peek() or settings_open:peek() then
+	if comparison_open:peek() or settings_open:peek() or pull_request_open() then
 		return true
 	end
 	local snapshot = model:peek()
@@ -250,6 +263,13 @@ local function on_key(e: KeyEvent): boolean
 	if comparison_open:peek() then
 		if e.key == "Escape" then
 			comparison_open:set(false)
+			return true
+		end
+		return false
+	end
+	if pull_request_open() then
+		if e.key == "Escape" then
+			host_dispatch("close_pull_request")
 			return true
 		end
 		return false
@@ -511,6 +531,10 @@ return ui.overlay {
 	end, function(): boolean
 		local snapshot = model:get()
 		return settings_open:get() or (snapshot ~= nil and snapshot.palette ~= nil)
+	end),
+	pull_request.view(model, dispatch, function(): boolean
+		local snapshot = model:get()
+		return settings_open:get() or comparison_open:get() or (snapshot ~= nil and snapshot.palette ~= nil)
 	end),
 	CloseQuestion { model = model, dispatch = host_dispatch },
 }

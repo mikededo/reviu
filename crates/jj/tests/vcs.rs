@@ -723,6 +723,60 @@ fn historical_range_uses_only_listed_commits_and_skip_does_not_snapshot() {
 }
 
 #[test]
+fn branches_and_distance_follow_the_working_copy() {
+    use reviu_core::domain::pull_request::Distance;
+    use reviu_core::domain::workspace::CommitId;
+    if !jj_available() {
+        return;
+    }
+    let fixture = setup();
+    let cli = JjCli::new();
+    let repo = cli.repo(&fixture.root).expect("repo");
+    let read = |published: &CommitId| {
+        run_jj(&fixture.root, &["status"]);
+        let workspaces = cli.workspaces(&repo).expect("workspaces");
+        let ws = find_workspace(&workspaces, "default");
+        (
+            cli.branches(ws).expect("branches"),
+            cli.distance(ws, published).expect("distance"),
+        )
+    };
+    let main = CommitId::new(fixture.main_commit);
+    let unknown = CommitId::new("1".repeat(40));
+    assert_eq!(read(&unknown).1, Distance::Different, "never fetched");
+    assert_eq!(read(&main).0, Vec::<String>::new(), "no bookmark yet");
+    run_jj(&fixture.root, &["bookmark", "create", "feature", "-r", "@"]);
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let published = find_workspace(&workspaces, "default").head.commit.clone();
+    let feature = vec!["feature".to_string()];
+    assert_eq!(read(&published), (feature.clone(), Distance::Same));
+
+    run_jj(&fixture.root, &["new"]);
+    assert_eq!(read(&published), (feature.clone(), Distance::Same));
+    let workspaces = cli.workspaces(&repo).expect("workspaces");
+    let mut bookmark = find_workspace(&workspaces, "default").clone();
+    bookmark.kind = WorkspaceKind::Bookmark;
+    assert_eq!(
+        cli.distance(&bookmark, &published).expect("distance"),
+        Distance::Ahead(1),
+        "an empty commit someone put a bookmark on counts"
+    );
+    fs::write(fixture.root.join("draft.txt"), "draft\n").expect("write draft");
+    assert_eq!(read(&published), (feature.clone(), Distance::Ahead(1)));
+    run_jj(&fixture.root, &["new"]);
+    run_jj(&fixture.root, &["new", "-m", "later"]);
+    assert_eq!(read(&published), (feature.clone(), Distance::Ahead(3)));
+
+    run_jj(
+        &fixture.root,
+        &["describe", "-r", "feature", "-m", "rewritten"],
+    );
+    assert_eq!(read(&published), (feature.clone(), Distance::Different));
+    run_jj(&fixture.root, &["new", "@", &format!("{main}")]);
+    assert_eq!(read(&main).0, feature, "a merge keeps its branch");
+}
+
+#[test]
 fn stack_graph_includes_middle_workspace_descendants_and_local_refs() {
     if !jj_available() {
         return;

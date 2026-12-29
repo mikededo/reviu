@@ -1,0 +1,3 @@
+disallowed-methods = [
+    { path = "zgx_desktop::open_url", reason = "it opens the real browser, also from a test: use host::browser::open" },
+]

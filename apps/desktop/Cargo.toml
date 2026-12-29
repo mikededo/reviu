@@ -15,6 +15,7 @@ workspace = true
 
 [dependencies]
 reviu-core = { path = "../../crates/core" }
+reviu-github = { path = "../../crates/github" }
 reviu-git = { path = "../../crates/git" }
 reviu-jj = { path = "../../crates/jj" }
 reviu-names = { path = "../../crates/names" }

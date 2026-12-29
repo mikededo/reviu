@@ -1,6 +1,6 @@
 # Product
 
-Reviu is where I review an agent’s local changes before or without a pull request. T3 is where the conversation lives.
+Reviu is where I review an agent’s local changes before or without a pull request, or beside one. T3 is where the conversation lives.
 
 A feature belongs here if it helps me find the right change, understand it or return feedback with less friction.
 
@@ -11,5 +11,5 @@ A feature belongs here if it helps me find the right change, understand it or re
 ## Out of scope
 
 - Editing, staging, fetching, moving commits or managing workspaces.
-- Managing issues or pull requests. Links are enough.
+- Managing issues or pull requests. Reviu shows the branch’s pull request to help read the change; replying, approving and rerunning checks stay on GitHub ([ADR 0016](adr/0016-read-pull-requests-through-gh.md)).
 - Automatic guide generation, a daily activity dashboard or a general history browser.

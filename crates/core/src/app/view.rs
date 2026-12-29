@@ -1208,7 +1208,7 @@ impl ReviewPreview {
     }
 }
 
-fn format_answer(text: &str) -> bool {
+pub(crate) fn format_answer(text: &str) -> bool {
     const MAX_BYTES: usize = 16 * 1024;
     const MAX_LINES: usize = 400;
     text.len() <= MAX_BYTES

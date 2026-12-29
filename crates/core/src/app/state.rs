@@ -7,6 +7,7 @@ pub mod guide;
 mod guide_rules;
 pub mod names;
 mod projects;
+pub mod pull_request;
 mod refresh;
 use feedback::{Feedback, FeedbackEffect, FeedbackMsg, SentEdit};
 mod theme;
@@ -58,7 +59,9 @@ use crate::domain::workspace::{
     CommitId, HistoryCommit, RefsVersion, Repo, RepoPath, Workspace, WorkspaceBookmarks,
     WorkspaceKey, WorkspaceKind, WorkspaceLayout, WorkspaceParent,
 };
-use crate::ports::{DiffTarget, PortError, ReviewStore, Snapshot, ThreadInfo, Threads, Vcs};
+use crate::ports::{
+    DiffTarget, PortError, PullRequests, ReviewStore, Snapshot, ThreadInfo, Threads, Vcs,
+};
 
 pub use crate::domain::settings::{
     DiffLayout, FileKind, FileRule, Settings, TestBody, ThemeChoice,
@@ -842,6 +845,7 @@ pub struct AppState {
     prefetch: Option<Prefetch>,
     checkout_outcomes: Vec<(u64, CheckoutOutcome)>,
     names: Option<Box<names::Reading>>,
+    pub(super) pull_request: pull_request::State,
     pub(super) map_cache: Option<diff_map::MapCache>,
     #[cfg(feature = "test-counters")]
     pub(super) map_builds: usize,
@@ -929,6 +933,7 @@ impl AppState {
             prefetch: None,
             checkout_outcomes: Vec::new(),
             names: None,
+            pull_request: pull_request::State::default(),
             map_cache: None,
             #[cfg(feature = "test-counters")]
             map_builds: 0,
@@ -1421,6 +1426,16 @@ pub enum Msg {
         result: Result<Vec<HistoryCommit>, String>,
     },
     SelectComparison(Comparison),
+    OpenPullRequest(i64),
+    ClosePullRequest,
+    PullRequestLoaded {
+        request: u64,
+        found: pull_request::Found,
+    },
+    PullRequestDue {
+        request: u64,
+        now: i64,
+    },
     SetTab(Tab),
     SetLayout(DiffLayout),
     SetTheme(ThemeChoice),
@@ -1834,6 +1849,15 @@ pub enum Effect {
         repo: Repo,
         workspace: Workspace,
     },
+    LoadPullRequest {
+        request: u64,
+        repo: Repo,
+        workspace: Workspace,
+    },
+    RefreshPullRequest {
+        request: u64,
+        delay: std::time::Duration,
+    },
     SaveReview {
         repo: Repo,
         workspace: String,
@@ -1894,6 +1918,7 @@ pub struct Ports {
     pub config: Arc<dyn crate::ports::ConfigStore>,
     pub launcher: Arc<dyn crate::ports::Launcher>,
     pub vcs_for: Arc<dyn crate::ports::VcsFor>,
+    pub pull_requests: Arc<dyn PullRequests>,
 }
 
 pub fn run_effect(ports: &Ports, effect: Effect) -> Msg {
@@ -1922,6 +1947,9 @@ pub fn run_effect_with_preview(
         },
         Effect::Feedback(effect) => feedback::run(ports, effect),
         Effect::ExpireDraftUndo { .. } => unreachable!("the host schedules draft undo expiry"),
+        Effect::RefreshPullRequest { .. } => {
+            unreachable!("the host schedules pull request refreshes")
+        }
         Effect::LoadSettings => {
             Msg::SettingsLoaded(ports.settings.load().map_err(|error| error.to_string()))
         }
@@ -2162,6 +2190,14 @@ pub fn run_effect_with_preview(
                 result,
             }
         }
+        Effect::LoadPullRequest {
+            request,
+            repo,
+            workspace,
+        } => Msg::PullRequestLoaded {
+            request,
+            found: pull_request::find(ports, &repo, &workspace),
+        },
         Effect::SaveReview {
             repo,
             workspace,
@@ -2254,6 +2290,7 @@ pub fn update(state: &mut AppState, msg: Msg) -> Vec<Effect> {
     }
     let mut effects = reduce(state, msg);
     names::reconcile(state, &mut effects);
+    pull_request::reconcile(state, &mut effects);
     let mut discard_preview_rows = false;
     if let Some(open) = &mut state.open
         && open.find.is_some()
@@ -2614,6 +2651,13 @@ fn reduce(state: &mut AppState, msg: Msg) -> Vec<Effect> {
             Vec::new()
         }
         Msg::SelectComparison(comparison) => select_comparison(state, comparison),
+        Msg::OpenPullRequest(now) => pull_request::open(state, now),
+        Msg::ClosePullRequest => {
+            pull_request::close(state);
+            Vec::new()
+        }
+        Msg::PullRequestLoaded { request, found } => pull_request::loaded(state, request, found),
+        Msg::PullRequestDue { request, now } => pull_request::due(state, request, now),
         Msg::SetTab(new_tab) => {
             let Route::Workspace { tab, .. } = &mut state.route else {
                 return Vec::new();

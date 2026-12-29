@@ -18,7 +18,7 @@ use reviu_core::ports::{
 use zgx_script::ScriptHost;
 use zgx_script::testing::TestApp;
 
-use super::{Desktop, NoAnswers, NoThreads, install};
+use super::{Desktop, NoAnswers, NoPullRequests, NoThreads, install};
 
 const FIXTURE: &str = r#"
 local store = ui.shared("app.model", nil :: any)
@@ -243,6 +243,7 @@ fn shutdown_drains_pending_saves_in_order_and_stops_enqueuing() {
         guides: Arc::new(FakeGuideStore),
         answers: Arc::new(NoAnswers),
         threads: Arc::new(NoThreads) as Arc<dyn Threads>,
+        pull_requests: Arc::new(NoPullRequests),
         settings: Arc::new(FakeSettingsStore {
             completed: completed.clone(),
         }),

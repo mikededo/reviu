@@ -8,6 +8,7 @@ use crate::domain::config::Config;
 use crate::domain::diff::Diff;
 use crate::domain::files::{FileBlame, FileContent};
 use crate::domain::guide::Guide;
+use crate::domain::pull_request::{Distance, PullRequest};
 use crate::domain::review::{FeedbackAnswer, WorkspaceReview};
 use crate::domain::settings::Settings;
 use crate::domain::workspace::{
@@ -153,6 +154,14 @@ pub trait Vcs: Send + Sync {
     }
     fn stack_graph(&self, _ws: &Workspace) -> Result<Option<StackGraph>, PortError> {
         Ok(None)
+    }
+    /// The branches a pull request of this checkout would come from. Empty when
+    /// it is on none, or on the trunk.
+    fn branches(&self, _ws: &Workspace) -> Result<Vec<String>, PortError> {
+        Ok(Vec::new())
+    }
+    fn distance(&self, _ws: &Workspace, _published: &CommitId) -> Result<Distance, PortError> {
+        Err(PortError::InvalidData("distance unavailable".into()))
     }
     /// `known` is the workspace list the app already holds. An empty slice
     /// means the adapter should list them itself.
@@ -304,6 +313,19 @@ pub trait Threads: Send + Sync {
     /// Start a thread in the repository's project. Once it has the message this succeeds,
     /// even if its url cannot be read.
     fn start(&self, repo: &Repo, title: &str, message: &str) -> Result<ThreadInfo, PortError>;
+}
+
+pub trait PullRequests: Send + Sync {
+    fn find(&self, repo: &Repo, branches: &[String]) -> Result<Option<PullRequest>, PortError>;
+}
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct NoPullRequests;
+
+impl PullRequests for NoPullRequests {
+    fn find(&self, _repo: &Repo, _branches: &[String]) -> Result<Option<PullRequest>, PortError> {
+        Ok(None)
+    }
 }
 
 pub trait ConfigStore: Send + Sync {
