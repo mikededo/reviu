@@ -13,6 +13,8 @@ export type Props = {
 	front: string?,
 	variant: "document" | "answer",
 	doc_path: string?,
+	-- Its tables share out the whole width instead of keeping narrow cells.
+	fill_tables: boolean?,
 }
 
 export type FileProps = {
@@ -29,8 +31,8 @@ export type FileProps = {
 }
 
 local MEASURE_W = ui.raw(720, "reading measure of Markdown prose")
-local CELL_W = ui.raw(180, "Markdown table cell width before the table scrolls")
-local TABLE_GAP = ui.raw(12, "space between Markdown table cells")
+local CELL_W = 180
+local TABLE_GAP = 12
 local CODE_PAD_X = ui.raw(12, "padding inside a Markdown code block")
 local RULE_H = ui.raw(1, "thickness of a Markdown rule")
 local LIST_MARKER_W = ui.raw(18, "room for a Markdown list marker")
@@ -464,15 +466,16 @@ local function table_row(cells: { any }, alignments: { string }?, bold: boolean,
 		-- `ui.rich` ignores `align`, so the box places what the text cannot.
 		return ui.column {
 			w = CELL_W,
+			grow = if props.fill_tables then 1 else 0,
 			shrink = 0,
 			items = align,
-			rich_runs(runs, props, style, { w_full = false, max_w = CELL_W }),
+			rich_runs(runs, props, style, { w_full = false, max_w = if props.fill_tables then "100%" else CELL_W }),
 		}
 	end
 	local row_props: { [any]: any } = {
 		shrink = 0,
 		items = "start",
-		gap = TABLE_GAP,
+		gap = ui.raw(TABLE_GAP, "space between Markdown table cells"),
 		py = "$space.3",
 		border_sides = { 0, 0, 1, 0 },
 		border_color = if bold then "$border" else "$border.subtle",
@@ -492,13 +495,35 @@ local function table_block(block: any, props: DocumentProps): Node
 	for _, row in block.rows or {} do
 		table.insert(children, table_row(row, block.align, false, props))
 	end
+	if not props.fill_tables then
+		return ui.scroll_x {
+			w_full = true,
+			min_w = 0,
+			scrollbar = false,
+			ui.column {
+				shrink = 0,
+				items = "start",
+				gap = 0,
+				table.unpack(children),
+			},
+		}
+	end
+	local room = ui.use_state(0)
+	local narrowest = #block.head * (CELL_W + TABLE_GAP) - TABLE_GAP
 	return ui.scroll_x {
 		w_full = true,
 		min_w = 0,
 		scrollbar = false,
+		on_resize = function(size: Size)
+			room:set(size.w)
+		end,
 		ui.column {
 			shrink = 0,
-			items = "start",
+			-- In points: a percentage leaves rows as tall as with narrow cells.
+			w = function(): number
+				return math.max(narrowest, room:get())
+			end,
+			items = "stretch",
 			gap = 0,
 			table.unpack(children),
 		},
@@ -743,6 +768,7 @@ end
 
 local Document = ui.component(function(input: Props): Node
 	local props = mount(input.text, input.variant, if input.variant == "document" then input.doc_path else nil)
+	props.fill_tables = input.fill_tables
 	local children: { Node } = {}
 	for _, block in parse(props) do
 		table.insert(children, render_block(block, props, false))

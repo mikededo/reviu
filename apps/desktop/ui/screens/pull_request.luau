@@ -295,6 +295,7 @@ local function view(model: any, dispatch: (string, any?) -> (), replaced: () -> 
 					id = "pr-description",
 					text = d.body.text,
 					variant = "document",
+					fill_tables = true,
 				}
 			end
 			return ui.text {

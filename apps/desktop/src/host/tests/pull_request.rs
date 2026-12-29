@@ -36,7 +36,16 @@ fn pull(number: u64, state: PullRequestState) -> PullRequest {
     PullRequest {
         number,
         title: "El cupón ya no descuenta el envío".into(),
-        body: "<!-- plantilla -->\n## Problema\n\nEl cupón incluía el envío.\n".into(),
+        body: concat!(
+            "<!-- plantilla -->\n## Problema\n\nEl cupón incluía el envío.\n\n",
+            "| Antes | Ahora |\n|---|---|\n",
+            "| Una línea que solo cabe entera en la mitad | a |\n",
+            "| Otra línea que solo cabe entera en la mitad | b |\n",
+            "| Y otra línea que solo cabe entera en la mitad | c |\n",
+            "| Descuenta el envío y los productos del carrito | Solo los productos |\n\n",
+            "| c1 | c2 | c3 | c4 | c5 | c6 |\n|---|---|---|---|---|---|\n| 1 | 2 | 3 | 4 | 5 | 6 |\n",
+        )
+        .into(),
         url: Some(format!("https://github.com/acme/app/pull/{number}")),
         state,
         author: "laura-g".into(),
@@ -178,6 +187,39 @@ fn pr_button_opens_the_dialog_with_facts_and_the_fold_shows_passed_checks() {
     app.keys("Escape");
     assert!(app.wait_until(|app| !app.shown("pr-dialog-panel")));
     assert!(app.shown("workspace-pr"));
+    assert_eq!(app.error(), None);
+}
+
+#[test]
+fn description_tables_fill_the_column_and_wide_ones_keep_readable_cells() {
+    const CELL: f32 = 180.;
+    const GAP: f32 = 12.;
+    let harness = harness_with_pull_request();
+    let (_, mut app) = mount_shell_at(&harness, Some((1100., 720.)));
+    app.ui.scene.borrow_mut().resize(1100., 720.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.shown("workspace-pr")));
+    app.click("workspace-pr");
+    assert!(app.wait_until(|app| app.shown("pr-description")));
+
+    let column = app.bounds("pr-description").width;
+    let mut at = |text: &str| app.bounds(&format!(r#"#pr-description >> "{text}""#));
+    let row = at("Descuenta el envío y los productos del carrito");
+    let below = at("c1").y - (row.y + row.height);
+    assert!(below < row.height * 2., "{below} left under the table");
+    let mut step = |from: &str, to: &str| at(to).x - at(from).x;
+    let shared = (column - GAP) / 2. + GAP;
+    assert!((step("Antes", "Ahora") - shared).abs() < 0.02);
+    assert!(
+        (step(
+            "Descuenta el envío y los productos del carrito",
+            "Solo los productos"
+        ) - shared)
+            .abs()
+            < 0.02
+    );
+    assert!((step("c1", "c2") - (CELL + GAP)).abs() < 0.02);
     assert_eq!(app.error(), None);
 }
 
