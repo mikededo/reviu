@@ -50,6 +50,6 @@ What is still unchecked and what Reviu knowingly does not do. How a check was do
 
 ## Installed builds
 
-Downloaded releases are signed ad hoc, not notarized, for Apple silicon only, and never check for updates: `release.yml` builds them without a source stamp. The update path builds from `main` and needs Rust.
+Downloaded releases are signed ad hoc, not notarized, for Apple silicon only, and never check for updates: `release.yml` builds them without a source stamp. The update path builds from `main` and needs Rust. After a successful install it tries to delete its Cargo output, which otherwise grows with every update, so the next one usually compiles from scratch. A failed install keeps it for the retry.
 
 `scripts/install-app.sh` installs `Reviu.app` and a launcher at `~/.cargo/bin/reviu` that execs the bundled binary, so AppKit finds the bundle and the terminal's directory is kept. A release build includes its views, so reopen Reviu after replacing it. When the installed app behaves differently from development, check which executable `command -v reviu` returns.

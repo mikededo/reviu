@@ -412,11 +412,14 @@ fn build(
         None => Command::new("/usr/bin/nice"),
     };
     clear_git_environment(&mut install);
+    let artifacts = checkout.join("target");
     run(install
         .arg("./scripts/install-app.sh")
         .current_dir(&checkout)
-        .env("CARGO_TARGET_DIR", checkout.join("target"))
-        .env("REVIU_APP_DIR", app_dir))
+        .env("CARGO_TARGET_DIR", &artifacts)
+        .env("REVIU_APP_DIR", app_dir))?;
+    let _logged = run(Command::new("/bin/rm").arg("-rf").arg(&artifacts));
+    Ok(())
 }
 
 fn run_logged(command: &mut Command, log: &mut File, remaining: &mut u64) -> io::Result<()> {
@@ -693,7 +696,7 @@ mod tests {
     }
 
     #[test]
-    fn builds_the_fetched_main_tip_and_stamps_the_new_origin_in_a_reused_clone() {
+    fn installs_the_fetched_main_tip_from_a_reused_clone_and_discards_the_build() {
         let fixture = tempfile::tempdir().unwrap();
         let root = fixture.path();
         git_ok(root, &["init", "-b", "main", "old"]);
@@ -727,6 +730,7 @@ mod tests {
         let latest = commit(&origin);
         git_ok(root, &["clone", "old", "source"]);
         let source = root.join("source");
+        let artifacts = source.join("target");
         build(
             root,
             url,
@@ -740,6 +744,9 @@ mod tests {
                         "{cmd:?}: {}",
                         String::from_utf8_lossy(&output.stderr)
                     );
+                } else if cmd.get_program() == "/bin/rm" {
+                    assert!(cmd.status()?.success());
+                    return Err(io::Error::other("cleanup failed"));
                 } else {
                     assert_eq!(cmd.get_program(), "/usr/bin/lockf");
                     assert_eq!(cmd.get_current_dir(), Some(source.as_path()));
@@ -749,6 +756,7 @@ mod tests {
                         "/usr/bin/nice",
                         "./scripts/install-app.sh"
                     ]));
+                    fs::create_dir_all(artifacts.join("release"))?;
                 }
                 Ok(())
             },
@@ -756,6 +764,26 @@ mod tests {
         .unwrap();
         assert_eq!(git_ok(&source, &["rev-parse", "HEAD"]), latest);
         assert_eq!(git_ok(&source, &["remote", "get-url", "origin"]), url);
+        assert!(!artifacts.exists());
+    }
+
+    #[test]
+    fn a_failed_install_keeps_the_build_for_the_retry() {
+        let fixture = tempfile::tempdir().unwrap();
+        let root = fixture.path();
+        fs::create_dir_all(root.join("source/.git")).unwrap();
+        let artifacts = root.join("source/target");
+        let error = build(root, REMOTE, Path::new("/test-apps"), None, |cmd| {
+            if cmd.get_program() == "/usr/bin/nice" {
+                fs::create_dir(&artifacts)?;
+                return Err(io::Error::other("install failed"));
+            }
+            assert_eq!(cmd.get_program(), "git");
+            Ok(())
+        })
+        .unwrap_err();
+        assert_eq!(error.to_string(), "install failed");
+        assert!(artifacts.exists());
     }
 
     #[test]
