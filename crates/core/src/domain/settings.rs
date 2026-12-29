@@ -1,7 +1,7 @@
 use serde::{Deserialize, Deserializer, Serialize};
 
 use crate::domain::markdown::MarkdownView;
-use crate::domain::theme::{CustomTheme, ThemeId};
+use crate::domain::theme::{Appearance, CustomTheme, ThemeId};
 use crate::domain::workspace::Repo;
 
 pub struct PaneWidths {
@@ -164,9 +164,11 @@ pub struct Settings {
     pub hide_empty: bool,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub themes: Vec<CustomTheme>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    /// `None` is the base theme and is written as `null`: a file without
+    /// the key wears the default theme, which is never written.
+    #[serde(skip_serializing_if = "is_default_dark")]
     pub dark_theme: Option<ThemeId>,
-    #[serde(skip_serializing_if = "Option::is_none")]
+    #[serde(skip_serializing_if = "is_default_light")]
     pub light_theme: Option<ThemeId>,
     pub files: FileRules,
     pub set_apart: bool,
@@ -205,6 +207,14 @@ fn is_default_large_diff_lines(lines: &u32) -> bool {
     *lines == DEFAULT_LARGE_DIFF_LINES
 }
 
+fn is_default_dark(theme: &Option<ThemeId>) -> bool {
+    theme.as_ref() == Some(&Appearance::Dark.default_theme())
+}
+
+fn is_default_light(theme: &Option<ThemeId>) -> bool {
+    theme.as_ref() == Some(&Appearance::Light.default_theme())
+}
+
 fn is_true(value: &bool) -> bool {
     *value
 }
@@ -217,8 +227,8 @@ impl Default for Settings {
             compact_headers: false,
             hide_empty: false,
             themes: Vec::new(),
-            dark_theme: None,
-            light_theme: None,
+            dark_theme: Some(Appearance::Dark.default_theme()),
+            light_theme: Some(Appearance::Light.default_theme()),
             files: FileRules::default(),
             set_apart: true,
             simplified_tests: true,

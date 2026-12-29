@@ -340,11 +340,11 @@ ui.command {
 }
 
 ui.command {
-	id = "theme_use_base",
+	id = "theme_use_default",
 	title = "Usar temas por defecto",
 	menu = "Reviu",
 	run = function()
-		host_dispatch("theme_use_base")
+		host_dispatch("theme_use_default")
 	end,
 }
 

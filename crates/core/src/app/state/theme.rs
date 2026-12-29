@@ -52,7 +52,7 @@ pub enum ThemeMsg {
         appearance: Appearance,
         theme: Option<ThemeId>,
     },
-    UseBase,
+    UseDefault,
 }
 
 pub(super) fn theme_update(state: &mut AppState, msg: ThemeMsg) -> Vec<Effect> {
@@ -106,13 +106,25 @@ pub(super) fn theme_update(state: &mut AppState, msg: ThemeMsg) -> Vec<Effect> {
             }
             save_settings_if_loaded(state)
         }
-        ThemeMsg::UseBase => {
+        ThemeMsg::UseDefault => {
             state.theme_draft = None;
-            state.settings.dark_theme = None;
-            state.settings.light_theme = None;
+            state.settings.dark_theme = shipped_default(state, Appearance::Dark);
+            state.settings.light_theme = shipped_default(state, Appearance::Light);
             save_settings_if_loaded(state)
         }
     }
+}
+
+/// The default theme, or the base one when a custom theme holds its id: the
+/// menu must land on colours that ship with Reviu, whatever the file says.
+fn shipped_default(state: &AppState, appearance: Appearance) -> Option<ThemeId> {
+    let default = appearance.default_theme();
+    let replaced = state
+        .settings
+        .themes
+        .iter()
+        .any(|theme| theme.id == default);
+    (!replaced).then_some(default)
 }
 
 fn create(state: &mut AppState, source: ThemeSource) -> Vec<Effect> {
@@ -226,10 +238,10 @@ fn delete(state: &mut AppState, id: ThemeId) -> Vec<Effect> {
         state.theme_draft = None;
     }
     if state.settings.dark_theme.as_ref() == Some(&id) {
-        state.settings.dark_theme = None;
+        state.settings.dark_theme = Some(Appearance::Dark.default_theme());
     }
     if state.settings.light_theme.as_ref() == Some(&id) {
-        state.settings.light_theme = None;
+        state.settings.light_theme = Some(Appearance::Light.default_theme());
     }
     save_settings_if_loaded(state)
 }

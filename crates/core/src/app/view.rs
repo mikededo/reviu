@@ -3250,9 +3250,11 @@ pub enum OfferedTheme {
     Custom(ThemeId),
 }
 
-/// The themes the picker offers for one appearance, by name, whoever made
-/// them. Names that fold alike keep the base theme first, then the included.
+/// The themes the picker offers for one appearance: its default theme, then
+/// the others by name, whoever made them. Names that fold alike keep the
+/// base theme first, then the included.
 pub fn offered_themes(themes: &[CustomTheme], appearance: Appearance) -> Vec<OfferedTheme> {
+    let default = appearance.default_theme();
     let included = offered_included_themes(themes)
         .filter(|theme| theme.base == appearance)
         .map(|theme| (fold(theme.name), OfferedTheme::Included(theme.id.clone())));
@@ -3269,7 +3271,13 @@ pub fn offered_themes(themes: &[CustomTheme], appearance: Appearance) -> Vec<Off
         .chain(included)
         .chain(custom)
         .collect();
-    offered.sort_by(|left, right| left.0.cmp(&right.0));
+    offered.sort_by_key(|(name, theme)| {
+        let leads = matches!(
+            theme,
+            OfferedTheme::Included(id) | OfferedTheme::Custom(id) if *id == default
+        );
+        (!leads, name.clone())
+    });
     offered.into_iter().map(|(_, theme)| theme).collect()
 }
 

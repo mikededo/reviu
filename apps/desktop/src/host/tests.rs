@@ -6473,6 +6473,11 @@ fn stack_level_applies_its_range_immediately_and_the_anchor_has_no_text() {
     let mut harness = harness();
     Arc::get_mut(&mut harness.vcs).expect("fixture").workspaces =
         Ok(vec![workspace("stacked", "bbbbbbbbbbbb2222")]);
+    Arc::get_mut(&mut harness.settings).expect("fixture").load = Ok(Settings {
+        dark_theme: None,
+        light_theme: None,
+        ..Settings::default()
+    });
     let (desktop, mut app) = mount_shell_at(&harness, Some((760., 500.)));
     app.ui.scene.borrow_mut().resize(760., 500.);
     assert!(

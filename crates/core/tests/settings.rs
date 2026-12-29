@@ -1,6 +1,7 @@
 use reviu_core::domain::settings::{
     DiffLayout, FileKind, FileRule, FileRules, Settings, ThemeChoice, file_kind,
 };
+use reviu_core::domain::theme::Appearance;
 
 #[test]
 fn settings_default_to_system_unified_and_file_rules_apart() {
@@ -31,6 +32,18 @@ fn settings_serialize_in_snake_case_and_default_missing_fields() {
     assert_eq!(only_theme.layout, DiffLayout::Unified);
     assert_eq!(only_theme.files, FileRules::default());
     assert_eq!(only_theme.guide_days, 14);
+    assert_eq!(
+        only_theme.dark_theme,
+        Some(Appearance::Dark.default_theme())
+    );
+    assert_eq!(
+        only_theme.light_theme,
+        Some(Appearance::Light.default_theme())
+    );
+
+    let base: Settings = serde_json::from_str(r#"{"dark_theme":null,"light_theme":null}"#).unwrap();
+    assert_eq!(base.dark_theme, None);
+    assert_eq!(base.light_theme, None);
 
     let round_trip: Settings = serde_json::from_str(
         r#"{"theme":"light","layout":"split","compact_headers":true,"hide_empty":true,"files":{"generated":"show","lockfiles":"fold","vendored":"apart","agent_config":"fold","tests":"show"},"guide_rules":"Español","guide_days":30}"#,

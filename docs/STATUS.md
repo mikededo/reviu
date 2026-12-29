@@ -30,9 +30,10 @@ What is still unchecked and what Reviu knowingly does not do. How a check was do
 - Until the first context expansion reads the base file, the tail control may show without a count.
 - A comment range stays on one side of a single hunk.
 - In the light theme tertiary text reaches 4.5:1 on resting surfaces only. Over a hover or pressed fill it falls to between 3.9:1 and 4.4:1; secondary text stays above 4.9:1 on every fill.
-- The contrast of the included themes other than Zeron Dark and GitHub Light has not been measured.
+- The contrast of the included themes other than Zeron Dark and GitHub Light has not been measured. Tests check the find wash and the captions of moved lines in all of them. Reviu Dark and Reviu Light, the default ones, also had their text measured on resting surfaces and over the accent and note fills.
 - In Reviu Light a find match other than the current one shows on an unchanged line by its underline alone. The surface is white, and no wash that keeps the syntax legible differs from it.
 - A hand-edited settings file can give two cards of the theme picker the same key: two custom themes under one id, or a custom theme whose id is `base-dark` or `base-light`. What the picker does then is untested.
+- A hand-edited settings file can give a custom theme of one appearance the id of the other's default theme, `reviu-dark` or `reviu-light`. That appearance then has no default theme to offer, and wears its base theme until the reader picks one.
 - A note typed in the last 600 ms before another project finishes loading is lost.
 - Inactive jj workspaces show only recorded changes; opening one snapshots it.
 - A refresh waits up to 30 s for another jj command to release the working copy, then reports it and tries again on the next refresh. jj-lib's own lock has no deadline, so a command that takes the lock between Reviu's wait and jj-lib's is waited for without limit.

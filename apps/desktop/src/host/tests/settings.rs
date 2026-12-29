@@ -713,6 +713,8 @@ fn settings_and_palette_never_overlap() {
 #[test]
 fn settings_controls_change_theme_layout_and_compact_headers_and_save() {
     let harness = harness_with(Settings {
+        dark_theme: None,
+        light_theme: None,
         files: FileRules {
             generated: false,
             lockfiles: false,
@@ -1654,7 +1656,11 @@ fn wait_prompt(app: &mut TestApp) {
 fn every_dirty_leave_path_asks_then_finishes_after_discard_or_keep_editing() {
     let initial_dark = Color(0x16, 0x16, 0x17, 255);
     for path in ["escape", "close", "backdrop", "cmd+k", "back"] {
-        let harness = harness();
+        let harness = harness_with(Settings {
+            dark_theme: None,
+            light_theme: None,
+            ..Settings::default()
+        });
         let (desktop, mut app) = ready_shell(&harness);
         app.click("settings-btn");
         wait_settings_open(&mut app);
@@ -1798,8 +1804,10 @@ fn untouched_new_drafts_and_clean_existing_drafts_leave_without_asking() {
 
 #[test]
 fn themes_list_duplicates_edits_and_confirms_delete_in_place() {
+    use reviu_core::domain::theme::Appearance;
     let harness = harness();
     let (desktop, mut app) = ready_shell(&harness);
+    let default_fill = main_panel_fill(&mut app);
     app.click("settings-btn");
     wait_settings_open(&mut app);
 
@@ -1842,7 +1850,10 @@ fn themes_list_duplicates_edits_and_confirms_delete_in_place() {
             state.settings.dark_theme.as_ref().map(|id| id.as_str()),
             Some("theme-2")
         );
-        assert!(state.settings.light_theme.is_none());
+        assert_eq!(
+            state.settings.light_theme,
+            Some(Appearance::Light.default_theme())
+        );
     }
 
     // Duplicating a custom theme copies its tokens and opens a new draft.
@@ -1918,10 +1929,16 @@ fn themes_list_duplicates_edits_and_confirms_delete_in_place() {
         let state = desktop.state.borrow();
         assert_eq!(state.settings.themes.len(), 1);
         assert_eq!(state.settings.themes[0].id.as_str(), "theme-1");
-        assert!(state.settings.dark_theme.is_none());
-        assert!(state.settings.light_theme.is_none());
+        assert_eq!(
+            state.settings.dark_theme,
+            Some(Appearance::Dark.default_theme())
+        );
+        assert_eq!(
+            state.settings.light_theme,
+            Some(Appearance::Light.default_theme())
+        );
     }
-    assert!(app.wait_until(|app| main_panel_fill(app) == Color(0x16, 0x16, 0x17, 255)));
+    assert!(app.wait_until(|app| main_panel_fill(app) == default_fill));
     assert_eq!(app.error(), None);
 }
 
@@ -2639,13 +2656,22 @@ fn editor_token_controls_validate_keep_focus_caret_and_reset_space() {
 }
 
 #[test]
-fn menu_use_base_works_while_settings_is_open_and_when_a_theme_is_unreadable() {
+fn menu_use_default_works_while_settings_is_open_and_when_a_theme_is_unreadable() {
+    use reviu_core::domain::theme::Appearance;
     let harness = harness();
     let (desktop, mut app) = ready_shell(&harness);
+    let default_fill = main_panel_fill(&mut app);
+    assert_eq!(
+        default_fill,
+        Color(0x12, 0x12, 0x13, 255),
+        "a new reader wears Reviu Dark"
+    );
+    let default_dark = Appearance::Dark.default_theme();
+    let default_light = Appearance::Light.default_theme();
     let commands = app.host.commands().get();
     let command = commands
         .iter()
-        .find(|command| command.id == "theme_use_base")
+        .find(|command| command.id == "theme_use_default")
         .expect("menu command missing");
     assert_eq!(command.title, "Usar temas por defecto");
     assert_eq!(command.menu, "Reviu");
@@ -2669,18 +2695,18 @@ fn menu_use_base_works_while_settings_is_open_and_when_a_theme_is_unreadable() {
     assert!(app.wait_until(|app| app.find("settings-token-reviu-surface-hex").is_some()));
     app.fill("settings-token-reviu-surface-hex", "#223344");
     assert!(app.wait_until(|app| main_panel_fill(app) == Color(0x22, 0x33, 0x44, 255)));
-    assert!(app.host.run_command("theme_use_base"));
+    assert!(app.host.run_command("theme_use_default"));
     app.settle();
     app.frames(2);
     assert!(
         app.wait_until(|app| {
             desktop.state.borrow().theme_draft.is_none()
-                && desktop.state.borrow().settings.dark_theme.is_none()
-                && desktop.state.borrow().settings.light_theme.is_none()
+                && desktop.state.borrow().settings.dark_theme.as_ref() == Some(&default_dark)
+                && desktop.state.borrow().settings.light_theme.as_ref() == Some(&default_light)
                 && app.find("settings-appearance").is_some()
                 && app.shown("settings-modal")
         }),
-        "use base did not clear draft and assignments in settings: {}",
+        "use default did not clear draft and reset assignments in settings: {}",
         app.tree()
     );
     {
@@ -2688,21 +2714,21 @@ fn menu_use_base_works_while_settings_is_open_and_when_a_theme_is_unreadable() {
         assert_eq!(
             state.settings.themes.len(),
             1,
-            "use base deleted saved themes"
+            "use default deleted saved themes"
         );
         assert_eq!(state.settings.themes[0].id.as_str(), "theme-1");
     }
-    assert!(app.wait_until(|app| main_panel_fill(app) == Color(0x16, 0x16, 0x17, 255)));
+    assert!(app.wait_until(|app| main_panel_fill(app) == default_fill));
     assert!(app.wait_until(|_| {
-        harness
-            .saved()
-            .last()
-            .is_some_and(|s| s.dark_theme.is_none() && s.light_theme.is_none())
+        harness.saved().last().is_some_and(|s| {
+            s.dark_theme.as_ref() == Some(&default_dark)
+                && s.light_theme.as_ref() == Some(&default_light)
+        })
     }));
     assert_eq!(app.error(), None);
 
     // A saved value zgx cannot read is dropped without losing the rest of the
-    // theme, and the command still clears the assignments.
+    // theme, and the command still resets the assignments to the defaults.
     let mut broken_tokens = std::collections::BTreeMap::new();
     broken_tokens.insert("font.sans".to_string(), "{}".to_string());
     broken_tokens.insert("reviu.surface".to_string(), "#102030".to_string());
@@ -2723,12 +2749,13 @@ fn menu_use_base_works_while_settings_is_open_and_when_a_theme_is_unreadable() {
     assert_eq!(main_panel_fill(&mut app), Color(0x10, 0x20, 0x30, 255));
     app.click("settings-btn");
     wait_settings_open(&mut app);
-    assert!(app.host.run_command("theme_use_base"));
+    assert!(app.host.run_command("theme_use_default"));
     app.settle();
     app.frames(2);
     assert!(app.wait_until(|_| {
         let state = desktop.state.borrow();
-        state.settings.dark_theme.is_none() && state.settings.light_theme.is_none()
+        state.settings.dark_theme.as_ref() == Some(&default_dark)
+            && state.settings.light_theme.as_ref() == Some(&default_light)
     }));
     assert_eq!(app.error(), None);
     assert_eq!(app.bounds("settings-panel").width, 960.);
@@ -2743,7 +2770,7 @@ fn sidebar_theme_tooltip_names_the_worn_theme_and_draft_button_is_inert() {
         let (_, mut app) = ready_shell(&harness);
         app.hover("theme-btn");
         assert!(
-            app.wait_until(|app| app.texts().iter().any(|text| text == "Tema: Zeron Dark")),
+            app.wait_until(|app| app.texts().iter().any(|text| text == "Tema: Reviu Dark")),
             "default theme tooltip missing: {:?}",
             app.texts()
         );
@@ -2861,7 +2888,10 @@ fn themes_cannot_change_until_settings_load() {
     }
     app.click("settings-theme-name-tokyo-night");
     assert!(desktop.state.borrow().theme_draft.is_none());
-    assert!(desktop.state.borrow().settings.dark_theme.is_none());
+    assert_eq!(
+        desktop.state.borrow().settings.dark_theme,
+        Some(reviu_core::domain::theme::Appearance::Dark.default_theme())
+    );
     assert!(harness.saved().is_empty());
     assert_eq!(app.error(), None);
 }
@@ -2888,6 +2918,8 @@ fn choosing_a_theme_row_assigns_it_to_its_appearance() {
                 )]),
             },
         ],
+        dark_theme: None,
+        light_theme: None,
         ..Settings::default()
     };
     let harness = harness_with(initial);
@@ -3619,6 +3651,8 @@ fn appearance_grid_shows_base_included_and_custom_cards_for_each_appearance() {
                 tokens: std::collections::BTreeMap::new(),
             },
         ],
+        dark_theme: None,
+        light_theme: None,
         ..Settings::default()
     };
     let harness = harness_with(initial);
@@ -3661,7 +3695,11 @@ fn appearance_grid_shows_base_included_and_custom_cards_for_each_appearance() {
 #[test]
 fn choosing_an_included_card_assigns_it_and_only_that_card_reads_checked() {
     use reviu_core::domain::theme::{Appearance, included_themes};
-    let harness = harness();
+    let harness = harness_with(Settings {
+        dark_theme: None,
+        light_theme: None,
+        ..Settings::default()
+    });
     let (desktop, mut app) = ready_shell(&harness);
     app.click("settings-btn");
     wait_settings_open(&mut app);
@@ -3703,7 +3741,11 @@ fn choosing_an_included_card_assigns_it_and_only_that_card_reads_checked() {
 
 #[test]
 fn the_name_under_a_preview_chooses_the_theme_too() {
-    let harness = harness();
+    let harness = harness_with(Settings {
+        dark_theme: None,
+        light_theme: None,
+        ..Settings::default()
+    });
     let (desktop, mut app) = ready_shell(&harness);
     app.click("settings-btn");
     wait_settings_open(&mut app);
@@ -3736,6 +3778,8 @@ fn a_custom_theme_holding_an_included_id_takes_its_place_in_the_grid() {
     // Same appearance: one card, the custom one, and choosing it wears it.
     let harness = harness_with(Settings {
         themes: vec![custom(Appearance::Dark)],
+        dark_theme: None,
+        light_theme: None,
         ..Settings::default()
     });
     let (_, mut app) = ready_shell(&harness);
@@ -3756,6 +3800,8 @@ fn a_custom_theme_holding_an_included_id_takes_its_place_in_the_grid() {
     // resolve, and the card sits among the light themes.
     let harness = harness_with(Settings {
         themes: vec![custom(Appearance::Light)],
+        dark_theme: None,
+        light_theme: None,
         ..Settings::default()
     });
     let (_, mut app) = ready_shell(&harness);
@@ -3871,7 +3917,7 @@ fn appearance_grid_has_four_equal_cards_per_row_inside_the_page() {
     app.click("settings-btn");
     wait_settings_open(&mut app);
     let page = app.bounds("settings-page");
-    let first_row = ["catppuccin-mocha", "dracula", "github-dark", "gruvbox-dark"];
+    let first_row = ["reviu-dark", "catppuccin-mocha", "dracula", "github-dark"];
     let mut cards = Vec::new();
     for row_id in first_row {
         let row = app.bounds(&format!("settings-theme-row-{row_id}"));

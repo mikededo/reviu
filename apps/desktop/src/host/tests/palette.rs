@@ -6,6 +6,8 @@ use zgx::scene::{Color, NodeKind, Rect};
 use zgx::theme::{Appearance, SystemPreferences};
 use zgx_script::testing::TestApp;
 
+use reviu_core::domain::settings::Settings;
+
 use super::{Harness, code_diff, harness, mount_real_shell};
 
 fn ready_shell_at(harness: &Harness, width: f32, height: f32) -> (TestApp, Signal<(f32, f32)>) {
@@ -788,7 +790,12 @@ fn palette_entrance_motion_is_short_and_skipped_for_reduced_motion() {
 
 #[test]
 fn system_theme_follows_appearance_changes_and_explicit_choices_override() {
-    let harness = harness();
+    let mut harness = harness();
+    Arc::get_mut(&mut harness.settings).expect("fixture").load = Ok(Settings {
+        dark_theme: None,
+        light_theme: None,
+        ..Settings::default()
+    });
     let mut app = ready_shell(&harness);
     let dark = Color(0x16, 0x16, 0x17, 255);
     let light = Color(0xff, 0xff, 0xff, 255);

@@ -1073,12 +1073,24 @@ fn old_settings_file_without_theme_fields_loads_with_defaults() {
         }
     );
     assert!(loaded.themes.is_empty());
-    assert!(loaded.dark_theme.is_none());
-    assert!(loaded.light_theme.is_none());
+    assert_eq!(loaded.dark_theme, Some(Appearance::Dark.default_theme()));
+    assert_eq!(loaded.light_theme, Some(Appearance::Light.default_theme()));
     assert_eq!(
         fs::read_to_string(dir.path().join("settings.json")).unwrap(),
         original
     );
+
+    let base_file = r#"{"dark_theme":null,"light_theme":null}"#;
+    fs::write(dir.path().join("settings.json"), base_file).unwrap();
+    let base = load_settings(&store);
+    assert_eq!(base.dark_theme, None);
+    assert_eq!(base.light_theme, None);
+
+    save_settings(&store, &base);
+    let written = fs::read_to_string(dir.path().join("settings.json")).unwrap();
+    assert!(written.contains(r#""dark_theme": null"#), "{written}");
+    assert!(written.contains(r#""light_theme": null"#), "{written}");
+    assert_eq!(load_settings(&store), base);
 }
 
 #[test]

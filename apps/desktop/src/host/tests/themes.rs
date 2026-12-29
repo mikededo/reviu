@@ -138,7 +138,10 @@ fn theme_dispatch_parses_every_kind_and_rejects_invalid_payloads() {
             theme: None,
         })
     );
-    assert_eq!(parse("theme_use_base", None), theme(ThemeMsg::UseBase));
+    assert_eq!(
+        parse("theme_use_default", None),
+        theme(ThemeMsg::UseDefault)
+    );
 
     for (kind, value) in [
         (

@@ -30,6 +30,14 @@ impl Appearance {
             Appearance::Light => "GitHub Light",
         }
     }
+
+    /// The included theme this appearance wears until the reader picks one.
+    pub fn default_theme(self) -> ThemeId {
+        ThemeId::new(match self {
+            Appearance::Dark => "reviu-dark",
+            Appearance::Light => "reviu-light",
+        })
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]

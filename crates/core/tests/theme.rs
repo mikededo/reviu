@@ -403,7 +403,7 @@ fn before_settings_load_only_discard_acts() {
             appearance: Appearance::Dark,
             theme: Some(ThemeId::new("theme-1")),
         },
-        ThemeMsg::UseBase,
+        ThemeMsg::UseDefault,
     ] {
         let effects = theme_msg(&mut state, message);
         assert!(effects.is_empty());
@@ -575,7 +575,7 @@ fn save_validates_trims_assigns_new_and_preserves_existing_assignments() {
 }
 
 #[test]
-fn delete_clears_assignments_and_draft_use_base_clears_both() {
+fn delete_returns_assignments_to_the_default_and_use_default_sets_both() {
     let settings = Settings {
         themes: vec![
             theme("theme-1", "Uno", Appearance::Dark, &[]),
@@ -592,8 +592,14 @@ fn delete_clears_assignments_and_draft_use_base_clears_both() {
         state.settings.themes,
         vec![theme("theme-2", "Dos", Appearance::Light, &[])]
     );
-    assert!(state.settings.dark_theme.is_none());
-    assert!(state.settings.light_theme.is_none());
+    assert_eq!(
+        state.settings.dark_theme,
+        Some(Appearance::Dark.default_theme())
+    );
+    assert_eq!(
+        state.settings.light_theme,
+        Some(Appearance::Light.default_theme())
+    );
     assert_eq!(state.theme_draft.as_ref().expect("draft").theme.name, "Dos");
     assert_eq!(effects, vec![Effect::SaveSettings(state.settings.clone())]);
 
@@ -612,15 +618,45 @@ fn delete_clears_assignments_and_draft_use_base_clears_both() {
         &mut state,
         ThemeMsg::Create(ThemeSource::Base(Appearance::Dark)),
     );
-    let effects = theme_msg(&mut state, ThemeMsg::UseBase);
+    let effects = theme_msg(&mut state, ThemeMsg::UseDefault);
     assert!(state.theme_draft.is_none());
-    assert!(state.settings.dark_theme.is_none());
-    assert!(state.settings.light_theme.is_none());
+    assert_eq!(
+        state.settings.dark_theme,
+        Some(Appearance::Dark.default_theme())
+    );
+    assert_eq!(
+        state.settings.light_theme,
+        Some(Appearance::Light.default_theme())
+    );
     assert_eq!(
         state.settings.themes,
         vec![theme("theme-1", "Uno", Appearance::Dark, &[])]
     );
     assert_eq!(effects, vec![Effect::SaveSettings(state.settings.clone())]);
+}
+
+#[test]
+fn use_default_lands_on_the_base_theme_when_a_custom_one_holds_the_default_id() {
+    let settings = Settings {
+        themes: vec![theme(
+            "reviu-dark",
+            "Ilegible",
+            Appearance::Dark,
+            &[("reviu.surface", "#ffffff"), ("text", "#ffffff")],
+        )],
+        dark_theme: Some(ThemeId::new("reviu-dark")),
+        ..Settings::default()
+    };
+    let mut state = state_with(settings);
+
+    theme_msg(&mut state, ThemeMsg::UseDefault);
+
+    assert_eq!(state.settings.dark_theme, None);
+    assert_eq!(
+        state.settings.light_theme,
+        Some(Appearance::Light.default_theme())
+    );
+    assert_eq!(view::themes(&state).dark, None);
 }
 
 #[test]
@@ -634,7 +670,10 @@ fn assign_sets_the_requested_appearance_and_saves_only_loaded() {
         },
     );
     assert_eq!(state.settings.dark_theme, Some(ThemeId::new("theme-3")));
-    assert!(state.settings.light_theme.is_none());
+    assert_eq!(
+        state.settings.light_theme,
+        Some(Appearance::Light.default_theme())
+    );
     assert_eq!(effects, vec![Effect::SaveSettings(state.settings.clone())]);
 
     let effects = theme_msg(
@@ -669,11 +708,14 @@ fn assign_sets_the_requested_appearance_and_saves_only_loaded() {
         )
         .is_empty()
     );
-    assert!(idle.settings.dark_theme.is_none());
+    assert_eq!(
+        idle.settings.dark_theme,
+        Some(Appearance::Dark.default_theme())
+    );
 }
 
 #[test]
-fn only_save_assign_and_use_base_request_a_settings_save() {
+fn only_save_assign_and_use_default_request_a_settings_save() {
     let mut state = state_with(Settings {
         themes: vec![theme("theme-1", "Uno", Appearance::Dark, &[])],
         ..Settings::default()
@@ -700,7 +742,7 @@ fn only_save_assign_and_use_base_request_a_settings_save() {
             appearance: Appearance::Dark,
             theme: Some(ThemeId::new("theme-1")),
         },
-        ThemeMsg::UseBase,
+        ThemeMsg::UseDefault,
     ] {
         theme_msg(
             &mut state,
@@ -782,8 +824,8 @@ fn resolution_falls_back_to_the_base_and_first_duplicate_wins() {
 
     let state = state_with(Settings::default());
     let view = view::themes(&state);
-    assert_eq!(view.dark, None);
-    assert_eq!(view.light, None);
+    assert_eq!(view.dark, Some(Appearance::Dark.default_theme()));
+    assert_eq!(view.light, Some(Appearance::Light.default_theme()));
 }
 
 #[test]
@@ -1078,6 +1120,7 @@ fn the_picker_lists_each_appearance_by_name_whoever_made_the_theme() {
     assert_eq!(
         view::offered_themes(&themes, Appearance::Dark),
         [
+            included("reviu-dark"),
             included("catppuccin-mocha"),
             custom("theme-4"),
             included("github-dark"),
@@ -1085,7 +1128,6 @@ fn the_picker_lists_each_appearance_by_name_whoever_made_the_theme() {
             included("nord"),
             custom("theme-3"),
             included("one-dark"),
-            included("reviu-dark"),
             included("solarized-dark"),
             included("tokyo-night"),
             custom("dracula"),
@@ -1096,15 +1138,21 @@ fn the_picker_lists_each_appearance_by_name_whoever_made_the_theme() {
     assert_eq!(
         view::offered_themes(&themes, Appearance::Light),
         [
+            included("reviu-light"),
             custom("theme-2"),
             included("catppuccin-latte"),
             included("everforest-light"),
             Base,
             included("gruvbox-light"),
             included("one-light"),
-            included("reviu-light"),
             included("solarized-light"),
             included("tokyo-night-day"),
         ]
     );
+
+    // A custom theme holding the default id leads in its place.
+    let standing_in = [theme("reviu-dark", "Zzz", Appearance::Dark, &[])];
+    let offered = view::offered_themes(&standing_in, Appearance::Dark);
+    assert_eq!(offered.first(), Some(&custom("reviu-dark")));
+    assert!(!offered.contains(&included("reviu-dark")));
 }

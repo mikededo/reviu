@@ -3207,7 +3207,7 @@ fn parse_dispatch(arg: &Value, state: &AppState) -> Option<Msg> {
         "theme_discard" => Some(Msg::Theme(ThemeMsg::Discard)),
         "theme_delete" => Some(Msg::Theme(ThemeMsg::Delete(theme_id_arg(value?)?))),
         "theme_assign" => parse_theme_assign(value?),
-        "theme_use_base" => Some(Msg::Theme(ThemeMsg::UseBase)),
+        "theme_use_default" => Some(Msg::Theme(ThemeMsg::UseDefault)),
         _ => feedback::parse(kind, value),
     }
 }
