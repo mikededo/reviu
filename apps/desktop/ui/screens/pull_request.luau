@@ -5,8 +5,9 @@ local Icon = require("../ds/icon")
 local IconAction = require("../ds/icon_action")
 local Markdown = require("../markdown/document")
 
-local WIDTH = 900
-local HEIGHT = 600
+local WIDTH = 1200
+local MIN_HEIGHT = 600
+local HEIGHT_SHARE = 0.85
 local MARGIN = 32
 local STACK_BELOW = 760
 local FACTS_W = 272
@@ -90,47 +91,23 @@ local function view(model: any, dispatch: (string, any?) -> (), replaced: () -> 
 		return math.min(WIDTH, ui.window.size:get().width - MARGIN)
 	end
 	local function height(): number
-		return math.min(HEIGHT, ui.window.size:get().height - MARGIN)
+		local window = ui.window.size:get().height
+		return math.min(math.max(MIN_HEIGHT, window * HEIGHT_SHARE), window - MARGIN)
 	end
 	local function stacked(): boolean
 		return width() < STACK_BELOW
 	end
 
 	local function open_button(): Node
-		return Button {
+		local label = data().open_label
+		return IconAction {
 			id = "pr-open-github",
-			label = function(): string
-				local d = data()
-				return if d ~= nil then d.open_label else ""
-			end,
-			h = "$control.height",
-			px = "$reviu.space.compact",
-			py = 0,
-			gap = "$space.3",
-			shrink = 0,
-			items = "center",
-			justify = "center",
-			rounded = "$radius.full",
-			bg = "transparent",
-			color = "$text.secondary",
-			cursor = "pointer",
-			hover = { bg = "$hover" },
-			active = { bg = "$pressed" },
-			focus = FOCUS,
+			label = label,
+			tooltip = label,
+			icon = Icon.view("arrow-square-out", 14),
 			on_click = function()
 				open_link({ kind = "pull_request" })
 			end,
-			Icon.view("arrow-square-out", 14, "$text.secondary"),
-			ui.text {
-				function(): string
-					local d = data()
-					return if d ~= nil then d.open_label else ""
-				end,
-				literal = true,
-				text_size = "$reviu.font.size.12",
-				weight = "$font.weight.medium",
-				color = "$text.secondary",
-			},
 		}
 	end
 

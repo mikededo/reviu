@@ -137,11 +137,11 @@ fn pr_button_opens_the_dialog_with_facts_and_the_fold_shows_passed_checks() {
     assert!(!app.shown("pr-check-1"));
 
     let panel = app.bounds("pr-dialog-panel");
-    assert!((panel.width - 900.).abs() < 0.02, "{panel:?}");
-    assert!((panel.height - 600.).abs() < 0.02, "{panel:?}");
+    assert!((panel.width - 1068.).abs() < 0.02, "{panel:?}");
+    assert!((panel.height - 612.).abs() < 0.02, "{panel:?}");
     assert!(app.shown("pr-dialog-columns"));
     assert_eq!(app.bounds("pr-facts-column").width, 272.);
-    assert_eq!(app.bounds("pr-description-scroll").width, 626.);
+    assert_eq!(app.bounds("pr-description-scroll").width, 794.);
 
     app.click("pr-checks-fold");
     assert!(app.wait_until(|app| app.shown("pr-check-1")));
