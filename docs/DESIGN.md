@@ -39,6 +39,8 @@ Separate adjacent surfaces by tone or a single hairline. Avoid nested borders. R
 
 Start with the [shared controls](../apps/desktop/ui/ds/). Give keyboard users access to every action. A row should respond on the pointer’s first frame without changing its hit area.
 
+In the pull request’s description, a reference to Linear or GitHub reads as part of the sentence: the site’s mark, the text’s own colour, medium weight, and an underline on hover. Other links keep the accent and their underline.
+
 What a reader asks about a line opens under that line, as a comment does. Leaving the diff for it is a second, explicit action.
 
 Show success where the action happened. Keep failures visible and actionable. Move a panel as one surface and reverse motion from its current position. Never animate between tasks at the expense of reading continuity.

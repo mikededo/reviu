@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use pulldown_cmark::{Event, Options, Parser, Tag, TagEnd};
+use reviu_core::app::references::{mentions, reference};
 use reviu_core::app::state::Msg;
 use reviu_core::domain::files::FileContent;
 use reviu_core::domain::markdown::{
@@ -50,6 +51,7 @@ pub(super) struct Finished {
 struct Mount {
     workspace: Option<Workspace>,
     document: Option<String>,
+    page: Option<String>,
     cancelled: Arc<AtomicBool>,
     images: Vec<PathBuf>,
     highlight_bytes: usize,
@@ -90,6 +92,7 @@ pub(super) fn register<F: Fn(Value) -> Value + 'static>(
     host.function("markdown.mount", call(Desktop::mount_markdown));
     host.function("markdown.unmount", call(Desktop::unmount_markdown));
     host.function("markdown.link", call(Desktop::markdown_link));
+    host.function("markdown.mentions", call(Desktop::markdown_mentions));
     host.function("markdown.activate", call(Desktop::activate_markdown_link));
     host.function("markdown.image", call(Desktop::markdown_image));
     host.function("markdown.image_links", |text| {
@@ -186,7 +189,7 @@ impl Desktop {
         ])
     }
 
-    fn mount_markdown(&self, document: Value) -> Value {
+    fn mount_markdown(&self, arg: Value) -> Value {
         let workspace = self.state.borrow().markdown_workspace().cloned();
         let mut markdown = self.markdown.borrow_mut();
         markdown.serial += 1;
@@ -195,7 +198,8 @@ impl Desktop {
             id,
             Mount {
                 workspace,
-                document: as_text(&document).map(str::to_owned),
+                document: arg.field("document").and_then(as_text).map(str::to_owned),
+                page: arg.field("page").and_then(as_text).map(str::to_owned),
                 cancelled: Arc::new(AtomicBool::new(false)),
                 images: Vec::new(),
                 highlight_bytes: 0,
@@ -228,7 +232,19 @@ impl Desktop {
         };
         match link(mount, href) {
             Some(Destination::Web(url)) => {
-                Value::record([("target", Value::from(url)), ("web", Value::Bool(true))])
+                let found = mount.page.as_deref().and_then(|page| reference(url, page));
+                let short = found.as_ref().and_then(|found| found.short.as_deref());
+                Value::record([
+                    ("target", Value::from(url)),
+                    ("web", Value::Bool(true)),
+                    (
+                        "place",
+                        found
+                            .as_ref()
+                            .map_or(Value::Nil, |found| Value::from(found.place.as_str())),
+                    ),
+                    ("short", short.map_or(Value::Nil, Value::from)),
+                ])
             }
             Some(Destination::Local(path)) => {
                 let root = mount.workspace.as_ref().map(|workspace| &workspace.path);
@@ -244,6 +260,29 @@ impl Desktop {
             }
             None => Value::Nil,
         }
+    }
+
+    fn markdown_mentions(&self, arg: Value) -> Value {
+        let markdown = self.markdown.borrow();
+        let page = arg
+            .field("mount")
+            .and_then(as_u64)
+            .and_then(|id| markdown.mounts.get(&id)?.page.as_deref());
+        let (Some(page), Some(text)) = (page, arg.field("text").and_then(as_text)) else {
+            return Value::Nil;
+        };
+        Value::List(
+            mentions(text, page)
+                .into_iter()
+                .map(|mention| {
+                    Value::record([
+                        ("start", Value::Num(mention.at.start as f64)),
+                        ("finish", Value::Num(mention.at.end as f64)),
+                        ("url", Value::from(mention.url.as_str())),
+                    ])
+                })
+                .collect(),
+        )
     }
 
     fn activate_markdown_link(&self, arg: Value) -> Value {
@@ -650,6 +689,7 @@ mod tests {
         let mount = Mount {
             workspace: Some(workspace),
             document: Some("docs/readme.md".into()),
+            page: None,
             cancelled: Arc::new(AtomicBool::new(false)),
             images: Vec::new(),
             highlight_bytes: 0,

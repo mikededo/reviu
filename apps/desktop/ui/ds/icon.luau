@@ -67,6 +67,8 @@ export type Name =
 	| "warning"
 	| "x"
 	| "x-circle"
+	| "github-mark"
+	| "linear-mark"
 	-- Mockup aliases
 	| "search"
 	| "chevD"
@@ -138,6 +140,10 @@ function M.view(name: Name, size: number?, color: string?): Node
 		tint = "currentColor",
 		color = color,
 	}
+end
+
+function M.code(name: Name, size: number): string
+	return glyph(name, size)
 end
 
 return M

@@ -284,7 +284,7 @@ local function view(model: any, dispatch: (string, any?) -> (), replaced: () -> 
 				return nil
 			end
 			local prefix = if d.body.formatted then "f:" else "t:"
-			return prefix .. d.body.text
+			return `{prefix}{d.url or ""}\n{d.body.text}`
 		end, function(key: string): Node
 			local d = data()
 			if d == nil or d.body == nil then
@@ -296,6 +296,7 @@ local function view(model: any, dispatch: (string, any?) -> (), replaced: () -> 
 					text = d.body.text,
 					variant = "document",
 					fill_tables = true,
+					page = d.url,
 				}
 			end
 			return ui.text {

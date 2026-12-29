@@ -43,6 +43,8 @@ The answer opens in a box under that line, so the diff stays where it was, and u
 
 When the workspace's branch has a pull request on GitHub, the header shows its number, such as **#214**. Click it to read the description beside the checks, the reviews, the issue it closes and its target branch. Failed and running checks come first, and the ones that passed are folded. A check or an issue opens in the browser, and so does the pull request from the arrow beside the close button.
 
+In the description, links to Linear and GitHub carry the site's mark. `#12`, `owner/repo#12` and `@login` are links as on GitHub, and a pasted address of an issue, pull request or commit reads as its short name. Pictures show as links that open them in the browser. A Linear identifier such as `ENV-7` is a link only when its author made it one, because the text alone does not say which Linear workspace it belongs to.
+
 While the pull request is open or a draft, the line under the title warns you when what you are reading is not what is on GitHub: **2 commits sin subir**, **Cambios sin subir**, or **No coincide con el workspace** when history was rewritten or somebody else pushed.
 
 Reviu reads the pull request with GitHub's `gh` command and never changes it. It reads again when you open the dialog and, while the pull request is open, every 30 seconds or so until you close it. If a reading fails, the last one stays with **No se pudo actualizar**. There is no button when `gh` is missing or signed out, or when the pull request comes from a fork.

@@ -3,6 +3,7 @@
 
 local Button = require("../ds/button")
 local Checkbox = require("../ds/checkbox_shape")
+local Icon = require("../ds/icon")
 local Metrics = require("../ds/metrics")
 local RowView = require("../code/row_view")
 local Tooltip = require("../ds/tooltip")
@@ -15,6 +16,8 @@ export type Props = {
 	doc_path: string?,
 	-- Its tables share out the whole width instead of keeping narrow cells.
 	fill_tables: boolean?,
+	-- The pull request it describes: what it names in short is linked from there.
+	page: string?,
 }
 
 export type FileProps = {
@@ -43,6 +46,9 @@ type DocumentProps = Props & {
 	image_counts: { [string]: number },
 	pictures: { [any]: { href: string?, src: string? } },
 }
+
+local PLACE_ICON: { [string]: Icon.Name } = { github = "github-mark", linear = "linear-mark" }
+local PLACE_ICON_SIZE = 13
 
 local TOKEN_COLOR: { [string]: string } = {
 	["keyword"] = "$reviu.syntax.keyword",
@@ -325,7 +331,49 @@ local function image_link(props: DocumentProps, src: string): string?
 	return if type(target) == "string" then target else nil
 end
 
-local function rich_runs(runs: { any }, props: DocumentProps, style: { [string]: any }, extra: { [string]: any }?): Node
+local function with_mentions(runs: { any }, props: DocumentProps): { any }
+	if props.page == nil then
+		return runs
+	end
+	local out: { any } = {}
+	for _, run in runs do
+		local text = tostring(run.x or "")
+		local found: any = nil
+		if not run.a and not run.c and not run.img and string.find(text, "[#@]%w") then
+			found = ui.call_sync("markdown.mentions", { mount = props.mount, text = text })
+		end
+		local at = 0
+		local function piece(finish: number, href: string?)
+			if finish > at then
+				local part = table.clone(run)
+				part.x = string.sub(text, at + 1, finish)
+				part.a = href
+				table.insert(out, part)
+				at = finish
+			end
+		end
+		for _, mention in found or {} do
+			piece(mention.start, nil)
+			piece(mention.finish, mention.url)
+		end
+		if at == 0 then
+			table.insert(out, run)
+		else
+			piece(#text, nil)
+		end
+	end
+	return out
+end
+
+local function theme_weight(name: string, fallback: number): () -> number
+	return function(): number
+		local weight = ui.theme.get(name)
+		return if type(weight) == "number" then weight else fallback
+	end
+end
+
+local function rich_runs(source: { any }, props: DocumentProps, style: { [string]: any }, extra: { [string]: any }?): Node
+	local runs = with_mentions(source, props)
 	local input: { [any]: any } = {
 		literal = true,
 		wrap = true,
@@ -356,14 +404,12 @@ local function rich_runs(runs: { any }, props: DocumentProps, style: { [string]:
 	local spans: { any } = {}
 	local targets: { string } = {}
 	local seen: { [string]: boolean } = {}
+	local previous: string? = nil
 	for _, run in runs do
 		local text = tostring(run.x or "")
 		local span: { [any]: any } = { text, literal = true }
 		if run.b then
-			span.weight = function(): number
-				local semibold = ui.theme.get("font.weight.semibold")
-				return if type(semibold) == "number" then semibold else 600
-			end
+			span.weight = theme_weight("font.weight.semibold", 600)
 		end
 		if run.i then
 			span.italic = true
@@ -380,7 +426,7 @@ local function rich_runs(runs: { any }, props: DocumentProps, style: { [string]:
 		local href = run.a
 		if type(run.img) == "string" then
 			local picture = props.pictures[run]
-			href = href or (if picture then picture.href else nil)
+			href = href or (if picture then picture.href else nil) or (if props.page then run.img else nil)
 			span.italic = true
 			span.color = "$text.tertiary"
 		end
@@ -390,6 +436,20 @@ local function rich_runs(runs: { any }, props: DocumentProps, style: { [string]:
 			if type(link) == "table" then
 				span.color = "$reviu.accent.ink"
 				span.underline = true
+				if link.place then
+					if link.short and text == href then
+						text = link.short
+						span[1] = text
+					end
+					span.color = "$text.primary"
+					span.underline = false
+					span.hover = { underline = true }
+					span.weight = span.weight or theme_weight("font.weight.medium", 500)
+					local icon = PLACE_ICON[link.place]
+					if icon and previous ~= href then
+						span.icon = { code = Icon.code(icon, PLACE_ICON_SIZE), size = PLACE_ICON_SIZE, gap = 4, tint = "$text.secondary" }
+					end
+				end
 				span.label = `{text} · {link.target}`
 				if not seen[link.target] then
 					seen[link.target] = true
@@ -408,6 +468,7 @@ local function rich_runs(runs: { any }, props: DocumentProps, style: { [string]:
 				end
 			end
 		end
+		previous = href
 		table.insert(spans, ui.span(span))
 	end
 	if #targets > 0 then
@@ -663,6 +724,9 @@ render_block = function(block: any, props: DocumentProps, nested: boolean?): Nod
 		local picture = props.pictures[block]
 		local href = if picture then picture.href else nil
 		local src = if picture then picture.src else nil
+		if props.page and href == nil then
+			return measured(rich_runs({ { x = alt, a = block.src, i = true } }, props, body_style(props)), props)
+		end
 		local fallback = image_alt(alt, props)
 		local image = fallback
 		if type(src) == "string" then
@@ -699,12 +763,13 @@ render_block = function(block: any, props: DocumentProps, nested: boolean?): Nod
 	return measured(rich_runs(block.s or {}, props, style), props)
 end
 
-local function mount(text: string, variant: "document" | "answer", path: string?): DocumentProps
+local function mount(text: string, variant: "document" | "answer", path: string?, page: string?): DocumentProps
 	local props: DocumentProps = {
 		text = text,
 		variant = variant,
 		doc_path = path,
-		mount = ui.call_sync("markdown.mount", path) :: number,
+		page = page,
+		mount = ui.call_sync("markdown.mount", { document = path, page = page }) :: number,
 		has_images = false,
 		image_links = if string.find(text, "![", 1, true) then ui.call_sync("markdown.image_links", text) :: any else {},
 		image_counts = {},
@@ -753,7 +818,7 @@ local function prepare_pictures(blocks: { any }, props: DocumentProps)
 end
 
 local function parse(props: DocumentProps): { any }
-	local blocks = ui.markdown(props.text, { breaks = props.variant == "answer" })
+	local blocks = ui.markdown(props.text, { breaks = props.variant == "answer", autolinks = props.page ~= nil })
 	if string.find(props.text, "![", 1, true) then
 		prepare_pictures(blocks, props)
 	end
@@ -767,7 +832,7 @@ local function parse(props: DocumentProps): { any }
 end
 
 local Document = ui.component(function(input: Props): Node
-	local props = mount(input.text, input.variant, if input.variant == "document" then input.doc_path else nil)
+	local props = mount(input.text, input.variant, if input.variant == "document" then input.doc_path else nil, input.page)
 	props.fill_tables = input.fill_tables
 	local children: { Node } = {}
 	for _, block in parse(props) do

@@ -224,6 +224,46 @@ fn description_tables_fill_the_column_and_wide_ones_keep_readable_cells() {
 }
 
 #[test]
+fn description_references_read_short_and_link_to_their_page() {
+    let mut harness = harness_with_pull_request();
+    harness.pull_requests = Some(Arc::new(FakePullRequests::new(Ok(Some(PullRequest {
+        body: concat!(
+            "Cierra **#198** y [ENV-7](https://linear.app/acme/issue/ENV-7/cupon), con @laura-g.\n\n",
+            "https://github.com/acme/web/pull/31 y `#199` y https://example.test/nota\n\n",
+            "![captura](https://example.test/a.png)\n\n",
+            "| Antes |\n|---|\n| ![carrito](https://example.test/b.png) |\n",
+        )
+        .into(),
+        ..pull(214, PullRequestState::Open)
+    })))));
+    let (_, mut app) = mount_shell_at(&harness, Some((1100., 720.)));
+    app.ui.scene.borrow_mut().resize(1100., 720.);
+    assert!(app.wait_until(|app| app.shown("workspace-a")));
+    app.click("workspace-a");
+    assert!(app.wait_until(|app| app.shown("workspace-pr")));
+    app.click("workspace-pr");
+    assert!(app.wait_until(|app| app.shown("pr-description")));
+
+    for link in [
+        "#198 · https://github.com/acme/app/issues/198",
+        "ENV-7 · https://linear.app/acme/issue/ENV-7/cupon",
+        "@laura-g · https://github.com/laura-g",
+        "acme/web#31 · https://github.com/acme/web/pull/31",
+        "https://example.test/nota · https://example.test/nota",
+        "captura · https://example.test/a.png",
+        "carrito · https://example.test/b.png",
+    ] {
+        assert!(
+            app.find(&format!(r#"role:link "{link}""#)).is_some(),
+            "{link} in {}",
+            app.tree()
+        );
+    }
+    assert!(!app.tree().contains("issues/199"), "code is not a link");
+    assert_eq!(app.error(), None);
+}
+
+#[test]
 fn pr_dialog_at_minimum_window_stacks_in_one_scroll_and_links_resolve_from_state() {
     let harness = harness_with_pull_request();
     let (_, mut app) = mount_shell_at(&harness, Some((760., 500.)));

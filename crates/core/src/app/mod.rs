@@ -8,6 +8,7 @@ pub mod guide_view;
 pub mod palette;
 pub mod projects;
 pub mod pull_request;
+pub mod references;
 pub mod repo_tree;
 pub mod shortcuts;
 pub mod stack;
