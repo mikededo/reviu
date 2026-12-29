@@ -148,6 +148,19 @@ const fn mix(from: u32, to: u32, percent: u32) -> u32 {
         | mix_channel(from, to, percent, 0)
 }
 
+const fn lightest_channel(left: u32, right: u32, shift: u32) -> u32 {
+    let left = (left >> shift) & 0xff;
+    let right = (right >> shift) & 0xff;
+    (if left > right { left } else { right }) << shift
+}
+
+/// The lighter of two colours, one channel at a time.
+const fn lightest(left: u32, right: u32) -> u32 {
+    lightest_channel(left, right, 16)
+        | lightest_channel(left, right, 8)
+        | lightest_channel(left, right, 0)
+}
+
 fn solid(rgb: u32) -> String {
     format!("#{rgb:06x}")
 }
@@ -195,10 +208,12 @@ fn tokens(palette: &Palette, base: Appearance) -> BTreeMap<String, String> {
     let syntax = &palette.syntax;
     let hues = &palette.hues;
     // Tint towards the far end of each theme's background rather than
-    // towards the ink: several syntax colours already start below 3:1.
+    // towards the ink: several syntax colours already start below 3:1. On a
+    // surface lighter than the tint the wash is the surface, so it cannot
+    // darken it, and only the underline marks a match.
     let found = match base {
         Appearance::Dark => solid(mix(palette.accent, BLACK, 92)),
-        Appearance::Light => solid(mix(palette.accent, WHITE, 98)),
+        Appearance::Light => solid(lightest(mix(palette.accent, WHITE, 98), palette.surface)),
     };
     [
         ("reviu.window", solid(palette.window)),
@@ -285,7 +300,7 @@ fn tokens(palette: &Palette, base: Appearance) -> BTreeMap<String, String> {
     .collect()
 }
 
-static PRESETS: [Preset; 14] = [
+static PRESETS: [Preset; 16] = [
     Preset {
         id: "catppuccin-mocha",
         name: "Catppuccin Mocha",
@@ -557,6 +572,51 @@ static PRESETS: [Preset; 14] = [
         },
     },
     Preset {
+        id: "reviu-dark",
+        name: "Reviu Dark",
+        base: Appearance::Dark,
+        palette: Palette {
+            inset: 0x08090a,
+            window: 0x08090a,
+            surface: 0x121213,
+            raised: 0x1b1c1f,
+            text: 0xf7f8f8,
+            secondary: 0x8a8f98,
+            tertiary: mix(0x8a8f98, 0x62666d, 25),
+            accent: 0x5e6ad2,
+            accent_ink: 0x828fff,
+            accent_on: 0xffffff,
+            add: 0x00bc7d,
+            del: 0xeb5757,
+            guide: 0xe3b341,
+            guide_text: 0xe3b341,
+            mine: 0x2b7fff,
+            mine_text: 0x51a2ff,
+            syntax: Syntax {
+                text: 0xf7f8f8,
+                keyword: 0xff678d,
+                string: 0x5ecc71,
+                ty: 0xd568ea,
+                function: 0x9d6afb,
+                number: 0x68cdf2,
+                comment: 0x737373,
+                tag: 0xff855e,
+                attribute: 0x60d199,
+                property: 0xffa359,
+            },
+            hues: Hues {
+                blue: 0x009fff,
+                cyan: 0x08c0ef,
+                yellow: 0xffca00,
+                violet: 0x9d6afb,
+                red: 0xff2e3f,
+                green: 0x0dbe4e,
+                orange: 0xffa359,
+                gray: 0x8a8f98,
+            },
+        },
+    },
+    Preset {
         id: "solarized-dark",
         name: "Solarized Dark",
         base: Appearance::Dark,
@@ -823,6 +883,51 @@ static PRESETS: [Preset; 14] = [
                 green: 0x50a14f,
                 orange: mix(0xe45649, 0xc18401, 50),
                 gray: mix(0x696c77, 0xa0a1a7, 50),
+            },
+        },
+    },
+    Preset {
+        id: "reviu-light",
+        name: "Reviu Light",
+        base: Appearance::Light,
+        palette: Palette {
+            inset: 0xf7f8f8,
+            window: 0xfbfbfc,
+            surface: 0xffffff,
+            raised: 0xffffff,
+            text: 0x282a30,
+            secondary: 0x62666d,
+            tertiary: mix(0x62666d, 0x8a8f98, 25),
+            accent: 0x5e6ad2,
+            accent_ink: 0x4854c0,
+            accent_on: 0xffffff,
+            add: 0x007a55,
+            del: 0xd12f2f,
+            guide: 0x9a6a00,
+            guide_text: 0x9a6a00,
+            mine: 0x155dfc,
+            mine_text: 0x1447e6,
+            syntax: Syntax {
+                text: 0x282a30,
+                keyword: 0xd32a61,
+                string: 0x199f43,
+                ty: 0xa631be,
+                function: 0x693acf,
+                number: 0x1ca1c7,
+                comment: 0x737373,
+                tag: 0xd5512f,
+                attribute: 0x18a46c,
+                property: 0xd47628,
+            },
+            hues: Hues {
+                blue: 0x1a85d4,
+                cyan: 0x1ca1c7,
+                yellow: 0xd5a910,
+                violet: 0x693acf,
+                red: 0xd52c36,
+                green: 0x18a46c,
+                orange: 0xd47628,
+                gray: 0x62666d,
             },
         },
     },

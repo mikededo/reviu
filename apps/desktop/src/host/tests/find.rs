@@ -631,8 +631,9 @@ fn split_jumps_keep_the_wrapped_match_clear_in_both_directions() {
 fn marks_skip_the_hanging_indent_of_a_wrapped_line() {
     let filler = "filler ".repeat(12);
     let line = format!("        needle {filler}needle end");
+    let other = format!("        other {filler}tail end");
     let patch = format!(
-        "diff --git a/a.txt b/a.txt\nnew file mode 100644\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1,3 @@\n+first\n+{line}\n+last\n"
+        "diff --git a/a.txt b/a.txt\nnew file mode 100644\n--- /dev/null\n+++ b/a.txt\n@@ -0,0 +1,4 @@\n+first\n+{line}\n+{other}\n+last\n"
     );
     let Ok(gpu) = zgx_gpu::GpuRenderer::new(1100, 720) else {
         eprintln!("skipped: no GPU adapter");
@@ -671,24 +672,70 @@ fn marks_skip_the_hanging_indent_of_a_wrapped_line() {
         assert_eq!(marked(&mut app), ["needle f"]);
 
         // Only indentation: it lands on its line, washed beside the code.
+        // The other match is not text either, so a line stands in for the
+        // underline: its wash can be the colour of the surface.
         app.fill("diff-find-input", "     ");
-        wait_count(&mut app, "1 de 1");
+        wait_count(&mut app, "1 de 2");
         assert!(app.wait_until(|app| {
             let find = view::find(&desktop.state.borrow()).unwrap();
             find.jump.is_none() && app.shown(id)
         }));
         assert!(marked(&mut app).is_empty());
-        let row = app.find(id).and_then(|node| {
+        // The wash lies beside the code, under the row that holds both.
+        let wash = |app: &mut TestApp, line: &str| {
+            app.ui.prepare_frame();
+            app.ui.scene.borrow_mut().flush();
+            let mut nodes = vec![app.find("diff-list")?];
             let scene = app.ui.scene.borrow();
-            let parent = scene.parent(node)?;
-            let boxes = scene.children(parent).iter();
-            boxes
-                .map(|&child| scene.bounds(child))
-                .find(|area| area.width > 0. && area.width < 60.)
-        });
-        assert!(
-            row.is_some(),
+            let mut code = None;
+            while let Some(node) = nodes.pop() {
+                let found = match scene.kind(node) {
+                    NodeKind::RichText { text } => text.text() == line,
+                    NodeKind::Text { text, .. } => text.as_str() == line,
+                    _ => false,
+                };
+                if found {
+                    code = Some(node);
+                    break;
+                }
+                nodes.extend_from_slice(scene.children(node));
+            }
+            let mut node = code?;
+            for _ in 0..3 {
+                node = scene.parent(node)?;
+                let line = scene.children(node).iter().find_map(|&child| {
+                    let width = scene.bounds(child).width;
+                    match scene.kind(child) {
+                        NodeKind::Quad(quad) | NodeKind::Panel { quad, .. }
+                            if width > 0. && width < 60. =>
+                        {
+                            Some((quad.border_sides().bottom, quad.border_color))
+                        }
+                        _ => None,
+                    }
+                });
+                if line.is_some() {
+                    return line;
+                }
+            }
+            None
+        };
+        let accent = match Themes::of(&app.ui.runtime).get(zgx::theme::token("accent")) {
+            TokenValue::Color(accent) => accent,
+            other => panic!("accent: {other:?}"),
+        };
+        let current = wash(&mut app, line.trim_start());
+        assert_eq!(
+            current.map(|(width, _)| width),
+            Some(0.),
             "no wash over the indentation: {}",
+            app.tree()
+        );
+        let waiting = wash(&mut app, other.trim_start());
+        assert_eq!(
+            waiting,
+            Some((1., accent)),
+            "the match that is not current has no accent line: {}",
             app.tree()
         );
         app.keys("Escape");

@@ -486,7 +486,8 @@ local function paint_code(
 		end
 		props.pl = function(): number return left + indent_width() end
 		-- Matches of the indentation itself: it is not text, so nothing
-		-- else would show them.
+		-- else would show them. The line stands in for the underline a
+		-- match in text gets, where the wash is the surface's own colour.
 		for _, mark in find_marks or {} do
 			if mark.start < columns then
 				local from, to = mark.start / columns, math.min(mark.finish, columns) / columns
@@ -497,6 +498,8 @@ local function paint_code(
 					w = function(): number return (to - from) * indent_width() end,
 					h = LINE_H,
 					bg = if mark.current then "$accent" else "$reviu.match",
+					border_sides = if mark.current then nil else { 0, 0, 1, 0 },
+					border_color = if mark.current then nil else "$accent",
 					pointer_events = "none",
 				})
 			end

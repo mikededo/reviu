@@ -250,32 +250,31 @@ end)
 
 local function theme_group(title: string, base: string, props: Props): Node
 	local cards = ui.computed(function(): { Card }
-		local out: { Card } = {
-			{
-				row_id = `base-{base}`,
-				kind = "base",
-				name = Model.base_name(base),
-				base = base,
-			},
-		}
+		local themes: { [string]: { [string]: Model.CustomTheme } } = { included = {}, custom = {} }
 		for _, theme in Model.included(props.read) do
-			if theme.base == base then
-				local card: Card = {
-					row_id = theme.id,
-					kind = "included",
-					id = theme.id,
-					name = theme.name,
-					base = theme.base,
-					tokens = theme.tokens,
-				}
-				table.insert(out, card)
-			end
+			themes.included[theme.id] = theme
 		end
 		for _, theme in Model.custom(props.read) do
-			if theme.base == base then
+			themes.custom[theme.id] = theme
+		end
+		local out: { Card } = {}
+		for _, offered in Model.offered(props.read, base) do
+			if offered.kind == "base" then
+				local card: Card = {
+					row_id = `base-{base}`,
+					kind = "base",
+					name = Model.base_name(base),
+					base = base,
+				}
+				table.insert(out, card)
+				continue
+			end
+			local listed = themes[offered.kind]
+			local theme = if listed ~= nil and offered.id ~= nil then listed[offered.id] else nil
+			if theme ~= nil then
 				local card: Card = {
 					row_id = theme.id,
-					kind = "custom",
+					kind = offered.kind,
 					id = theme.id,
 					name = theme.name,
 					base = theme.base,

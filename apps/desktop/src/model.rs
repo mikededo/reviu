@@ -1435,6 +1435,7 @@ fn header_value(state: &AppState) -> Value {
 pub(crate) fn themes_value(state: &AppState) -> Value {
     let view = view::themes(state);
     let included = included_themes_value(&state.settings.themes);
+    let offered = offered_themes_value(&state.settings.themes);
     let custom = theme_custom_views_value(&view.custom);
     let draft = view
         .draft
@@ -1461,6 +1462,7 @@ pub(crate) fn themes_value(state: &AppState) -> Value {
         view.light.as_ref(),
         included,
         custom,
+        offered,
         draft,
     )
 }
@@ -1490,6 +1492,28 @@ pub(crate) fn theme_custom_theme_value(
         ("name", Value::from(name)),
         ("base", Value::from(base_model_name(base))),
         ("tokens", tokens),
+    ])
+}
+
+/// Each appearance's themes in the order the picker shows them.
+pub(crate) fn offered_themes_value(custom: &[CustomTheme]) -> Value {
+    let list = |appearance| {
+        let items: Vec<Value> = view::offered_themes(custom, appearance)
+            .iter()
+            .map(|theme| {
+                let (kind, id) = match theme {
+                    view::OfferedTheme::Base => return Value::record([("kind", "base".into())]),
+                    view::OfferedTheme::Included(id) => ("included", id),
+                    view::OfferedTheme::Custom(id) => ("custom", id),
+                };
+                Value::record([("kind", kind.into()), ("id", id.as_str().into())])
+            })
+            .collect();
+        Value::List(items.into())
+    };
+    Value::record([
+        ("dark", list(Appearance::Dark)),
+        ("light", list(Appearance::Light)),
     ])
 }
 
@@ -1590,6 +1614,7 @@ pub(crate) fn theme_themes_record(
     light: Option<&reviu_core::domain::theme::ThemeId>,
     included: Value,
     custom: Value,
+    offered: Value,
     draft: Value,
 ) -> Value {
     Value::record([
@@ -1604,6 +1629,7 @@ pub(crate) fn theme_themes_record(
         ),
         ("included", included),
         ("custom", custom),
+        ("offered", offered),
         ("draft", draft),
     ])
 }

@@ -1060,3 +1060,51 @@ fn a_theme_saved_under_an_included_name_keeps_it_while_its_tokens_change() {
     assert_eq!(state.settings.themes[0].name, "Tokyo Night");
     assert_eq!(state.settings.themes[0].tokens["reviu.accent"], "#ff0000");
 }
+
+#[test]
+fn the_picker_lists_each_appearance_by_name_whoever_made_the_theme() {
+    use view::OfferedTheme::{Base, Custom, Included};
+
+    let included = |id: &str| Included(ThemeId::new(id));
+    let custom = |id: &str| Custom(ThemeId::new(id));
+    let themes = [
+        theme("theme-1", "Zulú", Appearance::Dark, &[]),
+        theme("theme-2", "Ámbar", Appearance::Light, &[]),
+        theme("theme-3", " nord propio", Appearance::Dark, &[]),
+        theme("theme-4", "Écru", Appearance::Dark, &[]),
+        // Stands in for the included theme under its id, and sorts by its own name.
+        theme("dracula", "Vampiro", Appearance::Dark, &[]),
+    ];
+    assert_eq!(
+        view::offered_themes(&themes, Appearance::Dark),
+        [
+            included("catppuccin-mocha"),
+            custom("theme-4"),
+            included("github-dark"),
+            included("gruvbox-dark"),
+            included("nord"),
+            custom("theme-3"),
+            included("one-dark"),
+            included("reviu-dark"),
+            included("solarized-dark"),
+            included("tokyo-night"),
+            custom("dracula"),
+            Base,
+            custom("theme-1"),
+        ]
+    );
+    assert_eq!(
+        view::offered_themes(&themes, Appearance::Light),
+        [
+            custom("theme-2"),
+            included("catppuccin-latte"),
+            included("everforest-light"),
+            Base,
+            included("gruvbox-light"),
+            included("one-light"),
+            included("reviu-light"),
+            included("solarized-light"),
+            included("tokyo-night-day"),
+        ]
+    );
+}

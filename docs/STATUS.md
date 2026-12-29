@@ -31,6 +31,7 @@ What is still unchecked and what Reviu knowingly does not do. How a check was do
 - A comment range stays on one side of a single hunk.
 - In the light theme tertiary text reaches 4.5:1 on resting surfaces only. Over a hover or pressed fill it falls to between 3.9:1 and 4.4:1; secondary text stays above 4.9:1 on every fill.
 - The contrast of the included themes other than Zeron Dark and GitHub Light has not been measured.
+- In Reviu Light a find match other than the current one shows on an unchanged line by its underline alone. The surface is white, and no wash that keeps the syntax legible differs from it.
 - A hand-edited settings file can give two cards of the theme picker the same key: two custom themes under one id, or a custom theme whose id is `base-dark` or `base-light`. What the picker does then is untested.
 - A note typed in the last 600 ms before another project finishes loading is lost.
 - Inactive jj workspaces show only recorded changes; opening one snapshots it.

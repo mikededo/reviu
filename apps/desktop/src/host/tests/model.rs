@@ -894,7 +894,8 @@ fn home_publishes_an_overview_card_whose_stats_arrive() {
 }
 
 #[test]
-fn themes_record_carries_included_themes_in_order_with_their_tokens() {
+fn themes_record_carries_included_themes_with_their_tokens_and_the_order_to_show_them() {
+    use reviu_core::app::view::{OfferedTheme, offered_themes};
     use reviu_core::domain::theme::{Appearance, included_themes};
 
     let harness = code_diff_harness();
@@ -924,5 +925,30 @@ fn themes_record_carries_included_themes_in_order_with_their_tokens() {
             item.field("tokens"),
             Some(&crate::model::theme_token_map_value(&theme.tokens))
         );
+    }
+    let offered = themes.field("offered").expect("offered lists");
+    for (base, appearance) in [("dark", Appearance::Dark), ("light", Appearance::Light)] {
+        let listed: Vec<_> = offered
+            .field(base)
+            .expect("one list an appearance")
+            .list()
+            .iter()
+            .map(|item| (item.field("kind").cloned(), item.field("id").cloned()))
+            .collect();
+        let expected: Vec<_> = offered_themes(&[], appearance)
+            .iter()
+            .map(|theme| match theme {
+                OfferedTheme::Base => ("base", None),
+                OfferedTheme::Included(id) => ("included", Some(id.as_str())),
+                OfferedTheme::Custom(id) => ("custom", Some(id.as_str())),
+            })
+            .map(|(kind, id)| {
+                (
+                    Some(zgx_script::Value::from(kind)),
+                    id.map(zgx_script::Value::from),
+                )
+            })
+            .collect();
+        assert_eq!(listed, expected);
     }
 }

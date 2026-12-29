@@ -23,6 +23,11 @@ export type CustomTheme = {
 	tokens: { [string]: string }?,
 }
 
+export type Offered = {
+	kind: "base" | "included" | "custom",
+	id: string?,
+}
+
 local M = {}
 
 function M.snapshot(read: () -> any): any
@@ -56,6 +61,16 @@ function M.included(read: () -> any): { CustomTheme }
 		return themes.included
 	end
 	return {}
+end
+
+-- The themes of one appearance in the order the model lists them. Without a
+-- model only the base theme is left to offer.
+function M.offered(read: () -> any, base: string): { Offered }
+	local offered = M.themes(read).offered
+	if type(offered) == "table" and type(offered[base]) == "table" then
+		return offered[base]
+	end
+	return { { kind = "base" } }
 end
 
 function M.draft(read: () -> any): Draft?

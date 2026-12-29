@@ -105,6 +105,7 @@ struct CachedModel {
 #[derive(Default)]
 struct ThemeCache {
     included: Option<Value>,
+    offered: Option<Value>,
     custom: Option<Cached<Vec<CustomTheme>>>,
     draft_tokens: Option<Cached<std::collections::BTreeMap<String, String>>>,
     draft_groups: Option<Cached<DraftGroupsInput>>,
@@ -184,8 +185,10 @@ impl ThemeCache {
         {
             self.custom.as_ref().expect("cached custom").value.clone()
         } else {
-            // Which included themes are offered depends on the custom ids.
+            // Which included themes are offered depends on the custom ids,
+            // and their order on the custom names.
             self.included = Some(included_themes_value(&state.settings.themes));
+            self.offered = Some(offered_themes_value(&state.settings.themes));
             let value = custom_themes_value(&state.settings.themes);
             match &mut self.custom {
                 Some(cached) => cached.replace(state.settings.themes.clone(), value.clone()),
@@ -208,12 +211,17 @@ impl ThemeCache {
             .included
             .get_or_insert_with(|| included_themes_value(&state.settings.themes))
             .clone();
+        let offered = self
+            .offered
+            .get_or_insert_with(|| offered_themes_value(&state.settings.themes))
+            .clone();
         theme_themes_record(
             state.can_edit_themes(),
             dark.as_ref(),
             light.as_ref(),
             included,
             custom,
+            offered,
             draft,
         )
     }

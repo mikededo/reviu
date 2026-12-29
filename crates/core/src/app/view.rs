@@ -33,7 +33,7 @@ use crate::domain::review::{
 };
 use crate::domain::theme::{
     Appearance, CustomTheme, ThemeId, ThemeNameError, TokenGroup, TokenKind, catalog,
-    check_theme_name, resolve_theme, valid_tokens,
+    check_theme_name, offered_included_themes, resolve_theme, valid_tokens,
 };
 use crate::domain::workspace::{
     CommitId, DiffRange, Repo, RepoPath, WorkspaceBookmarks, WorkspaceParent,
@@ -3240,6 +3240,37 @@ pub fn themes(state: &AppState) -> ThemesView {
         custom,
         draft,
     }
+}
+
+/// One theme the picker offers.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OfferedTheme {
+    Base,
+    Included(ThemeId),
+    Custom(ThemeId),
+}
+
+/// The themes the picker offers for one appearance, by name, whoever made
+/// them. Names that fold alike keep the base theme first, then the included.
+pub fn offered_themes(themes: &[CustomTheme], appearance: Appearance) -> Vec<OfferedTheme> {
+    let included = offered_included_themes(themes)
+        .filter(|theme| theme.base == appearance)
+        .map(|theme| (fold(theme.name), OfferedTheme::Included(theme.id.clone())));
+    let custom = themes
+        .iter()
+        .filter(|theme| theme.base == appearance)
+        .map(|theme| {
+            (
+                fold(theme.name.trim()),
+                OfferedTheme::Custom(theme.id.clone()),
+            )
+        });
+    let mut offered: Vec<_> = std::iter::once((fold(appearance.base_name()), OfferedTheme::Base))
+        .chain(included)
+        .chain(custom)
+        .collect();
+    offered.sort_by(|left, right| left.0.cmp(&right.0));
+    offered.into_iter().map(|(_, theme)| theme).collect()
 }
 
 pub fn theme_groups(draft: &ThemeDraft) -> Vec<ThemeGroupView> {

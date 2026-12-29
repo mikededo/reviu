@@ -1855,13 +1855,21 @@ fn themes_list_duplicates_edits_and_confirms_delete_in_place() {
     wait_settings_closed(&mut app);
     assert!(desktop.state.borrow().theme_draft.is_none());
 
-    // Edit an existing theme: saving keeps assignments and updates its tokens.
+    // Edit an existing theme: saving keeps assignments, updates its tokens
+    // and moves its card to where the new name sorts.
     app.keys("cmd+,");
     wait_settings_open(&mut app);
+    let first = app.bounds("settings-theme-row-catppuccin-mocha");
+    let last = app.bounds("settings-theme-row-theme-1");
+    assert!(
+        last.y > first.y,
+        "a copy of Zeron Dark sorts last: {last:?}"
+    );
     reveal_theme_actions(&mut app, "theme-1");
     app.click("settings-theme-edit-theme-1");
     assert!(app.wait_until(|app| app.find("settings-editor").is_some()));
     assert_eq!(app.text("settings-theme-name"), "Zeron Dark copia");
+    app.fill("settings-theme-name", "Árbol");
     filter_tokens(&mut app, "Superficie base");
     assert!(app.wait_until(|app| app.find("settings-token-reviu-surface-hex").is_some()));
     app.fill("settings-token-reviu-surface-hex", "#010203");
@@ -1869,8 +1877,17 @@ fn themes_list_duplicates_edits_and_confirms_delete_in_place() {
     assert!(app.wait_until(|app| {
         app.find("settings-theme-row-theme-1").is_some() && harness.saved().len() >= 3
     }));
+    assert!(
+        app.wait_until(|app| {
+            let renamed = app.bounds("settings-theme-row-theme-1");
+            let next = app.bounds("settings-theme-row-catppuccin-mocha");
+            (renamed.y - next.y).abs() < 0.01 && renamed.x < next.x
+        }),
+        "the renamed card does not lead its group"
+    );
     {
         let state = desktop.state.borrow();
+        assert_eq!(state.settings.themes[0].name, "Árbol");
         assert_eq!(state.settings.themes[0].tokens["reviu.surface"], "#010203");
         assert_eq!(
             state.settings.dark_theme.as_ref().map(|id| id.as_str()),
@@ -2791,7 +2808,7 @@ fn arrows_move_between_themes_and_never_reach_their_actions() {
         tokens: std::collections::BTreeMap::new(),
     };
     let harness = harness_with(Settings {
-        themes: vec![custom("theme-1", "Uno"), custom("theme-2", "Dos")],
+        themes: vec![custom("theme-1", "Uno"), custom("theme-2", "Zulú")],
         ..Settings::default()
     });
     let (desktop, mut app) = ready_shell(&harness);
@@ -2805,10 +2822,13 @@ fn arrows_move_between_themes_and_never_reach_their_actions() {
     };
     app.click("settings-btn");
     wait_settings_open(&mut app);
-    let first = app.find("settings-theme-use-base-dark").expect("first row");
-    app.ui.input.focus(&app.ui.scene, Some(first));
+    // The cards follow the names: Tokyo Night, Uno, Zeron Dark, Zulú.
+    let included = app.find("settings-theme-use-tokyo-night").expect("row");
+    app.ui.input.focus(&app.ui.scene, Some(included));
     app.keys("ArrowDown");
-    assert_eq!(assigned(&desktop).as_deref(), Some("catppuccin-mocha"));
+    assert_eq!(assigned(&desktop).as_deref(), Some("theme-1"));
+    app.keys("ArrowDown");
+    assert_eq!(assigned(&desktop), None, "the base theme sits among them");
     assert!(desktop.state.borrow().theme_draft.is_none());
 
     reveal_theme_actions(&mut app, "theme-2");
@@ -3851,7 +3871,7 @@ fn appearance_grid_has_four_equal_cards_per_row_inside_the_page() {
     app.click("settings-btn");
     wait_settings_open(&mut app);
     let page = app.bounds("settings-page");
-    let first_row = ["base-dark", "catppuccin-mocha", "dracula", "github-dark"];
+    let first_row = ["catppuccin-mocha", "dracula", "github-dark", "gruvbox-dark"];
     let mut cards = Vec::new();
     for row_id in first_row {
         let row = app.bounds(&format!("settings-theme-row-{row_id}"));
